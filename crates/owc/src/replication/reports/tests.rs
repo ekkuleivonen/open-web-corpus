@@ -747,7 +747,9 @@ async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digest
     let reader = &b.replication;
     let id = sender.endpoint.id();
     wait(|| sender.report_neighbour(reader.endpoint.id()) && reader.report_neighbour(id)).await;
-    let comparison = reader.compare_boards();
+    let comparison = async {
+        tokio::join!(sender.compare_boards(), reader.compare_boards());
+    };
     let check = async {
         wait(|| reader.network_view().last_board_match.is_some()).await;
         let at = now();
@@ -771,10 +773,71 @@ async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digest
     tokio::select! { _ = comparison => unreachable!(), result = check => result? }
     reader.traffic.lock().unwrap().clear();
     reader.compare_board(id).await?;
-    let reply = sender.board_digest(reader.endpoint.id())?;
+    let local = reader
+        .current_reports(reader.report_time())
+        .digest()
+        .to_string();
+    let reply = sender.board_digest(reader.endpoint.id(), local.clone())?;
     let bytes =
-        serde_json::to_vec(&Request::BoardDigest)?.len() + serde_json::to_vec(&reply)?.len();
+        serde_json::to_vec(&Request::BoardDigest(local))?.len() + serde_json::to_vec(&reply)?.len();
     assert_eq!(*reader.traffic.lock().unwrap(), [(id, bytes)]);
+    for task in tasks {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_one_way_board_digest_refreshes_the_responder_and_wakes_it_on_mismatch() -> Result<()> {
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = peer(first.path(), Network::new(None).unwrap()).await;
+    let b = peer(second.path(), Network::join(&a.invite()).unwrap().network).await;
+    let run = |peer: Arc<Discovery>| {
+        tokio::spawn(async move { peer.exchange(peer.replication.dir()).await.unwrap() })
+    };
+    let tasks = [run(a.clone()), run(b.clone())];
+    let (lower, higher, lower_dir) = if a.replication.endpoint.id() < b.replication.endpoint.id() {
+        (&a.replication, &b.replication, first.path())
+    } else {
+        (&b.replication, &a.replication, second.path())
+    };
+    let lower_id = lower.endpoint.id();
+    let higher_id = higher.endpoint.id();
+    wait(|| lower.report_neighbour(higher_id) && higher.report_neighbour(lower_id)).await;
+    higher.traffic.lock().unwrap().clear();
+    lower.compare_board(higher_id).await?;
+    assert!(higher.network_view().last_board_match.is_some());
+    assert!(higher.traffic.lock().unwrap().is_empty());
+    let comparison = async {
+        tokio::join!(lower.compare_boards(), higher.compare_boards());
+    };
+    let check = async {
+        wait(|| {
+            lower.network_view().last_board_match.is_some()
+                && higher.network_view().last_board_match.is_some()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let at = now();
+        let report = make(
+            lower.endpoint.secret_key(),
+            &FleetSecret::load(lower_dir)?,
+            at,
+            Contribution::default(),
+        );
+        lower.current_reports(at).latest.insert(lower_id, report);
+        assert!(higher.network_view().reports.is_empty());
+        timeout(COMPARISON + Duration::from_secs(2), async {
+            while higher.network_view().reports.is_empty() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+        assert!(!higher.network_view().catching_up);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! { _ = comparison => unreachable!(), result = check => result? }
     for task in tasks {
         task.abort();
     }

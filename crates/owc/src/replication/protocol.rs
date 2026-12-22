@@ -24,6 +24,14 @@ use super::{Replication, fleet::Fleets, routes};
 pub(crate) const ALPN: &[u8] = b"owc/archive/3";
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
+#[cfg(not(test))]
+const POOL_IDLE: Duration = Duration::from_secs(45);
+#[cfg(test)]
+const POOL_IDLE: Duration = Duration::from_secs(5);
+#[cfg(not(test))]
+const SESSION_IDLE: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const SESSION_IDLE: Duration = Duration::from_secs(10);
 pub(super) const TRANSFER: Duration = Duration::from_secs(3600);
 
 #[derive(Serialize, Deserialize)]
@@ -54,7 +62,7 @@ pub(super) enum Request {
     EmptySegment(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
-    BoardDigest,
+    BoardDigest(String),
     PeerReports(Vec<(EndpointId, u64)>),
     CheckFleetUpdates(Vec<(EndpointId, EndpointId, bool)>),
     FleetUpdates(Vec<super::fleet::FleetUpdate>),
@@ -164,6 +172,7 @@ impl Requests {
             }
         });
         options.connect_timeout = HANDSHAKE;
+        options.idle_timeout = POOL_IDLE;
         options.max_connections = routes::MAX_ROOTS;
         options.max_pending_connections = routes::CONTACTS;
         Ok(Self {
@@ -380,7 +389,7 @@ impl Replication {
                     | Request::EmptySegment(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
-                    | Request::BoardDigest
+                    | Request::BoardDigest(..)
                     | Request::PeerReports(..)
             );
         ensure!(
@@ -398,7 +407,7 @@ impl Replication {
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
-            if matches!(request, Request::BoardDigest | Request::PeerReports(..)) {
+            if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
                 ensure!(self.report_neighbour(id));
             }
             self.requests.send_request(&mut tx, &request).await?;
@@ -416,7 +425,7 @@ impl Replication {
         .unwrap()
         .push((id, serde_json::to_vec(&request)?.len() + bytes.len()));
         #[cfg(test)]
-        if matches!(request, Request::BoardDigest | Request::PeerReports(..)) {
+        if matches!(request, Request::BoardDigest(..) | Request::PeerReports(..)) {
             self.requests.report_bytes.fetch_add(
                 (serde_json::to_vec(&request)?.len() + bytes.len()) as u64,
                 super::Ordering::Relaxed,
@@ -587,7 +596,7 @@ impl Replication {
                     };
                     active.push(self.serve_request(&conn, tx, rx, slot));
                 }
-                _ = tokio::time::sleep(HANDSHAKE * 2), if active.is_empty() && crawls.is_empty() && loans.is_empty() && following.is_empty() => return Ok(()),
+                _ = tokio::time::sleep(SESSION_IDLE), if active.is_empty() && crawls.is_empty() && loans.is_empty() && following.is_empty() => return Ok(()),
             }
         }
         drop(active);
@@ -680,7 +689,7 @@ impl Replication {
             }
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
-            Request::BoardDigest => self.board_digest(peer)?,
+            Request::BoardDigest(remote) => self.board_digest(peer, remote)?,
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,

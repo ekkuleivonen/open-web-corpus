@@ -21,6 +21,9 @@ use crate::discovery::Discovery;
 
 const COUNTER: &str = "peer-report-counter.json";
 const MAX_PERIOD: u64 = 6 * 3600;
+#[cfg(not(test))]
+const COMPARISON: Duration = Duration::from_secs(30);
+#[cfg(test)]
 const COMPARISON: Duration = Duration::from_secs(2);
 pub(super) const LIMIT: usize = 1024;
 const BATCH: usize = 32;
@@ -511,18 +514,29 @@ impl Replication {
         .await?
     }
 
-    pub(super) fn board_digest(&self, peer: EndpointId) -> Result<Reply> {
+    pub(super) fn board_digest(&self, peer: EndpointId, remote: String) -> Result<Reply> {
         ensure!(self.report_neighbour(peer));
-        Ok(Reply::BoardDigest(
-            self.current_reports(self.report_time())
-                .digest()
-                .to_string(),
-        ))
+        let remote = blake3::Hash::from_hex(&remote)?;
+        let at = self.report_time();
+        let mut reports = self.current_reports(at);
+        let digest = reports.digest();
+        if remote == digest {
+            reports.last_match = Some((peer, at, digest));
+            self.board_matched.notify_waiters();
+            self.board_matched.notify_one();
+        } else {
+            self.compare_board_now.notify_one();
+        }
+        Ok(Reply::BoardDigest(digest.to_string()))
     }
 
     pub(super) async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
+        let local = self
+            .current_reports(self.report_time())
+            .digest()
+            .to_string();
         let Reply::BoardDigest(digest) = self
-            .ask_bounded(peer.into(), Request::BoardDigest, &mut 96)
+            .ask_bounded(peer.into(), Request::BoardDigest(local), &mut 96)
             .await?
         else {
             anyhow::bail!("board digest unavailable");
@@ -567,21 +581,24 @@ impl Replication {
         let mut comparing = BTreeMap::new();
         let mut requests = FuturesUnordered::new();
         loop {
-            let repeat = tokio::select! {
-                _ = interval.tick() => None,
-                _ = self.compare_board_now.notified() => None,
-                _ = updates.changed() => None,
+            let (repeat, periodic) = tokio::select! {
+                _ = interval.tick() => (None, true),
+                _ = self.compare_board_now.notified() => (None, false),
+                _ = updates.changed() => (None, false),
                 Some((peer, more)) = requests.next() => {
                     let pending = comparing.remove(&peer).unwrap_or(false);
                     if !(pending || more) {
                         continue;
                     }
-                    Some(peer)
+                    (Some(peer), false)
                 }
             };
             self.expire_reports();
             for peer in self.neighbours.lock().unwrap().direct_ids() {
                 if repeat.is_some_and(|id| id != peer) {
+                    continue;
+                }
+                if periodic && self.endpoint.id() > peer {
                     continue;
                 }
                 if let Some(pending) = comparing.get_mut(&peer) {
