@@ -1254,8 +1254,12 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 .format
                 .as_deref()
                 .map_or(Format::Unparsed, format_from_str);
-            let content_type = first_header(&stored.record, b"content-type")
-                .map(|value| String::from_utf8_lossy(value).into_owned());
+            let content_type = if stored.record.fetch_method == "browser" {
+                Some("text/html; charset=utf-8".to_owned())
+            } else {
+                first_header(&stored.record, b"content-type")
+                    .map(|value| String::from_utf8_lossy(value).into_owned())
+            };
             let decoded = characters(doc_bytes, format, content_type.as_deref());
             let page_url = Url::parse(&stored.record.url).unwrap();
             match parse(doc_bytes, format, content_type.as_deref(), &page_url) {

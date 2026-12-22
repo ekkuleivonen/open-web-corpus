@@ -8,7 +8,13 @@ pub const DEFAULT_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const DEFAULT_PATTERN_MIN_COMPARISONS: u64 = 3;
 pub const DEFAULT_PATTERN_MAX_CONTRADICTIONS: u64 = 2;
 pub const DEFAULT_CANARY_INTERVAL: u64 = 20;
-pub const DEFAULT_MAX_ENTRIES: usize = 10_000;
+pub const DEFAULT_MAX_ENTRIES: usize = 2_048;
+
+type KeyHash = [u8; 32];
+
+fn hash_key(key: &str) -> KeyHash {
+    *blake3::hash(key.as_bytes()).as_bytes()
+}
 
 #[derive(Clone, Debug)]
 pub struct MethodEntry {
@@ -57,8 +63,8 @@ impl MethodEntry {
 
 #[derive(Clone, Debug)]
 pub struct MethodCache {
-    exact: HashMap<String, MethodEntry>,
-    pattern: HashMap<String, MethodEntry>,
+    exact: HashMap<KeyHash, MethodEntry>,
+    pattern: HashMap<KeyHash, MethodEntry>,
     ttl: Duration,
     pattern_min_comparisons: u64,
     pattern_max_contradictions: u64,
@@ -120,8 +126,10 @@ impl MethodCache {
 
     pub fn hint_at(&mut self, url: &Url, now: Instant) -> RenderHint {
         let (exact_key, pattern_key) = url_keys(url);
+        let exact_hash = hash_key(&exact_key);
+        let pattern_hash = hash_key(&pattern_key);
 
-        if let Some(entry) = self.exact.get(&exact_key)
+        if let Some(entry) = self.exact.get(&exact_hash)
             && entry.is_fresh(now, self.ttl)
         {
             if entry.contradictions > 0 {
@@ -137,7 +145,7 @@ impl MethodCache {
             }
         }
 
-        if let Some(entry) = self.pattern.get(&pattern_key)
+        if let Some(entry) = self.pattern.get(&pattern_hash)
             && entry.is_fresh(now, self.ttl)
             && entry.comparisons >= self.pattern_min_comparisons
             && entry.sufficient >= self.pattern_min_comparisons
@@ -164,11 +172,13 @@ impl MethodCache {
             return;
         }
         let (exact_key, pattern_key) = url_keys(url);
+        let exact_hash = hash_key(&exact_key);
+        let pattern_hash = hash_key(&pattern_key);
         let ttl = self.ttl;
 
         let exact_entry = self
             .exact
-            .entry(exact_key)
+            .entry(exact_hash)
             .or_insert_with(|| MethodEntry::new(now));
         if !exact_entry.is_fresh(now, ttl) {
             *exact_entry = MethodEntry::new(now);
@@ -178,7 +188,7 @@ impl MethodCache {
         if !obs.exact_only {
             let pattern_entry = self
                 .pattern
-                .entry(pattern_key)
+                .entry(pattern_hash)
                 .or_insert_with(|| MethodEntry::new(now));
             if !pattern_entry.is_fresh(now, ttl) {
                 *pattern_entry = MethodEntry::new(now);
@@ -186,7 +196,7 @@ impl MethodCache {
             pattern_entry.update(obs, now);
         }
 
-        self.evict_if_needed();
+        self.evict_if_needed(now);
     }
 
     fn next_canary(&mut self) -> bool {
@@ -194,33 +204,39 @@ impl MethodCache {
         self.canary_interval > 0 && self.approvals.is_multiple_of(self.canary_interval)
     }
 
-    fn evict_if_needed(&mut self) {
-        while self.exact.len() + self.pattern.len() > self.max_entries {
-            let oldest_exact = self
-                .exact
+    fn evict_if_needed(&mut self, now: Instant) {
+        if self.len() <= self.max_entries {
+            return;
+        }
+        let ttl = self.ttl;
+        self.exact.retain(|_, entry| entry.is_fresh(now, ttl));
+        self.pattern.retain(|_, entry| entry.is_fresh(now, ttl));
+        if self.len() <= self.max_entries {
+            return;
+        }
+        let total = self.len();
+        let excess = total - self.max_entries;
+        let batch = (self.max_entries / 10).min(total.saturating_sub(1));
+        let to_remove = excess.max(batch);
+        let mut entries: Vec<(bool, KeyHash, Instant)> = Vec::with_capacity(total);
+        entries.extend(
+            self.exact
                 .iter()
-                .min_by_key(|(_, entry)| entry.last_seen)
-                .map(|(key, entry)| (key.clone(), entry.last_seen));
-            let oldest_pattern = self
-                .pattern
+                .map(|(&key, entry)| (true, key, entry.last_seen)),
+        );
+        entries.extend(
+            self.pattern
                 .iter()
-                .min_by_key(|(_, entry)| entry.last_seen)
-                .map(|(key, entry)| (key.clone(), entry.last_seen));
-            match (oldest_exact, oldest_pattern) {
-                (Some((e_key, e_time)), Some((p_key, p_time))) => {
-                    if e_time <= p_time {
-                        self.exact.remove(&e_key);
-                    } else {
-                        self.pattern.remove(&p_key);
-                    }
-                }
-                (Some((e_key, _)), None) => {
-                    self.exact.remove(&e_key);
-                }
-                (None, Some((p_key, _))) => {
-                    self.pattern.remove(&p_key);
-                }
-                (None, None) => break,
+                .map(|(&key, entry)| (false, key, entry.last_seen)),
+        );
+        if to_remove < entries.len() {
+            entries.select_nth_unstable_by_key(to_remove, |&(_, _, last_seen)| last_seen);
+        }
+        for &(is_exact, key, _) in entries.iter().take(to_remove) {
+            if is_exact {
+                self.exact.remove(&key);
+            } else {
+                self.pattern.remove(&key);
             }
         }
     }
@@ -484,5 +500,22 @@ mod tests {
             );
         }
         assert!(cache.len() <= 4, "len={}", cache.len());
+
+        let mut batched = MethodCache::with_config(Duration::from_secs(60), 3, 2, 20, 20);
+        for i in 0..25u64 {
+            batched.record_at(
+                &url(&format!("https://example.com/batch/{i}")),
+                ok_obs(2000),
+                base + Duration::from_secs(i),
+            );
+        }
+        assert!(batched.len() <= 20, "len={}", batched.len());
+        assert!(matches!(
+            batched.hint_at(
+                &url("https://example.com/batch/24"),
+                base + Duration::from_secs(24)
+            ),
+            RenderHint::SkipIfUsual { .. }
+        ));
     }
 }

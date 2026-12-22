@@ -375,7 +375,7 @@ pub const CONTENT_IFRAMES: &str = r#"(() => {
             rect.height >= 50
           ) {
             try {
-              const resolved = new URL(raw, location.href).href;
+              const resolved = new URL(raw, document.baseURI || location.href).href;
               const host = new URL(resolved).hostname.toLowerCase();
               const blocked = AD_HOSTS.some((bad) => host.includes(bad));
               if (!blocked && !seen.has(resolved)) {

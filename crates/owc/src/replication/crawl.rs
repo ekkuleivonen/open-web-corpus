@@ -78,19 +78,8 @@ impl FetchSlots {
         }
     }
 
-    pub(super) async fn acquire(&self, limit: usize) -> Option<FetchPermit<'_>> {
-        if limit == 0 {
-            return None;
-        }
-        loop {
-            let notified = self.released.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if let Some(permit) = self.try_acquire(limit) {
-                return Some(permit);
-            }
-            notified.await;
-        }
+    pub(super) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.released.notified()
     }
 }
 
@@ -166,7 +155,6 @@ mod tests {
     async fn fetch_slots_enforce_limit_and_wake_waiters_on_drop() {
         let slots = Arc::new(FetchSlots::default());
         assert!(slots.try_acquire(0).is_none());
-        assert!(slots.acquire(0).await.is_none());
 
         let first = slots.try_acquire(2).unwrap();
         let second = slots.try_acquire(2).unwrap();
@@ -174,8 +162,11 @@ mod tests {
 
         let waiting_slots = Arc::clone(&slots);
         let waiter = tokio::spawn(async move {
-            let permit = waiting_slots.acquire(2).await;
-            permit.is_some()
+            let notified = waiting_slots.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            notified.await;
+            waiting_slots.try_acquire(2).is_some()
         });
         tokio::task::yield_now().await;
         assert!(!waiter.is_finished());

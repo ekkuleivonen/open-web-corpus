@@ -644,161 +644,189 @@ impl Replication {
         let name = site(&job.address).context("no site")?;
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
-        let mut slot = None;
+        let mut board = self.keep.board_view();
         let mut last = anyhow::anyhow!("no fetcher available");
-        let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
-        let mut candidates = Vec::with_capacity(ranking.len() + 1);
-        for (idx, id) in ranking.iter().copied().enumerate() {
-            candidates.push((id, idx + 1 < ranking.len()));
-        }
-        let mut deferred_local = false;
-        let mut i = 0;
-        while i < candidates.len() {
-            let (id, has_more) = candidates[i];
-            i += 1;
+        let mut busy_waited = Duration::ZERO;
+        let max_busy_wait = helper.fetch_timeout().saturating_mul(4);
+        loop {
+            board.borrow_and_update();
+            let slot_freed = self.fetching.notified();
+            tokio::pin!(slot_freed);
+            slot_freed.as_mut().enable();
             ensure!(
                 self.keep.dispatchers(&name).contains(&self.endpoint.id()),
                 "dispatcher changed for {name}"
             );
-            let reply = if id == self.endpoint.id() {
-                if !self.renders_pages() {
-                    continue;
-                }
-                let limit = super::crawl::fetch_concurrency(&self.capacity()?);
-                if limit == 0 {
-                    continue;
-                }
-                let permit = if has_more {
-                    match self.fetching.try_acquire(limit) {
-                        Some(permit) => permit,
-                        None => {
-                            if !deferred_local {
-                                deferred_local = true;
-                                candidates.push((id, false));
+            let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
+            let mut busy = false;
+            let mut failed = false;
+            for id in ranking {
+                ensure!(
+                    self.keep.dispatchers(&name).contains(&self.endpoint.id()),
+                    "dispatcher changed for {name}"
+                );
+                if id == self.endpoint.id() {
+                    if !self.renders_pages() {
+                        continue;
+                    }
+                    let limit = super::crawl::fetch_concurrency(&self.capacity()?);
+                    if limit == 0 {
+                        continue;
+                    }
+                    let slot = pace.start().await;
+                    if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
+                        slot.unused();
+                        anyhow::bail!("dispatcher changed for {name}");
+                    }
+                    let Some(permit) = self.fetching.try_acquire(limit) else {
+                        slot.unused();
+                        busy = true;
+                        continue;
+                    };
+                    if job.render_hint.is_none() {
+                        job.render_hint = Some(
+                            self.keep
+                                .method_cache(&name)
+                                .lock()
+                                .unwrap()
+                                .hint(&job.address),
+                        );
+                    }
+                    let result = self
+                        .fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
+                        .await;
+                    drop(permit);
+                    match result {
+                        Ok(visit) => {
+                            if visit.0.capture.flag.is_none()
+                                && let Some(obs) = visit.0.capture.render
+                            {
+                                self.keep
+                                    .method_cache(&name)
+                                    .lock()
+                                    .unwrap()
+                                    .record(&job.address, obs);
                             }
-                            continue;
+                            slot.finish(visit.1);
+                            return Ok(visit);
+                        }
+                        Err(e) => {
+                            last = e;
+                            failed = true;
+                            slot.lost();
+                            job.attempt += 1;
                         }
                     }
                 } else {
-                    let Some(permit) = self.fetching.acquire(limit).await else {
+                    let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
+                        let place = self.requests.place(id, Place::Borrow).await;
+                        let stream = self.frontier_stream(self.address(id).await).await?;
+                        anyhow::Ok((place, stream))
+                    })
+                    .await;
+                    let Ok(Ok((_place, (_conn, mut tx, mut rx)))) = opened else {
                         continue;
                     };
-                    ensure!(
-                        self.keep.dispatchers(&name).contains(&self.endpoint.id()),
-                        "dispatcher changed for {name}"
-                    );
-                    permit
-                };
-                if slot.is_none() {
-                    slot = Some(pace.start().await);
-                }
-                if job.render_hint.is_none() {
-                    job.render_hint = Some(
-                        self.keep
-                            .method_cache(&name)
-                            .lock()
-                            .unwrap()
-                            .hint(&job.address),
-                    );
-                }
-                let result = self
-                    .fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
-                    .await
-                    .map(Some);
-                drop(permit);
-                result
-            } else {
-                let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
-                    let place = self.requests.place(id, Place::Borrow).await;
-                    let stream = self.frontier_stream(self.address(id).await).await?;
-                    anyhow::Ok((place, stream))
-                })
-                .await;
-                let Ok(Ok((_place, (_conn, mut tx, mut rx)))) = opened else {
-                    continue;
-                };
-                if slot.is_none() {
-                    slot = Some(pace.start().await);
-                }
-                if job.render_hint.is_none() {
-                    job.render_hint = Some(
-                        self.keep
-                            .method_cache(&name)
-                            .lock()
-                            .unwrap()
-                            .hint(&job.address),
-                    );
-                }
-                let until = Instant::now() + helper.fetch_timeout();
-                slot.as_mut().unwrap().lent(until);
-                let lent = dispatcher_date(&clock);
-                let started = Instant::now();
-                let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
-                    Box::new(job.clone()),
-                    lent,
-                    keep,
-                )));
-                let loan = async {
-                    timeout(HANDSHAKE, self.requests.send_request(&mut tx, &request)).await??;
-                    let visit = Self::loan_reply(&mut rx, lent, started).await?;
-                    if let Some((page, _)) = &visit {
-                        ensure!(
-                            page.capture.address == job.address
-                                && page.capture.id.is_some() == keep
+                    let mut slot = pace.start().await;
+                    if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
+                        slot.unused();
+                        anyhow::bail!("dispatcher changed for {name}");
+                    }
+                    if job.render_hint.is_none() {
+                        job.render_hint = Some(
+                            self.keep
+                                .method_cache(&name)
+                                .lock()
+                                .unwrap()
+                                .hint(&job.address),
                         );
-                        if keep {
-                            let Archive::Saved {
-                                holder,
-                                segments,
-                                copies,
-                            } = page.capture.archive
-                            else {
-                                anyhow::bail!("missing archive receipt");
-                            };
+                    }
+                    let until = Instant::now() + helper.fetch_timeout();
+                    slot.lent(until);
+                    let lent = dispatcher_date(&clock);
+                    let started = Instant::now();
+                    let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
+                        Box::new(job.clone()),
+                        lent,
+                        keep,
+                    )));
+                    let loan = async {
+                        timeout(HANDSHAKE, self.requests.send_request(&mut tx, &request)).await??;
+                        let visit = Self::loan_reply(&mut rx, lent, started).await?;
+                        if let Some((page, _)) = &visit {
                             ensure!(
-                                copies > 0
-                                    && self
-                                        .confirms_capture(
-                                            &name,
-                                            job.address.as_str(),
-                                            holder,
-                                            segments
-                                        )
-                                        .await?
+                                page.capture.address == job.address
+                                    && page.capture.id.is_some() == keep
+                            );
+                            if keep {
+                                let Archive::Saved {
+                                    holder,
+                                    segments,
+                                    copies,
+                                } = page.capture.archive
+                                else {
+                                    anyhow::bail!("missing archive receipt");
+                                };
+                                ensure!(
+                                    copies > 0
+                                        && self
+                                            .confirms_capture(
+                                                &name,
+                                                job.address.as_str(),
+                                                holder,
+                                                segments
+                                            )
+                                            .await?
+                                );
+                            }
+                            clock.fetch_max(
+                                lent.saturating_add(started.elapsed().as_nanos() as i64),
+                                Ordering::Relaxed,
                             );
                         }
-                        clock.fetch_max(
-                            lent.saturating_add(started.elapsed().as_nanos() as i64),
-                            Ordering::Relaxed,
-                        );
+                        anyhow::Ok(visit)
+                    };
+                    let reply = timeout_at(until, loan)
+                        .await
+                        .unwrap_or_else(|e| Err(e.into()));
+                    match reply {
+                        Ok(Some(visit)) => {
+                            if visit.0.capture.flag.is_none()
+                                && let Some(obs) = visit.0.capture.render
+                            {
+                                self.keep
+                                    .method_cache(&name)
+                                    .lock()
+                                    .unwrap()
+                                    .record(&job.address, obs);
+                            }
+                            slot.finish(visit.1);
+                            return Ok(visit);
+                        }
+                        Ok(None) => {
+                            slot.unused();
+                            busy = true;
+                        }
+                        Err(e) => {
+                            last = e;
+                            failed = true;
+                            slot.lost();
+                            job.attempt += 1;
+                        }
                     }
-                    anyhow::Ok(visit)
-                };
-                timeout_at(until, loan)
-                    .await
-                    .unwrap_or_else(|e| Err(e.into()))
-            };
-            match reply {
-                Ok(Some(visit)) => {
-                    if let Some(obs) = visit.0.capture.render {
-                        self.keep
-                            .method_cache(&name)
-                            .lock()
-                            .unwrap()
-                            .record(&job.address, obs);
-                    }
-                    slot.unwrap().finish(visit.1);
-                    return Ok(visit);
-                }
-                Ok(None) => continue,
-                Err(e) => {
-                    last = e;
-                    slot.take().unwrap().lost();
-                    job.attempt += 1;
                 }
             }
+            if !busy || failed || busy_waited >= max_busy_wait {
+                return Err(last);
+            }
+            let wait_started = Instant::now();
+            tokio::select! {
+                _ = slot_freed => {}
+                _ = board.changed() => {}
+                _ = tokio::time::sleep(Duration::from_millis(25)) => {}
+            }
+            busy_waited += wait_started.elapsed();
         }
-        Err(last)
     }
 
     pub(super) async fn loan_reply(

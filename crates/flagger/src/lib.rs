@@ -77,16 +77,17 @@ pub fn flagger_flags(record: &CaptureRecord) -> Vec<Flag> {
 }
 
 pub fn flags(record: &CaptureRecord) -> Vec<String> {
-    record
-        .flag
-        .iter()
-        .cloned()
-        .chain(
-            flagger_flags(record)
-                .into_iter()
-                .map(|flag| flag.as_str().to_owned()),
-        )
-        .collect()
+    let mut result = Vec::new();
+    if let Some(flag) = &record.flag {
+        result.push(flag.clone());
+    }
+    for flag in flagger_flags(record) {
+        let name = flag.as_str();
+        if !result.iter().any(|existing| existing == name) {
+            result.push(name.to_owned());
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -120,5 +121,16 @@ mod tests {
     fn a_rule_on_a_status_never_holds_without_one() {
         let record = answered(None, &[("x-datadome", "protected")]);
         assert!(flagger_flags(&record).is_empty());
+    }
+
+    #[test]
+    fn duplicate_blocked_flag_is_deduplicated() {
+        let mut record = answered(Some(403), &[("cf-mitigated", "challenge")]);
+        record.flag = Some("blocked".to_owned());
+        assert_eq!(flags(&record), ["blocked"]);
+
+        let mut other = answered(Some(403), &[("cf-mitigated", "challenge")]);
+        other.flag = Some("http_error".to_owned());
+        assert_eq!(flags(&other), ["http_error", "blocked"]);
     }
 }

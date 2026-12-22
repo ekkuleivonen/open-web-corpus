@@ -58,7 +58,7 @@ pub fn assess_rendered(
         return Some(Flag::NetworkError);
     }
 
-    if rendered.html.len() as u64 > max_document_bytes {
+    if rendered.transfer_capped || rendered.html.len() as u64 > max_document_bytes {
         return Some(Flag::DocumentTooLarge);
     }
 
@@ -331,7 +331,7 @@ fn is_paywall(visible_text: &str) -> bool {
 }
 
 fn is_empty_shell(rendered: &RenderedPage) -> bool {
-    if rendered.has_empty_mount {
+    if rendered.html.trim().is_empty() || rendered.has_empty_mount {
         return true;
     }
     let stripped_chars = rendered.clutter_stripped_text.trim().chars().count();
@@ -530,6 +530,23 @@ mod tests {
         assert_eq!(
             assess_rendered(&url("https://example.com/big"), &oversized, 100),
             Some(Flag::DocumentTooLarge)
+        );
+
+        let mut capped = base_rendered(
+            "https://example.com/capped",
+            "<html><body><p>Truncated content</p></body></html>",
+            "Truncated content",
+        );
+        capped.transfer_capped = true;
+        assert_eq!(
+            assess_rendered(&url("https://example.com/capped"), &capped, 1024 * 1024),
+            Some(Flag::DocumentTooLarge)
+        );
+
+        let empty_html = base_rendered("https://example.com/empty", "   \n\t  ", "Some text");
+        assert_eq!(
+            assess_rendered(&url("https://example.com/empty"), &empty_html, 1024),
+            Some(Flag::EmptyShell)
         );
     }
 }

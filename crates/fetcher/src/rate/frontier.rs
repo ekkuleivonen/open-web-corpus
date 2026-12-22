@@ -20,6 +20,9 @@ struct State {
 pub struct Place<'a> {
     frontier: &'a FrontierPace,
     id: u64,
+    prev_next: Option<Instant>,
+    set_next: Instant,
+    unused: bool,
 }
 
 fn wall_micros() -> i64 {
@@ -132,9 +135,17 @@ impl FrontierPace {
                 } else {
                     state.serial += 1;
                     let id = state.serial;
+                    let prev_next = state.site.next;
+                    let set_next = now + state.site.interval;
                     state.active.insert(id, None);
-                    state.site.next = Some(now + state.site.interval);
-                    return Place { frontier: self, id };
+                    state.site.next = Some(set_next);
+                    return Place {
+                        frontier: self,
+                        id,
+                        prev_next,
+                        set_next,
+                        unused: false,
+                    };
                 }
             };
             if let Some(when) = wake {
@@ -157,6 +168,16 @@ impl Place<'_> {
             .unwrap()
             .active
             .insert(self.id, Some(until));
+    }
+
+    pub fn unused(mut self) {
+        self.unused = true;
+        let mut state = self.frontier.state.lock().unwrap();
+        state.active.remove(&self.id);
+        if state.site.next == Some(self.set_next) {
+            state.site.next = self.prev_next;
+        }
+        self.frontier.changed.notify_one();
     }
 
     pub fn lost(self) {
@@ -185,6 +206,9 @@ impl Place<'_> {
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
+        if self.unused {
+            return;
+        }
         let mut state = self.frontier.state.lock().unwrap();
         let until = state.active.remove(&self.id).unwrap();
         let end = until.unwrap_or_else(Instant::now).max(Instant::now());
@@ -250,5 +274,17 @@ mod tests {
         second.finish(OK);
         pace.start().await.finish(OK);
         assert_eq!(now.elapsed(), Duration::from_secs(900));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unused_place_releases_immediately_even_after_lent() {
+        let pace = FrontierPace::new(1.try_into().unwrap());
+        let start = Instant::now();
+        let mut place = pace.start().await;
+        place.lent(start + Duration::from_secs(85));
+        place.unused();
+        let next = pace.start().await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        next.finish(OK);
     }
 }

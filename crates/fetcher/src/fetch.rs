@@ -348,60 +348,15 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             }
         };
         let render_elapsed = render_started.elapsed();
-
-        if let Some(flag) =
-            assess::assess_rendered(&capture.url, &rendered, self.limits.max_document_bytes)
-        {
-            if already_http_safe && matches!(flag, Flag::NetworkError | Flag::Blocked) {
-                return (capture, None);
-            }
-            if !matches!(
-                flag,
-                Flag::NetworkError | Flag::Refused | Flag::DocumentTooLarge
-            ) && !rendered.html.is_empty()
-                && valid_browser_name(&rendered.browser)
-            {
-                apply_rendered(&mut capture, rendered, render_elapsed);
-                return (capture.flagged(flag), None);
-            }
-            clear_payload(&mut capture);
-            if matches!(flag, Flag::NetworkError | Flag::Refused) {
-                capture.http_status = None;
-            }
-            capture.took += render_elapsed;
-            return (capture.flagged(flag), None);
-        }
-
-        let http_set = compare::http_shingles(&analysis.visible_spaced, &analysis.visible_glued);
-        let share = compare::coverage(&http_set, &rendered.clutter_stripped_text);
-        let text_sufficient = share >= compare::SUFFICIENT_COVERAGE;
-        let injected_iframes = rendered
-            .content_iframes
-            .iter()
-            .any(|src| !analysis.plain_iframe_srcs.contains(src));
-        let sufficient = text_sufficient && rendered.iframes_inspected && !injected_iframes;
-
-        if sufficient {
-            return (
-                capture,
-                Some(RenderObservation {
-                    rendered: true,
-                    http_sufficient: true,
-                    http_bytes,
-                    exact_only: false,
-                }),
-            );
-        }
-
-        let iframes_inspected = rendered.iframes_inspected;
-        apply_rendered(&mut capture, rendered, render_elapsed);
-        let observation = iframes_inspected.then_some(RenderObservation {
-            rendered: true,
-            http_sufficient: false,
+        reconcile_rendered(
+            capture,
+            &analysis,
             http_bytes,
-            exact_only: text_sufficient && injected_iframes,
-        });
-        (capture, observation)
+            already_http_safe,
+            self.limits.max_document_bytes,
+            rendered,
+            render_elapsed,
+        )
     }
 
     async fn addresses(&self, url: &Url) -> Result<Vec<SocketAddr>, Unreachable> {
@@ -588,6 +543,81 @@ fn usual_bytes(http_bytes: u64, typical_bytes: u64) -> bool {
             && http_bytes <= typical_bytes.saturating_mul(2))
 }
 
+fn reconcile_rendered(
+    mut capture: Capture,
+    analysis: &html::HtmlAnalysis,
+    http_bytes: u64,
+    already_http_safe: bool,
+    max_document_bytes: u64,
+    rendered: RenderedPage,
+    render_elapsed: Duration,
+) -> (Capture, Option<RenderObservation>) {
+    if let Some(flag) = assess::assess_rendered(&capture.url, &rendered, max_document_bytes) {
+        if already_http_safe && matches!(flag, Flag::NetworkError | Flag::Blocked) {
+            return (capture, None);
+        }
+        if !matches!(
+            flag,
+            Flag::NetworkError | Flag::Refused | Flag::DocumentTooLarge
+        ) && !rendered.html.trim().is_empty()
+            && valid_browser_name(&rendered.browser)
+        {
+            apply_rendered(&mut capture, rendered, render_elapsed);
+            return (capture.flagged(flag), None);
+        }
+        clear_payload(&mut capture);
+        if matches!(flag, Flag::NetworkError | Flag::Refused) {
+            capture.http_status = None;
+        }
+        capture.took += render_elapsed;
+        return (capture.flagged(flag), None);
+    }
+
+    let text_sufficient = if rendered.clutter_stripped_text.trim().is_empty()
+        && !rendered.visible_text.trim().is_empty()
+    {
+        false
+    } else {
+        let http_set = compare::http_shingles(&analysis.visible_spaced, &analysis.visible_glued);
+        compare::coverage(&http_set, &rendered.clutter_stripped_text)
+            >= compare::SUFFICIENT_COVERAGE
+    };
+    let injected_iframes = rendered
+        .content_iframes
+        .iter()
+        .any(|src| !analysis.plain_iframe_srcs.contains(src));
+    let sufficient = text_sufficient && rendered.iframes_inspected && !injected_iframes;
+
+    if sufficient {
+        return (
+            capture,
+            Some(RenderObservation {
+                rendered: true,
+                http_sufficient: true,
+                http_bytes,
+                exact_only: false,
+            }),
+        );
+    }
+
+    if !valid_browser_name(&rendered.browser) {
+        clear_payload(&mut capture);
+        capture.http_status = None;
+        capture.took += render_elapsed;
+        return (capture.flagged(Flag::NetworkError), None);
+    }
+
+    let iframes_inspected = rendered.iframes_inspected;
+    apply_rendered(&mut capture, rendered, render_elapsed);
+    let observation = iframes_inspected.then_some(RenderObservation {
+        rendered: true,
+        http_sufficient: false,
+        http_bytes,
+        exact_only: text_sufficient && injected_iframes,
+    });
+    (capture, observation)
+}
+
 fn valid_browser_name(name: &str) -> bool {
     !name.trim().is_empty() && !name.chars().any(char::is_control)
 }
@@ -759,5 +789,144 @@ mod tests {
         assert!(gzip_encoded(&headers("gzip, identity")));
         assert!(!gzip_encoded(&headers("br")));
         assert!(!gzip_encoded(&headers("gzip, gzip")));
+    }
+
+    fn http_html_capture(page_url: &Url, body: &str) -> (Capture, html::HtmlAnalysis) {
+        let mut capture = Capture::new(page_url, request_headers(), SystemTime::UNIX_EPOCH);
+        let bytes = Bytes::from(body.as_bytes().to_vec());
+        capture.http_status = Some(200);
+        capture.byte_length = Some(bytes.len() as u64);
+        capture.body = Some(bytes.clone());
+        capture.document = Some(bytes);
+        capture.format = Some(Format::Html);
+        capture.media_type = Some("text/html".to_owned());
+        let analysis = html::analyze_str(body, page_url);
+        (capture, analysis)
+    }
+
+    fn sample_rendered(page_url: &Url, html: &str, visible: &str, stripped: &str) -> RenderedPage {
+        RenderedPage {
+            browser: "HeadlessChrome/147.0.0.0".to_owned(),
+            final_url: page_url.to_string(),
+            http_status: Some(200),
+            response_headers: Vec::new(),
+            html: html.to_owned(),
+            visible_text: visible.to_owned(),
+            clutter_stripped_text: stripped.to_owned(),
+            content_iframes: Vec::new(),
+            iframes_inspected: true,
+            has_empty_mount: false,
+            has_loading_placeholders: false,
+            transfer_capped: false,
+            bytes_transferred: html.len() as u64,
+            data_requests: Vec::new(),
+            navigation_error: None,
+            took: Duration::from_millis(25),
+        }
+    }
+
+    #[test]
+    fn transfer_capped_render_is_flagged_too_large_and_never_http_sufficient() {
+        let page_url = url("https://example.com/capped");
+        let raw_html = "<html><body><p>Static copy</p><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&page_url, raw_html);
+        let mut rendered = sample_rendered(&page_url, raw_html, "Static copy", "Static copy");
+        rendered.transfer_capped = true;
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert_eq!(result.flag, Some(Flag::DocumentTooLarge));
+        assert!(result.document.is_none());
+        assert!(obs.is_none());
+    }
+
+    #[test]
+    fn empty_rendered_html_is_flagged_empty_shell() {
+        let page_url = url("https://example.com/empty");
+        let raw_html = "<html><body><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&page_url, raw_html);
+        let rendered = sample_rendered(&page_url, "", "Ghost text", "Ghost text");
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert_eq!(result.flag, Some(Flag::EmptyShell));
+        assert!(result.document.is_none());
+        assert!(obs.is_none());
+    }
+
+    #[test]
+    fn empty_clutter_stripped_text_with_visible_text_never_marks_http_sufficient() {
+        let page_url = url("https://example.com/nav-heavy");
+        let raw_html = "<html><body><div id=\"app\"></div><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&page_url, raw_html);
+        let rendered = sample_rendered(
+            &page_url,
+            "<html><body><nav>Navigation Menu Links And Search Bar Items</nav></body></html>",
+            "Navigation Menu Links And Search Bar Items",
+            "   ",
+        );
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert!(result.flag.is_none());
+        assert_eq!(result.fetch_method, "browser");
+        assert_eq!(
+            obs,
+            Some(RenderObservation {
+                rendered: true,
+                http_sufficient: false,
+                http_bytes: raw_html.len() as u64,
+                exact_only: false,
+            })
+        );
+    }
+
+    #[test]
+    fn invalid_browser_name_on_unflagged_render_fails_without_http_fallback() {
+        let page_url = url("https://example.com/spa");
+        let raw_html = "<html><body><div id=\"app\"></div><script>1</script></body></html>";
+        let (capture, analysis) = http_html_capture(&page_url, raw_html);
+        let mut rendered = sample_rendered(
+            &page_url,
+            "<html><body><main><h1>Dynamic</h1><p>Loaded via script</p></main></body></html>",
+            "Dynamic Loaded via script",
+            "Dynamic Loaded via script",
+        );
+        rendered.browser = "HeadlessChrome\nInjected".to_owned();
+
+        let (result, obs) = reconcile_rendered(
+            capture,
+            &analysis,
+            raw_html.len() as u64,
+            false,
+            1024 * 1024,
+            rendered,
+            Duration::from_millis(10),
+        );
+        assert_eq!(result.flag, Some(Flag::NetworkError));
+        assert!(result.document.is_none());
+        assert!(result.http_status.is_none());
+        assert!(obs.is_none());
     }
 }

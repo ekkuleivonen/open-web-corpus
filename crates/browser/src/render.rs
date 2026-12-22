@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chromiumoxide::browser::Browser;
+use chromiumoxide::cdp::browser_protocol::browser::BrowserContextId;
 use chromiumoxide::cdp::browser_protocol::emulation::{
     SetDeviceMetricsOverrideParams, SetUserAgentOverrideParams,
 };
@@ -18,7 +19,7 @@ use chromiumoxide::cdp::browser_protocol::network::{
 };
 use chromiumoxide::cdp::browser_protocol::page::{
     AddScriptToEvaluateOnNewDocumentParams, EventDomContentEventFired, EventFrameNavigated,
-    EventLoadEventFired, FrameId, GetFrameTreeParams,
+    FrameId, GetFrameTreeParams,
 };
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
@@ -68,8 +69,6 @@ pub struct RenderPolicy {
     pub address_policy: AddressPolicy,
     pub lookup: Arc<dyn ProxyLookup>,
 }
-
-pub type RenderOptions = RenderPolicy;
 
 impl Default for RenderPolicy {
     fn default() -> Self {
@@ -172,12 +171,18 @@ impl WarmInstance {
 
     async fn close_after_drain(self: Arc<Self>) {
         let deadline = Instant::now() + Duration::from_secs(40);
-        while self.active.load(Ordering::Acquire) > 0 {
+        loop {
+            let notified = self.drain_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.active.load(Ordering::Acquire) == 0 {
+                break;
+            }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 break;
             }
-            let _ = tokio::time::timeout(remaining, self.drain_notify.notified()).await;
+            let _ = tokio::time::timeout(remaining, notified).await;
         }
         self.close_now().await;
     }
@@ -267,6 +272,10 @@ impl BrowserRunner {
             "unsupported URL scheme: {}",
             parsed.scheme()
         );
+        ensure!(
+            parsed.username().is_empty() && parsed.password().is_none(),
+            "URLs with credentials are not allowed"
+        );
         let mut last_error = None;
         for attempt in 0..2 {
             let lease = self.acquire().await?;
@@ -276,7 +285,7 @@ impl BrowserRunner {
                     state.last_used = Instant::now();
                     return Ok(page);
                 }
-                Err(RenderAttemptError::BrowserBroken(err)) if attempt == 0 => {
+                Err(RenderAttemptError::BrowserBroken(err)) => {
                     lease.instance.mark_dead();
                     let evict = {
                         let mut state = self.inner.state.lock().await;
@@ -297,10 +306,11 @@ impl BrowserRunner {
                             dead.close_now().await;
                         });
                     }
-                    last_error = Some(err);
-                }
-                Err(RenderAttemptError::BrowserBroken(err)) => {
-                    return Err(err);
+                    if attempt == 0 {
+                        last_error = Some(err);
+                    } else {
+                        return Err(err);
+                    }
                 }
                 Err(RenderAttemptError::Fatal(err)) => {
                     return Err(err);
@@ -478,7 +488,7 @@ impl BrowserRunner {
 
     async fn render_in_instance(
         &self,
-        instance: &WarmInstance,
+        instance: &Arc<WarmInstance>,
         url: &str,
     ) -> std::result::Result<RenderedPage, RenderAttemptError> {
         let started = Instant::now();
@@ -515,43 +525,39 @@ impl BrowserRunner {
             }
         };
 
+        let mut cleanup = ContextCleanupGuard::new(Arc::clone(instance), ctx_id.clone());
+
         let target_params = CreateTargetParams::builder()
             .url("about:blank")
-            .browser_context_id(ctx_id.clone())
+            .browser_context_id(ctx_id)
             .build()
             .map_err(|err| RenderAttemptError::Fatal(anyhow!(err)))?;
 
-        let page = {
+        let new_page_result = {
             let browser = instance.browser.read().await;
-            match tokio::time::timeout(CLEANUP_TIMEOUT, browser.new_page(target_params)).await {
-                Ok(Ok(page)) => page,
-                Ok(Err(err)) => {
-                    let _ = tokio::time::timeout(
-                        CLEANUP_TIMEOUT,
-                        browser.dispose_browser_context(ctx_id),
-                    )
-                    .await;
-                    return Err(RenderAttemptError::BrowserBroken(anyhow!(
-                        "create page failed: {err}"
-                    )));
-                }
-                Err(_) => {
-                    let _ = tokio::time::timeout(
-                        CLEANUP_TIMEOUT,
-                        browser.dispose_browser_context(ctx_id),
-                    )
-                    .await;
-                    return Err(RenderAttemptError::BrowserBroken(anyhow!(
-                        "create page timed out"
-                    )));
-                }
-            }
+            tokio::time::timeout(CLEANUP_TIMEOUT, browser.new_page(target_params)).await
         };
+
+        match new_page_result {
+            Ok(Ok(page)) => cleanup.set_page(page),
+            Ok(Err(err)) => {
+                cleanup.cleanup_now().await;
+                return Err(RenderAttemptError::BrowserBroken(anyhow!(
+                    "create page failed: {err}"
+                )));
+            }
+            Err(_) => {
+                cleanup.cleanup_now().await;
+                return Err(RenderAttemptError::BrowserBroken(anyhow!(
+                    "create page timed out"
+                )));
+            }
+        }
 
         let outcome = tokio::time::timeout(
             self.inner.policy.render_cap,
             run_page_render(
-                &page,
+                cleanup.page().expect("page was just created"),
                 &self.inner.policy,
                 &render_proxy,
                 &instance.version,
@@ -561,12 +567,7 @@ impl BrowserRunner {
         )
         .await;
 
-        let _ = tokio::time::timeout(CLEANUP_TIMEOUT, page.close()).await;
-        {
-            let browser = instance.browser.read().await;
-            let _ = tokio::time::timeout(CLEANUP_TIMEOUT, browser.dispose_browser_context(ctx_id))
-                .await;
-        }
+        cleanup.cleanup_now().await;
         render_proxy.shutdown();
 
         match outcome {
@@ -594,6 +595,91 @@ impl BrowserRunner {
     }
 }
 
+struct ContextCleanupGuard {
+    instance: Arc<WarmInstance>,
+    ctx_id: Option<BrowserContextId>,
+    page: Option<Page>,
+}
+
+impl ContextCleanupGuard {
+    fn new(instance: Arc<WarmInstance>, ctx_id: BrowserContextId) -> Self {
+        Self {
+            instance,
+            ctx_id: Some(ctx_id),
+            page: None,
+        }
+    }
+
+    fn set_page(&mut self, page: Page) {
+        self.page = Some(page);
+    }
+
+    fn page(&self) -> Option<&Page> {
+        self.page.as_ref()
+    }
+
+    async fn cleanup_now(&mut self) {
+        if let Some(page) = self.page.take() {
+            let _ = tokio::time::timeout(CLEANUP_TIMEOUT, page.close()).await;
+        }
+        if let Some(ctx_id) = self.ctx_id.take() {
+            let browser = self.instance.browser.read().await;
+            let _ = tokio::time::timeout(CLEANUP_TIMEOUT, browser.dispose_browser_context(ctx_id))
+                .await;
+        }
+    }
+}
+
+impl Drop for ContextCleanupGuard {
+    fn drop(&mut self) {
+        let page = self.page.take();
+        let ctx_id = self.ctx_id.take();
+        if page.is_none() && ctx_id.is_none() {
+            return;
+        }
+        let instance = Arc::clone(&self.instance);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Some(page) = page {
+                    let _ = tokio::time::timeout(CLEANUP_TIMEOUT, page.close()).await;
+                }
+                if let Some(ctx_id) = ctx_id {
+                    let browser = instance.browser.read().await;
+                    let _ = tokio::time::timeout(
+                        CLEANUP_TIMEOUT,
+                        browser.dispose_browser_context(ctx_id),
+                    )
+                    .await;
+                }
+            });
+        }
+    }
+}
+
+struct TaskAbortGuard(Vec<JoinHandle<()>>);
+
+impl TaskAbortGuard {
+    fn new() -> Self {
+        Self(Vec::with_capacity(6))
+    }
+
+    fn push(&mut self, handle: JoinHandle<()>) {
+        self.0.push(handle);
+    }
+
+    fn abort_all(&mut self) {
+        for handle in self.0.drain(..) {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for TaskAbortGuard {
+    fn drop(&mut self) {
+        self.abort_all();
+    }
+}
+
 enum RenderAttemptError {
     BrowserBroken(anyhow::Error),
     Fatal(anyhow::Error),
@@ -608,12 +694,10 @@ struct NetworkTracker {
     final_url: Option<String>,
     navigation_error: Option<String>,
     inflight_same_site_data: HashSet<RequestId>,
-    tracked_data_urls: std::collections::HashMap<RequestId, String>,
     total_data_requests: usize,
     data_requests: Vec<(String, u16)>,
     cdp_encoded_bytes: u64,
     dom_content_loaded: bool,
-    load_fired: bool,
 }
 
 impl NetworkTracker {
@@ -627,12 +711,10 @@ impl NetworkTracker {
             final_url: None,
             navigation_error: None,
             inflight_same_site_data: HashSet::new(),
-            tracked_data_urls: std::collections::HashMap::new(),
             total_data_requests: 0,
             data_requests: Vec::new(),
             cdp_encoded_bytes: 0,
             dom_content_loaded: false,
-            load_fired: false,
         }
     }
 
@@ -748,8 +830,10 @@ async fn run_page_render(
     )
     .await?;
 
+    let mut listener_tasks = TaskAbortGuard::new();
+
     let fetch_page = page.clone();
-    let fetch_task = tokio::spawn(async move {
+    listener_tasks.push(tokio::spawn(async move {
         while let Some(event) = paused_events.next().await {
             let _ = fetch_page
                 .execute(FailRequestParams::new(
@@ -758,7 +842,7 @@ async fn run_page_render(
                 ))
                 .await;
         }
-    });
+    }));
 
     let tracker = Arc::new(Mutex::new(NetworkTracker::new(url, main_frame_id)));
     let mut req_events = page.event_listener::<EventRequestWillBeSent>().await?;
@@ -766,11 +850,10 @@ async fn run_page_render(
     let mut fin_events = page.event_listener::<EventLoadingFinished>().await?;
     let mut fail_events = page.event_listener::<EventLoadingFailed>().await?;
     let mut dcl_events = page.event_listener::<EventDomContentEventFired>().await?;
-    let mut load_events = page.event_listener::<EventLoadEventFired>().await?;
     let mut nav_events = page.event_listener::<EventFrameNavigated>().await?;
 
     let tracker_req = Arc::clone(&tracker);
-    let req_task = tokio::spawn(async move {
+    listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = req_events.next().await {
             let mut state = tracker_req.lock().await;
             let is_main_frame = match (&state.main_frame_id, &ev.frame_id) {
@@ -789,16 +872,13 @@ async fn run_page_render(
                 && state.is_same_site(&ev.request.url)
             {
                 state.inflight_same_site_data.insert(ev.request_id.clone());
-                state
-                    .tracked_data_urls
-                    .insert(ev.request_id.clone(), ev.request.url.clone());
                 state.total_data_requests += 1;
             }
         }
-    });
+    }));
 
     let tracker_resp = Arc::clone(&tracker);
-    let resp_task = tokio::spawn(async move {
+    listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = resp_events.next().await {
             let mut state = tracker_resp.lock().await;
             let is_main = state
@@ -827,28 +907,26 @@ async fn run_page_render(
                 state.data_requests.push((ev.response.url.clone(), status));
             }
         }
-    });
+    }));
 
     let tracker_fin = Arc::clone(&tracker);
-    let fin_task = tokio::spawn(async move {
+    listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = fin_events.next().await {
             let mut state = tracker_fin.lock().await;
             state.inflight_same_site_data.remove(&ev.request_id);
-            state.tracked_data_urls.remove(&ev.request_id);
             if ev.encoded_data_length > 0.0 {
                 state.cdp_encoded_bytes = state
                     .cdp_encoded_bytes
                     .saturating_add(ev.encoded_data_length as u64);
             }
         }
-    });
+    }));
 
     let tracker_fail = Arc::clone(&tracker);
-    let fail_task = tokio::spawn(async move {
+    listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = fail_events.next().await {
             let mut state = tracker_fail.lock().await;
             state.inflight_same_site_data.remove(&ev.request_id);
-            state.tracked_data_urls.remove(&ev.request_id);
             if state
                 .main_request_id
                 .as_ref()
@@ -858,10 +936,10 @@ async fn run_page_render(
                 state.navigation_error = Some(ev.error_text.clone());
             }
         }
-    });
+    }));
 
     let tracker_lifecycle = Arc::clone(&tracker);
-    let lifecycle_task = tokio::spawn(async move {
+    listener_tasks.push(tokio::spawn(async move {
         loop {
             tokio::select! {
                 ev = dcl_events.next() => {
@@ -869,12 +947,6 @@ async fn run_page_render(
                         break;
                     }
                     tracker_lifecycle.lock().await.dom_content_loaded = true;
-                }
-                ev = load_events.next() => {
-                    if ev.is_none() {
-                        break;
-                    }
-                    tracker_lifecycle.lock().await.load_fired = true;
                 }
                 ev = nav_events.next() => {
                     let Some(ev) = ev else {
@@ -887,7 +959,7 @@ async fn run_page_render(
                 }
             }
         }
-    });
+    }));
 
     let nav_result = tokio::select! {
         biased;
@@ -1034,13 +1106,13 @@ async fn run_page_render(
 
     let html = eval_bounded::<String>(page, scripts::OUTER_HTML)
         .await
-        .unwrap_or_default();
+        .context("failed to evaluate rendered HTML")?;
     let visible_text = eval_bounded::<String>(page, scripts::BODY_TEXT)
         .await
-        .unwrap_or_default();
+        .context("failed to evaluate rendered visible text")?;
     let clutter_stripped_text = eval_bounded::<String>(page, scripts::CLUTTER_STRIPPED_TEXT)
         .await
-        .unwrap_or_default();
+        .context("failed to evaluate clutter-stripped text")?;
     let (content_iframes, iframes_inspected) =
         match eval_bounded::<ContentIframesEval>(page, scripts::CONTENT_IFRAMES).await {
             Ok(val) => (val.iframes, val.inspected),
@@ -1052,12 +1124,7 @@ async fn run_page_render(
             Err(_) => (false, false),
         };
 
-    fetch_task.abort();
-    req_task.abort();
-    resp_task.abort();
-    fin_task.abort();
-    fail_task.abort();
-    lifecycle_task.abort();
+    listener_tasks.abort_all();
 
     let state = tracker.lock().await;
     let bytes_transferred = proxy.bytes_transferred().max(state.cdp_encoded_bytes);
@@ -1081,4 +1148,33 @@ async fn run_page_render(
         navigation_error: nav_error.or_else(|| state.navigation_error.clone()),
         took: started.elapsed(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn render_rejects_non_http_schemes_and_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = BrowserRunner::with_defaults(Browsers::new(dir.path()));
+
+        let file_err = runner.render("file:///etc/passwd").await.unwrap_err();
+        assert!(
+            file_err.to_string().contains("unsupported URL scheme"),
+            "{file_err:#}"
+        );
+
+        let cred_err = runner
+            .render("https://user:pass@example.com/")
+            .await
+            .unwrap_err();
+        assert!(cred_err.to_string().contains("credentials"), "{cred_err:#}");
+
+        let user_only_err = runner.render("http://user@example.com/").await.unwrap_err();
+        assert!(
+            user_only_err.to_string().contains("credentials"),
+            "{user_only_err:#}"
+        );
+    }
 }

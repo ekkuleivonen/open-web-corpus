@@ -4779,7 +4779,6 @@ dependencies = [
  "reqwest",
  "rustix",
  "serde",
- "serde_json",
  "sha2",
  "tar",
  "tempfile",
@@ -4803,6 +4802,7 @@ name = "owc-crawl"
 version = "0.1.19"
 dependencies = [
  "anyhow",
+ "blake3",
  "flate2",
  "iroh-base",
  "minicbor",

@@ -17,7 +17,6 @@ pub struct HtmlAnalysis {
     pub visible_glued: String,
     pub plain_iframe_srcs: BTreeSet<String>,
     pub title: String,
-    pub has_empty_mount: bool,
     pub decoded_text: String,
 }
 
@@ -89,7 +88,10 @@ impl TokenSink for TitleSink {
                         if name.eq_ignore_ascii_case("script") {
                             return TokenSinkResult::RawData(RawKind::ScriptData);
                         }
-                        if matches!(name, "style" | "iframe" | "xmp" | "noembed" | "noframes") {
+                        if matches!(
+                            name,
+                            "style" | "iframe" | "xmp" | "noembed" | "noframes" | "noscript"
+                        ) {
                             return TokenSinkResult::RawData(RawKind::Rawtext);
                         }
                         if name.eq_ignore_ascii_case("textarea") {
@@ -118,16 +120,13 @@ struct OpenElement {
     skips_text: bool,
     is_title: bool,
     is_svg: bool,
-    mount_index: Option<usize>,
-}
-
-struct MountInfo {
-    has_text: bool,
-    has_media: bool,
+    is_math: bool,
 }
 
 struct AnalysisState {
     base_url: Url,
+    resolved_base: Option<Url>,
+    head_closed: bool,
     can_run_code: bool,
     visible_spaced: String,
     visible_glued: String,
@@ -136,10 +135,10 @@ struct AnalysisState {
     title_done: bool,
     saw_tag_since_text: bool,
     stack: Vec<OpenElement>,
-    mounts: Vec<MountInfo>,
     skip_text_depth: usize,
     title_depth: usize,
     svg_depth: usize,
+    math_depth: usize,
 }
 
 struct AnalysisSink {
@@ -151,6 +150,8 @@ impl AnalysisSink {
         Self {
             state: RefCell::new(AnalysisState {
                 base_url,
+                resolved_base: None,
+                head_closed: false,
                 can_run_code: false,
                 visible_spaced: String::new(),
                 visible_glued: String::new(),
@@ -159,10 +160,10 @@ impl AnalysisSink {
                 title_done: false,
                 saw_tag_since_text: false,
                 stack: Vec::new(),
-                mounts: Vec::new(),
                 skip_text_depth: 0,
                 title_depth: 0,
                 svg_depth: 0,
+                math_depth: 0,
             }),
         }
     }
@@ -172,19 +173,12 @@ impl AnalysisSink {
         let visible_spaced = normalize_spaces(&state.visible_spaced);
         let visible_glued = normalize_spaces(&state.visible_glued);
         let title = normalize_spaces(&state.title).to_lowercase();
-        let visible_chars = visible_spaced.chars().count();
-        let has_empty_mount = visible_chars < 300
-            && state
-                .mounts
-                .iter()
-                .any(|mount| !mount.has_text && !mount.has_media);
         HtmlAnalysis {
             can_run_code: state.can_run_code,
             visible_spaced,
             visible_glued,
             plain_iframe_srcs: state.plain_iframe_srcs,
             title,
-            has_empty_mount,
             decoded_text: String::new(),
         }
     }
@@ -201,6 +195,9 @@ impl AnalysisState {
         if element.is_svg {
             self.svg_depth += 1;
         }
+        if element.is_math {
+            self.math_depth += 1;
+        }
         self.stack.push(element);
     }
 
@@ -215,6 +212,9 @@ impl AnalysisState {
         }
         if popped.is_svg {
             self.svg_depth = self.svg_depth.saturating_sub(1);
+        }
+        if popped.is_math {
+            self.math_depth = self.math_depth.saturating_sub(1);
         }
         Some(popped)
     }
@@ -245,30 +245,18 @@ impl AnalysisState {
         }
     }
 
-    fn mark_mounts_media(&mut self) {
-        for el in &self.stack {
-            if let Some(idx) = el.mount_index {
-                self.mounts[idx].has_media = true;
-            }
-        }
-    }
-
-    fn mark_mounts_text(&mut self) {
-        for el in &self.stack {
-            if let Some(idx) = el.mount_index {
-                self.mounts[idx].has_text = true;
-            }
-        }
-    }
-
     fn handle_start_tag(&mut self, tag: &Tag) -> TokenSinkResult<()> {
         let name = str::to_ascii_lowercase(&tag.name);
 
         self.close_implicit_before(&name);
 
+        if name == "body" {
+            self.head_closed = true;
+        }
+
         if matches!(
             name.as_str(),
-            "script" | "iframe" | "frame" | "frameset" | "object" | "embed" | "svg"
+            "script" | "iframe" | "fencedframe" | "frame" | "frameset" | "object" | "embed" | "svg"
         ) {
             self.can_run_code = true;
         }
@@ -276,8 +264,8 @@ impl AnalysisState {
         let mut is_meta_refresh = false;
         let mut hidden_attr = false;
         let mut hidden_style = false;
-        let mut is_mount = name == "app-root";
         let mut iframe_src: Option<String> = None;
+        let mut base_href: Option<String> = None;
 
         for attr in &tag.attrs {
             let attr_name = str::to_ascii_lowercase(&attr.name.local);
@@ -297,14 +285,11 @@ impl AnalysisState {
             if attr_name == "style" && is_hidden_inline_style(attr_value) {
                 hidden_style = true;
             }
-            if attr_name == "id" && is_mount_id(attr_value) {
-                is_mount = true;
-            }
-            if attr_name == "data-reactroot" {
-                is_mount = true;
-            }
             if name == "iframe" && attr_name == "src" {
                 iframe_src = Some(attr_value.trim().to_owned());
+            }
+            if name == "base" && attr_name == "href" && base_href.is_none() {
+                base_href = Some(attr_value.trim().to_owned());
             }
         }
 
@@ -312,16 +297,21 @@ impl AnalysisState {
             self.can_run_code = true;
         }
 
-        if let Some(raw_src) = iframe_src
-            && let Some(resolved) = resolve_iframe_src(&self.base_url, &raw_src)
+        if !self.head_closed
+            && self.skip_text_depth == 0
+            && self.resolved_base.is_none()
+            && let Some(raw_href) = base_href
+            && let Ok(resolved) = self.base_url.join(&raw_href)
+            && matches!(resolved.scheme(), "http" | "https")
         {
-            self.plain_iframe_srcs.insert(resolved);
+            self.resolved_base = Some(resolved);
         }
 
-        if self.skip_text_depth == 0
-            && matches!(name.as_str(), "svg" | "canvas" | "iframe" | "img" | "video")
-        {
-            self.mark_mounts_media();
+        if let Some(raw_src) = iframe_src {
+            let effective_base = self.resolved_base.as_ref().unwrap_or(&self.base_url);
+            if let Some(resolved) = resolve_iframe_src(effective_base, &raw_src) {
+                self.plain_iframe_srcs.insert(resolved);
+            }
         }
 
         if self.skip_text_depth == 0 {
@@ -330,6 +320,7 @@ impl AnalysisState {
 
         let is_title = name == "title";
         let is_svg = name == "svg";
+        let is_math = name == "math";
         let skips_text = hidden_attr
             || hidden_style
             || matches!(
@@ -345,40 +336,26 @@ impl AnalysisState {
                     | "noembed"
             );
 
+        let in_foreign = self.svg_depth > 0 || self.math_depth > 0;
         let void_or_foreign_self_closing =
-            is_void_element(&name) || (tag.self_closing && (self.svg_depth > 0 || is_svg));
+            is_void_element(&name) || (tag.self_closing && (in_foreign || is_svg || is_math));
 
         if !void_or_foreign_self_closing {
-            let mount_index = if is_mount {
-                let idx = self.mounts.len();
-                self.mounts.push(MountInfo {
-                    has_text: false,
-                    has_media: false,
-                });
-                Some(idx)
-            } else {
-                None
-            };
             self.push_element(OpenElement {
                 tag: name.clone(),
                 skips_text,
                 is_title,
                 is_svg,
-                mount_index,
-            });
-        } else if is_mount {
-            self.mounts.push(MountInfo {
-                has_text: false,
-                has_media: false,
+                is_math,
             });
         }
 
-        if tag.self_closing && self.svg_depth > 0 && name == "script" {
+        if in_foreign {
             return TokenSinkResult::Continue;
         }
         match name.as_str() {
             "script" => TokenSinkResult::RawData(RawKind::ScriptData),
-            "style" | "iframe" | "xmp" | "noembed" | "noframes" => {
+            "style" | "iframe" | "xmp" | "noembed" | "noframes" | "noscript" => {
                 TokenSinkResult::RawData(RawKind::Rawtext)
             }
             "title" | "textarea" => TokenSinkResult::RawData(RawKind::Rcdata),
@@ -389,6 +366,9 @@ impl AnalysisState {
 
     fn handle_end_tag(&mut self, tag: &Tag) {
         let name = str::to_ascii_lowercase(&tag.name);
+        if name == "head" {
+            self.head_closed = true;
+        }
         if self.skip_text_depth == 0 {
             self.saw_tag_since_text = true;
         }
@@ -404,9 +384,6 @@ impl AnalysisState {
         }
         if self.skip_text_depth > 0 || text.is_empty() {
             return;
-        }
-        if text.chars().any(|c| !c.is_whitespace()) {
-            self.mark_mounts_text();
         }
         self.visible_glued.push_str(text);
         if self.saw_tag_since_text
@@ -503,15 +480,6 @@ fn closes_paragraph(tag: &str) -> bool {
     )
 }
 
-fn is_mount_id(value: &str) -> bool {
-    let trimmed = value.trim();
-    trimmed.eq_ignore_ascii_case("root")
-        || trimmed.eq_ignore_ascii_case("app")
-        || trimmed.eq_ignore_ascii_case("__next")
-        || trimmed.eq_ignore_ascii_case("__nuxt")
-        || trimmed.eq_ignore_ascii_case("___gatsby")
-}
-
 fn is_hidden_inline_style(style: &str) -> bool {
     for decl in style.split(';') {
         let Some((prop, raw_val)) = decl.split_once(':') else {
@@ -583,7 +551,6 @@ mod tests {
         assert_eq!(info.title, "plain page");
         assert_eq!(info.visible_spaced, "Hello World Static article text.");
         assert_eq!(info.visible_glued, "Hello WorldStatic article text.");
-        assert!(!info.has_empty_mount);
         assert!(info.plain_iframe_srcs.is_empty());
     }
 
@@ -594,6 +561,7 @@ mod tests {
             "<button onclick=\"x()\">click</button>",
             "<img src=\"a.png\" onerror=\"x()\">",
             "<iframe src=\"/embed\"></iframe>",
+            "<fencedframe src=\"https://example.com/f\"></fencedframe>",
             "<frameset><frame src=\"a.html\"></frameset>",
             "<object data=\"a.swf\"></object>",
             "<embed src=\"a.swf\">",
@@ -648,18 +616,45 @@ mod tests {
     }
 
     #[test]
-    fn detects_empty_framework_mount_and_respects_populated_mount() {
-        let empty = analyze_str(
-            "<html><body><div id=\"app\"></div><script src=\"/a.js\"></script></body></html>",
-            &base(),
+    fn noscript_math_foreign_content_fencedframe_and_base_href_are_handled_soundly() {
+        let noscript = analyze_str("<noscript><style>x</noscript><script>y()</script>", &base());
+        assert!(noscript.can_run_code);
+        assert_eq!(
+            extract_title("<noscript><style>x</noscript><title>Real Title</title>"),
+            "real title"
         );
-        assert!(empty.has_empty_mount);
 
-        let populated = analyze_str(
-            "<html><body><div id=\"app\"><p>Rendered server side</p></div></body></html>",
+        let math_style = analyze_str("<math><style/></math><script>y()</script>", &base());
+        assert!(math_style.can_run_code);
+        let math_title = analyze_str("<math><title/></math><script>y()</script>", &base());
+        assert!(math_title.can_run_code);
+        let math_textarea = analyze_str("<math><textarea/></math><script>y()</script>", &base());
+        assert!(math_textarea.can_run_code);
+
+        let fenced = analyze_str("<fencedframe></fencedframe>", &base());
+        assert!(fenced.can_run_code);
+
+        let with_base = analyze_str(
+            r#"<html><head><base href="https://cdn.example.com/nested/"><base href="https://ignored.example/"></head><body><iframe src="embed/a.html"></iframe></body></html>"#,
             &base(),
         );
-        assert!(!populated.has_empty_mount);
+        let srcs: Vec<&str> = with_base
+            .plain_iframe_srcs
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(srcs, vec!["https://cdn.example.com/nested/embed/a.html"]);
+
+        let relative_base = analyze_str(
+            r#"<html><head><base href="/alt/"></head><body><base href="https://body.example/"><iframe src="frame.html"></iframe></body></html>"#,
+            &base(),
+        );
+        let rel_srcs: Vec<&str> = relative_base
+            .plain_iframe_srcs
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(rel_srcs, vec!["https://example.com/alt/frame.html"]);
     }
 
     #[test]

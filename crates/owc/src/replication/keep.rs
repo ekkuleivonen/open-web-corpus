@@ -32,8 +32,10 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
+const MAX_METHOD_CACHES: usize = 256;
 type Opening = (EndpointId, Arc<feed::Feed>);
 type Board = Vec<Offer<String>>;
+type SiteMethodCache = (Arc<Mutex<owc_crawl::MethodCache>>, Instant);
 
 #[derive(Default)]
 pub(super) struct View {
@@ -168,7 +170,7 @@ pub(super) struct Keep {
     view: watch::Sender<View>,
     pub(super) dispatch_changed: tokio::sync::Notify,
     segments: Mutex<BTreeMap<String, SegmentState>>,
-    method_caches: Mutex<BTreeMap<String, Arc<Mutex<owc_crawl::MethodCache>>>>,
+    method_caches: Mutex<BTreeMap<String, SiteMethodCache>>,
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
@@ -354,12 +356,25 @@ impl Keep {
     }
 
     pub(super) fn method_cache(&self, site: &str) -> Arc<Mutex<owc_crawl::MethodCache>> {
-        self.method_caches
-            .lock()
-            .unwrap()
-            .entry(site.into())
-            .or_default()
-            .clone()
+        let now = Instant::now();
+        let mut caches = self.method_caches.lock().unwrap();
+        if let Some((cache, last_used)) = caches.get_mut(site) {
+            *last_used = now;
+            return Arc::clone(cache);
+        }
+        while caches.len() >= MAX_METHOD_CACHES {
+            let Some(oldest) = caches
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            caches.remove(&oldest);
+        }
+        let cache = Arc::new(Mutex::new(owc_crawl::MethodCache::new()));
+        caches.insert(site.into(), (Arc::clone(&cache), now));
+        cache
     }
 
     pub(super) async fn tell(
@@ -1347,4 +1362,23 @@ impl Replication {
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn method_caches_stay_bounded_by_evicting_oldest_site() {
+    let keep = Keep::new();
+    for i in 0..MAX_METHOD_CACHES {
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let _ = keep.method_cache(&format!("site-{i}.example"));
+    }
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let refreshed = keep.method_cache("site-0.example");
+    tokio::time::advance(Duration::from_millis(1)).await;
+    let _ = keep.method_cache("extra.example");
+    let caches = keep.method_caches.lock().unwrap();
+    assert_eq!(caches.len(), MAX_METHOD_CACHES);
+    assert!(caches.contains_key("site-0.example"));
+    assert!(Arc::ptr_eq(&caches["site-0.example"].0, &refreshed));
+    assert!(!caches.contains_key("site-1.example"));
+    assert!(caches.contains_key("extra.example"));
 }

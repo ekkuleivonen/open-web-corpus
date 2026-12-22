@@ -18,7 +18,7 @@ use tokio::io::AsyncWriteExt;
 use url::Url;
 
 pub use proxy::{AddressPolicy, LookupFuture, LoopbackProxy, ProxyLookup, SystemLookup};
-pub use render::{BrowserRunner, DEFAULT_USER_AGENT, RenderOptions, RenderPolicy, RenderedPage};
+pub use render::{BrowserRunner, DEFAULT_USER_AGENT, RenderPolicy, RenderedPage};
 
 const PIN: &str = include_str!("../pin.txt");
 const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases/download";
@@ -371,7 +371,8 @@ pub(crate) fn launch_config(
         .window_size(window.0, window.1)
         .launch_timeout(timeout)
         .arg(format!("--proxy-server=http://{proxy_addr}"))
-        .arg("--proxy-bypass-list=<-loopback>");
+        .arg("--proxy-bypass-list=<-loopback>")
+        .arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     if allow_no_sandbox() {
         config = config.no_sandbox();
     }

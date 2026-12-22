@@ -294,7 +294,7 @@ where
 
     discovery.shutdown().await;
     while crawl_tasks.join_next().await.is_some() {}
-    let _ = timeout(Duration::from_secs(5), fetcher.shutdown_browser()).await;
+    let _ = timeout(Duration::from_secs(7), fetcher.shutdown_browser()).await;
 
     if fatal_error.is_none()
         && let Ok(error) = fatal_rx.try_recv()
