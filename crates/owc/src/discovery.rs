@@ -228,6 +228,10 @@ impl Discovery {
         self.network.invite(self.router.endpoint())
     }
 
+    pub fn newer_fleet_version(&self, current: &str) -> Option<String> {
+        self.replication.newer_fleet_version(current)
+    }
+
     pub fn status(&self, active_crawls: u32) -> StatusInfo {
         let mut fleet_ids = BTreeMap::new();
         let mut removed = Vec::new();
@@ -253,6 +257,7 @@ impl Discovery {
             sql: Some(self.replication.sql_status()),
             neighbours: self.replication.neighbour_contributions(),
             browser: Some(self.replication.browser_check()),
+            software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         }
     }
 

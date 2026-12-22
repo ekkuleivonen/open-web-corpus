@@ -8,6 +8,7 @@ mod owc_command;
 mod reads;
 mod setup;
 mod ssh;
+mod update;
 
 use connection::{Connection, Connections, Session};
 
@@ -48,6 +49,7 @@ struct PeerStatus {
     active_crawls: u32,
     board_peers: u32,
     browser: Option<owc_control::BrowserCheck>,
+    software_version: Option<String>,
 }
 
 impl From<StatusInfo> for PeerStatus {
@@ -63,6 +65,7 @@ impl From<StatusInfo> for PeerStatus {
             active_crawls: info.active_crawls,
             board_peers: info.board_peers,
             browser: info.browser,
+            software_version: info.software_version,
         }
     }
 }
@@ -582,6 +585,7 @@ pub fn run() {
                 let _ = handle.emit(clipboard::PRIVATE_CLIPBOARD_EVENT, status);
             });
             app.manage(private_clipboard);
+            app.manage(update::AppUpdateState::new(data.clone()));
             tauri::async_runtime::spawn(install_browser(data));
             #[cfg(target_os = "macos")]
             menu_bar::setup(app.handle())?;
@@ -660,6 +664,10 @@ pub fn run() {
             setup::update::update_remote,
             connection::save_connection,
             connection::forget_connection,
+            update::app_update_status,
+            update::check_app_update,
+            update::stage_fleet_update,
+            update::apply_app_update,
         ])
         .build(tauri::generate_context!())
         .expect("the desktop app failed to start")

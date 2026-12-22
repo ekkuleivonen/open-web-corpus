@@ -17,6 +17,7 @@ A journalist saves the terms of 5,000 companies to investigate AI training. A ye
 - **Ask from any peer.** I can [read headings or count matches](running-a-peer.md#ask-from-any-peer) across sites without downloading the collection. I can see how many archived captures the answer covers while more are being indexed. I can see whether all peers answered by comparing the number of replies with the number expected.
 - **See what peers contribute.** [Open Network](running-a-peer.md#see-what-peers-contribute) to see recent contributions by IP country, how much CPU, memory and storage OWC uses and how my connected peer compares.
 - **Recognise my peers.** I can [add my computers to one fleet](running-a-peer.md#add-my-computer), [check their logs and edit contributions](running-a-peer.md#manage-my-fleet) without switching peers, invite someone into their own fleet, see which fleet fetched each page, remove a peer ID and recover my fleet.
+- **Keep OWC up to date.** I can [check the installed version and upgrade](running-a-peer.md#keep-owc-up-to-date) from the CLI (`owc update`) or one click in the desktop app, and let the rest of my fleet automatically follow once one peer moves to a newer release.
 
 [Try a first query](getting-started.md) · [Run a peer](running-a-peer.md) · [Explore the tables](schema.md)
 

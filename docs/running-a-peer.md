@@ -31,6 +31,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Stop without deleting data | `owc peer stop` |
 | Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
 | Install this release’s browser | `owc browser install`. The installers already do this. |
+| Check for or install an OWC update | `owc update --check` or `owc update` (add `--json` for structured output) |
 
 A computer runs one peer, in one network. Its data folder is `~/.local/share/owc`. `owc status` starts with the network’s name and how many peers are on its board, for example `Nordic news · 1f3a9c0d7b2e · 3 peers on the board`, followed by short 12-character IDs, your contribution in human units and direct neighbours. Add `--full` for full 64-character IDs and every known peer, or `--json` for structured output. To take part in another network instead, create or join it. If the folder already holds a peer or data this build can’t use, the review says so and shows where its captures are kept as standard WARC files. Copy them first if you want to keep them. OWC deletes the old data only when you confirm. With `--yes`, add `--replace` to allow it. Joining the network your peer is already in is refused. OWC never moves old captures into another network. Use `owc --data /path/to/folder` before each command only for a temporary peer, such as the [first query](getting-started.md). A name is a display label, not a way to select a folder or join a network.
 
@@ -380,6 +381,14 @@ In the desktop app, each **Browse** tab has its own omnibox toolbar with **Back*
 - **Page actions (`···`).** Open **Original source** to read or copy the kept document text from `documents`, or **Capture details** to inspect recorded metadata including HTTP status, media type, response time, byte length, SHA-256, flags, parse error, capture ID, fetcher peer and fleet.
 
 Every Browse lookup runs standard read-only OWC SQL through the peer’s normal ranking and surfaces its [coverage and limits](schema.md#coverage-and-remote-work). When indexing is still catching up or a holder did not answer, Browse shows a coverage warning rather than treating empty results as proof of absence. On an error, partial rows are discarded and **Try again** retries the lookup.
+
+### Keep OWC up to date
+
+Both the CLI and the desktop app show the installed OWC version (`owc --version`, `owc status`, and the desktop status bar and start screen), along with the **connected peer**’s version when they differ.
+
+- **Check for updates:** Run `owc update --check` (or `--json`). The desktop app checks GitHub Releases automatically on launch and caches the result for 6 hours. Set `OWC_NO_UPDATE_CHECK=1` to disable automatic checks and auto-follow.
+- **Upgrade one peer:** Run `owc update` on a standalone CLI install or click **Update to X.Y.Z** in the desktop app. OWC downloads the release archive over HTTPS from GitHub Releases, checks `SHA256SUMS.txt` and the staged binary’s `--version`, installs the new release’s browser before replacing any files, stops a running local peer cleanly, swaps the installation atomically with rollback on failure, and restarts. Development builds and package-manager or read-only installs are left untouched with a clear message.
+- **Fleet auto-follow:** When one peer in your **fleet** upgrades and posts a newer `software_version` in its **peer report** on the **board**, other active headless peers in **the same fleet** automatically download and verify that release from GitHub Releases, stage its browser while still serving, stagger a brief restart and replace themselves in place. Another desktop app in the same fleet downloads and verifies the release in the background and shows a one-click **Restart to update to X.Y.Z** button without closing an open window. Peers in other fleets, or removed peers in your own fleet, never trigger an upgrade.
 
 ## How holders keep a site
 

@@ -2055,3 +2055,107 @@ subprocess.run([owc, "--data", dir_join, "peer", "stop"], check=True)
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[tokio::test]
+async fn cli_update_check_caches_for_status_reports_failures_and_guards_dev_build() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let dir = short_dir();
+    let data_arg = dir.path().to_str().unwrap();
+    create_stopped(data_arg).await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: /releases/tag/v9.9.9\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    let releases_url = format!("http://{addr}/releases");
+
+    let check = Command::new(owc_bin())
+        .env("OWC_RELEASES_URL", &releases_url)
+        .args(["--data", data_arg, "update", "--check"])
+        .output()
+        .await
+        .unwrap();
+    assert!(check.status.success(), "{check:?}");
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(stdout.contains("Update available: 9.9.9"), "{stdout}");
+
+    let check_json = Command::new(owc_bin())
+        .env("OWC_RELEASES_URL", &releases_url)
+        .args(["--data", data_arg, "update", "--check", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(check_json.status.success(), "{check_json:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&check_json.stdout).unwrap();
+    assert_eq!(parsed["status"], "updateAvailable");
+    assert_eq!(parsed["latest"], "9.9.9");
+    assert_eq!(parsed["current"], env!("CARGO_PKG_VERSION"));
+
+    server.abort();
+
+    let status_cached = run_cli(&["--data", data_arg, "status"]).await;
+    let status_stderr = String::from_utf8_lossy(&status_cached.stderr);
+    assert!(
+        status_stderr.contains(env!("CARGO_PKG_VERSION")),
+        "{status_stderr}"
+    );
+    assert!(status_stderr.contains("9.9.9 available"), "{status_stderr}");
+
+    let status_json = run_cli(&["--data", data_arg, "status", "--json"]).await;
+    assert!(status_json.status.success(), "{status_json:?}");
+    let parsed_status: serde_json::Value = serde_json::from_slice(&status_json.stdout).unwrap();
+    assert_eq!(parsed_status["softwareVersion"], env!("CARGO_PKG_VERSION"));
+
+    let disabled = Command::new(owc_bin())
+        .env("OWC_NO_UPDATE_CHECK", "1")
+        .env("OWC_RELEASES_URL", "http://127.0.0.1:9/releases")
+        .args(["--data", data_arg, "update", "--check"])
+        .output()
+        .await
+        .unwrap();
+    assert!(disabled.status.success(), "{disabled:?}");
+    assert!(
+        String::from_utf8_lossy(&disabled.stdout).contains("disabled"),
+        "{disabled:?}"
+    );
+
+    let offline = Command::new(owc_bin())
+        .env("OWC_RELEASES_URL", "http://127.0.0.1:9/releases")
+        .args(["--data", data_arg, "update", "--check"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!offline.status.success(), "{offline:?}");
+    let offline_err = String::from_utf8_lossy(&offline.stderr);
+    assert!(
+        offline_err.contains("could not check for updates"),
+        "{offline_err}"
+    );
+
+    let dev_guard = Command::new(owc_bin())
+        .env("OWC_RELEASES_URL", &releases_url)
+        .args(["--data", data_arg, "update"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!dev_guard.status.success(), "{dev_guard:?}");
+    let dev_err = String::from_utf8_lossy(&dev_guard.stderr);
+    assert!(dev_err.contains("development build"), "{dev_err}");
+}

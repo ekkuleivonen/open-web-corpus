@@ -1577,3 +1577,64 @@ async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn newer_fleet_version_only_follows_active_peers_in_own_fleet() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let own_fleet = FleetSecret::load(dir.path())?;
+    let other_fleet = FleetSecret::generate(own_fleet.network_id);
+    let now = service.report_time();
+
+    let post = |key: &SecretKey, fleet: &FleetSecret, version: &str, counter: u64| -> Result<()> {
+        let id = key.public();
+        service
+            .fleets
+            .admit(id, SignedFleetBinding::new(key, fleet))?;
+        service.neighbours.lock().unwrap().connected(id);
+        let mut report = make(key, fleet, counter, Contribution::default());
+        report.published = now;
+        report
+            .fields
+            .insert("software_version".into(), version.into());
+        report.signature = key.sign(&message(
+            &report.author,
+            report.counter,
+            report.published,
+            &report.contribution,
+            &report.usage,
+            &report.fields,
+        ));
+        service.receive_reports(id, vec![report], false, now)?;
+        Ok(())
+    };
+
+    let outsider = SecretKey::from_bytes(&[91; 32]);
+    post(&outsider, &other_fleet, "9.9.9", 1)?;
+    assert_eq!(service.newer_fleet_version("0.1.20"), None);
+
+    let mate_a = SecretKey::from_bytes(&[92; 32]);
+    post(&mate_a, &own_fleet, "0.1.20", 1)?;
+    assert_eq!(service.newer_fleet_version("0.1.20"), None);
+
+    post(&mate_a, &own_fleet, "0.2.0", 2)?;
+    assert_eq!(
+        service.newer_fleet_version("0.1.20"),
+        Some("0.2.0".to_owned())
+    );
+
+    let mate_b = SecretKey::from_bytes(&[93; 32]);
+    post(&mate_b, &own_fleet, "0.3.0", 1)?;
+    assert_eq!(
+        service.newer_fleet_version("0.1.20"),
+        Some("0.3.0".to_owned())
+    );
+
+    service.fleets.remove(mate_b.public())?;
+    assert_eq!(
+        service.newer_fleet_version("0.1.20"),
+        Some("0.2.0".to_owned())
+    );
+    Ok(())
+}

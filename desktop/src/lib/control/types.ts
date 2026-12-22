@@ -11,6 +11,7 @@ export type PeerReport = {
   peer_id: string;
   fleet_id: string;
   published: number;
+  software_version?: string | null;
   contribution: Contribution;
   usage: {
     cpu: { elapsed_ms: number; cpu_ms: number; contributed_millicore_ms: number } | null;
@@ -47,6 +48,7 @@ export type PeerStatus = {
   activeCrawls: number;
   boardPeers: number;
   browser: BrowserCheck | null;
+  softwareVersion?: string | null;
 };
 
 export type Target = { ssh: string | null; data: string | null };
@@ -227,6 +229,27 @@ export type PeerDetails = {
   activeCrawls: number;
   patterns: string[];
   logs: string[] | null;
+};
+
+export type UpdatePhase =
+  | "idle"
+  | "checking"
+  | "upToDate"
+  | "available"
+  | "staging"
+  | "readyToRestart"
+  | "applying"
+  | "error";
+
+export type AppUpdateStatus = {
+  currentVersion: string;
+  latestVersion: string | null;
+  releaseUrl: string | null;
+  state: UpdatePhase;
+  canSelfUpdate: boolean;
+  blockReason: string | null;
+  error: string | null;
+  triggeredByFleet: boolean;
 };
 export type Edit = Record<keyof Limits, "Keep" | "Recommended" | { At: number }>;
 export type Operation = "Inspect" | { Rename: Profile } | { Edit: Edit };

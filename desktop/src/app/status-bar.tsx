@@ -5,6 +5,7 @@ import { PeerClusterTiles } from "@/components/tile-meters";
 import { NetworkSwitcher } from "@/features/network/network-switcher";
 import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
+import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
 import { lastActionError } from "./session";
@@ -118,6 +119,8 @@ export function StatusBar() {
             </button>
           </span>
         )}
+        <UpdatePill peerVersion={peer?.softwareVersion} />
+        <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
         <NetworkSwitcher />
       </span>
     </footer>
