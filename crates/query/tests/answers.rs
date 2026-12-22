@@ -805,3 +805,237 @@ async fn range_pruning_row_group_pruning_filtered_documents_and_join_selection_m
         spill_join.cost.display()
     );
 }
+
+#[tokio::test]
+async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    let dir = tempfile::tempdir().unwrap();
+    fixture::keys(dir.path());
+    let mut store = Store::open(dir.path()).unwrap();
+    let segment = Segment::from_key("example.com");
+    let mut target_id = String::new();
+    let mut big_html = String::from("<html><body>");
+    for n in 0..600 {
+        big_html.push_str(&format!("<p>paragraph {n}</p>"));
+    }
+    big_html.push_str("<footer>TrailingFooter</footer></body></html>");
+
+    for i in 0..300 {
+        let url = format!("https://example.com/p-{i:03}");
+        let mut record = CaptureRecord::new(&url, 1_780_000_000_000_000_000 + i, "c1");
+        record.http_status = Some(200);
+        record.format = Some("html".into());
+        let body = if i == 50 {
+            big_html.clone()
+        } else {
+            format!("<h1>Page {i}</h1><a href='/next/{i}'>link</a>")
+        };
+        let stored = store
+            .record_response(
+                &segment,
+                record,
+                Some(body.as_bytes()),
+                Some(body.as_bytes()),
+            )
+            .unwrap();
+        if i == 25 {
+            target_id = owc_store::hex(&stored.capture_id);
+        }
+    }
+    store.finish_index(&segment).unwrap();
+
+    let policy = |secs: u64| RowsPolicy {
+        split_bytes: 160 << 10,
+        now: Box::new(move || UNIX_EPOCH + Duration::from_secs(secs)),
+        ..Default::default()
+    };
+    owc_store::build_missing_rows_with(dir.path(), policy(10_000), &AtomicBool::new(false))
+        .unwrap();
+    owc_store::build_missing_rows_with(dir.path(), policy(20_000), &AtomicBool::new(false))
+        .unwrap();
+
+    let snap = owc_store::snapshot(dir.path()).unwrap();
+    assert!(snap[0].ranges.len() > 2);
+    for table in [RowsTable::Captures, RowsTable::Links, RowsTable::Documents] {
+        assert!(
+            snap[0]
+                .ranges
+                .iter()
+                .flatten()
+                .any(|f| f.table == table && f.format == owc_store::RowsFormat::Parquet),
+            "expected {table:?} to seal to Parquet below 32 MiB: {:?}",
+            snap[0].ranges
+        );
+    }
+
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let total_cap_files = snap[0]
+        .ranges
+        .iter()
+        .flatten()
+        .filter(|f| f.table == RowsTable::Captures)
+        .count();
+    let q_id = format!("SELECT url FROM captures WHERE capture_id = '{target_id}'");
+    let ans_id = ask(dir.path(), &q_id, limits, &Readers::new())
+        .await
+        .unwrap();
+    let plan_id = ans_id.cost.display();
+    let scanned_id: usize = plan_id
+        .split("files=")
+        .nth(1)
+        .and_then(|r| r.split(',').next())
+        .and_then(|n| n.parse().ok())
+        .expect("RowsExec displays file count");
+    assert!(
+        scanned_id < total_cap_files,
+        "expected Bloom pruning ({scanned_id} of {total_cap_files}):\n{plan_id}"
+    );
+    let (_, rows_id) = whole(dir.path(), &q_id).await.unwrap();
+    assert_eq!(
+        rows_id,
+        vec![vec![Value::Text("https://example.com/p-025".into())]]
+    );
+
+    let (_, footer) = whole(dir.path(), "SELECT text FROM dom WHERE name = 'footer'")
+        .await
+        .unwrap();
+    assert_eq!(footer, vec![vec![Value::Text("TrailingFooter".into())]]);
+
+    let cap_file = snap[0]
+        .ranges
+        .iter()
+        .flatten()
+        .find(|f| f.table == RowsTable::Captures && f.format == owc_store::RowsFormat::Parquet)
+        .unwrap()
+        .clone();
+    let saved_cap = fs::read(&cap_file.path).unwrap();
+    let meta = owc_store::parquet_metadata(&cap_file).unwrap().unwrap();
+    let bf_offset = meta
+        .metadata()
+        .row_group(0)
+        .column(0)
+        .bloom_filter_offset()
+        .expect("capture_id Bloom filter present") as usize;
+    let mut bad_bloom = saved_cap.clone();
+    for b in &mut bad_bloom[bf_offset..bf_offset + 16] {
+        *b ^= 0xff;
+    }
+    let tmp = cap_file.path.with_extension("corrupt");
+    fs::write(&tmp, &bad_bloom).unwrap();
+    fs::rename(&tmp, &cap_file.path).unwrap();
+    let missing_q = "SELECT url FROM captures WHERE capture_id = '0000000000000000000000000000000000000000000000000000000000000000'";
+    assert!(
+        whole(dir.path(), missing_q).await.is_err(),
+        "damaged Bloom filter must fail loudly"
+    );
+
+    let mut bad_footer = saved_cap.clone();
+    let len = bad_footer.len();
+    for b in &mut bad_footer[len - 16..] {
+        *b = 0;
+    }
+    fs::write(&tmp, &bad_footer).unwrap();
+    fs::rename(&tmp, &cap_file.path).unwrap();
+    assert!(
+        whole(dir.path(), missing_q).await.is_err(),
+        "damaged Parquet footer must fail loudly even after cache warm"
+    );
+    fs::write(&tmp, &saved_cap).unwrap();
+    fs::rename(&tmp, &cap_file.path).unwrap();
+
+    for i in 0..4 {
+        let url = format!("https://example.com/open-{i}");
+        let mut record = CaptureRecord::new(&url, 1_780_000_001_000_000_000 + i, "c2");
+        record.http_status = Some(200);
+        record.format = Some("html".into());
+        let body = format!("<p>open {i}</p>");
+        store
+            .record_response(
+                &segment,
+                record,
+                Some(body.as_bytes()),
+                Some(body.as_bytes()),
+            )
+            .unwrap();
+    }
+    owc_store::build_missing_rows_with(dir.path(), policy(20_000), &AtomicBool::new(false))
+        .unwrap();
+    let mut extra_record = CaptureRecord::new(
+        "https://example.com/open-tail",
+        1_780_000_002_000_000_000,
+        "c2",
+    );
+    extra_record.http_status = Some(200);
+    extra_record.format = Some("html".into());
+    store
+        .record_response(
+            &segment,
+            extra_record,
+            Some(b"<p>tail</p>"),
+            Some(b"<p>tail</p>"),
+        )
+        .unwrap();
+
+    let readers = Readers::new();
+    let guard = readers.enter();
+    let (_, view) = owc_store::ReadView::open(dir.path(), segment.clone(), Some(&guard)).unwrap();
+    let seg_files = view.ready_files(&guard).unwrap();
+    let open_archive = seg_files
+        .archives
+        .iter()
+        .find(|a| a.open() && !a.ready())
+        .expect("unfinished open chunk")
+        .archive
+        .path
+        .clone();
+    let deadline = tokio::time::Instant::now() + limits.time;
+    let mut ans = owc_query::ask_snapshot(
+        vec![seg_files],
+        "SELECT count(*) FROM captures WHERE url LIKE 'https://example.com/open-%'",
+        limits,
+        deadline,
+        guard,
+    )
+    .await
+    .unwrap();
+    let mut open_rows = Vec::new();
+    while let Some(batch) = ans.next_rows().await {
+        open_rows.extend(batch.unwrap());
+    }
+    assert_eq!(open_rows, vec![vec![Value::Integer(4)]]);
+
+    let saved_open = fs::read(&open_archive).unwrap();
+    fs::write(&open_archive, &saved_open[..saved_open.len() / 2]).unwrap();
+    let guard = readers.enter();
+    let (_, view) = owc_store::ReadView::open(dir.path(), segment.clone(), Some(&guard)).unwrap();
+    assert!(
+        view.ready_files(&guard).is_err(),
+        "truncated open chunk must fail loudly"
+    );
+    drop(guard);
+
+    fs::write(&open_archive, vec![0xffu8; saved_open.len()]).unwrap();
+    let guard = readers.enter();
+    let (_, view) = owc_store::ReadView::open(dir.path(), segment.clone(), Some(&guard)).unwrap();
+    let seg_files = view.ready_files(&guard).unwrap();
+    let deadline = tokio::time::Instant::now() + limits.time;
+    let mut ans = owc_query::ask_snapshot(
+        vec![seg_files],
+        "SELECT text FROM documents",
+        limits,
+        deadline,
+        guard,
+    )
+    .await
+    .unwrap();
+    let mut failed = false;
+    while let Some(batch) = ans.next_rows().await {
+        if batch.is_err() {
+            failed = true;
+            break;
+        }
+    }
+    assert!(failed, "corrupted open chunk offsets must fail loudly");
+    fs::write(&open_archive, &saved_open).unwrap();
+}

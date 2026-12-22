@@ -18,7 +18,7 @@ use crate::rows_folder::{
     ALL_TABLES, MAX_BATCH_OUTPUT_BYTES, captures_batch, ids_of, parse_batch, stopped,
 };
 use crate::store::corrupt;
-use crate::streams::{CAPTURE_FILE, Streams, batch_files, resume};
+use crate::streams::{CAPTURE_FILE, Streams, resume};
 use crate::{RowsFile, RowsFormat, RowsPolicy, RowsTable, Segment, Stored, hex, read_rows_batches};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Encode, Decode)]
@@ -176,70 +176,16 @@ impl Summary {
     }
 }
 
-#[derive(Encode, Decode)]
-pub(crate) struct Batch {
-    #[n(0)]
-    id: u64,
-    #[n(1)]
-    pub archive: u64,
-    #[n(2)]
-    through: u64,
-    #[n(3)]
-    count: usize,
-    #[n(4)]
-    pub bytes: u64,
-    #[n(5)]
-    pub summary: Option<Summary>,
-}
-
-impl Batch {
-    pub(crate) fn folder(&self, root: &Path) -> PathBuf {
-        root.join(self.id.to_string())
-    }
-
-    pub fn files(&self, root: &Path) -> io::Result<Vec<RowsFile>> {
-        let folder = self.folder(root);
-        let files = batch_files(&folder)?;
-        if files.iter().map(|f| f.bytes).sum::<u64>() != self.bytes {
-            return Err(corrupt(format!("{} has changed size", folder.display())));
-        }
-        Ok(files)
-    }
-
-    fn captures(&self, root: &Path) -> io::Result<Vec<Capture>> {
-        let folder = self.folder(root);
-        let path = folder.join(CAPTURE_FILE);
-        let captures: Vec<Capture> =
-            minicbor::decode(&checked(&path)?).map_err(|_| damaged(&path))?;
-        if captures.len() != self.count {
-            return Err(corrupt(format!(
-                "wrong capture count in {}",
-                folder.display()
-            )));
-        }
-        Ok(captures)
-    }
-}
-
 #[derive(Default, Encode, Decode)]
 pub(crate) struct Range {
     #[n(0)]
     lower: Option<Key>,
-    #[n(1)]
-    pub batches: Vec<Batch>,
     #[n(2)]
     pub streams: Option<Streams>,
 }
 
 impl Range {
     pub fn check_files(&self, root: &Path) -> io::Result<()> {
-        for batch in &self.batches {
-            let path = batch.folder(root).join(CAPTURE_FILE);
-            if fs::metadata(&path)?.len() < 32 {
-                return Err(damaged(&path));
-            }
-            batch.files(root)?;
-        }
         if let Some(streams) = &self.streams {
             let folder = streams.folder(root);
             let path = folder.join(CAPTURE_FILE);
@@ -254,24 +200,12 @@ impl Range {
     }
 
     pub fn count(&self) -> usize {
-        self.batches.iter().map(|p| p.count).sum::<usize>()
-            + self.streams.as_ref().map_or(0, |s| s.count)
+        self.streams.as_ref().map_or(0, |s| s.count)
     }
 
     fn bytes(&self) -> u64 {
-        self.batches.iter().map(|p| p.bytes).sum::<u64>()
-            + self.streams.as_ref().map_or(0, Streams::bytes)
+        self.streams.as_ref().map_or(0, Streams::bytes)
     }
-}
-
-#[derive(Decode)]
-struct ParquetIndex {
-    #[n(0)]
-    next: u64,
-    #[n(1)]
-    ranges: Vec<Range>,
-    #[n(2)]
-    origin: Option<ByteArray<32>>,
 }
 
 #[derive(Encode, Decode)]
@@ -378,30 +312,7 @@ impl Index {
             });
         }
         let data = checked(&head)?;
-        let mut index = match minicbor::decode::<Self>(&data) {
-            Ok(index) => index,
-            Err(_) => {
-                let ParquetIndex {
-                    next,
-                    ranges,
-                    origin,
-                } = minicbor::decode(&data).map_err(|_| damaged(&head))?;
-                let mut through = BTreeMap::new();
-                for batch in ranges.iter().flat_map(|range| &range.batches) {
-                    let last = through.entry(batch.archive).or_insert(0);
-                    *last = batch.through.max(*last);
-                }
-                return Ok(Self {
-                    next,
-                    origin,
-                    ranges,
-                    through,
-                    inputs: None,
-                    root,
-                    head,
-                });
-            }
-        };
+        let mut index: Self = minicbor::decode(&data).map_err(|_| damaged(&head))?;
         index.root = root;
         index.head = head;
         Ok(index)
@@ -422,9 +333,6 @@ impl Index {
         }
         if self.origin.is_none() {
             self.origin = Some((*owc_keys::load(dir)?.public().as_bytes()).into());
-            for batch in self.ranges.iter_mut().flat_map(|r| &mut r.batches) {
-                batch.summary = Some(Summary::extend(None, batch.captures(&self.root)?.iter())?);
-            }
         }
         if self.next != 0 {
             if self.inputs.is_none() {
@@ -448,20 +356,6 @@ impl Index {
         };
         for range in &self.ranges {
             range.check_files(&self.root)?;
-            for batch in &range.batches {
-                let captures = batch.captures(&self.root)?;
-                let summary = Summary::extend(None, captures.iter())?;
-                if batch
-                    .summary
-                    .as_ref()
-                    .is_none_or(|s| s.digest != summary.digest)
-                {
-                    return Err(damaged(&batch.folder(&self.root).join(CAPTURE_FILE)));
-                }
-                for capture in captures {
-                    record(capture)?;
-                }
-            }
             if let Some(streams) = &range.streams {
                 streams.each_capture(&streams.folder(&self.root), |_, capture| record(capture))?;
             }
@@ -484,17 +378,9 @@ impl Index {
             return Ok(Vec::new());
         }
         sync_dir(self.head.parent().unwrap())?;
-        let mut live: HashSet<_> = self
-            .ranges
-            .iter()
-            .flat_map(|r| &r.batches)
-            .map(|p| p.id)
-            .collect();
+        let mut live = HashSet::new();
         let mut unused = Vec::new();
         for range in &self.ranges {
-            for batch in &range.batches {
-                batch.files(&self.root)?;
-            }
             if let Some(streams) = &range.streams {
                 live.insert(streams.id);
                 streams.recover(&self.root, &mut unused)?;
@@ -853,16 +739,6 @@ impl Index {
             let range = self.ranges.remove(at);
             let mut captures = Vec::new();
             let mut files = Vec::new();
-            for batch in range.batches {
-                captures.extend(
-                    batch
-                        .captures(&self.root)?
-                        .into_iter()
-                        .map(|v| (batch.archive, v)),
-                );
-                files.extend(batch.files(&self.root)?);
-                retired.push(batch.folder(&self.root));
-            }
             if let Some(streams) = range.streams {
                 let folder = streams.folder(&self.root);
                 streams.each_capture(&folder, |archive, capture| {
@@ -1039,34 +915,25 @@ impl Index {
             let mut sites = BTreeSet::from([segment.site.clone()]);
             let mut version = blake3::Hasher::new();
             version.update(&PARSER_VERSION.to_be_bytes());
-            let mut bounds = None;
-            let summaries = range
-                .batches
-                .iter()
-                .map(|p| &p.summary)
-                .chain(range.streams.iter().map(|s| &s.summary));
-            for summary in summaries {
-                let summary = summary
-                    .as_ref()
-                    .ok_or_else(|| corrupt("parsed descriptions not built".into()))?;
-                let (first, last) = bounds.get_or_insert((&summary.first, &summary.last));
-                *first = (*first).min(&summary.first);
-                *last = (*last).max(&summary.last);
-                sites.extend(summary.sites.iter().cloned());
-                version.update(summary.digest.as_slice());
-            }
-            if let Some(streams) = &range.streams {
-                version.update(&minicbor::to_vec(&streams.files).map_err(io::Error::other)?);
-            }
-            let (first, last) = bounds.unwrap();
+            let streams = range
+                .streams
+                .as_ref()
+                .ok_or_else(|| corrupt("parsed descriptions not built".into()))?;
+            let summary = streams
+                .summary
+                .as_ref()
+                .ok_or_else(|| corrupt("parsed descriptions not built".into()))?;
+            sites.extend(summary.sites.iter().cloned());
+            version.update(summary.digest.as_slice());
+            version.update(&minicbor::to_vec(&streams.files).map_err(io::Error::other)?);
             let upper = self.ranges.get(i + 1).and_then(|r| r.lower.as_ref());
             let id =
                 sha256(&minicbor::to_vec((source, &range.lower, upper)).map_err(io::Error::other)?);
             ranges.push(ParsedRange {
                 id,
                 version: *version.finalize().as_bytes(),
-                first: first.clone(),
-                last: last.clone(),
+                first: summary.first.clone(),
+                last: summary.last.clone(),
                 sites,
                 bytes: range.bytes(),
                 captures: range.count() as u64,

@@ -152,7 +152,7 @@ impl TableProvider for RowsProvider {
                     {
                         continue;
                     }
-                    if let Some(info) = plan_file_groups(file, &self.schema, predicate.as_ref()) {
+                    if let Some(info) = plan_file_groups(file, &self.schema, predicate.as_ref())? {
                         if !info.exact_rows {
                             exact_rows = false;
                         }

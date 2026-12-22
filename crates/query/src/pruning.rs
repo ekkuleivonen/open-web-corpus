@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::io;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
@@ -9,12 +11,13 @@ use datafusion::arrow::datatypes::{DataType, SchemaRef, TimeUnit};
 use datafusion::catalog::Session;
 use datafusion::common::stats::Precision;
 use datafusion::common::{Column, DFSchema, ScalarValue, Statistics};
+use datafusion::error::DataFusionError;
 use datafusion::logical_expr::{Expr, Operator};
 use datafusion::physical_optimizer::pruning::{
     PruningPredicate, PruningPredicateBuilder, PruningStatistics,
 };
 use owc_store::{
-    ParquetMetaData, ParquetStatistics, ParsedKey, RowsFile, RowsFormat, parquet_metadata,
+    CachedParquetMeta, ParquetStatistics, ParsedKey, RowsFile, RowsFormat, parquet_metadata,
 };
 
 fn string_literal(expr: &Expr) -> Option<&str> {
@@ -161,15 +164,16 @@ pub(crate) fn build_pruning_predicate(
 }
 
 struct ParquetGroupStats<'a> {
-    meta: &'a ParquetMetaData,
+    cached: &'a CachedParquetMeta,
     schema: &'a SchemaRef,
+    bloom_error: RefCell<Option<io::Error>>,
 }
 
 impl ParquetGroupStats<'_> {
     fn column_index(&self, column: &Column) -> Option<(usize, &DataType)> {
         let index = self.schema.index_of(&column.name).ok()?;
         let field = self.schema.field(index);
-        let parquet_schema = self.meta.file_metadata().schema_descr();
+        let parquet_schema = self.cached.metadata().file_metadata().schema_descr();
         let col_idx = parquet_schema
             .columns()
             .iter()
@@ -179,12 +183,13 @@ impl ParquetGroupStats<'_> {
 
     fn bound_values(&self, column: &Column, is_min: bool) -> Option<ArrayRef> {
         let (col_idx, data_type) = self.column_index(column)?;
-        let n = self.meta.num_row_groups();
+        let meta = self.cached.metadata();
+        let n = meta.num_row_groups();
         match data_type {
             DataType::Int64 => {
                 let mut builder = Int64Builder::with_capacity(n);
                 let mut any = false;
-                for rg in self.meta.row_groups() {
+                for rg in meta.row_groups() {
                     let value = rg.column(col_idx).statistics().and_then(|s| match s {
                         ParquetStatistics::Int64(v) => {
                             if is_min {
@@ -203,7 +208,7 @@ impl ParquetGroupStats<'_> {
             DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
                 let mut builder = TimestampNanosecondBuilder::with_capacity(n);
                 let mut any = false;
-                for rg in self.meta.row_groups() {
+                for rg in meta.row_groups() {
                     let value = rg.column(col_idx).statistics().and_then(|s| match s {
                         ParquetStatistics::Int64(v) => {
                             if is_min {
@@ -226,7 +231,7 @@ impl ParquetGroupStats<'_> {
             DataType::Boolean => {
                 let mut builder = BooleanBuilder::with_capacity(n);
                 let mut any = false;
-                for rg in self.meta.row_groups() {
+                for rg in meta.row_groups() {
                     let value = rg.column(col_idx).statistics().and_then(|s| match s {
                         ParquetStatistics::Boolean(v) => {
                             if is_min {
@@ -245,7 +250,7 @@ impl ParquetGroupStats<'_> {
             DataType::Utf8 => {
                 let mut builder = StringBuilder::with_capacity(n, n * 16);
                 let mut any = false;
-                for rg in self.meta.row_groups() {
+                for rg in meta.row_groups() {
                     let value = rg.column(col_idx).statistics().and_then(|s| match s {
                         ParquetStatistics::ByteArray(v) => {
                             let bytes = if is_min {
@@ -277,13 +282,14 @@ impl PruningStatistics for ParquetGroupStats<'_> {
     }
 
     fn num_containers(&self) -> usize {
-        self.meta.num_row_groups()
+        self.cached.metadata().num_row_groups()
     }
 
     fn null_counts(&self, column: &Column) -> Option<ArrayRef> {
         let (col_idx, _) = self.column_index(column)?;
         let counts: Vec<Option<u64>> = self
-            .meta
+            .cached
+            .metadata()
             .row_groups()
             .iter()
             .map(|rg| {
@@ -300,7 +306,8 @@ impl PruningStatistics for ParquetGroupStats<'_> {
 
     fn row_counts(&self) -> Option<ArrayRef> {
         let counts: Vec<u64> = self
-            .meta
+            .cached
+            .metadata()
             .row_groups()
             .iter()
             .map(|rg| rg.num_rows().max(0) as u64)
@@ -308,24 +315,68 @@ impl PruningStatistics for ParquetGroupStats<'_> {
         Some(Arc::new(UInt64Array::from(counts)) as ArrayRef)
     }
 
-    fn contained(&self, _column: &Column, _values: &HashSet<ScalarValue>) -> Option<BooleanArray> {
-        None
+    fn contained(&self, column: &Column, values: &HashSet<ScalarValue>) -> Option<BooleanArray> {
+        if values.is_empty() {
+            return None;
+        }
+        let (col_idx, data_type) = self.column_index(column)?;
+        if *data_type != DataType::Utf8 {
+            return None;
+        }
+        let mut literals = Vec::with_capacity(values.len());
+        for value in values {
+            match value {
+                ScalarValue::Utf8(Some(s))
+                | ScalarValue::Utf8View(Some(s))
+                | ScalarValue::LargeUtf8(Some(s)) => literals.push(s.as_str()),
+                _ => return None,
+            }
+        }
+        let filters = match self.cached.bloom_filters(col_idx) {
+            Ok(filters) => filters,
+            Err(error) => {
+                self.bloom_error.borrow_mut().get_or_insert(error);
+                return None;
+            }
+        };
+        let mut builder = BooleanBuilder::with_capacity(filters.len());
+        let mut pruned_any = false;
+        for filter in filters {
+            match filter {
+                Some(bloom) if !literals.iter().any(|s| bloom.check(*s)) => {
+                    builder.append_value(false);
+                    pruned_any = true;
+                }
+                _ => builder.append_null(),
+            }
+        }
+        pruned_any.then(|| builder.finish())
     }
 }
 
 pub(crate) fn prune_row_groups(
-    meta: &ParquetMetaData,
+    cached: &CachedParquetMeta,
     schema: &SchemaRef,
     predicate: &PruningPredicate,
-) -> Option<Vec<usize>> {
-    let stats = ParquetGroupStats { meta, schema };
-    let mask = predicate.prune(&stats).ok()?;
+) -> io::Result<Option<Vec<usize>>> {
+    let stats = ParquetGroupStats {
+        cached,
+        schema,
+        bloom_error: RefCell::new(None),
+    };
+    let mask = predicate.prune(&stats);
+    if let Some(error) = stats.bloom_error.into_inner() {
+        return Err(error);
+    }
+    let Ok(mask) = mask else {
+        return Ok(None);
+    };
     let kept: Vec<usize> = mask
         .into_iter()
         .enumerate()
         .filter_map(|(index, keep)| keep.then_some(index))
         .collect();
-    Some(kept)
+    Ok(Some(kept))
 }
 
 pub(crate) struct PlannedFile {
@@ -339,32 +390,34 @@ pub(crate) fn plan_file_groups(
     file: &RowsFile,
     schema: &SchemaRef,
     predicate: Option<&PruningPredicate>,
-) -> Option<PlannedFile> {
+) -> Result<Option<PlannedFile>, DataFusionError> {
     if file.format != RowsFormat::Parquet {
         let rows = file.rows.unwrap_or(0);
         let bytes = usize::try_from(file.bytes.saturating_mul(4)).unwrap_or(usize::MAX);
-        return Some(PlannedFile {
+        return Ok(Some(PlannedFile {
             row_groups: None,
             rows,
             bytes,
             exact_rows: file.rows.is_some(),
-        });
+        }));
     }
-    let Ok(Some(meta)) = parquet_metadata(file) else {
+    let Ok(Some(cached)) = parquet_metadata(file) else {
         let rows = file.rows.unwrap_or(0);
         let bytes = usize::try_from(file.bytes.saturating_mul(4)).unwrap_or(usize::MAX);
-        return Some(PlannedFile {
+        return Ok(Some(PlannedFile {
             row_groups: None,
             rows,
             bytes,
             exact_rows: false,
-        });
+        }));
     };
+    let meta = cached.metadata();
     if let Some(predicate) = predicate
-        && let Some(kept) = prune_row_groups(&meta, schema, predicate)
+        && let Some(kept) = prune_row_groups(&cached, schema, predicate)
+            .map_err(|error| DataFusionError::External(Box::new(error)))?
     {
         if kept.is_empty() {
-            return None;
+            return Ok(None);
         }
         let rows: usize = kept
             .iter()
@@ -375,12 +428,12 @@ pub(crate) fn plan_file_groups(
             .map(|&g| meta.row_group(g).total_byte_size().max(0) as usize)
             .sum();
         let all = kept.len() == meta.num_row_groups();
-        return Some(PlannedFile {
+        return Ok(Some(PlannedFile {
             row_groups: (!all).then_some(kept),
             rows,
             bytes,
             exact_rows: true,
-        });
+        }));
     }
     let rows = usize::try_from(meta.file_metadata().num_rows().max(0)).unwrap_or(usize::MAX);
     let bytes: usize = meta
@@ -388,12 +441,12 @@ pub(crate) fn plan_file_groups(
         .iter()
         .map(|rg| rg.total_byte_size().max(0) as usize)
         .sum();
-    Some(PlannedFile {
+    Ok(Some(PlannedFile {
         row_groups: None,
         rows,
         bytes,
         exact_rows: true,
-    })
+    }))
 }
 
 pub(crate) fn statistics_of(

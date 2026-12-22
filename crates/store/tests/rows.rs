@@ -2,7 +2,7 @@
 mod test_peer;
 
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -14,7 +14,6 @@ use owc_store::{
     CaptureRecord, Readers, RowsBuilder, RowsFile, RowsTable, Segment, Store, build_missing_rows,
     read_document_batches, read_rows_batches, snapshot,
 };
-use parquet::arrow::ArrowWriter;
 
 fn segment() -> Segment {
     Segment::from_key("example.com")
@@ -214,27 +213,6 @@ fn finishing_an_index_while_the_archive_is_open_builds_its_rows() {
     );
 }
 
-fn write_old_tables(dir: &Path, chunk: &Path, old: &Path) {
-    fs::create_dir(old).unwrap();
-    for table in [
-        RowsTable::Documents,
-        RowsTable::Dom,
-        RowsTable::Links,
-        RowsTable::Json,
-        RowsTable::Csv,
-        RowsTable::Captures,
-    ] {
-        let out = File::create(old.join(format!("{}.parquet", table.name()))).unwrap();
-        let mut writer = ArrowWriter::try_new(out, table.schema(), None).unwrap();
-        if let Some(file) = file_for(dir, chunk, table) {
-            for batch in read_rows_batches(&file, None, 1024).unwrap() {
-                writer.write(&batch.unwrap()).unwrap();
-            }
-        }
-        writer.close().unwrap();
-    }
-}
-
 #[test]
 fn committed_streams_cannot_advance_coverage_until_the_parsed_head_is_published() {
     let dir = test_peer::folder().unwrap();
@@ -260,65 +238,6 @@ fn committed_streams_cannot_advance_coverage_until_the_parsed_head_is_published(
     assert_eq!(inputs(), (both.clone(), first));
     assert_eq!(build(dir).unwrap(), 1);
     assert_eq!(inputs(), (both.clone(), both));
-}
-
-#[test]
-fn existing_parquet_batches_and_new_streams_share_one_segment_without_a_reparse() {
-    use owc_store::record::sha256;
-    let dir = test_peer::folder().unwrap();
-    let dir = dir.path();
-    let mut store = Store::open(dir).unwrap();
-    keep(&mut store, "/a", "html", Some("<a href=/b>b</a>"));
-    let chunk = seal(dir, &mut store);
-    build(dir).unwrap();
-    let current = file_for(dir, &chunk, RowsTable::Links).unwrap();
-    let folder = current.path.parent().unwrap();
-    let old = folder.with_file_name("1");
-    write_old_tables(dir, &chunk, &old);
-    let bytes = fs::read_dir(&old)
-        .unwrap()
-        .map(|f| f.unwrap().metadata().unwrap().len())
-        .sum::<u64>();
-    let id = store.records(&segment()).unwrap()[0].capture_id;
-    let key = owc_store::ParsedKey::new("https://example.com/a", Some((1, id))).unwrap();
-    let mut captures = minicbor::to_vec([(key, bytes, true)]).unwrap();
-    captures.extend(sha256(&captures));
-    fs::write(old.join("visits"), captures).unwrap();
-    let mut head = minicbor::to_vec((2, vec![(None::<u8>, vec![(1, 1, 1, 1, bytes)])])).unwrap();
-    head.extend(sha256(&head));
-    fs::write(
-        segment_dir(dir).join(format!("parsed-v{PARSER_VERSION}")),
-        head,
-    )
-    .unwrap();
-    assert_eq!(build(dir).unwrap(), 0);
-    assert_eq!(
-        link_count(&file_for(dir, &chunk, RowsTable::Links).unwrap()),
-        1
-    );
-    let before = owc_store::published_segment(dir, &segment(), |_| true)
-        .unwrap()
-        .unwrap();
-    fs::remove_file(old.join("visits")).unwrap();
-    let after = owc_store::published_segment(dir, &segment(), |_| false)
-        .unwrap()
-        .unwrap();
-    assert_eq!(after.source, before.source);
-    assert_eq!(after.ranges[0].version, before.ranges[0].version);
-    assert_eq!(after.ranges[0].first.capture, Some((1, id.into())));
-    keep(&mut store, "/b", "html", Some("<a href=/a>a</a>"));
-    assert_eq!(build(dir).unwrap(), 1);
-    assert_eq!(build(dir).unwrap(), 0);
-    let files = snapshot(dir).unwrap().remove(0).ranges.remove(0);
-    assert_eq!(
-        files
-            .iter()
-            .filter(|f| f.table == RowsTable::Links)
-            .map(link_count)
-            .sum::<usize>(),
-        2
-    );
-    assert_eq!(store.verify().unwrap(), 2);
 }
 
 #[test]

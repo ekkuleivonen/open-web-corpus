@@ -32,8 +32,8 @@ pub use parsed::{Key as ParsedKey, ParsedRange, Published, parsed_source};
 pub use readers::{FilePin, Pause, ReaderGuard, Readers};
 pub use record::{CaptureRecord, header};
 pub use rows_folder::{
-    Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows, build_missing_rows_with,
-    documents_schema, first_header, parquet_metadata, read_rows_batches,
+    CachedParquetMeta, Readable, RowsBatches, RowsBuilder, RowsTable, build_missing_rows,
+    build_missing_rows_with, documents_schema, first_header, parquet_metadata, read_rows_batches,
     read_rows_batches_in_groups, readable,
 };
 pub use segment::Segment;

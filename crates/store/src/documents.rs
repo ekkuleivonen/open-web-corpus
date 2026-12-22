@@ -7,7 +7,8 @@ use crate::RowsFile;
 use crate::archive::{Bodies, Records};
 use crate::chunk::hex;
 use crate::rows_folder::{
-    FORMATS, RowsBatches, damage, document_content_type, documents_schema, read_rows_batches,
+    FORMATS, RowsBatches, damage, document_content_type, documents_schema, parquet_metadata,
+    read_rows_batches,
 };
 use crate::segment::Segment;
 use crate::snapshot::DocumentsOf;
@@ -62,10 +63,43 @@ fn decode_hex_id(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+fn file_may_contain_any(file: &RowsFile, wanted: &HashSet<String>) -> io::Result<bool> {
+    if wanted.is_empty() {
+        return Ok(false);
+    }
+    let Some(cached) = parquet_metadata(file)? else {
+        return Ok(true);
+    };
+    let filters = cached.bloom_filters(0)?;
+    if filters.is_empty() {
+        return Ok(false);
+    }
+    Ok(filters.iter().any(|filter| match filter {
+        Some(bloom) => wanted.iter().any(|id| bloom.check(id.as_str())),
+        None => true,
+    }))
+}
+
 fn document_errors(
-    batches: Files,
+    of_files: &[RowsFile],
+    batch_size: usize,
     wanted: Option<&HashSet<String>>,
 ) -> io::Result<HashMap<String, Option<String>>> {
+    let mut left = VecDeque::new();
+    for file in of_files {
+        if let Some(ids) = wanted
+            && !file_may_contain_any(file, ids)?
+        {
+            continue;
+        }
+        left.push_back(file.clone());
+    }
+    let batches = Files {
+        left,
+        projection: None,
+        batch_size,
+        current: None,
+    };
     let mut rows = HashMap::new();
     for batch in batches {
         let batch = batch?;
@@ -315,7 +349,7 @@ pub fn read_document_batches_filtered(
         });
     }
     let archive = &of.archive;
-    let doc_rows = document_errors(files(None), wanted_ids)?;
+    let doc_rows = document_errors(&of.files, batch_size, wanted_ids)?;
     if wanted_ids.is_some() && doc_rows.is_empty() {
         return Ok(DocumentBatches { kind: Kind::Empty });
     }

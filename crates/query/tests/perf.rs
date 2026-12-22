@@ -4,9 +4,10 @@ mod test_peer;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use owc_query::{QueryLimits, Value, ask};
+use owc_query::{QueryLimits, Value, ask, ask_snapshot};
 use owc_store::{
-    CaptureRecord, Readers, RowsPolicy, Segment, Store, build_missing_rows_with, snapshot,
+    CaptureRecord, ReadView, Readers, RowsFormat, RowsPolicy, Segment, Store,
+    build_missing_rows_with, snapshot,
 };
 
 async fn measure(
@@ -157,4 +158,251 @@ async fn benchmark_sql_queries_over_multi_range_corpus() {
         .cost
         .display();
     assert!(plan_q7.contains("HashJoinExec"), "{plan_q7}");
+}
+
+async fn measure_browse(
+    dir: &std::path::Path,
+    segment: &Segment,
+    label: &str,
+    sql: &str,
+    limits: QueryLimits,
+    runs: usize,
+) -> Vec<Vec<Value>> {
+    let readers = Readers::new();
+    let mut timings = Vec::with_capacity(runs);
+    let mut ready_timings = Vec::with_capacity(runs);
+    let mut rows = Vec::new();
+    let mut last_plan = String::new();
+    for _ in 0..runs {
+        let started = Instant::now();
+        let guard = readers.enter();
+        let deadline = tokio::time::Instant::now() + limits.time;
+        let (_, read) = ReadView::open(dir, segment.clone(), Some(&guard)).unwrap();
+        let seg_files = read.ready_files(&guard).unwrap();
+        let ready_elapsed = started.elapsed();
+        let mut answer = ask_snapshot(vec![seg_files], sql, limits, deadline, guard)
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        while let Some(batch) = answer.next_rows().await {
+            out.extend(batch.unwrap());
+        }
+        let elapsed = started.elapsed();
+        timings.push(elapsed);
+        ready_timings.push(ready_elapsed);
+        last_plan = answer.cost.display();
+        rows = out;
+    }
+    let cold = timings[0];
+    let mut warm: Vec<Duration> = timings[1..].to_vec();
+    warm.sort_unstable();
+    let median_warm = warm[warm.len() / 2];
+    ready_timings.sort_unstable();
+    let median_ready = ready_timings[ready_timings.len() / 2];
+    let scanned_files: Vec<&str> = last_plan
+        .lines()
+        .filter(|l| l.contains("RowsExec:") || l.contains("DomExec:"))
+        .map(str::trim)
+        .collect();
+    println!(
+        "{label}: cold={cold:?} | warm_median={median_warm:?} | ready_files_median={median_ready:?} | rows={} | scans=[{}]",
+        rows.len(),
+        scanned_files.join("; "),
+    );
+    rows
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn benchmark_browse_single_url_queries() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let segment = Segment::from_key("example.com");
+    let base_ns: i64 = 1_780_000_000_000_000_000;
+
+    let mut html_body = String::from(
+        "<html><head><title>Article</title></head><body><nav><a href=\"/home\">Home</a><a href=\"/about\">About</a><a href=\"https://other.example.org/p\">External</a></nav><main><h1>Article Heading</h1>",
+    );
+    for p in 0..24 {
+        html_body.push_str(&format!(
+            "<section id=\"s{p}\"><h2>Section {p}</h2><p>Paragraph {p} with representative text content for DOM indexing and text slicing performance benchmarks across multi-range segments.</p><a href=\"/item/{p}\">Item {p}</a></section>"
+        ));
+    }
+    html_body.push_str("</main></body></html>");
+    let html_bytes = html_body.as_bytes();
+
+    let mut json_items = Vec::new();
+    for k in 0..30 {
+        json_items.push(format!(
+            "{{\"id\":{k},\"name\":\"item-{k}\",\"tags\":[\"alpha\",\"beta\"],\"price\":{}}}",
+            k * 10 + 99
+        ));
+    }
+    let json_body = format!("{{\"items\":[{}]}}", json_items.join(","));
+    let json_bytes = json_body.as_bytes();
+
+    let mut csv_body = String::from("id,name,category,value\n");
+    for r in 0..30 {
+        csv_body.push_str(&format!("{r},row-{r},cat-{},{}\n", r % 5, r * 100));
+    }
+    let csv_bytes = csv_body.as_bytes();
+
+    let mut html_id = String::new();
+    let mut json_id = String::new();
+    let mut csv_id = String::new();
+    let mut seq = 0i64;
+
+    for chunk in 0..4usize {
+        for i in 0..500usize {
+            let url = if i < 460 {
+                format!("https://example.com/page-{:04}", i % 230)
+            } else if i < 480 {
+                format!("https://example.com/api/item-{:03}.json", i - 460)
+            } else {
+                format!("https://example.com/data/table-{:03}.csv", i - 480)
+            };
+            let observed_at = base_ns + seq * 1_000_000;
+            seq += 1;
+            let mut record = CaptureRecord::new(&url, observed_at, "bench");
+            record.http_status = Some(200);
+            let payload = if i < 460 {
+                record.media_type = Some("text/html".into());
+                record.format = Some("html".into());
+                html_bytes
+            } else if i < 480 {
+                record.media_type = Some("application/json".into());
+                record.format = Some("json".into());
+                json_bytes
+            } else {
+                record.media_type = Some("text/csv".into());
+                record.format = Some("csv".into());
+                csv_bytes
+            };
+            let stored = store
+                .record_response(&segment, record, Some(payload), Some(payload))
+                .unwrap();
+            if chunk == 2 && i == 42 {
+                html_id = owc_store::hex(&stored.capture_id);
+            }
+            if chunk == 2 && i == 465 {
+                json_id = owc_store::hex(&stored.capture_id);
+            }
+            if chunk == 2 && i == 485 {
+                csv_id = owc_store::hex(&stored.capture_id);
+            }
+        }
+        store.finish_index(&segment).unwrap();
+    }
+
+    let make_policy = |secs: u64| RowsPolicy {
+        stream_bytes: 512 << 10,
+        split_bytes: 1 << 20,
+        now: Box::new(move || UNIX_EPOCH + Duration::from_secs(secs)),
+        ..Default::default()
+    };
+    let build_started = Instant::now();
+    build_missing_rows_with(dir.path(), make_policy(10_000), &AtomicBool::new(false)).unwrap();
+    build_missing_rows_with(dir.path(), make_policy(20_000), &AtomicBool::new(false)).unwrap();
+
+    for i in 0..400usize {
+        let url = format!("https://example.com/live-{i:04}");
+        let observed_at = base_ns + seq * 1_000_000;
+        seq += 1;
+        let mut record = CaptureRecord::new(&url, observed_at, "bench");
+        record.http_status = Some(200);
+        record.media_type = Some("text/html".into());
+        record.format = Some("html".into());
+        store
+            .record_response(&segment, record, Some(html_bytes), Some(html_bytes))
+            .unwrap();
+    }
+    build_missing_rows_with(dir.path(), make_policy(20_000), &AtomicBool::new(false)).unwrap();
+    for i in 400..500usize {
+        let url = format!("https://example.com/live-{i:04}");
+        let observed_at = base_ns + seq * 1_000_000;
+        seq += 1;
+        let mut record = CaptureRecord::new(&url, observed_at, "bench");
+        record.http_status = Some(200);
+        record.media_type = Some("text/html".into());
+        record.format = Some("html".into());
+        store
+            .record_response(&segment, record, Some(html_bytes), Some(html_bytes))
+            .unwrap();
+    }
+    let build_elapsed = build_started.elapsed();
+
+    let snap = snapshot(dir.path()).unwrap();
+    let seg = &snap[0];
+    let parquet_files = seg
+        .ranges
+        .iter()
+        .flatten()
+        .filter(|f| f.format == RowsFormat::Parquet)
+        .count();
+    let arrow_files = seg
+        .ranges
+        .iter()
+        .flatten()
+        .filter(|f| f.format == RowsFormat::Arrow)
+        .count();
+    let open_files = seg
+        .ranges
+        .iter()
+        .flatten()
+        .filter(|f| matches!(f.format, RowsFormat::Open(_)))
+        .count();
+    println!(
+        "browse corpus: ranges={}, parquet={parquet_files}, arrow={arrow_files}, open={open_files}, parsed_bytes={} KiB, build={build_elapsed:?}",
+        seg.ranges.len(),
+        seg.parsed_bytes >> 10,
+    );
+    assert!(seg.ranges.len() > 1);
+    assert!(seg.archives.iter().any(|a| a.open() && !a.ready()));
+
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let q_timeline = "SELECT capture_id, observed_at, http_status, flagged, flags, redirect_url, media_type, format, response_time, byte_length, has_body, content_sha256, requested_url, peer, fleet_id, lead(content_sha256) OVER (ORDER BY observed_at DESC, capture_id) AS previous_hash FROM captures WHERE site = 'example.com' AND url = 'https://example.com/page-0042' ORDER BY observed_at DESC, capture_id LIMIT 51 OFFSET 0";
+    let q_documents = format!(
+        "SELECT d.text, d.parse_error FROM captures c JOIN documents d USING (capture_id) WHERE c.site = 'example.com' AND c.capture_id = '{html_id}' LIMIT 1"
+    );
+    let q_links = format!(
+        "SELECT site_of(l.target_host) AS target_site, l.target_url, l.anchor_text FROM captures c JOIN links l USING (capture_id) WHERE c.site = 'example.com' AND c.capture_id = '{html_id}' ORDER BY target_site, l.target_url, l.node_index LIMIT 501"
+    );
+    let q_dom = format!(
+        "SELECT e.node_index, e.depth, e.kind, e.name, e.attributes, substr(e.text, 1, 500) AS text FROM captures c JOIN dom e USING (capture_id) WHERE c.site = 'example.com' AND c.capture_id = '{html_id}' ORDER BY e.node_index LIMIT 101 OFFSET 0"
+    );
+    let q_json = format!(
+        "SELECT e.value_index, e.parent_index, e.path, e.array_indices, e.kind, substr(e.raw, 1, 500) AS raw FROM captures c JOIN json e USING (capture_id) WHERE c.site = 'example.com' AND c.capture_id = '{json_id}' ORDER BY e.value_index LIMIT 101 OFFSET 0"
+    );
+    let q_csv = format!(
+        "SELECT e.row_index, e.cells, substr(e.raw, 1, 500) AS raw FROM captures c JOIN csv e USING (capture_id) WHERE c.site = 'example.com' AND c.capture_id = '{csv_id}' ORDER BY e.row_index LIMIT 101 OFFSET 0"
+    );
+
+    let r_timeline = measure_browse(
+        dir.path(),
+        &segment,
+        "browse_timeline",
+        q_timeline,
+        limits,
+        6,
+    )
+    .await;
+    assert_eq!(r_timeline.len(), 8);
+    let r_documents = measure_browse(
+        dir.path(),
+        &segment,
+        "browse_documents",
+        &q_documents,
+        limits,
+        6,
+    )
+    .await;
+    assert_eq!(r_documents.len(), 1);
+    let r_links = measure_browse(dir.path(), &segment, "browse_links", &q_links, limits, 6).await;
+    assert!(!r_links.is_empty());
+    let r_dom = measure_browse(dir.path(), &segment, "browse_dom", &q_dom, limits, 6).await;
+    assert!(!r_dom.is_empty());
+    let r_json = measure_browse(dir.path(), &segment, "browse_json", &q_json, limits, 6).await;
+    assert!(!r_json.is_empty());
+    let r_csv = measure_browse(dir.path(), &segment, "browse_csv", &q_csv, limits, 6).await;
+    assert!(!r_csv.is_empty());
 }
