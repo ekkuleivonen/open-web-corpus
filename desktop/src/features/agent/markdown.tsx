@@ -83,7 +83,7 @@ function CodeBlock({
 }: {
   lang: string;
   code: string;
-  onOpenSql?: (sql: string) => void;
+  onOpenSql?: (sql: string, newResearch?: boolean) => void;
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -108,7 +108,7 @@ function CodeBlock({
               type="button"
               size="xs"
               variant="ghost"
-              onClick={() => onOpenSql(code)}
+              onClick={(event) => onOpenSql(code, event.metaKey || event.ctrlKey)}
               className="h-5 gap-1.5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
             >
               Open in SQL
@@ -143,7 +143,7 @@ function CodeBlock({
 
 function renderInlineTokens(
   tokens: readonly Token[] | undefined,
-  onOpenUrl: (url: string) => void,
+  onOpenUrl: (url: string, newResearch?: boolean) => void,
   keyPrefix: string,
 ): ReactNode[] {
   if (!tokens || tokens.length === 0) return [];
@@ -210,7 +210,7 @@ function renderInlineTokens(
           <button
             key={key}
             type="button"
-            onClick={() => onOpenUrl(href)}
+            onClick={(event) => onOpenUrl(href, event.metaKey || event.ctrlKey)}
             title={`Browse ${href}`}
             className={
               autolink
@@ -245,8 +245,8 @@ function alignClass(align: "center" | "left" | "right" | null): string {
 
 function renderListItem(
   item: Tokens.ListItem,
-  onOpenUrl: (url: string) => void,
-  onOpenSql: ((sql: string) => void) | undefined,
+  onOpenUrl: (url: string, newResearch?: boolean) => void,
+  onOpenSql: ((sql: string, newResearch?: boolean) => void) | undefined,
   key: string,
 ): ReactNode {
   const children: ReactNode[] = [];
@@ -292,8 +292,8 @@ function renderListItem(
 
 function renderBlockToken(
   token: Token,
-  onOpenUrl: (url: string) => void,
-  onOpenSql: ((sql: string) => void) | undefined,
+  onOpenUrl: (url: string, newResearch?: boolean) => void,
+  onOpenSql: ((sql: string, newResearch?: boolean) => void) | undefined,
   key: string,
   animate: boolean,
 ): ReactNode {
@@ -432,8 +432,8 @@ const MarkdownTokenGroup = memo(function MarkdownTokenGroup({
 }: {
   source: string;
   prefix: string;
-  onOpenUrl: (url: string) => void;
-  onOpenSql?: (sql: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
+  onOpenSql?: (sql: string, newResearch?: boolean) => void;
 }) {
   const tokens = useMemo(() => (source ? marked.lexer(source, { gfm: true }) : []), [source]);
   if (tokens.length === 0) return null;
@@ -454,8 +454,8 @@ export function AssistantMarkdown({
   text: string;
   streaming?: boolean;
   compact?: boolean;
-  onOpenUrl: (url: string) => void;
-  onOpenSql?: (sql: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
+  onOpenSql?: (sql: string, newResearch?: boolean) => void;
 }) {
   const { settled, tail } = useMemo(() => splitStreamingMarkdown(text, streaming), [text, streaming]);
 

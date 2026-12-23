@@ -68,18 +68,21 @@ function loadBrowseModules(imports = {}) {
   const navigation = load("@/app/navigation");
   map["./navigation"] = navigation;
   map["@/app/navigation"] = navigation;
-  const tabsState = load("@/app/tabs-state");
-  map["./tabs-state"] = tabsState;
-  map["@/app/tabs-state"] = tabsState;
-  const tabs = load("@/app/tabs");
-  map["./tabs"] = tabs;
-  map["@/app/tabs"] = tabs;
+  const researchState = load("@/app/research-state");
+  map["./research-state"] = researchState;
+  map["@/app/research-state"] = researchState;
+  const research = load("@/app/research");
+  map["./research"] = research;
+  map["@/app/research"] = research;
   const session = load("@/app/session");
   map["./session"] = session;
   map["@/app/session"] = session;
-  const tabStrip = load("@/app/tab-strip");
-  map["./tab-strip"] = tabStrip;
-  map["@/app/tab-strip"] = tabStrip;
+  const researchHeader = load("@/app/research-header");
+  map["./research-header"] = researchHeader;
+  map["@/app/research-header"] = researchHeader;
+  const researchSidebar = load("@/app/research-sidebar");
+  map["./research-sidebar"] = researchSidebar;
+  map["@/app/research-sidebar"] = researchSidebar;
   for (const name of [
     "history",
     "fetch-now",
@@ -178,29 +181,51 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
       useRouterState: ({ select }) => select({ location: { pathname: "/browse" } }),
     },
   });
-  const { TabsProvider, useTabs } = modules["@/app/tabs"];
-  const { TabStrip } = modules["@/app/tab-strip"];
+  const { ResearchProvider, useResearch } = modules["@/app/research"];
+  const { ResearchHeader } = modules["@/app/research-header"];
+  const { ResearchSidebar } = modules["@/app/research-sidebar"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
   const { MenuCommands } = modules["@/app/menu-commands"];
   const { StatusBar } = modules["@/app/status-bar"];
 
-  let tabsApi = null;
+  let researchApi = null;
   function WorkspaceView() {
-    const api = useTabs();
-    tabsApi = api;
-    const { tabs, activeId } = api;
+    const api = useResearch();
+    researchApi = api;
+    const { researches, activeResearchId, operationalView } = api;
     return createElement(
       "div",
       null,
-      createElement(TabStrip),
-      tabs.map((tab) =>
-        tab.kind === "browse"
-          ? createElement(BrowseScreen, { key: tab.id, tab, active: tab.id === activeId })
-          : createElement(
+      createElement(ResearchHeader),
+      createElement(
+        "div",
+        null,
+        createElement(ResearchSidebar),
+        researches.map((item) => {
+          const researchActive = operationalView === null && item.id === activeResearchId;
+          return createElement(
+            "div",
+            { key: item.id, hidden: !researchActive },
+            createElement(BrowseScreen, {
+              researchId: item.id,
+              browse: item.browse,
+              active: researchActive && item.view === "browse",
+            }),
+            createElement(
               "div",
-              { key: tab.id, hidden: tab.id !== activeId, "data-tab-kind": tab.kind },
-              tab.kind === "sql" ? `SQL:${tab.sql}` : `UTILITY:${tab.view}`,
+              { hidden: !(researchActive && item.view === "sql"), "data-view-kind": "sql" },
+              `SQL:${item.sql.sql}`,
             ),
+            createElement(
+              "div",
+              { hidden: !(researchActive && item.view === "agent"), "data-view-kind": "agent" },
+              "AGENT",
+            ),
+          );
+        }),
+        operationalView !== null
+          ? createElement("div", { "data-operational-view": operationalView }, `UTILITY:${operationalView}`)
+          : null,
       ),
       createElement(StatusBar),
       createElement(MenuCommands, { scope }),
@@ -212,7 +237,7 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
       createElement(
         QueryClientProvider,
         { client },
-        createElement(TabsProvider, { scope, browseFetchOptions }, createElement(WorkspaceView)),
+        createElement(ResearchProvider, { scope, browseFetchOptions }, createElement(WorkspaceView)),
       ),
     );
   });
@@ -263,7 +288,7 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
     submit,
     click,
     text,
-    tabs: () => tabsApi,
+    research: () => researchApi,
     menu: (id) => act(async () => menuListener(id)),
   };
 }
@@ -277,7 +302,7 @@ test("history stack supports push, back, forward, replace and forward truncation
 
   state = history.pushHistory(state, "pricing");
   assert.deepEqual(history.currentEntry(state), { input: "pricing", tab: "content" });
-  assert.equal(history.canBack(state), false);
+  assert.equal(history.canBack(state), true);
   assert.equal(history.canForward(state), false);
 
   state = history.pushHistory(state, "https://acme.example/pricing");
@@ -290,8 +315,14 @@ test("history stack supports push, back, forward, replace and forward truncation
 
   state = history.goBack(state);
   assert.deepEqual(history.currentEntry(state), { input: "pricing", tab: "content" });
-  assert.equal(history.canBack(state), false);
+  assert.equal(history.canBack(state), true);
   assert.equal(history.canForward(state), true);
+
+  const atStartPage = history.goBack(state);
+  assert.equal(history.currentEntry(atStartPage), null);
+  assert.equal(history.canBack(atStartPage), false);
+  assert.equal(history.canForward(atStartPage), true);
+  assert.deepEqual(history.currentEntry(history.goForward(atStartPage)), { input: "pricing", tab: "content" });
 
   state = history.goForward(state);
   assert.deepEqual(history.currentEntry(state), { input: "https://acme.example/pricing", tab: "rows" });
@@ -345,10 +376,10 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   assert.match(partial.text, /2\/3 indexers answered.*97 of 100 archived captures.*3 captures awaiting indexing.*Missing sites: news\.example/);
 });
 
-test("TabStrip stays on top, Browse owns its per-tab toolbar, and Ctrl+L from SQL opens a Browse Start Page", async (t) => {
-  assert.equal(existsSync(path.join(__dirname, "../src/app/sidebar.tsx")), false);
-  assert.equal(existsSync(path.join(__dirname, "../src/app/browser-bar.tsx")), false);
-  assert.equal(existsSync(path.join(__dirname, "../src/features/browse/browse-context.tsx")), false);
+test("ResearchHeader stays on top, Browse owns its toolbar with Back to Start Page, and Ctrl+L from SQL focuses Browse without spawning a research", async (t) => {
+  assert.equal(existsSync(path.join(__dirname, "../src/app/tab-strip.tsx")), false);
+  assert.equal(existsSync(path.join(__dirname, "../src/app/tabs-state.ts")), false);
+  assert.equal(existsSync(path.join(__dirname, "../src/app/tabs.tsx")), false);
 
   const queries = [];
   const hitA = {
@@ -380,20 +411,14 @@ test("TabStrip stays on top, Browse owns its per-tab toolbar, and Ctrl+L from SQ
   };
 
   const ui = await mountBrowse(t, control);
-  assert.equal(document.querySelector('nav[aria-label="Primary"]'), null);
-  assert.ok(document.querySelector('[role="tablist"][aria-label="Workspace tabs"]'));
-  assert.equal(document.querySelectorAll('[role="tab"]').length, 1);
-  const headerActionButtons = [...document.querySelectorAll("header button")]
-    .filter((b) => !b.closest('[role="tablist"]'))
-    .map((b) => b.getAttribute("aria-label"));
-  assert.deepEqual(headerActionButtons, ["New tab", "Menu"]);
-  assert.equal(document.querySelector('header [data-testid="network-switcher"]'), null);
+  assert.ok(document.querySelector('[role="tablist"][aria-label="Research view"]'));
+  assert.equal(document.querySelectorAll('[role="tablist"][aria-label="Research view"] [role="tab"]').length, 3);
+  assert.ok(document.querySelector('header [data-testid="network-switcher"]') === null);
   assert.ok(document.querySelector('footer [data-testid="network-switcher"]'));
 
-  assert.equal(ui.headerInput(), null);
-  assert.equal(ui.toolbar(), null);
+  assert.ok(ui.headerInput() === null);
+  assert.ok(ui.toolbar() === null);
   assert.equal(ui.inputs().length, 1);
-  assert.ok(document.querySelector('[role="group"][aria-label="New tab mode"]'));
 
   const submitButton = () => document.querySelector('form[role="search"] button[type="submit"]');
   assert.equal(submitButton().textContent.trim(), "Go");
@@ -411,31 +436,38 @@ test("TabStrip stays on top, Browse owns its per-tab toolbar, and Ctrl+L from SQ
   assert.equal(submitButton().textContent.trim(), "Go");
 
   await ui.submit("pricing");
-  assert.equal(ui.headerInput(), null);
+  assert.ok(ui.headerInput() === null);
   assert.ok(ui.toolbar());
-  assert.equal(ui.button("Back").disabled, true);
+  assert.equal(ui.button("Back").disabled, false);
   assert.equal(ui.button("Forward").disabled, true);
   assert.equal(ui.inputs().length, 1);
   assert.equal(ui.toolbarInput().value, "pricing");
   assert.ok(ui.button("Reload"));
   assert.match(ui.text(), /Acme Pricing/);
 
+  await ui.click("Back");
+  assert.ok(ui.toolbar() === null);
+  assert.equal(ui.inputs().length, 1);
+  assert.equal(ui.input().value, "");
+
   await ui.menu("go-sql");
-  assert.equal(ui.headerInput(), null);
-  assert.equal(ui.toolbar(), null);
+  assert.ok(ui.headerInput() === null);
+  assert.ok(ui.toolbar() === null);
   assert.equal(ui.inputs().length, 0);
+  assert.equal(ui.research().researches.length, 1);
 
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
   });
-  assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
-  assert.equal(ui.toolbar(), null);
+  assert.equal(ui.research().researches.length, 1);
+  assert.equal(ui.research().active.view, "browse");
+  assert.ok(ui.toolbar() === null);
   assert.equal(ui.inputs().length, 1);
   assert.ok(document.activeElement === ui.input());
 
   await ui.submit("plans");
   assert.match(ui.text(), /Acme Pricing/);
-  assert.equal(document.querySelectorAll('[role="tab"]').length, 3);
+  assert.equal(ui.research().researches.length, 1);
   assert.deepEqual(
     queries.map((q) => q.input),
     ["pricing", "plans"],
@@ -501,10 +533,10 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   };
 
   const ui = await mountBrowse(t, control);
-  assert.equal(ui.toolbar(), null);
+  assert.ok(ui.toolbar() === null);
 
   await ui.submit("pricing");
-  assert.equal(ui.button("Back").disabled, true);
+  assert.equal(ui.button("Back").disabled, false);
   assert.equal(ui.button("Forward").disabled, true);
   assert.match(ui.text(), /2 pages across 2 sites.*50\/50.*3\/3 peers/);
   assert.match(ui.text(), /Acme Pricing.*https:\/\/acme\.example\/pricing.*4 captures.*Transparent monthly plans/);
@@ -536,7 +568,7 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   ]);
 
   await ui.menu("go-sql");
-  assert.equal(ui.toolbar(), null);
+  assert.ok(ui.toolbar() === null);
   assert.equal(ui.inputs().length, 0);
   assert.ok(document.querySelector("[hidden]"));
   await ui.menu("go-browse");
@@ -911,7 +943,7 @@ test("auto-fetch handles requestCrawl failure with retry, timeout fallback, canc
   queryBehavior = "found";
   missNextPageB = true;
   await act(async () => {
-    ui.tabs().openBrowseUrl(ui.tabs().activeId, pageB.url);
+    ui.research().openBrowseUrl(ui.research().activeResearchId, pageB.url);
     await new Promise((resolve) => setTimeout(resolve, 25));
   });
   assert.equal(crawls.length, crawlsBeforeLink + 1);
@@ -1093,7 +1125,7 @@ test("omnibox clear stays clickable on loaded page, Escape and blur restore URL,
   assert.ok(ui.button("Cancel query"));
   await ui.click("Cancel query");
   assert.doesNotMatch(ui.text(), /Could not complete lookup/);
-  assert.equal(ui.toolbar(), null);
+  assert.ok(ui.toolbar() === null);
   assert.equal(ui.input().value, "slow lookup");
 
   await ui.submit(hitA.url);
@@ -1182,7 +1214,9 @@ test("multiple mounted Browse tabs produce unique page-tab and page-panel DOM ID
   });
 
   await ui.submit(hitA.url);
-  await ui.click("New tab");
+  await act(async () => {
+    ui.research().newResearch();
+  });
   await ui.submit(hitB.url);
 
   const pageTabIds = [...document.querySelectorAll('[role="tablist"][aria-label="Page views"] [role="tab"]')].map(
@@ -1191,12 +1225,13 @@ test("multiple mounted Browse tabs produce unique page-tab and page-panel DOM ID
   assert.equal(pageTabIds.length, 6);
   assert.equal(new Set(pageTabIds).size, 6);
 
-  const panelIds = [...document.querySelectorAll('[role="tabpanel"]')].map((el) => el.id);
+  const panelIds = [...document.querySelectorAll('[id*="-page-panel-"][role="tabpanel"]')].map((el) => el.id);
   assert.equal(panelIds.length, 2);
   assert.equal(new Set(panelIds).size, 2);
 
-  const workspaceTabs = [...document.querySelectorAll('[role="tablist"][aria-label="Workspace tabs"] [role="tab"]')];
-  await act(async () => workspaceTabs[0].click());
+  await act(async () => {
+    ui.research().selectResearch(ui.research().researches[0].id);
+  });
   await act(async () => {
     window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "l", ctrlKey: true, bubbles: true, cancelable: true }));
   });

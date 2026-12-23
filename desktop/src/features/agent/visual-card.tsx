@@ -26,8 +26,8 @@ export type VisualCardProps = {
   visual: VisualDefinition;
   scope: Scope;
   sqlNumber?: number;
-  onOpenSql: (sql: string) => void;
-  onOpenUrl: (url: string) => void;
+  onOpenSql: (sql: string, newResearch?: boolean) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
   onResolved?: (summary: { rows: number; coverage: string; uncertain: boolean }) => void;
   chartRenderer?: (props: { spec: Record<string, unknown>; rows: Record<string, Value>[] }) => ReactNode;
 };
@@ -344,7 +344,7 @@ export function VisualCard({
             type="button"
             size="xs"
             variant="ghost"
-            onClick={() => onOpenSql(visual.sql)}
+            onClick={(event) => onOpenSql(visual.sql, event.metaKey || event.ctrlKey)}
             className="text-muted-foreground hover:text-foreground"
           >
             SQL
@@ -363,7 +363,7 @@ export function VisualCard({
               <Button type="button" size="xs" variant="outline" onClick={() => void query.refetch()}>
                 Retry
               </Button>
-              <Button type="button" size="xs" variant="outline" onClick={() => onOpenSql(visual.sql)}>
+              <Button type="button" size="xs" variant="outline" onClick={(event) => onOpenSql(visual.sql, event.metaKey || event.ctrlKey)}>
                 Inspect SQL
                 <ArrowUpRight />
               </Button>
@@ -629,7 +629,7 @@ function VisualTable({
   countryColumnIndex: number;
   countryLabel: string | null;
   onClearCountry: () => void;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
 }) {
   const explicitUrlColumn = visual.kind === "table" ? visual.spec.url_column : undefined;
   const urlColumnIndex = useMemo(
@@ -683,7 +683,7 @@ function VisualTable({
                   className="inline-flex max-w-full items-center gap-1 text-left font-mono text-info-foreground hover:underline"
                   title={url}
                   aria-label={`Browse ${url}`}
-                  onClick={() => onOpenUrl(url)}
+                  onClick={(event) => onOpenUrl(url, event.metaKey || event.ctrlKey)}
                 >
                   <span className="min-w-0 truncate">{displayUrl}</span>
                   <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />

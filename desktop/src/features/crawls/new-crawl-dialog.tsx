@@ -1,6 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { newCrawlSheet } from "@/app/session";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useStatus } from "@/features/peer/queries";
 import type { NewCrawl, Scope } from "@/lib/control";
@@ -16,7 +16,7 @@ export function NewCrawlDialog() {
 function RequestDialog({ initial, scope }: { initial: NewCrawl; scope: Scope }) {
   const request = useRequestCrawl(scope);
   const navigate = useNavigate();
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const status = useStatus();
   const solo = Boolean(status.data?.peer && status.data.peer.boardPeers <= 1);
   const close = () => newCrawlSheet.set(null);
@@ -45,7 +45,7 @@ function RequestDialog({ initial, scope }: { initial: NewCrawl; scope: Scope }) 
               type="button"
               onClick={() => {
                 close();
-                if (tabs) tabs.openUtilityTab("network");
+                if (research) research.openOperational("network");
                 else void navigate({ to: "/network" });
               }}
               className="shrink-0 font-medium text-info-foreground hover:underline"

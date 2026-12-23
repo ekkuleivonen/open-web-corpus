@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { UserPlus, X } from "lucide-react";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { PeerClusterTiles } from "@/components/tile-meters";
 import { NetworkSwitcher } from "@/features/network/network-switcher";
 import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
@@ -13,7 +13,7 @@ import { lastActionError } from "./session";
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
   const actionError = useStore(lastActionError);
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const peer = data?.peer;
   const network = data?.network;
   const shortNetworkId = peer ? peer.networkId.slice(0, 12) : null;
@@ -57,10 +57,10 @@ export function StatusBar() {
 
   return (
     <footer className="type-telemetry flex h-6 shrink-0 items-center gap-2.5 overflow-hidden border-t bg-sidebar px-3 text-[11px] whitespace-nowrap text-muted-foreground">
-      {tabs ? (
+      {research ? (
         <button
           type="button"
-          onClick={() => tabs.openUtilityTab("peer")}
+          onClick={() => research.openOperational("peer")}
           className="flex shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap hover:text-foreground"
         >
           {peerLabel}
@@ -86,10 +86,10 @@ export function StatusBar() {
                 )}
                 <span className="shrink-0 text-muted-foreground/85">{shortNetworkId}</span>
                 <span aria-hidden className="text-muted-foreground/50">·</span>
-                {tabs ? (
+                {research ? (
                   <button
                     type="button"
-                    onClick={() => tabs.openUtilityTab("network")}
+                    onClick={() => research.openOperational("network")}
                     className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
                   >
                     {peer.boardPeers <= 1 && noNeighbours ? (
@@ -115,9 +115,19 @@ export function StatusBar() {
           )}
           <span className="flex shrink-0 items-center gap-2.5">
             <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-            <span className="whitespace-nowrap text-foreground/80">
-              {count(peer.activeCrawls, "crawl")} running
-            </span>
+            {research ? (
+              <button
+                type="button"
+                onClick={() => research.openOperational("crawls")}
+                className="cursor-default whitespace-nowrap text-foreground/80 hover:text-foreground"
+              >
+                {count(peer.activeCrawls, "crawl")} running
+              </button>
+            ) : (
+              <span className="whitespace-nowrap text-foreground/80">
+                {count(peer.activeCrawls, "crawl")} running
+              </span>
+            )}
           </span>
         </div>
       )}

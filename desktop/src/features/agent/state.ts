@@ -441,16 +441,6 @@ export function isBlankAgentStartPage(tab: AgentTab): boolean {
   return tab.fromStartPage && tab.items.length === 0 && tab.contexts.length === 0;
 }
 
-export function canConvertAgentFromStartPage(tab: AgentTab): boolean {
-  return (
-    tab.fromStartPage &&
-    tab.items.length === 0 &&
-    tab.contexts.length === 0 &&
-    tab.sessionId === null &&
-    tab.sessionStatus === "idle"
-  );
-}
-
 export function hasPendingApproval(tab: AgentTab): boolean {
   return tab.items.some(
     (item) => (item.kind === "crawl-approval" || item.kind === "view-approval") && item.decision === "pending",
@@ -487,7 +477,13 @@ export function agentTabTitle(tab: AgentTab): string {
 }
 
 export function addAgentContext(tab: AgentTab, context: AgentContextChip): AgentTab {
-  if (tab.contexts.some((existing) => existing.id === context.id)) return tab;
+  const index = tab.contexts.findIndex((existing) => existing.id === context.id);
+  if (index >= 0) {
+    if (JSON.stringify(tab.contexts[index]) === JSON.stringify(context)) return tab;
+    const next = [...tab.contexts];
+    next[index] = context;
+    return { ...tab, contexts: next };
+  }
   return { ...tab, contexts: [...tab.contexts, context] };
 }
 
@@ -805,6 +801,16 @@ export function settleAgentCrawl(
 
 export function cancelAgentTurnState(tab: AgentTab): AgentTab {
   const items = cancelRunningTools(tab.items);
+  if (tab.sessionStatus === "starting" && tab.sessionId === null) {
+    return {
+      ...tab,
+      sessionStatus: "idle",
+      statusMessage: null,
+      activeTurnStartedAt: null,
+      lastTurnOutcome: "cancelled",
+      items,
+    };
+  }
   return {
     ...tab,
     items,

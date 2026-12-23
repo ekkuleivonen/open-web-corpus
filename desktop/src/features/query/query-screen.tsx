@@ -1,9 +1,8 @@
-import { Link } from "@tanstack/react-router";
-import { AlignLeft, ArrowLeft, BookOpen, Compass, Layers, Play, Square, SquareTerminal } from "lucide-react";
-import { useRef, useState } from "react";
+import { AlignLeft, BookOpen, History, Layers, Play, Square } from "lucide-react";
+import { type MouseEvent, useRef, useState } from "react";
+import { useOptionalResearch } from "@/app/research";
+import { DEFAULT_SQL, type SqlState } from "@/app/research-state";
 import { queryDraft, selectedViewName } from "@/app/session";
-import { useOptionalTabs } from "@/app/tabs";
-import { DEFAULT_SQL, type SqlTab } from "@/app/tabs-state";
 import type { CodeEditorHandle } from "@/components/code-editor";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { Inspector, InspectorButton } from "@/components/layout/screen";
@@ -36,27 +35,17 @@ const NO_TABLES: TableInfo[] = [];
 const NO_VIEWS: ViewInfo[] = [];
 
 export type QueryScreenProps = {
-  tab?: SqlTab;
-  onSqlChange?: (sql: string) => void;
-  onRun?: () => void;
-  onCancel?: () => void;
-  onClear?: () => void;
-  onToggleInspector?: () => void;
-  onSwitchToBrowse?: () => void;
-  onSwitchToAgent?: () => void;
+  researchId?: string;
+  sqlState?: SqlState;
 };
 
-export function QueryScreen({
-  tab,
-  onSqlChange,
-  onRun,
-  onCancel,
-  onClear,
-  onToggleInspector,
-  onSwitchToBrowse,
-  onSwitchToAgent,
-}: QueryScreenProps = {}) {
-  const tabs = useOptionalTabs();
+function historyPreview(sql: string): string {
+  const compact = sql.replace(/\s+/g, " ").trim();
+  return compact.length > 72 ? `${compact.slice(0, 71)}…` : compact;
+}
+
+export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
+  const research = useOptionalResearch();
   const draft = useStore(queryDraft);
   const sharedRun = useStore(queryRun);
   const [localOpen, setLocalOpen] = useState(true);
@@ -65,36 +54,29 @@ export function QueryScreen({
   const [executedSql, setExecutedSql] = useState<string | null>(null);
   const editor = useRef<CodeEditorHandle>(null);
   const tables = useTables().data;
-  const viewScope = tabs?.scope ?? draft?.scope ?? null;
+  const viewScope = research?.scope ?? draft?.scope ?? null;
   const viewsQuery = useViews(viewScope);
   const views = viewsQuery.data ?? NO_VIEWS;
 
-  const sql = tab ? tab.sql : (draft?.sql ?? DEFAULT_SQL);
-  const run = tab ? tab.run : sharedRun;
-  const open = tab ? tab.inspectorOpen : localOpen;
-  const isPrefilled = sql.trim() !== "" && (Boolean(tab?.prefilled) || sql !== DEFAULT_SQL);
-
-  const switchToBrowse =
-    tab?.fromStartPage && run.status === "idle"
-      ? (onSwitchToBrowse ?? (tabs ? () => tabs.convertSqlTabToBrowse(tab.id) : undefined))
-      : undefined;
-
-  const switchToAgent =
-    tab?.fromStartPage && run.status === "idle"
-      ? (onSwitchToAgent ?? (tabs ? () => tabs.convertSqlTabToAgent(tab.id) : undefined))
-      : undefined;
+  const activeSqlState = sqlState ?? research?.active.sql;
+  const activeResearchId = researchId ?? research?.active.id;
+  const sql = activeSqlState ? activeSqlState.sql : (draft?.sql ?? DEFAULT_SQL);
+  const sqlHistory = activeSqlState?.history ?? [];
+  const run = activeSqlState ? activeSqlState.run : sharedRun;
+  const open = activeSqlState ? activeSqlState.inspectorOpen : localOpen;
+  const isPrefilled = sql.trim() !== "" && (Boolean(activeSqlState?.prefilled) || sql !== DEFAULT_SQL);
 
   const toggleInspector = () => {
-    if (onToggleInspector) {
-      onToggleInspector();
+    if (research && activeResearchId) {
+      research.toggleSqlInspector(activeResearchId);
     } else {
       setLocalOpen((value) => !value);
     }
   };
 
   const setSql = (next: string) => {
-    if (onSqlChange) {
-      onSqlChange(next);
+    if (research && activeResearchId) {
+      research.setSqlText(activeResearchId, next);
     } else {
       queryDraft.set({ ...draft, sql: next });
     }
@@ -104,61 +86,70 @@ export function QueryScreen({
     const selected = editor.current?.getSelection?.().trim();
     if (selected) {
       setExecutedSql(selected);
-      if (tabs && tab) {
-        tabs.runSql(tab.id, selected);
+      if (research && activeResearchId) {
+        research.runSql(activeResearchId, selected);
       } else {
         runQuery(selected, draft?.scope);
       }
       return;
     }
     setExecutedSql(sql);
-    if (onRun) {
-      onRun();
+    if (research && activeResearchId) {
+      research.runSql(activeResearchId);
     } else {
       runQuery(sql, draft?.scope);
     }
   };
 
   const openOrRunPreview = (previewSql: string) => {
-    const hasUnsavedWork = run.status !== "idle" || (sql.trim() !== "" && sql !== DEFAULT_SQL);
-    if (tabs && hasUnsavedWork) {
-      const nextId = tabs.openSqlTab(previewSql);
-      tabs.runSql(nextId, previewSql);
+    if (research) {
+      setExecutedSql(previewSql);
+      research.openSql(previewSql, { run: true });
       return;
     }
     pickStarter(previewSql, true);
   };
 
-  const askAgent = () => {
-    if (!tabs) return;
+  const restoreHistory = (entry: string) => {
+    if (research && activeResearchId) {
+      research.restoreSqlHistory(activeResearchId, entry);
+    } else {
+      setSql(entry);
+    }
+    editor.current?.focus();
+  };
+
+  const askAgent = (event?: MouseEvent) => {
+    if (!research) return;
     const summary =
       run.status === "done"
         ? `${count(run.result.rows.length, "row")} · ${run.result.coverage}`
         : null;
     const error = run.status === "failed" ? run.message : null;
-    tabs.openAgentTab({
+    research.openAgent({
       contexts: [
         buildSqlContextChip({
           sql,
           summary,
           error,
-          idSuffix: tab?.id,
+          idSuffix: activeResearchId,
         }),
       ],
+      newResearch: Boolean(event && (event.metaKey || event.ctrlKey)),
     });
   };
 
   const cancel = () => {
-    if (onCancel) {
-      onCancel();
+    if (research && activeResearchId) {
+      research.cancelSql(activeResearchId);
     } else {
       cancelQuery();
     }
   };
 
   const clear = () => {
-    if (onClear) {
-      onClear();
+    if (research && activeResearchId) {
+      research.clearSql(activeResearchId);
     } else {
       clearQuery();
     }
@@ -166,15 +157,11 @@ export function QueryScreen({
 
   const pickStarter = (starter: string, runImmediately = false) => {
     clear();
-    if (onSqlChange) {
-      onSqlChange(starter);
-    } else {
-      queryDraft.set({ sql: starter });
-    }
+    setSql(starter);
     if (runImmediately) {
       setExecutedSql(starter);
-      if (tabs && tab) {
-        tabs.runSql(tab.id, starter);
+      if (research && activeResearchId) {
+        research.runSql(activeResearchId, starter);
       } else {
         runQuery(starter, draft?.scope);
       }
@@ -186,39 +173,24 @@ export function QueryScreen({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div role="toolbar" aria-label="SQL toolbar" className="flex h-10 shrink-0 items-center gap-3 border-b px-4">
-        {switchToBrowse && (
-          <div role="group" aria-label="New tab mode" className="inline-flex shrink-0 rounded-md border bg-accent p-0.5">
-            <Button type="button" size="xs" variant="segment" aria-pressed={false} onClick={switchToBrowse}>
-              <Compass className="size-3.5" />
-              Browse
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="segment"
-              aria-pressed={true}
-              onClick={() => editor.current?.focus()}
-            >
-              <SquareTerminal className="size-3.5" />
-              SQL
-            </Button>
-            {switchToAgent && (
-              <Button type="button" size="xs" variant="segment" aria-pressed={false} onClick={switchToAgent}>
-                <AgentIcon className="size-3.5" />
-                Agent
-              </Button>
-            )}
-          </div>
-        )}
         <p className="min-w-0 truncate text-xs text-muted-foreground">Read-only SQL across the network</p>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {!tabs && !tab && draft?.from && (
-            <Button variant="outline" size="sm" asChild>
-              <Link to={draft.from === "/crawls" ? "/crawls" : draft.from === "/views" ? "/views" : "/browse"}>
-                <ArrowLeft />
-                Back to {draft.from === "/crawls" ? "Crawls" : draft.from === "/views" ? "Views" : "Browse"}
-              </Link>
-            </Button>
+          {sqlHistory.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="ghost" size="sm" title="Previous SQL queries in this research">
+                  <History />
+                  Recent ({sqlHistory.length})
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="max-w-96 min-w-64">
+                {sqlHistory.map((entry, index) => (
+                  <DropdownMenuItem key={`${index}:${entry}`} onSelect={() => restoreHistory(entry)}>
+                    <span className="truncate font-mono text-xs">{historyPreview(entry)}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -258,7 +230,7 @@ export function QueryScreen({
               Save as view
             </Button>
           )}
-          {tabs && (
+          {research && (
             <Button
               type="button"
               variant="outline"
@@ -310,7 +282,7 @@ export function QueryScreen({
               <p className="font-medium text-destructive-foreground">SQL failed</p>
               <p className="my-2 font-mono wrap-anywhere whitespace-pre-wrap select-text">{run.message}</p>
               <div className="flex flex-wrap gap-2">
-                {tabs && (
+                {research && (
                   <Button size="xs" onClick={askAgent}>
                     <AgentIcon />
                     Ask Agent to fix
@@ -322,13 +294,21 @@ export function QueryScreen({
               </div>
             </div>
           ) : run.status === "done" ? (
-            <ResultsTable
-              key={run.id}
-              result={run.result}
-              sql={executedSql ?? sql}
-              sqlChanged={executedSql !== null && executedSql.trim() !== sql.trim()}
-              onRerun={submit}
-            />
+            (() => {
+              const ranSql =
+                "sql" in run && typeof run.sql === "string" && run.sql.length > 0
+                  ? run.sql
+                  : (executedSql ?? sql);
+              return (
+                <ResultsTable
+                  key={run.id}
+                  result={run.result}
+                  sql={ranSql}
+                  sqlChanged={ranSql.trim() !== sql.trim()}
+                  onRerun={submit}
+                />
+              );
+            })()
           ) : isPrefilled ? (
             <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto p-4">
               <p className="text-xs text-muted-foreground">
@@ -347,10 +327,10 @@ export function QueryScreen({
             onPreview={(table) => openOrRunPreview(previewQuery(table.name))}
             onPreviewView={(view) => openOrRunPreview(previewQuery(`views.${view.name}`))}
             onInspectView={
-              tabs
+              research
                 ? (view) => {
                     selectedViewName.set(view.name);
-                    tabs.openUtilityTab("views");
+                    research.openOperational("views");
                   }
                 : undefined
             }

@@ -120,14 +120,14 @@ test("BrowserSandboxBanner shows one-click enable in Workspace and Finish, updat
 
   await renderBanner(client.getQueryData(statusKey).peer.browser, "card");
   assert.match(document.body.textContent, /Running without sandbox is enabled\. Checking the peer’s browser…/);
-  assert.equal(document.querySelector("button"), null);
+  assert.ok(document.querySelector("button") === null);
 });
 
 test("StatusBar reflects blocked sandbox, checking state, and running peer", () => {
   function renderStatus(browser) {
     const { StatusBar } = loader({
       "@tanstack/react-router": { Link: "a" },
-      "@/app/tabs": { useOptionalTabs: () => null },
+      "@/app/research": { useOptionalResearch: () => null },
       "@/features/network/network-switcher": { NetworkSwitcher: () => null },
       "@/features/peer/queries": {
         useStatus: () => ({

@@ -1,7 +1,7 @@
 import { Check, Copy, Pencil, Plus, SquareTerminal, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { selectedViewName, useOpenQuery } from "@/app/session";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { EmptyState, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
@@ -44,7 +44,7 @@ export function ViewsScreen() {
 }
 
 export function ViewsWorkspace({ scope }: { scope: Scope }) {
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const openQuery = useOpenQuery("/views", scope);
   const viewsQuery = useViews(scope);
   const deleteView = useDeleteView(scope);
@@ -300,13 +300,13 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                     <SquareTerminal />
                     Open in SQL
                   </Button>
-                  {tabs && (
+                  {research && (
                     <Button
                       type="button"
                       variant="outline"
                       size="xs"
                       onClick={() =>
-                        tabs.openAgentTab({
+                        research.openAgent({
                           contexts: [buildViewAgentContext(selectedView)],
                         })
                       }
@@ -409,8 +409,10 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                     <AssistantMarkdown
                       text={selectedView.description}
                       compact
-                      onOpenUrl={(url) => tabs?.openBrowseTab(url)}
-                      onOpenSql={(snippet) => openQuery(snippet)}
+                      onOpenUrl={(url, newResearch) => research?.openBrowse(url, { newResearch })}
+                      onOpenSql={(snippet, newResearch) =>
+                        research ? research.openSql(snippet, { newResearch }) : openQuery(snippet)
+                      }
                     />
                   </section>
                 )}

@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
 import { StateDot, type Tone } from "@/components/state-dot";
@@ -46,7 +46,7 @@ export type PageTabProps = {
   hit: OmniboxHit;
   capture: TimelineCapture;
   tab: PageTab;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
 };
 
 export type PageViewProps = {
@@ -56,7 +56,7 @@ export type PageViewProps = {
   tab: PageTab;
   fetchOptions?: BrowseFetchOptions;
   onTabChange: (tab: PageTab) => void;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
   onRefresh: () => void;
   renderTimeline?: (props: {
     scope: Scope;
@@ -80,7 +80,7 @@ export function PageView({
   renderTimeline,
   renderTab,
 }: PageViewProps) {
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const queryClient = useQueryClient();
   const idPrefix = useId();
   const [refreshTick, setRefreshTick] = useState(0);
@@ -159,7 +159,7 @@ export function PageView({
           error={timeline.error}
           coverage={timeline.coverage}
           indexingUncertain={timeline.indexingUncertain}
-          fetchOptions={fetchOptions ?? tabs?.browseFetchOptions}
+          fetchOptions={fetchOptions ?? research?.browseFetchOptions}
           onSelectCapture={handleSelectCapture}
           onLoadMore={timeline.loadMore}
           onRetry={timeline.retry}
@@ -178,13 +178,13 @@ export function PageView({
               {heading}
             </h1>
             <div className="flex shrink-0 items-center gap-1.5">
-              {tabs && (
+              {research && (
                 <Button
                   type="button"
                   size="xs"
                   variant="outline"
-                  onClick={() =>
-                    tabs.openAgentTab({
+                  onClick={(event) =>
+                    research.openAgent({
                       contexts: [
                         buildBrowseContextChip({
                           url: hit.url,
@@ -194,6 +194,7 @@ export function PageView({
                           observedAt: selectedCapture?.observedAt ?? hit.observedAt,
                         }),
                       ],
+                      newResearch: event.metaKey || event.ctrlKey,
                     })
                   }
                 >

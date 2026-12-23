@@ -167,18 +167,21 @@ function loadAgentWorkspaceModules(imports = {}) {
   const navigation = load("@/app/navigation");
   map["./navigation"] = navigation;
   map["@/app/navigation"] = navigation;
-  const tabsState = load("@/app/tabs-state");
-  map["./tabs-state"] = tabsState;
-  map["@/app/tabs-state"] = tabsState;
-  const tabs = load("@/app/tabs");
-  map["./tabs"] = tabs;
-  map["@/app/tabs"] = tabs;
+  const researchState = load("@/app/research-state");
+  map["./research-state"] = researchState;
+  map["@/app/research-state"] = researchState;
+  const research = load("@/app/research");
+  map["./research"] = research;
+  map["@/app/research"] = research;
   const session = load("@/app/session");
   map["./session"] = session;
   map["@/app/session"] = session;
-  const tabStrip = load("@/app/tab-strip");
-  map["./tab-strip"] = tabStrip;
-  map["@/app/tab-strip"] = tabStrip;
+  const researchHeader = load("@/app/research-header");
+  map["./research-header"] = researchHeader;
+  map["@/app/research-header"] = researchHeader;
+  const researchSidebar = load("@/app/research-sidebar");
+  map["./research-sidebar"] = researchSidebar;
+  map["@/app/research-sidebar"] = researchSidebar;
   const outputsIsland = load("@/features/agent/outputs-island");
   map["./outputs-island"] = outputsIsland;
   map["@/features/agent/outputs-island"] = outputsIsland;
@@ -339,21 +342,22 @@ async function mountAgentWorkspace(
   const client = new QueryClient();
   const root = createRoot(document.querySelector("main"));
 
-  const { TabsProvider, useTabs } = modules["@/app/tabs"];
-  const { TabStrip } = modules["@/app/tab-strip"];
+  const { ResearchProvider, useResearch } = modules["@/app/research"];
+  const { ResearchHeader } = modules["@/app/research-header"];
+  const { ResearchSidebar } = modules["@/app/research-sidebar"];
   const { MenuCommands } = modules["@/app/menu-commands"];
   const { BrowseScreen } = modules["@/features/browse/browse-screen"];
   const { QueryScreen } = modules["@/features/query/query-screen"];
   const { AgentScreen } = modules["@/features/agent/agent-screen"];
 
-  let tabsHandle = null;
+  let researchHandle = null;
 
   function TestApp({ activeScope }) {
     return createElement(
       QueryClientProvider,
       { client },
       createElement(
-        TabsProvider,
+        ResearchProvider,
         { scope: activeScope, crawlWatchOptions },
         createElement(InnerShell, { activeScope }),
       ),
@@ -361,43 +365,42 @@ async function mountAgentWorkspace(
   }
 
   function InnerShell({ activeScope }) {
-    const ctx = useTabs();
-    tabsHandle = ctx;
+    const ctx = useResearch();
+    researchHandle = ctx;
     return createElement(
       "div",
       null,
-      createElement(TabStrip),
+      createElement(ResearchHeader),
+      createElement(ResearchSidebar),
       createElement(MenuCommands, { scope: activeScope }),
-      ctx.tabs.map((tab) => {
-        const active = tab.id === ctx.activeId;
-        if (tab.kind === "browse") {
-          return createElement(BrowseScreen, { key: tab.id, tab, active });
-        }
-        if (tab.kind === "sql") {
-          return createElement(
-            "div",
-            { key: tab.id, hidden: !active },
-            createElement(QueryScreen, {
-              tab,
-              onSqlChange: (sql) => ctx.setSqlText(tab.id, sql),
-              onRun: () => ctx.runSql(tab.id),
-              onCancel: () => ctx.cancelSql(tab.id),
-              onClear: () => ctx.clearSql(tab.id),
-              onToggleInspector: () => ctx.toggleSqlInspector(tab.id),
-              onSwitchToBrowse: () => ctx.convertSqlTabToBrowse(tab.id),
-              onSwitchToAgent: () => ctx.convertSqlTabToAgent(tab.id),
-            }),
-          );
-        }
-        if (tab.kind === "agent") {
-          return createElement(AgentScreen, { key: tab.id, tab, active });
-        }
+      ctx.researches.map((item) => {
+        const researchActive = ctx.operationalView === null && item.id === ctx.activeResearchId;
         return createElement(
           "div",
-          { key: tab.id, hidden: !active, "data-utility": tab.view },
-          `Utility: ${tab.view}`,
+          { key: item.id, hidden: !researchActive },
+          createElement(BrowseScreen, {
+            researchId: item.id,
+            browse: item.browse,
+            active: researchActive && item.view === "browse",
+          }),
+          createElement(
+            "div",
+            { hidden: !(researchActive && item.view === "sql") },
+            createElement(QueryScreen, {
+              researchId: item.id,
+              sqlState: item.sql,
+            }),
+          ),
+          createElement(AgentScreen, {
+            researchId: item.id,
+            tab: item.agent,
+            active: researchActive && item.view === "agent",
+          }),
         );
       }),
+      ctx.operationalView !== null
+        ? createElement("div", { "data-operational": ctx.operationalView }, `Utility: ${ctx.operationalView}`)
+        : null,
     );
   }
 
@@ -454,7 +457,7 @@ async function mountAgentWorkspace(
     mockAgent,
     modules,
     copiedTexts,
-    getTabs: () => tabsHandle,
+    getResearch: () => researchHandle,
     rerenderScope: async (nextScope) => {
       await act(async () => {
         root.render(createElement(TestApp, { activeScope: nextScope }));
@@ -648,47 +651,42 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
   assert.equal(outputs.sqls[0].sqlNumber, 1);
 });
 
-test("Start Page switches across Browse, SQL and Agent; right-click + and Go menu open Agent; teardown closes session", async (t) => {
+test("Research header switches across Browse, SQL and Agent; sidebar creates new Research; teardown closes session", async (t) => {
   const ui = await mountAgentWorkspace(t);
 
-  assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
-  assert.equal(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]'), null);
+  assert.ok(document.querySelector('header input[aria-label="Address or query"]') === null);
+  assert.ok(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]') === null);
   assert.ok(ui.findButton("Browse") !== null);
   assert.ok(ui.findButton("SQL") !== null);
   assert.ok(ui.findButton("Agent") !== null);
 
   await ui.click("Agent");
-  assert.equal(ui.getTabs().active.kind, "agent");
-  assert.equal(ui.getTabs().active.fromStartPage, true);
-  assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
-  assert.equal(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]'), null);
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.ok(document.querySelector('header input[aria-label="Address or query"]') === null);
+  assert.ok(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]') === null);
 
   await ui.click("SQL");
-  assert.equal(ui.getTabs().active.kind, "sql");
-  assert.equal(ui.getTabs().active.fromStartPage, true);
+  assert.equal(ui.getResearch().active.view, "sql");
 
   await ui.click("Agent");
-  assert.equal(ui.getTabs().active.kind, "agent");
+  assert.equal(ui.getResearch().active.view, "agent");
 
   await ui.click("Browse");
-  assert.equal(ui.getTabs().active.kind, "browse");
+  assert.equal(ui.getResearch().active.view, "browse");
 
-  const plusButton = ui.findButton("New tab");
-  assert.ok(plusButton !== null);
-  await act(async () => {
-    plusButton.dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-  });
-  await flush();
-  await ui.click("New Agent tab");
+  await ui.click("Toggle sidebar");
+  await ui.click("New research");
+  await ui.click("Agent");
 
-  assert.equal(ui.getTabs().tabs.length, 2);
-  assert.equal(ui.getTabs().active.kind, "agent");
-  assert.equal(ui.getTabs().active.fromStartPage, false);
-  assert.equal(document.querySelector('header input[aria-label="Address or query"]'), null);
-  assert.equal(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]'), null);
+  assert.equal(ui.getResearch().researches.length, 2);
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.ok(document.querySelector('header input[aria-label="Address or query"]') === null);
+  assert.ok(document.querySelector('[role="toolbar"][aria-label="Browse toolbar"]') === null);
 
-  const agentTabId = ui.getTabs().active.id;
-  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  const agentResearchId = ui.getResearch().active.id;
+  const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
+    (el) => !el.closest("[hidden]"),
+  );
   assert.ok(textarea !== null);
   await act(async () => {
     ui.setInputValue(textarea, "Hello corpus");
@@ -698,26 +696,30 @@ test("Start Page switches across Browse, SQL and Agent; right-click + and Go men
   const startedSessionId = ui.mockAgent.calls.startSession[0].sessionId;
 
   await ui.menu("go-browse");
-  assert.equal(ui.getTabs().active.kind, "browse");
+  assert.equal(ui.getResearch().active.view, "browse");
+  assert.equal(ui.getResearch().active.id, agentResearchId);
   await ui.menu("go-agent");
-  assert.equal(ui.getTabs().active.id, agentTabId);
+  assert.equal(ui.getResearch().active.id, agentResearchId);
+  assert.equal(ui.getResearch().active.view, "agent");
 
   await act(async () => {
-    ui.getTabs().closeTab(agentTabId);
+    ui.getResearch().closeResearch(agentResearchId);
   });
   await flush();
   assert.deepEqual(ui.mockAgent.calls.closeSession, [startedSessionId]);
 
   await ui.menu("go-agent");
-  const nextAgentId = ui.getTabs().active.id;
-  const textarea2 = document.querySelector('textarea[aria-label="Ask Agent"]');
+  const nextAgentId = ui.getResearch().active.id;
+  const textarea2 = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
+    (el) => !el.closest("[hidden]"),
+  );
   await act(async () => {
     ui.setInputValue(textarea2, "Check peer switch teardown");
   });
   await ui.click("Send");
   assert.equal(ui.mockAgent.calls.startSession.length, 2);
   const secondSessionId = ui.mockAgent.calls.startSession[1].sessionId;
-  assert.equal(ui.getTabs().active.id, nextAgentId);
+  assert.equal(ui.getResearch().active.id, nextAgentId);
 
   await ui.rerenderScope({ generation: 2, networkId: "net-2" });
   assert.ok(ui.mockAgent.calls.closeSession.includes(secondSessionId));
@@ -739,7 +741,7 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
   await ui.click("Agent");
   assert.match(ui.text(), /Connect a local AI assistant/);
   assert.match(ui.text(), /Install Claude Code/);
-  assert.equal(document.querySelector('textarea[aria-label="Ask Agent"]'), null);
+  assert.ok(document.querySelector('textarea[aria-label="Ask Agent"]') === null);
 
   mockAgent.setHarnesses([
     {
@@ -878,22 +880,20 @@ test("Browse PageView, Browse RowsView and SQL QueryScreen hand off context to A
   const ui = await mountAgentWorkspace(t, { controlImpl });
 
   await act(async () => {
-    ui.getTabs().submitBrowse(ui.getTabs().active.id, hit.url);
+    ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url);
   });
   await flush();
 
   assert.match(ui.text(), /Acme Pricing/);
   await ui.click("Ask Agent");
 
-  assert.equal(ui.getTabs().active.kind, "agent");
-  assert.equal(ui.getTabs().active.contexts.length, 1);
-  assert.equal(ui.getTabs().active.contexts[0].url, hit.url);
-  assert.equal(ui.getTabs().active.contexts[0].captureId, "cap-1");
+  assert.equal(ui.getResearch().researches.length, 1);
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.equal(ui.getResearch().active.agent.contexts.length, 1);
+  assert.equal(ui.getResearch().active.agent.contexts[0].url, hit.url);
+  assert.equal(ui.getResearch().active.agent.contexts[0].captureId, "cap-1");
 
-  await act(async () => {
-    ui.getTabs().selectTab(ui.getTabs().tabs[0].id);
-  });
-  await flush();
+  await ui.click("Browse");
 
   await ui.click("Rows");
   const rowCell = [...document.querySelectorAll("td")].find((td) => td.textContent.includes("Enterprise £99"));
@@ -914,32 +914,36 @@ test("Browse PageView, Browse RowsView and SQL QueryScreen hand off context to A
   });
   await flush();
 
-  assert.equal(ui.getTabs().active.kind, "agent");
-  assert.equal(ui.getTabs().active.contexts[0].row.table, "dom");
-  assert.equal(ui.getTabs().active.contexts[0].row.fields.text, "Enterprise £99");
+  assert.equal(ui.getResearch().active.view, "agent");
+  const rowChip = ui.getResearch().active.agent.contexts.find((chip) => chip.kind === "browse" && chip.row);
+  assert.ok(Boolean(rowChip));
+  assert.equal(rowChip.row.table, "dom");
+  assert.equal(rowChip.row.fields.text, "Enterprise £99");
 
-  let sqlTabId;
+  let sqlResearchId;
   await act(async () => {
-    sqlTabId = ui.getTabs().openSqlTab("SELECT site, COUNT(*) AS pages FROM pages GROUP BY site");
+    sqlResearchId = ui.getResearch().openSql("SELECT site, COUNT(*) AS pages FROM pages GROUP BY site");
   });
   await flush();
   await act(async () => {
-    ui.getTabs().runSql(sqlTabId);
+    ui.getResearch().runSql(sqlResearchId);
   });
   await flush();
 
   await ui.click("Ask Agent");
-  assert.equal(ui.getTabs().active.kind, "agent");
-  assert.equal(ui.getTabs().active.contexts[0].kind, "sql");
-  assert.match(ui.getTabs().active.contexts[0].summary, /1 row/);
-
-  await ui.click("Context");
-  await ui.click("Acme Pricing");
-  assert.equal(ui.getTabs().active.contexts.length, 2);
+  assert.equal(ui.getResearch().active.view, "agent");
+  const sqlChip = ui.getResearch().active.agent.contexts.find((chip) => chip.kind === "sql");
+  assert.ok(Boolean(sqlChip));
+  assert.match(sqlChip.summary, /1 row/);
 
   await ui.click("Remove context SQL · pages");
-  assert.equal(ui.getTabs().active.contexts.length, 1);
-  assert.equal(ui.getTabs().active.contexts[0].kind, "browse");
+  assert.equal(ui.getResearch().active.agent.contexts.some((chip) => chip.kind === "sql"), false);
+  await ui.click("Context");
+  await ui.click("SQL · pages");
+  assert.equal(ui.getResearch().active.agent.contexts.some((chip) => chip.kind === "sql"), true);
+  await ui.click("Remove context SQL · pages");
+  assert.equal(ui.getResearch().active.agent.contexts.some((chip) => chip.kind === "sql"), false);
+  assert.equal(ui.getResearch().active.agent.contexts[0].kind, "browse");
 
   const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
     (el) => !el.closest("[hidden]"),
@@ -1013,12 +1017,12 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   const ui = await mountAgentWorkspace(t, { controlImpl });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
-  assert.equal(document.querySelector('[aria-label^="Outputs"]'), null);
+  const agentTabId = ui.getResearch().active.id;
+  assert.ok(document.querySelector('[aria-label^="Outputs"]') === null);
 
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
@@ -1201,23 +1205,22 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
     openSqlBtn.click();
   });
   await flush();
-  assert.equal(ui.getTabs().active.kind, "sql");
+  assert.equal(ui.getResearch().active.view, "sql");
   assert.equal(
-    ui.getTabs().active.sql,
+    ui.getResearch().active.sql.sql,
     "SELECT url, title\nFROM pages\nWHERE site = 'acme.example'",
   );
 
   await act(async () => {
-    ui.getTabs().selectTab(agentTabId);
+    ui.getResearch().setResearchView("agent", agentTabId);
   });
   await flush();
 
   await ui.click("View in Crawls");
-  assert.equal(ui.getTabs().active.kind, "utility");
-  assert.equal(ui.getTabs().active.view, "crawls");
+  assert.equal(ui.getResearch().operationalView, "crawls");
 
   await act(async () => {
-    ui.getTabs().selectTab(agentTabId);
+    ui.getResearch().closeOperational();
   });
   await flush();
 
@@ -1229,8 +1232,8 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
     docsLink.click();
   });
   await flush();
-  assert.equal(ui.getTabs().active.kind, "browse");
-  assert.equal(ui.getTabs().active.draft, "https://acme.example/docs");
+  assert.equal(ui.getResearch().active.view, "browse");
+  assert.equal(ui.getResearch().active.browse.draft, "https://acme.example/docs");
 });
 
 test("cancelled turn marks running tools as cancelled rather than error", () => {
@@ -1283,11 +1286,11 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
   const ui = await mountAgentWorkspace(t, { controlImpl });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Check status and inspect pages");
@@ -1415,11 +1418,11 @@ test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; faile
   const ui = await mountAgentWorkspace(t);
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "First question");
@@ -1437,8 +1440,8 @@ test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; faile
   });
   await flush();
 
-  assert.equal(ui.getTabs().active.queuedPrompts.length, 1);
-  assert.equal(ui.getTabs().active.draft, "");
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 1);
+  assert.equal(ui.getResearch().active.agent.draft, "");
   assert.match(ui.text(), /Queued:/);
   assert.match(ui.text(), /Draft to edit/);
 
@@ -1448,21 +1451,21 @@ test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; faile
     editBtn.click();
   });
   await flush();
-  assert.equal(ui.getTabs().active.queuedPrompts.length, 0);
-  assert.equal(ui.getTabs().active.draft, "Draft to edit");
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 0);
+  assert.equal(ui.getResearch().active.agent.draft, "Draft to edit");
 
   await act(async () => {
     ui.setInputValue(textarea, "Drop me");
   });
   await ui.click("Queue");
-  assert.equal(ui.getTabs().active.queuedPrompts.length, 1);
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 1);
   const removeBtn = ui.findButton("Remove queued message: Drop me");
   assert.ok(removeBtn !== null);
   await act(async () => {
     removeBtn.click();
   });
   await flush();
-  assert.equal(ui.getTabs().active.queuedPrompts.length, 0);
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 0);
 
   await act(async () => {
     ui.setInputValue(textarea, "Second queued question");
@@ -1471,7 +1474,7 @@ test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; faile
     textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
   await flush();
-  assert.equal(ui.getTabs().active.queuedPrompts.length, 1);
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 1);
 
   await act(async () => {
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "textDelta", text: "Answer one." } });
@@ -1481,7 +1484,7 @@ test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; faile
 
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
   assert.equal(ui.mockAgent.calls.prompt[1].prompt, "Second queued question");
-  assert.equal(ui.getTabs().active.queuedPrompts.length, 0);
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 0);
 
   await act(async () => {
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "textDelta", text: "Answer two." } });
@@ -1495,7 +1498,7 @@ test("mid-run follow-ups queue with edit/remove and auto-send on turnDone; faile
   });
   await ui.click("Send");
 
-  assert.equal(ui.getTabs().active.draft, "Recover this prompt");
+  assert.equal(ui.getResearch().active.agent.draft, "Recover this prompt");
   const banner = document.querySelector('[data-agent-error-banner="true"]');
   assert.ok(banner !== null);
   assert.match(banner.textContent, /Harness failed to respond/);
@@ -1557,17 +1560,17 @@ test("@ mention menu filters and attaches open Browse and SQL tabs, and removes 
   const ui = await mountAgentWorkspace(t, { controlImpl });
 
   await act(async () => {
-    ui.getTabs().submitBrowse(ui.getTabs().active.id, hit.url);
+    ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url);
   });
   await flush();
 
   await act(async () => {
-    ui.getTabs().openSqlTab("SELECT site FROM pages LIMIT 10");
+    ui.getResearch().openSql("SELECT site FROM pages LIMIT 10");
   });
   await flush();
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
@@ -1581,7 +1584,7 @@ test("@ mention menu filters and attaches open Browse and SQL tabs, and removes 
   });
   await flush();
 
-  const listbox = document.querySelector('[role="listbox"][aria-label="Attach open tab"]');
+  const listbox = document.querySelector('[role="listbox"][aria-label="Attach context"]');
   assert.ok(listbox !== null);
   assert.match(listbox.textContent, /Books Catalogue/);
   assert.doesNotMatch(listbox.textContent, /SQL · pages/);
@@ -1591,34 +1594,34 @@ test("@ mention menu filters and attaches open Browse and SQL tabs, and removes 
   });
   await flush();
 
-  assert.equal(ui.getTabs().active.contexts.length, 1);
-  assert.equal(ui.getTabs().active.contexts[0].kind, "browse");
-  assert.equal(ui.getTabs().active.contexts[0].label, "Books Catalogue");
-  assert.equal(ui.getTabs().active.draft, "Compare ");
-  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach open tab"]') === null);
+  assert.equal(ui.getResearch().active.agent.contexts.length, 1);
+  assert.equal(ui.getResearch().active.agent.contexts[0].kind, "browse");
+  assert.equal(ui.getResearch().active.agent.contexts[0].label, "Books Catalogue");
+  assert.equal(ui.getResearch().active.agent.draft, "Compare ");
+  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach context"]') === null);
 
   await act(async () => {
     ui.setInputValue(textarea, "Compare @pages");
   });
   await flush();
-  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach open tab"]') !== null);
+  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach context"]') !== null);
 
   await act(async () => {
     textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   });
   await flush();
-  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach open tab"]') === null);
+  assert.ok(document.querySelector('[role="listbox"][aria-label="Attach context"]') === null);
 });
 
 test("intent-aware timeline follow releases on upward wheel, shows debounced Jump to latest pill, and restores scroll position across tab switches", async (t) => {
   const ui = await mountAgentWorkspace(t);
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Show long answer");
@@ -1664,14 +1667,13 @@ test("intent-aware timeline follow releases on upward wheel, shows debounced Jum
   });
   await flush();
 
-  const browseTabId = ui.getTabs().tabs[0].id;
   await act(async () => {
-    ui.getTabs().selectTab(browseTabId);
+    ui.getResearch().setResearchView("browse", agentTabId);
   });
   await flush();
 
   await act(async () => {
-    ui.getTabs().selectTab(agentTabId);
+    ui.getResearch().setResearchView("agent", agentTabId);
   });
   await flush();
 
@@ -1708,11 +1710,11 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   const ui = await mountAgentWorkspace(t, { controlImpl });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Render rich markdown");
@@ -1775,11 +1777,11 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
     openSqlBtn.click();
   });
   await flush();
-  assert.equal(ui.getTabs().active.kind, "sql");
-  assert.equal(ui.getTabs().active.sql, "SELECT site, COUNT(*)\nFROM pages\nGROUP BY site;");
+  assert.equal(ui.getResearch().active.view, "sql");
+  assert.equal(ui.getResearch().active.sql.sql, "SELECT site, COUNT(*)\nFROM pages\nGROUP BY site;");
 
   await act(async () => {
-    ui.getTabs().selectTab(agentTabId);
+    ui.getResearch().setResearchView("agent", agentTabId);
   });
   await flush();
 
@@ -1791,8 +1793,8 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
     bareLinkBtn.click();
   });
   await flush();
-  assert.equal(ui.getTabs().active.kind, "browse");
-  assert.equal(ui.getTabs().active.draft, "https://news.example/top");
+  assert.equal(ui.getResearch().active.view, "browse");
+  assert.equal(ui.getResearch().active.browse.draft, "https://news.example/top");
 });
 
 test("off-screen pending crawl approval shows Review crawl request pill that jumps back to approval card", async (t) => {
@@ -1814,11 +1816,11 @@ test("off-screen pending crawl approval shows Review crawl request pill that jum
   });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Crawl books.example");
@@ -1884,11 +1886,11 @@ test("HarnessPicker renders locked label once session starts and LiveActivityRow
   const ui = await mountAgentWorkspace(t, { mockAgent: createMockAgentBridge(harnesses) });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   assert.ok(document.querySelector('button[aria-label="AI harness"]') !== null);
   assert.ok(document.querySelector('[data-harness-locked="true"]') === null);
 
@@ -1941,7 +1943,7 @@ test("HarnessPicker identifies and renders Claude, Codex, Antigravity and fallba
 
   const ui = await mountAgentWorkspace(t, { mockAgent: createMockAgentBridge(harnesses) });
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
@@ -2028,11 +2030,11 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Find sci-fi books under £20");
@@ -2078,7 +2080,7 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.match(ui.mockAgent.calls.prompt[1].prompt, /books\.toscrape\.com\/k9f2a1 finished/);
   assert.match(ui.mockAgent.calls.prompt[1].prompt, /20 indexed, 0 awaiting indexing/);
   assert.ok(document.querySelector('[data-crawl-wakeup="books.toscrape.com/k9f2a1"]') !== null);
-  assert.equal(island.querySelector('button[aria-label*="watching crawl"]'), null);
+  assert.ok(island.querySelector('button[aria-label*="watching crawl"]') === null);
 
   await act(async () => {
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
@@ -2102,11 +2104,11 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Start two crawls");
@@ -2187,7 +2189,7 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
 
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
   assert.match(ui.mockAgent.calls.prompt[1].prompt, /site\.two\/c2 reached its page limit/);
-  assert.equal(document.querySelector('[data-crawl-wakeup="site.one/c1"]'), null);
+  assert.ok(document.querySelector('[data-crawl-wakeup="site.one/c1"]') === null);
   assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
 });
 
@@ -2206,11 +2208,11 @@ test("stalled indexing after end note wakes agent with partial-indexing note", a
   });
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Crawl books");
@@ -2253,13 +2255,12 @@ test("inactive Agent tab shows watching dot while crawl runs and green dot when 
     },
   });
 
-  const browseTabId = ui.getTabs().active.id;
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Watch crawl in background");
@@ -2280,13 +2281,13 @@ test("inactive Agent tab shows watching dot while crawl runs and green dot when 
       },
     });
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
-    ui.getTabs().selectTab(browseTabId);
+    ui.getResearch().setResearchView("browse", agentTabId);
   });
   await flush();
 
-  const agentTabEl = document.getElementById(`workspace-tab-${agentTabId}`);
-  assert.ok(agentTabEl !== null);
-  assert.ok(agentTabEl.querySelector('[aria-label="Watching crawl"]') !== null);
+  const agentViewBtn = ui.findButton("Agent");
+  assert.ok(agentViewBtn !== null);
+  assert.ok(agentViewBtn.querySelector('[aria-label="Watching crawl"]') !== null);
 
   crawlStatus = makeCrawlStatus({ state: "Finished", captures: 10, ready_captures: 10, awaiting_indexing: 0 });
   await act(async () => {
@@ -2300,13 +2301,13 @@ test("inactive Agent tab shows watching dot while crawl runs and green dot when 
   });
   await flush();
 
-  assert.ok(agentTabEl.querySelector('[aria-label="Crawl continuation finished"]') !== null);
+  assert.ok(agentViewBtn.querySelector('[aria-label="Crawl continuation finished"]') !== null);
 
   await act(async () => {
-    ui.getTabs().selectTab(agentTabId);
+    ui.getResearch().setResearchView("agent", agentTabId);
   });
   await flush();
-  assert.equal(agentTabEl.querySelector('[aria-label="Crawl continuation finished"]'), null);
+  assert.ok(agentViewBtn.querySelector('[aria-label="Crawl continuation finished"]') === null);
 });
 
 test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker remembers last selection across restarts", async (t) => {
@@ -2323,7 +2324,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
     });
 
     await act(async () => {
-      ui1.getTabs().openAgentTab();
+      ui1.getResearch().openAgent();
     });
     await flush();
 
@@ -2346,7 +2347,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
 
     assert.equal(storage.getItem("owc:agent:last-harness"), "codex");
 
-    const agentTabId = ui1.getTabs().active.id;
+    const agentTabId = ui1.getResearch().active.id;
     const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
     await act(async () => {
       ui1.setInputValue(textarea, "Run four queries");
@@ -2398,7 +2399,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
       storage,
     });
     await act(async () => {
-      ui2.getTabs().openAgentTab();
+      ui2.getResearch().openAgent();
     });
     await flush();
 
@@ -2518,11 +2519,11 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
   };
 
   await act(async () => {
-    ui.getTabs().openAgentTab();
+    ui.getResearch().openAgent();
   });
   await flush();
 
-  const agentTabId = ui.getTabs().active.id;
+  const agentTabId = ui.getResearch().active.id;
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
     ui.setInputValue(textarea, "Create a view for HTTP 200 pages");
@@ -2677,7 +2678,7 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
   await flush();
 
   await act(async () => {
-    await ui.getTabs().respondAgentPermission(agentTabId, "perm-close", true, sessionId);
+    await ui.getResearch().respondAgentPermission(agentTabId, "perm-close", true, sessionId);
   });
   assert.equal(ui.mockAgent.calls.respondPermission.length, 2);
 
@@ -2712,7 +2713,7 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
   assert.match(secondSessionCard.textContent, /Save views\.second_session_view/);
 
   await act(async () => {
-    await ui.getTabs().respondAgentPermission(agentTabId, "perm-1", true, sessionId);
+    await ui.getResearch().respondAgentPermission(agentTabId, "perm-1", true, sessionId);
   });
   assert.equal(ui.mockAgent.calls.respondPermission.length, 2);
 
@@ -2723,4 +2724,87 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
     allow: true,
   });
   assert.match(secondSessionCard.textContent, /Approved/);
+});
+
+test("stopping Agent or switching peer during startup closes late session and never sends prompt", async (t) => {
+  const pendingStarts = [];
+  const baseMock = createMockAgentBridge();
+  const deferredBridge = {
+    ...baseMock.bridge,
+    startSession: (args) =>
+      new Promise((resolve) => {
+        const sessionId = `deferred-${pendingStarts.length + 1}`;
+        baseMock.calls.startSession.push({ ...args, sessionId });
+        pendingStarts.push(() => resolve(sessionId));
+      }),
+  };
+  const mockAgent = { ...baseMock, bridge: deferredBridge };
+  const ui = await mountAgentWorkspace(t, { mockAgent });
+
+  await ui.click("Agent");
+  const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
+    (el) => !el.closest("[hidden]"),
+  );
+  assert.ok(textarea !== undefined);
+  await act(async () => {
+    ui.setInputValue(textarea, "Cancel me before ready");
+  });
+  await ui.click("Send");
+  assert.equal(pendingStarts.length, 1);
+
+  await ui.click("Stop");
+  await act(async () => {
+    pendingStarts[0]();
+  });
+  await flush();
+  assert.deepEqual(mockAgent.calls.closeSession, ["deferred-1"]);
+  assert.equal(mockAgent.calls.prompt.length, 0);
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Switch peer before ready");
+  });
+  await ui.click("Send");
+  assert.equal(pendingStarts.length, 2);
+
+  await ui.rerenderScope({ generation: 2, networkId: "net-2" });
+  await act(async () => {
+    pendingStarts[1]();
+  });
+  await flush();
+  assert.deepEqual(mockAgent.calls.closeSession, ["deferred-1", "deferred-2"]);
+  assert.equal(mockAgent.calls.prompt.length, 0);
+});
+
+test("repeated Ask Agent from SQL updates attached SQL context chip before sending", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+  const researchId = ui.getResearch().activeResearchId;
+
+  await ui.click("SQL");
+  await act(async () => {
+    ui.getResearch().setSqlText(researchId, "SELECT url FROM pages LIMIT 5");
+  });
+  await ui.click("Ask Agent");
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.equal(ui.getResearch().active.agent.contexts.length, 1);
+  assert.match(ui.getResearch().active.agent.contexts[0].sql, /LIMIT 5/);
+
+  await ui.click("SQL");
+  await act(async () => {
+    ui.getResearch().setSqlText(researchId, "SELECT site, COUNT(*) FROM pages GROUP BY site");
+  });
+  await ui.click("Ask Agent");
+  assert.equal(ui.getResearch().active.agent.contexts.length, 1);
+  assert.match(ui.getResearch().active.agent.contexts[0].sql, /GROUP BY site/);
+
+  const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
+    (el) => !el.closest("[hidden]"),
+  );
+  assert.ok(textarea !== undefined);
+  await act(async () => {
+    ui.setInputValue(textarea, "Explain this query");
+  });
+  await ui.click("Send");
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.match(ui.mockAgent.calls.prompt[0].prompt, /GROUP BY site/);
+  assert.doesNotMatch(ui.mockAgent.calls.prompt[0].prompt, /LIMIT 5/);
 });

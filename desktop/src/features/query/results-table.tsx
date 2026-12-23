@@ -1,7 +1,7 @@
 import { Copy, Download, Filter, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useOptionalTabs } from "@/app/tabs";
-import { extractSqlTable } from "@/app/tabs-state";
+import { useOptionalResearch } from "@/app/research";
+import { extractSqlTable } from "@/app/research-state";
 import { type Column, DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,7 +51,7 @@ export function ResultsTable({
   sqlChanged?: boolean;
   onRerun?: () => void;
 }) {
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const [selected, setSelected] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -100,13 +100,16 @@ export function ResultsTable({
         },
         cell: (row) => {
           const val = row.values[columnIndex];
-          if (tabs && isHttpUrl(val)) {
+          if (research && isHttpUrl(val)) {
             return (
               <button
                 type="button"
                 onClick={(event) => {
                   event.stopPropagation();
-                  tabs.openBrowseTab(val, { autoFetch: false });
+                  research.openBrowse(val, {
+                    autoFetch: false,
+                    newResearch: event.metaKey || event.ctrlKey,
+                  });
                 }}
                 className="max-w-full truncate text-left underline decoration-muted-foreground/40 underline-offset-2 hover:text-primary hover:decoration-primary"
                 title={`Open ${val} in Browse`}
@@ -118,7 +121,7 @@ export function ResultsTable({
           return <Cell value={val} />;
         },
       })),
-    [result, sort, tabs],
+    [result, sort, research],
   );
   const selectedRow = selected === null ? null : allRows[selected] ?? null;
 
@@ -139,8 +142,14 @@ export function ResultsTable({
   function openMenu(row: ResultRow) {
     const urlValue = row.values.find(isHttpUrl);
     void showContextMenu([
-      ...(tabs && urlValue
-        ? [{ label: "Open URL in Browse", action: () => tabs.openBrowseTab(urlValue, { autoFetch: false }) }]
+      ...(research && urlValue
+        ? [
+            { label: "Open URL in Browse", action: () => research.openBrowse(urlValue, { autoFetch: false }) },
+            {
+              label: "Open URL in new research",
+              action: () => research.openBrowse(urlValue, { autoFetch: false, newResearch: true }),
+            },
+          ]
         : []),
       { label: "Copy row", action: () => copyText(tsvRow(row.values)) },
       { label: isFiltered ? `Copy ${rows.length} filtered rows` : "Copy all rows", action: copyVisible },
@@ -242,7 +251,11 @@ export function ResultsTable({
           columns={result.columns}
           values={selectedRow.values}
           onFilterColumn={(columnIndex, columnName, value) => setColumnFilter({ columnIndex, columnName, value })}
-          onOpenUrl={tabs ? (url) => tabs.openBrowseTab(url, { autoFetch: false }) : undefined}
+          onOpenUrl={
+            research
+              ? (url, newResearch) => research.openBrowse(url, { autoFetch: false, newResearch })
+              : undefined
+          }
           onClose={() => setSelected(null)}
         />
       )}
@@ -271,7 +284,7 @@ function RowDetail({
   columns: string[];
   values: Value[];
   onFilterColumn: (columnIndex: number, columnName: string, value: Value) => void;
-  onOpenUrl?: (url: string) => void;
+  onOpenUrl?: (url: string, newResearch?: boolean) => void;
   onClose: () => void;
 }) {
   return (
@@ -290,7 +303,7 @@ function RowDetail({
                   {onOpenUrl && isHttpUrl(val) ? (
                     <button
                       type="button"
-                      onClick={() => onOpenUrl(val)}
+                      onClick={(event) => onOpenUrl(val, event.metaKey || event.ctrlKey)}
                       className="text-left underline decoration-muted-foreground/40 underline-offset-2 hover:text-primary hover:decoration-primary"
                     >
                       {val}
