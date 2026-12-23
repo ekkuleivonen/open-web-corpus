@@ -385,6 +385,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             allow_no_sandbox: None,
             save_view: None,
             delete_view: None,
+            log_level: None,
         },
     )
     .await
@@ -412,6 +413,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             allow_no_sandbox: None,
             save_view: None,
             delete_view: None,
+            log_level: None,
         },
     )
     .await
@@ -789,7 +791,7 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
     let asked = Client::connect(dir.path())
         .await
         .unwrap()
-        .logs(250)
+        .logs(250, None)
         .await
         .unwrap();
     let status = Client::connect(dir.path())
@@ -816,12 +818,39 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
     let newest = Client::connect(dir.path())
         .await
         .unwrap()
-        .logs(1)
+        .logs(1, None)
         .await
         .unwrap();
     assert_eq!(newest.entries, asked.entries[..1]);
-    for limit in [0, 251] {
-        let refused = Client::connect(dir.path()).await.unwrap().logs(limit).await;
+    let info = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .logs(250, Some("info"))
+        .await
+        .unwrap();
+    let errors = Client::connect(dir.path())
+        .await
+        .unwrap()
+        .logs(250, Some("error"))
+        .await
+        .unwrap();
+    let levels = |logs: &owc_control::RecentLogs| -> Vec<String> {
+        logs.entries
+            .iter()
+            .map(|entry| {
+                let fields: serde_json::Value = serde_json::from_str(&entry.line).unwrap();
+                fields["level"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+    assert!(levels(&info).contains(&"INFO".to_owned()), "{info:?}");
+    assert!(levels(&errors).iter().all(|level| level == "ERROR"));
+    for (limit, level) in [(0, None), (251, None), (250, Some("loud"))] {
+        let refused = Client::connect(dir.path())
+            .await
+            .unwrap()
+            .logs(limit, level)
+            .await;
         assert!(
             matches!(&refused, Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::InvalidRequest),
             "{refused:?}"

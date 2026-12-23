@@ -20,6 +20,7 @@ import type {
   Choices,
   Target,
   LogEntry,
+  LogLevel,
   PeerEntry,
   NetworkStatus,
   NetworkView,
@@ -148,7 +149,7 @@ export const control = {
     if (generation !== expected) throw new Error("The connection changed.");
     return workspace<string | null>("add_computer", { request });
   },
-  logs: (generation: number) => invoke<LogEntry[]>("logs", { generation }),
+  logs: (generation: number, level: LogLevel | null) => invoke<LogEntry[]>("logs", { generation, level }),
   status,
   setBrowserSandbox: (allowNoSandbox: boolean, expected: number) => {
     if (generation !== expected) throw new Error("The connection changed.");

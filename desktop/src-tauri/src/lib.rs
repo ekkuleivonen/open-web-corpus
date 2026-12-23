@@ -443,10 +443,10 @@ struct LogEntry {
     fields: serde_json::Map<String, serde_json::Value>,
 }
 
-async fn recent_logs(session: &Session) -> Result<Vec<LogEntry>, String> {
+async fn recent_logs(session: &Session, level: Option<&str>) -> Result<Vec<LogEntry>, String> {
     let logs = session
         .call(false, None, |client| {
-            client.logs(owc_control::MAX_LOG_ENTRIES)
+            client.logs(owc_control::MAX_LOG_ENTRIES, level)
         })
         .await?;
     logs.entries
@@ -462,8 +462,12 @@ async fn recent_logs(session: &Session) -> Result<Vec<LogEntry>, String> {
 }
 
 #[tauri::command]
-async fn logs(state: State<'_, Connections>, generation: u64) -> Result<Vec<LogEntry>, String> {
-    recent_logs(&state.session(generation)?).await
+async fn logs(
+    state: State<'_, Connections>,
+    generation: u64,
+    level: Option<String>,
+) -> Result<Vec<LogEntry>, String> {
+    recent_logs(&state.session(generation)?, level.as_deref()).await
 }
 
 const MENU_EVENT: &str = "menu";

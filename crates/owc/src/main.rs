@@ -82,6 +82,9 @@ enum Command {
         /// How many recent events to show, from 1 to 250.
         #[arg(long, default_value_t = owc_control::MAX_LOG_ENTRIES, value_parser = clap::value_parser!(u16).range(1..=i64::from(owc_control::MAX_LOG_ENTRIES)))]
         limit: u16,
+        /// Show only events at this level and above.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(owc_control::LOG_LEVELS))]
+        level: Option<String>,
     },
     /// Check the running peer's captures, sealed files and local SQL inputs.
     Doctor {
@@ -678,11 +681,11 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 &Theme::for_stdout(),
             )))
         }
-        Command::Logs { json, limit } => {
+        Command::Logs { json, limit, level } => {
             let logs = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .logs(limit)
+                .logs(limit, level.as_deref())
                 .await
                 .map_err(client_error)?;
             reads::logs(logs, json).map(Some)

@@ -833,10 +833,21 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = unless_hung_up(&mut reader, examining).await;
         }
         COMMAND_LOGS => {
-            let response = match request.logs {
-                Some(limit @ 1..=MAX_LOG_ENTRIES) => {
+            let at_least = match request.log_level.as_deref() {
+                None => Ok(tracing::Level::TRACE),
+                Some(level) => level.parse::<tracing::Level>().map_err(|_| level),
+            };
+            let response = match (request.logs, at_least) {
+                (_, Err(level)) => Response::error(
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "unknown log level {level:?}; use one of {}",
+                        owc_control::LOG_LEVELS.join(", ")
+                    ),
+                ),
+                (Some(limit @ 1..=MAX_LOG_ENTRIES), Ok(at_least)) => {
                     match tokio::task::spawn_blocking(move || {
-                        owc_logs::recent(&folder, usize::from(limit), tracing::Level::TRACE)
+                        owc_logs::recent(&folder, usize::from(limit), at_least)
                     })
                     .await
                     {

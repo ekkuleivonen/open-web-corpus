@@ -122,4 +122,6 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Tab** — An independent workspace in the desktop app: **Browse**, **SQL**, **Agent**, or a singleton operational screen (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**).
 
+**Log level** — How serious a log entry is: `error`, `warn`, `info`, `debug` or `trace`, from most to least serious. `owc logs --level` and the level picker on **Logs** show entries at the chosen level and above.
+
 **Start Page** — The blank new-tab screen in the desktop app where you choose between **Browse**, **SQL** and **Agent**.

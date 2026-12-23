@@ -268,7 +268,7 @@ async fn disconnect_after_sending_a_change_reports_unknown_and_leaves_the_peer_a
 async fn logs_are_read_over_the_checked_control_connection() {
     let fixture = Fixture::confirmed().await;
     let session = fixture.state.active().unwrap();
-    let task = tokio::spawn(async move { crate::recent_logs(&session).await });
+    let task = tokio::spawn(async move { crate::recent_logs(&session, None).await });
     let mut stream = fixture.listener.accept().await.unwrap();
     assert_eq!(
         read_frame::<_, Request>(&mut stream).await.unwrap(),
@@ -277,9 +277,9 @@ async fn logs_are_read_over_the_checked_control_connection() {
     write_frame(&mut stream, &status("peer")).await.unwrap();
     assert_eq!(
         read_frame::<_, Request>(&mut stream).await.unwrap(),
-        Some(Request::logs(250))
+        Some(Request::logs(250, None))
     );
-    let line = r#"{"time":"2026-12-14T10:00:00.000000Z","what":"fetch","status":200}"#;
+    let line = r#"{"timestamp":"2026-12-14T10:00:00.000000Z","level":"INFO","message":"fetch","status":200}"#;
     let logs = owc_control::RecentLogs {
         peer_id: "peer".into(),
         entries: vec![owc_control::LogEntry {

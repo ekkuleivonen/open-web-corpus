@@ -289,20 +289,33 @@ fn log_fetch(
     parsed: Duration,
     parse_error: Option<&str>,
 ) {
-    tracing::info!(
-        crawl,
-        site,
-        address = %capture.url,
-        method = %capture.fetch_method,
-        browser = capture.fetch_browser.as_deref(),
-        status = capture.http_status,
-        problem = capture.flag.map(|flag| flag.as_str()),
-        parse_error,
-        waited_ms = millis(capture.waited),
-        took_ms = millis(capture.took),
-        parse_ms = millis(parsed),
-        "fetch"
-    );
+    macro_rules! fetched {
+        ($level:expr) => {
+            tracing::event!(
+                $level,
+                crawl,
+                site,
+                address = %capture.url,
+                method = %capture.fetch_method,
+                browser = capture.fetch_browser.as_deref(),
+                status = capture.http_status,
+                problem = capture.flag.map(|flag| flag.as_str()),
+                parse_error,
+                waited_ms = millis(capture.waited),
+                took_ms = millis(capture.took),
+                parse_ms = millis(parsed),
+                "fetch"
+            )
+        };
+    }
+    let failed = capture.http_status.is_some_and(|status| status >= 400)
+        || capture.flag.is_some()
+        || parse_error.is_some();
+    if failed {
+        fetched!(tracing::Level::WARN);
+    } else {
+        fetched!(tracing::Level::INFO);
+    }
 }
 
 fn millis(duration: Duration) -> f64 {

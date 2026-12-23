@@ -1,12 +1,12 @@
 import { queryOptions } from "@tanstack/react-query";
-import { control } from "@/lib/control";
+import { control, type LogLevel } from "@/lib/control";
 
-export function logsQuery(generation: number, paused: boolean) {
+export function logsQuery(generation: number, paused: boolean, level: LogLevel | null = null) {
   return queryOptions({
-    queryKey: ["logs", generation],
+    queryKey: ["logs", generation, level],
     queryFn: ({ signal }) => {
       signal.throwIfAborted();
-      return control.logs(generation);
+      return control.logs(generation, level);
     },
     enabled: !paused,
     refetchInterval: paused ? false : 3000,

@@ -197,6 +197,8 @@ export type CrawlStatus = Crawl & {
   text: string;
 };
 
+export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
+
 export type LogEntry = {
   id: string;
   fields: Record<string, string | number> & { timestamp: string; level: string; message: string; took_ms?: number };

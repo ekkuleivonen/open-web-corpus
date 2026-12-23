@@ -5,8 +5,9 @@ import { EmptyState, Inspector, InspectorButton, InspectorSection, PropertyList,
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Timestamp } from "@/components/timestamp";
 import { Input } from "@/components/ui/input";
+import { Select } from "@/components/ui/select";
 import { useStatus } from "@/features/peer/queries";
-import type { LogEntry } from "@/lib/control";
+import type { LogEntry, LogLevel } from "@/lib/control";
 import { logsQuery } from "./queries";
 import { copyText, showContextMenu } from "@/lib/native";
 import { useSelection } from "@/lib/use-selection";
@@ -14,6 +15,13 @@ import { useSelection } from "@/lib/use-selection";
 function label(key: string) {
   return key.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase()).replace(/ ms$/, " (ms)");
 }
+
+const levels: [LogLevel, string][] = [
+  ["error", "Errors"],
+  ["warn", "Warnings and above"],
+  ["info", "Info and above"],
+  ["debug", "Debug and above"],
+];
 
 const columns: Column<LogEntry>[] = [
   { key: "time", header: "Time", cell: ({ fields }) => <Timestamp value={fields.timestamp} short exact /> },
@@ -46,7 +54,8 @@ function Logs({ generation, network, computer }: { generation: number; network: 
   const [open, show] = useState(true);
   const [filter, setFilter] = useState("");
   const [paused, setPaused] = useState(false);
-  const logs = useQuery(logsQuery(generation, paused));
+  const [level, setLevel] = useState<LogLevel | null>(null);
+  const logs = useQuery(logsQuery(generation, paused, level));
   const search = filter.trim().toLowerCase();
   const entries = logs.isError ? [] : logs.data ?? [];
   const rows = search ? entries.filter(({ fields }) => JSON.stringify(fields).toLowerCase().replaceAll("_", " ").includes(search.replaceAll("_", " "))) : entries;
@@ -58,6 +67,10 @@ function Logs({ generation, network, computer }: { generation: number; network: 
       subtitle={`${computer} · ${network} · ${paused ? "Paused" : "Newest first"}`}
       actions={
         <>
+          <Select aria-label="Level" value={level ?? ""} onChange={(event) => setLevel((event.target.value || null) as LogLevel | null)}>
+            <option value="">All levels</option>
+            {levels.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </Select>
           <Input type="search" className="h-7 w-40 text-xs" aria-label="Filter recent entries" placeholder="Filter recent entries" value={filter} onChange={(event) => setFilter(event.target.value)} />
           <RefreshButton busy={logs.isFetching} onClick={() => void logs.refetch()} />
           <Button size="sm" variant="outline" onClick={() => setPaused(!paused)}>{paused ? "Resume" : "Pause"}</Button>
