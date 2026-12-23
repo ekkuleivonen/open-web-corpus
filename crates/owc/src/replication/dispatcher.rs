@@ -58,8 +58,23 @@ pub(super) struct Crawl {
 
 #[derive(Clone, Serialize, Deserialize)]
 enum Hop {
-    Start { name: String, began: i64 },
-    Link(Option<[u8; 32]>),
+    Start {
+        name: String,
+        began: i64,
+    },
+    Link {
+        follows: Option<[u8; 32]>,
+        crawl: String,
+    },
+}
+
+impl Hop {
+    fn crawl(&self) -> &str {
+        match self {
+            Hop::Start { name, .. } => name,
+            Hop::Link { crawl, .. } => crawl,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -571,7 +586,14 @@ impl Replication {
                     from: Some(link.linked.clone()),
                     limit: 1,
                 };
-                let handoff = self.route_crawl(&child, Hop::Link(link.follows), progress);
+                let handoff = self.route_crawl(
+                    &child,
+                    Hop::Link {
+                        follows: link.follows,
+                        crawl: hop.crawl().to_owned(),
+                    },
+                    progress,
+                );
                 let report = Box::pin(handoff).await.with_context(|| {
                     format!("partial crawl: {captured} captured; could not confirm the handoff to {destination}")
                 })?;
@@ -641,10 +663,10 @@ impl Replication {
             linked: address.linked,
             follows: match hop {
                 Hop::Start { .. } => address.follows,
-                Hop::Link(follows) => *follows,
+                Hop::Link { follows, .. } => *follows,
             },
             attempt: 1,
-            crawl: String::new(),
+            crawl: hop.crawl().to_owned(),
             render_hint: None,
         };
         self.visit(job, keep).await.map(|v| v.0)
