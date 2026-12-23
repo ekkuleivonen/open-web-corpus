@@ -258,7 +258,7 @@ impl Replication {
         &self,
         sender: EndpointId,
         key: &str,
-        action: Action,
+        mut action: Action,
     ) -> Result<SegmentRecord> {
         let (site, segment) = root(key)?;
         ensure!(!self.fleets.removed(sender));
@@ -266,7 +266,11 @@ impl Replication {
         let ranks = self.keep.archivers(site);
         let rest = keep::after(&ranks, own).context("not a root archiver")?;
         let copy = matches!(action, Action::Copy(_));
-        let handover = matches!(action, Action::Handover(_));
+        if let Action::Copy(record) | Action::Handover(record) = &mut action {
+            ensure!(segment == 0);
+            record.verify(&self.fleets, site)?;
+            record.prune(&self.fleets);
+        }
         let incoming = match action {
             Action::Read => {
                 return match self.load_segments(site).await? {
@@ -279,43 +283,39 @@ impl Replication {
                 ensure!(is_valid_segment_count(min));
                 SegmentRecord::new(min)
             }
-            Action::Copy(mut record) | Action::Handover(mut record) => {
-                ensure!(segment == 0);
-                record.verify(&self.fleets, site)?;
-                record.prune(&self.fleets);
-                if copy {
-                    ensure!(keep::downstream(&ranks, sender, own) && record.signed_by(sender));
-                } else {
-                    ensure!(record.count > 1 && !record.witnesses.is_empty());
-                }
+            Action::Copy(record) => {
+                ensure!(keep::downstream(&ranks, sender, own) && record.signed_by(sender));
                 record
+            }
+            Action::Handover(record) => {
+                ensure!(record.count > 1 && !record.witnesses.is_empty());
+                return self
+                    .save_segments(site, &ranks, record, |_, current, incoming| {
+                        ensure!(match current {
+                            Stored::Missing => true,
+                            Stored::Valid(old) =>
+                                old.count >= incoming.count
+                                    || old.witnesses.iter().any(|w| incoming.signed_by(w.peer)),
+                            Stored::Corrupt => false,
+                        });
+                        Ok(())
+                    })
+                    .await;
             }
         };
         let expected = ranks.clone();
         let key = key.to_owned();
         let record = self
-            .save_segments(site, &ranks, incoming, move |board, current, incoming| {
-                if handover {
-                    ensure!(match current {
-                        Stored::Missing => true,
-                        Stored::Valid(old) =>
-                            old.count >= incoming.count
-                                || old.witnesses.iter().any(|w| incoming.signed_by(w.peer)),
-                        Stored::Corrupt => false,
-                    });
-                } else if !expected.contains(&sender) {
-                    ensure!(
-                        matches!(current, Stored::Valid(old) if segment < old.count)
-                            && keep::holders(board, &key).contains(&sender),
-                        "not an archiver of this site"
-                    );
-                }
+            .save_segments(site, &ranks, incoming, move |board, current, _| {
+                ensure!(
+                    expected.contains(&sender)
+                        || (matches!(current, Stored::Valid(old) if segment < old.count)
+                            && keep::holders(board, &key).contains(&sender)),
+                    "not an archiver of this site"
+                );
                 Ok(())
             })
             .await?;
-        if handover {
-            return Ok(record);
-        }
         for &next in rest {
             if let Ok(saved) = self
                 .ask_segments(next, site, Action::Copy(record.clone()))

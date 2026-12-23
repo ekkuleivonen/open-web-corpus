@@ -4,7 +4,6 @@ use bytes::Bytes;
 use iroh::endpoint::RecvStream;
 use owc_ranking::{root_site, segment_of_address, split_segment_key};
 use owc_store::Segment;
-use std::sync::atomic::AtomicU64;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(in crate::replication) struct Delivery {
@@ -34,12 +33,6 @@ impl Delivery {
                     && holders(board, &self.source).contains(&sender)
             }
     }
-}
-
-fn account(used: &AtomicU64, (before, after): (u64, u64)) {
-    used.update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-        v.saturating_sub(before).saturating_add(after)
-    });
 }
 
 impl Keep {
@@ -147,28 +140,50 @@ impl Replication {
             "segment count advanced"
         );
         let destinations = self.deliver_moving(site, target, &split).await?;
+        self.compact(site, ranks, None, destinations, scratch, move |_, s| {
+            Ok(s.compact_split(&split)?)
+        })
+        .await?;
+        self.announce_split(site);
+        Ok(())
+    }
+
+    async fn compact(
+        &self,
+        site: &str,
+        ranks: Vec<EndpointId>,
+        source: Option<EndpointId>,
+        destinations: Vec<(String, Vec<EndpointId>)>,
+        scratch: tempfile::TempDir,
+        work: impl FnOnce(&str, &mut owc_store::Store) -> Result<(u64, u64)> + Send + 'static,
+    ) -> Result<()> {
         let holder = self.archive_writer()?;
         let name = site.to_owned();
+        let own = self.endpoint.id();
         let view = self.keep.view.subscribe();
         let used = self.used.clone();
         blocking(move || {
             let _scratch = scratch;
             holder.readers().wait_until_free();
             let board = view.borrow();
-            ensure!(ranks == holders(&board, &name));
+            ensure!(
+                holders(&board, &name) == ranks
+                    && source.is_none_or(|sender| board.index_source(&name, sender, own))
+            );
             ensure!(
                 destinations
                     .iter()
                     .all(|(key, confirmed)| holders(&board, key) == *confirmed)
             );
             holder.with_store(|s| -> Result<()> {
-                account(&used, s.compact_split(&split)?);
+                let (before, after) = work(&name, s)?;
+                used.update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                    v.saturating_sub(before).saturating_add(after)
+                });
                 Ok(())
             })
         })
-        .await??;
-        self.announce_split(site);
-        Ok(())
+        .await?
     }
 
     async fn deliver_moving(
@@ -395,32 +410,13 @@ impl Replication {
             (split.into_original(), destinations)
         };
         let hash = inventory(&files);
-        let name = site.to_owned();
-        let holder = self.archive_writer()?;
-        let view = self.keep.view.subscribe();
-        let used = self.used.clone();
         ensure!(!self.fleets.removed(sender));
-        blocking(move || {
-            holder.readers().wait_until_free();
-            let board = view.borrow();
-            ensure!(
-                holders(&board, &name) == ranks
-                    && (!indexing || board.index_source(&name, sender, own))
-                    && destinations
-                        .iter()
-                        .all(|(key, confirmed)| holders(&board, key) == *confirmed)
-            );
-            let _temp = temp;
-            holder.with_store(|s| -> Result<()> {
-                ensure!(s.compacted_count(&name)? == previous);
-                account(
-                    &used,
-                    s.replace_segment(&name, count, &original, &incoming, indexing)?,
-                );
-                Ok(())
-            })
+        let source = indexing.then_some(sender);
+        self.compact(site, ranks, source, destinations, temp, move |name, s| {
+            ensure!(s.compacted_count(name)? == previous);
+            Ok(s.replace_segment(name, count, &original, &incoming, indexing)?)
         })
-        .await??;
+        .await?;
         drop(reservations);
         self.keep.changed(site);
         let mut ack = conn.open_uni().await?;
