@@ -1,5 +1,5 @@
 use super::*;
-use crate::{ArchiveChunk, writer};
+use crate::{ArchiveChunk, archive::scan_entries, writer};
 use owc_ranking::{segment_key, segment_of_address, split_segment_key};
 use takeover::{install, location, remove};
 
@@ -112,7 +112,8 @@ impl Store {
 
     pub fn prepare_split(&mut self, site: &str, count: u32, scratch: &Path) -> io::Result<Split> {
         self.seal_site(site)?;
-        self.partition(site, count, self.sealed_chunks(site)?, scratch, None)
+        let original = self.sealed_chunks(site)?;
+        self.partition(site, count, original, scratch, None, HashSet::new())
     }
 
     pub fn prepare_merge(
@@ -132,8 +133,7 @@ impl Store {
                 Ok(true)
             })?;
         }
-        let mut split =
-            self.partition(site, current, original, scratch, Some((count, received)))?;
+        let mut split = self.partition(site, current, original, scratch, Some(count), received)?;
         incoming.append(&mut split.staying);
         Ok(split)
     }
@@ -144,7 +144,8 @@ impl Store {
         count: u32,
         original: Vec<ArchiveChunk>,
         scratch: &Path,
-        replacement: Option<(u32, HashSet<[u8; 32]>)>,
+        replacement: Option<u32>,
+        mut seen: HashSet<[u8; 32]>,
     ) -> io::Result<Split> {
         let (root, p) = split_segment_number(site, count)?;
         if (replacement.is_none() && self.transient(site))
@@ -154,20 +155,16 @@ impl Store {
             return Err(corrupt("cannot split incomplete archives".into()));
         }
 
-        let (replacement, mut seen) = match replacement {
-            Some((count, received)) => (Some(count), received),
-            None => (None, HashSet::new()),
-        };
+        let segment = Segment::from_key(site);
         let mut moving = BTreeMap::<_, Vec<_>>::new();
         let mut staying = Vec::new();
         for file in &original {
-            let path = writer::sealed(&self.dir, file.id, file.hash.into());
-            let bytes = fs::read(&path)?;
+            let bytes = fs::read(writer::sealed(&self.dir, file.id, file.hash.into()))?;
             if blake3::hash(&bytes).as_bytes() != &file.hash {
                 return Err(corrupt("wrong split archive hash".into()));
             }
             let mut groups = BTreeMap::<_, Vec<u8>>::new();
-            crate::scan_warc(&path, 0, Bodies::None, |row, range| {
+            scan_entries(io::Cursor::new(&bytes), 0, Bodies::None, |row, range| {
                 if !seen.insert(row.capture_id) {
                     return Ok(true);
                 }
@@ -175,7 +172,7 @@ impl Store {
                     &bytes[range.start as usize..range.end as usize],
                     row.capture_id,
                 )?;
-                if !signed.belongs_to(&Segment::from_key(site))?
+                if !signed.belongs_to(&segment)?
                     || *signed.record.network_id != self.fleet.network_id
                 {
                     return Err(corrupt("wrong split source".into()));
@@ -218,7 +215,7 @@ impl Store {
             }
         }
         if self.has_site(site) {
-            self.each_record(&Segment::from_key(site), |row| {
+            self.each_record(&segment, |row| {
                 if !seen.contains(&row.capture_id) {
                     return Err(corrupt("split source is missing a signed capture".into()));
                 }
