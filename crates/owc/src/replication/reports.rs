@@ -183,18 +183,10 @@ pub(super) struct Reports {
     time: Option<u64>,
 }
 
-struct Pull {
+#[derive(Default)]
+pub(super) struct Pull {
     more: bool,
     progress: bool,
-}
-
-enum Comparison {
-    Full(bool),
-    Pull {
-        remote: blake3::Hash,
-        more: bool,
-        progress: bool,
-    },
 }
 
 impl Reports {
@@ -582,7 +574,6 @@ impl Replication {
             reports.board_digest_only.remove(&peer);
             if remote == digest {
                 reports.last_match = Some((peer, at, digest));
-                self.board_matched.notify_waiters();
                 self.board_matched.notify_one();
             } else {
                 reports.repair_from.insert(peer, remote);
@@ -607,7 +598,6 @@ impl Replication {
                 let mut reports = self.current_reports(at);
                 if reports.digest() == remote {
                     reports.last_match = Some((peer, at, remote));
-                    self.board_matched.notify_waiters();
                     self.board_matched.notify_one();
                     return Ok(Pull {
                         more: false,
@@ -625,7 +615,7 @@ impl Replication {
         Ok(Pull { more, progress })
     }
 
-    pub(super) async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<bool> {
+    pub(super) async fn compare_board(self: &Arc<Self>, peer: EndpointId) -> Result<Pull> {
         let (local, older) = {
             let reports = self.current_reports(self.report_time());
             (
@@ -680,8 +670,7 @@ impl Replication {
         let Reply::BoardDigest(digest) = reply else {
             anyhow::bail!("board digest unavailable");
         };
-        let digest = blake3::Hash::from_hex(digest)?;
-        Ok(self.pull_board(peer, digest).await?.more)
+        self.pull_board(peer, blake3::Hash::from_hex(digest)?).await
     }
 
     async fn confirm_board(&self) {
@@ -699,27 +688,12 @@ impl Replication {
         self: &Arc<Self>,
         peer: EndpointId,
         remote: Option<blake3::Hash>,
-    ) -> (EndpointId, Comparison) {
-        match remote {
-            None => (
-                peer,
-                Comparison::Full(self.compare_board(peer).await.unwrap_or(false)),
-            ),
-            Some(remote) => {
-                let pull = self.pull_board(peer, remote).await.unwrap_or(Pull {
-                    more: false,
-                    progress: false,
-                });
-                (
-                    peer,
-                    Comparison::Pull {
-                        remote,
-                        more: pull.more,
-                        progress: pull.progress,
-                    },
-                )
-            }
-        }
+    ) -> (EndpointId, Option<blake3::Hash>, Pull) {
+        let pull = match remote {
+            None => self.compare_board(peer).await,
+            Some(remote) => self.pull_board(peer, remote).await,
+        };
+        (peer, remote, pull.unwrap_or_default())
     }
 
     async fn compare_boards(self: &Arc<Self>) {
@@ -733,7 +707,7 @@ impl Replication {
             enum Event {
                 All { periodic: bool },
                 Repair,
-                Done(EndpointId, Comparison),
+                Done(EndpointId, Option<blake3::Hash>, Pull),
             }
             let event = tokio::select! {
                 _ = interval.tick() => Event::All { periodic: true },
@@ -743,7 +717,7 @@ impl Replication {
                     Event::All { periodic: false }
                 }
                 _ = self.repair_board_now.notified() => Event::Repair,
-                Some((peer, outcome)) = requests.next() => Event::Done(peer, outcome),
+                Some((peer, remote, pull)) = requests.next() => Event::Done(peer, remote, pull),
             };
             self.expire_reports();
             match event {
@@ -768,37 +742,20 @@ impl Replication {
                         requests.push(self.run_comparison(peer, Some(remote)));
                     }
                 }
-                Event::Done(peer, outcome) => {
+                Event::Done(peer, remote, pull) => {
                     let pending = comparing.remove(&peer).unwrap_or(false);
-                    match outcome {
-                        Comparison::Full(more) => {
-                            if (pending || more) && self.report_neighbour(peer) {
-                                comparing.insert(peer, false);
-                                requests.push(self.run_comparison(peer, None));
-                            }
-                        }
-                        Comparison::Pull {
-                            remote,
-                            more,
-                            progress,
-                        } => {
-                            if progress {
-                                last_no_progress.remove(&peer);
-                            } else {
-                                last_no_progress.insert(peer, (remote, Instant::now()));
-                            }
-                            if !self.report_neighbour(peer) {
-                                continue;
-                            }
-                            if pending {
-                                comparing.insert(peer, false);
-                                requests.push(self.run_comparison(peer, None));
-                            } else if more {
-                                comparing.insert(peer, false);
-                                requests.push(self.run_comparison(peer, Some(remote)));
-                            }
+                    if let Some(remote) = remote {
+                        if pull.progress {
+                            last_no_progress.remove(&peer);
+                        } else {
+                            last_no_progress.insert(peer, (remote, Instant::now()));
                         }
                     }
+                    if !(pending || pull.more) || !self.report_neighbour(peer) {
+                        continue;
+                    }
+                    comparing.insert(peer, false);
+                    requests.push(self.run_comparison(peer, remote.filter(|_| !pending)));
                 }
                 Event::All { periodic } => {
                     let older = {
