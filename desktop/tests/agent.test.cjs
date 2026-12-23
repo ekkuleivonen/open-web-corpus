@@ -2015,17 +2015,17 @@ function makeCrawlStatus(overrides = {}) {
 }
 
 test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x2 loading tiles while active", async (t) => {
-  const statusQueue = [
-    makeCrawlStatus({ state: "StillCollecting", captures: 12, ready_captures: 10, awaiting_indexing: 2 }),
-    makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 18, awaiting_indexing: 2 }),
-    makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 20, awaiting_indexing: 0 }),
-  ];
-  let statusIndex = 0;
+  let currentStatus = makeCrawlStatus({
+    state: "StillCollecting",
+    captures: 12,
+    ready_captures: 10,
+    awaiting_indexing: 2,
+  });
 
   const ui = await mountAgentWorkspace(t, {
     crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
     controlImpl: {
-      crawlStatus: async () => statusQueue[Math.min(statusIndex++, statusQueue.length - 1)],
+      crawlStatus: async () => currentStatus,
     },
   });
 
@@ -2071,8 +2071,16 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.equal(eyeBtn.getAttribute("aria-pressed"), "true");
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
 
+  currentStatus = makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 18, awaiting_indexing: 2 });
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 90));
+    await new Promise((resolve) => setTimeout(resolve, 45));
+  });
+  await flush();
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+
+  currentStatus = makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 20, awaiting_indexing: 0 });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
   });
   await flush();
 
