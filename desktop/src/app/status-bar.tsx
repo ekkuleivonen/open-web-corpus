@@ -55,7 +55,9 @@ export function StatusBar() {
               : sandboxBlocked
                 ? "Browser sandbox blocked"
                 : peer
-                  ? "Peer running"
+                  ? isSolo
+                    ? "Running"
+                    : "Peer running"
                   : "No peer running"}
       </span>
     </>

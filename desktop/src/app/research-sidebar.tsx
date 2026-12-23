@@ -253,7 +253,7 @@ export function ResearchSidebar() {
           </div>
 
           <div className="mt-2 shrink-0 border-t pt-2">
-            <p className="type-label mb-1 px-1.5">Peer &amp; network</p>
+            <p className="type-label mb-1 px-1.5">{isSolo ? "Tools" : "Peer & network"}</p>
             <nav aria-label="Peer and network" className="space-y-0.5">
               {OPERATIONAL_ITEMS.map((item) => {
                 const Icon = item.icon;

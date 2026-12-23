@@ -173,7 +173,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div role="toolbar" aria-label="SQL toolbar" className="flex h-10 shrink-0 items-center gap-3 border-b px-4">
-        <p className="min-w-0 truncate text-xs text-muted-foreground">Read-only SQL across the network</p>
+        <p className="min-w-0 truncate text-xs text-muted-foreground">Read-only SQL on saved pages</p>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {sqlHistory.length > 0 && (
             <DropdownMenu>

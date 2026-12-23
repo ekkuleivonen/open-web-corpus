@@ -536,7 +536,7 @@ impl Start {
                 "\n{}\n{}",
                 stderr_theme.heading(label),
                 wrap_prose(
-                    "Start a new network and fleet using your existing solo captures and views.",
+                    "Start a new network and fleet using your captures, crawls and saved views.",
                     width
                 )
             ));
@@ -811,7 +811,7 @@ impl Start {
                     write_stderr(&format!(
                         "\n{}",
                         stderr_theme.muted(wrap_prose(
-                            "Your solo captures and saved views will automatically move into this network. Solo crawl history won’t transfer.",
+                            "Your captures and saved views will automatically move into this network. Crawl history won’t transfer.",
                             width
                         ))
                     ));

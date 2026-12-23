@@ -644,14 +644,14 @@ fn describe_status(
     if let Some(import) = &info.solo_import {
         let mut line = if let Some(error) = &import.error {
             theme.warn(format!(
-                "Importing solo data ({}/{} captures, {} left): {error}",
+                "Moving captures paused ({}/{} captures, {} left): {error}",
                 import.imported,
                 import.total,
                 format_bytes(import.bytes_remaining)
             ))
         } else {
             theme.muted(format!(
-                "Importing solo data: {}/{} captures ({} left)",
+                "Moving captures: {}/{} captures ({} left)",
                 import.imported,
                 import.total,
                 format_bytes(import.bytes_remaining)
@@ -661,7 +661,7 @@ fn describe_status(
             line.push_str(&format!(
                 "\n{}",
                 theme.warn(format!(
-                    "Kept existing fleet views instead of solo views: {}",
+                    "Kept existing fleet views instead of imported views: {}",
                     import.skipped_views.join(", ")
                 ))
             ));
