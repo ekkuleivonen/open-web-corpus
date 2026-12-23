@@ -3284,13 +3284,13 @@ dependencies = [
  "minicbor",
  "owc-body",
  "owc-fetcher",
- "owc-logs",
  "owc-parse",
  "owc-store",
  "rusqlite",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "url",
 ]
 
@@ -3345,13 +3345,6 @@ dependencies = [
  "iroh-base",
  "serde",
  "tempfile",
-]
-
-[[package]]
-name = "owc-logs"
-version = "0.1.21"
-dependencies = [
- "serde_json",
 ]
 
 [[package]]

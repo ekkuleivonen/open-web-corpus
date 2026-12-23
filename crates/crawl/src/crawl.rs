@@ -293,7 +293,7 @@ fn log_fetch(
         ($level:expr) => {
             tracing::event!(
                 $level,
-                crawl,
+                crawl = (!crawl.is_empty()).then_some(crawl),
                 site,
                 address = %capture.url,
                 method = %capture.fetch_method,
@@ -319,7 +319,7 @@ fn log_fetch(
 }
 
 fn millis(duration: Duration) -> f64 {
-    duration.as_secs_f64() * 1000.0
+    (duration.as_secs_f64() * 1_000_000.0).round() / 1000.0
 }
 
 impl Found {

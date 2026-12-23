@@ -13,7 +13,7 @@ const PREFIX: &str = "logs";
 const SUFFIX: &str = "jsonl";
 const DAYS_KEPT: usize = 7;
 const READ_BYTES: usize = 32 << 20;
-const DEFAULT_LEVELS: &str = "warn,owc=info";
+const DEFAULT_LEVELS: &str = "warn,owc=info,chromiumoxide::handler=error";
 
 pub fn subscriber(data: &Path) -> io::Result<impl Subscriber + Send + Sync + 'static> {
     let folder = folder(data);

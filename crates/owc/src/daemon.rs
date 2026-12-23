@@ -552,7 +552,7 @@ async fn seal_when_due(
 }
 
 fn log_stopped(peer_id: &str, started: tokio::time::Instant, problem: Option<&str>) {
-    let took_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let took_ms = started.elapsed().as_millis() as u64;
     match problem {
         Some(problem) => {
             tracing::error!(peer = %peer_id, problem, took_ms, "peer stopped");
@@ -758,7 +758,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             return;
         }
     }
-    tracing::debug!(command = request.command, "control request");
     match request.command {
         COMMAND_BROWSER_SANDBOX => {
             let response = match request.allow_no_sandbox {

@@ -538,7 +538,7 @@ impl Replication {
                 {
                     active.push(async move {
                         if let Err(error) = self.recover_dispatch(&key.0, &key.1).await {
-                            tracing::warn!(
+                            tracing::debug!(
                                 site = %key.0,
                                 crawl = %key.1,
                                 error = format!("{error:#}"),
@@ -566,7 +566,7 @@ impl Replication {
             }
             for (site, name) in keys {
                 if let Err(error) = self.repair_dispatch(&site, &name, scan).await {
-                    tracing::warn!(
+                    tracing::debug!(
                         %site,
                         crawl = %name,
                         error = format!("{error:#}"),
