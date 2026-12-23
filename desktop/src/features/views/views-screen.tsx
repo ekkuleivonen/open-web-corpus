@@ -285,7 +285,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                   <h2 className="type-telemetry truncate text-[14px] font-semibold text-foreground select-text">
                     views.{selectedView.name}
                   </h2>
-                  {selectedView.updated_at > 0 && (
+                  {selectedView.updated_at > 1 && (
                     <span className="type-telemetry shrink-0 text-[11px] text-muted-foreground">
                       <Timestamp value={new Date(selectedView.updated_at).toISOString()} short />
                     </span>

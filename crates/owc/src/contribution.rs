@@ -45,6 +45,13 @@ impl Limits {
         Ok(())
     }
 
+    pub fn replace(&self, dir: &Path) -> std::io::Result<()> {
+        if *self != Self::default() {
+            owc_keys::replace_private(&dir.join("contribution.json"), &serde_json::to_vec(self)?)?;
+        }
+        Ok(())
+    }
+
     pub fn amounts(&self) -> Amounts {
         Amounts {
             cpu_millicores: self.cpu_millicores,

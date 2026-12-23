@@ -154,6 +154,34 @@ pub struct StatusInfo {
     pub browser: Option<BrowserCheck>,
     #[n(16)]
     pub software_version: Option<String>,
+    #[n(17)]
+    pub solo: Option<bool>,
+    #[n(18)]
+    pub solo_import: Option<SoloImportStatus>,
+}
+
+impl StatusInfo {
+    pub fn is_solo(&self) -> bool {
+        self.solo.unwrap_or(false)
+    }
+}
+
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct SoloImportStatus {
+    #[n(0)]
+    pub imported: u64,
+    #[n(1)]
+    pub total: u64,
+    #[n(2)]
+    pub bytes_remaining: u64,
+    #[n(3)]
+    pub skipped_views: Vec<String>,
+    #[n(4)]
+    pub error: Option<String>,
 }
 
 #[derive(

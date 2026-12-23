@@ -25,14 +25,6 @@ pub struct Target {
     pub data: Option<String>,
 }
 
-pub(crate) fn is_managed_slug(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-}
-
 impl Target {
     pub fn local() -> Self {
         Self {
@@ -310,10 +302,13 @@ impl Session {
                 };
                 if let Some((_, info, found)) = inspected {
                     if self.0.saved.as_ref() == Some(&found) {
-                        status.network = info
-                            .name
-                            .clone()
-                            .unwrap_or_else(|| info.network_id.chars().take(12).collect());
+                        status.network = if info.is_solo() {
+                            "Solo mode".to_owned()
+                        } else {
+                            info.name
+                                .clone()
+                                .unwrap_or_else(|| info.network_id.chars().take(12).collect())
+                        };
                         status.peer = Some(info.into());
                     } else {
                         status.confirm = Some(found);
@@ -373,11 +368,24 @@ pub struct Connections {
 
 impl Connections {
     pub fn load(path: PathBuf, local_data: PathBuf) -> Result<Self, String> {
-        let book: Book = match fs::read(&path) {
+        let mut book: Book = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Book::default(),
             Err(e) => return Err(e.to_string()),
         };
+        let is_legacy_managed = |t: &Target| t.ssh.is_none() && t.data.is_some();
+        let dropped = book.saved.iter().any(|c| is_legacy_managed(&c.target))
+            || book.selected.as_ref().is_some_and(is_legacy_managed);
+        if dropped {
+            book.saved.retain(|c| !is_legacy_managed(&c.target));
+            if book.selected.as_ref().is_some_and(is_legacy_managed) {
+                book.selected = book
+                    .saved
+                    .iter()
+                    .find(|c| c.target == Target::local())
+                    .map(|c| c.target.clone());
+            }
+        }
         let selected = book.selected.clone();
         let state = Self {
             path,
@@ -388,7 +396,7 @@ impl Connections {
                 generation: 0,
             }),
         };
-        state.replace(selected, None, None, None, false)?;
+        state.replace(selected, None, None, None, dropped)?;
         Ok(state)
     }
 
@@ -400,21 +408,6 @@ impl Connections {
 
     pub fn local_data_dir(&self) -> PathBuf {
         self.local_data.clone()
-    }
-
-    pub(crate) fn managed_peers_dir(&self) -> PathBuf {
-        self.path
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
-            .join("peers")
-    }
-
-    pub(crate) fn resolve_local_data(&self, data: Option<&str>) -> Result<PathBuf, String> {
-        match data {
-            None => Ok(self.local_data.clone()),
-            Some(slug) if is_managed_slug(slug) => Ok(self.managed_peers_dir().join(slug)),
-            Some(_) => Err("Use the local data folder.".into()),
-        }
     }
 
     pub fn active(&self) -> Result<Session, String> {
@@ -450,7 +443,7 @@ impl Connections {
     ) -> Result<(), String> {
         if let Some(t) = &target
             && t.ssh.is_none()
-            && t.data.as_deref().is_some_and(|d| !is_managed_slug(d))
+            && t.data.is_some()
         {
             return Err("Use the local data folder.".into());
         }
@@ -493,16 +486,10 @@ impl Connections {
         }
         inner.generation += 1;
         inner.active = target.map(|target| {
-            let local_data = if target.ssh.is_none() {
-                self.resolve_local_data(target.data.as_deref())
-                    .unwrap_or_else(|_| self.local_data.clone())
-            } else {
-                self.local_data.clone()
-            };
             Session(Arc::new(Selection {
                 saved: book.saved.iter().find(|c| c.target == target).cloned(),
                 target,
-                local_data,
+                local_data: self.local_data.clone(),
                 tunnel: tokio::sync::Mutex::new(None),
                 closed: watch::channel(false).0,
                 changing: tokio::sync::Mutex::new(()),
@@ -651,8 +638,10 @@ pub async fn save_connection(
 ) -> Result<Choices, String> {
     let target = &connection.target;
     let found = if target.ssh.is_none() {
-        let folder = state.resolve_local_data(target.data.as_deref())?;
-        crate::reads::local_peer(&folder).await?
+        if target.data.is_some() {
+            return Err("Use the local data folder.".into());
+        }
+        crate::reads::local_peer(&state.local_data_dir()).await?
     } else {
         crate::reads::find(target).await?
     }

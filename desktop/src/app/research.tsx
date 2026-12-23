@@ -213,11 +213,17 @@ function CrawlWatcherEntry({
 
 export function ResearchProvider({
   scope,
+  solo = false,
+  suspended = false,
+  onOpenSoloOnboarding,
   browseFetchOptions,
   crawlWatchOptions,
   children,
 }: {
   scope: Scope;
+  solo?: boolean;
+  suspended?: boolean;
+  onOpenSoloOnboarding?: () => void;
   browseFetchOptions?: BrowseFetchOptions;
   crawlWatchOptions?: CrawlWatchOptions;
   children: ReactNode;
@@ -591,6 +597,11 @@ export function ResearchProvider({
   }
 
   function openOperational(view: OperationalView) {
+    if (solo && (view === "peer" || view === "network")) {
+      if (!sidebarPinnedRef.current) setSidebarOpenState(false);
+      onOpenSoloOnboarding?.();
+      return;
+    }
     dispatch({ type: "open-operational", view });
     if (!sidebarPinnedRef.current) setSidebarOpenState(false);
   }
@@ -1098,6 +1109,7 @@ export function ResearchProvider({
   }
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (suspended) return;
     if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === "Tab") {
       if (stateRef.current.operationalView !== null) {
         event.preventDefault();

@@ -18,7 +18,10 @@ function RequestDialog({ initial, scope }: { initial: NewCrawl; scope: Scope }) 
   const navigate = useNavigate();
   const research = useOptionalResearch();
   const status = useStatus();
-  const solo = Boolean(status.data?.peer && status.data.peer.boardPeers <= 1);
+  const isSolo = Boolean(status.data?.peer?.solo);
+  const singlePeerNetwork = Boolean(
+    status.data?.peer && !isSolo && status.data.peer.boardPeers <= 1,
+  );
   const close = () => newCrawlSheet.set(null);
 
   function submit(crawl: NewCrawl) {
@@ -35,10 +38,14 @@ function RequestDialog({ initial, scope }: { initial: NewCrawl; scope: Scope }) 
       <DialogContent showCloseButton={!request.isPending}>
         <DialogHeader>
           <DialogTitle>New crawl request</DialogTitle>
-          <DialogDescription>The connected peer can ask other peers to capture pages. Closing this window does not stop a crawl.</DialogDescription>
+          <DialogDescription>
+            {isSolo
+              ? "Captures public pages to this computer. Closing this window does not stop a crawl."
+              : "The connected peer can ask other peers to capture pages. Closing this window does not stop a crawl."}
+          </DialogDescription>
         </DialogHeader>
         <CrawlForm initial={initial} submit={submit} cancel={close} pending={request.isPending} error={request.error} />
-        {solo && (
+        {singlePeerNetwork && (
           <div className="flex items-center justify-between gap-2 rounded-md border bg-panel/60 px-3 py-2 text-xs">
             <span className="text-muted-foreground">Capturing on 1 computer only.</span>
             <button

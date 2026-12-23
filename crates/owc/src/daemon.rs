@@ -25,7 +25,10 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::format::{capture_event, crawl_requests};
-use crate::{discovery::Discovery, network::Membership};
+use crate::{
+    discovery::Discovery,
+    network::{Membership, SOLO_REFUSAL},
+};
 
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -169,7 +172,9 @@ where
     let (saved, key, mut store) = Membership::open_store(&data)?;
     let peer_id = store.peer().to_string();
     let max_age = saved.network.protection.max_age();
-    let discovery = Arc::new(Discovery::start(&data, saved.network, key).await?);
+    let solo = saved.solo;
+    let has_bootstrap = saved.network.bootstrap.is_some();
+    let discovery = Arc::new(Discovery::start(&data, saved.network, key, solo).await?);
     let logs = Logs::open(&data);
     let started = tokio::time::Instant::now();
     logs.write(Line::new("peer_started").text("peer", &peer_id));
@@ -244,16 +249,32 @@ where
     let (crawl_req_tx, mut crawl_req_rx) = mpsc::unbounded_channel::<CrawlSubmission>();
     let (restart_tx, mut restart_rx) = mpsc::unbounded_channel::<(String, PathBuf)>();
 
-    let fleet_updater = fleet_auto_update.map(|config| {
-        tokio::spawn(follow_fleet_updates(
-            Arc::clone(&discovery),
-            Arc::clone(&data),
-            logs.clone(),
-            config,
-            restart_tx,
-        ))
-    });
+    let fleet_updater = (!solo)
+        .then_some(fleet_auto_update)
+        .flatten()
+        .map(|config| {
+            tokio::spawn(follow_fleet_updates(
+                Arc::clone(&discovery),
+                Arc::clone(&data),
+                logs.clone(),
+                config,
+                restart_tx,
+            ))
+        });
 
+    let solo_importer = (!solo)
+        .then(|| data.parent().map(PathBuf::from))
+        .flatten()
+        .map(|root| {
+            tokio::spawn(crate::solo_import::run(
+                root,
+                Arc::clone(&discovery),
+                Arc::clone(&crawl_store),
+                has_bootstrap,
+                logs.clone(),
+                cancel_rx.clone(),
+            ))
+        });
     let mut crawl_tasks = JoinSet::new();
     let mut conn_tasks = JoinSet::new();
     let mut stop_waiters = Vec::new();
@@ -356,6 +377,12 @@ where
     browser_check.abort();
     let _ = timeout(Duration::from_secs(5), browser_check).await;
     if let Some(task) = fleet_updater {
+        task.abort();
+        let _ = timeout(Duration::from_secs(2), task).await;
+    }
+    if let Some(mut task) = solo_importer
+        && timeout(Duration::from_secs(3), &mut task).await.is_err()
+    {
         task.abort();
         let _ = timeout(Duration::from_secs(2), task).await;
     }
@@ -877,22 +904,26 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_REMOVE => {
-            let response = match request.peer_id.and_then(|id| id.parse().ok()) {
-                Some(id) => match discovery.replication.fleets.remove(id) {
-                    Ok(()) => Response::removed(),
-                    Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
-                },
-                None => Response::error(ErrorCode::InvalidRequest, "invalid peer ID"),
+            let response = if discovery.is_solo() {
+                Response::error(ErrorCode::InvalidRequest, SOLO_REFUSAL)
+            } else {
+                match request.peer_id.and_then(|id| id.parse().ok()) {
+                    Some(id) => match discovery.replication.fleets.remove(id) {
+                        Ok(()) => Response::removed(),
+                        Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                    },
+                    None => Response::error(ErrorCode::InvalidRequest, "invalid peer ID"),
+                }
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_INVITE => {
-            let _ = write_bounded(
-                &mut stream,
-                &Response::invitation(discovery.invite()),
-                write_timeout,
-            )
-            .await;
+            let response = if discovery.is_solo() {
+                Response::error(ErrorCode::InvalidRequest, SOLO_REFUSAL)
+            } else {
+                Response::invitation(discovery.invite())
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         COMMAND_SQL => {
             let (mut reader, mut writer) = stream.split();

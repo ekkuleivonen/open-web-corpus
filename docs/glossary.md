@@ -2,7 +2,9 @@
 
 ## Network and fleet
 
-**Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers.
+**Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers. A peer in **solo mode** has not opened or joined a shareable network yet.
+
+**Solo mode** — A local-only peer on one computer that has not created or joined a network yet. It captures, crawls, indexes, queries and saves views locally, with networking disabled and invitations refused. Starting a network promotes it in place; joining a network replaces it in place and imports its local captures and views through the ranking.
 
 **Network ID** — The public identifier of one network. It doesn’t grant access to the network.
 

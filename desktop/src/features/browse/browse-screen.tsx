@@ -204,7 +204,7 @@ function BrowseContent({
   const corpus = useStartPageCorpus(scope, active && blank);
   const liveChips = buildBrowseCorpusChips(corpus);
   const changeConnection = useChangeConnection();
-  const isSolo = corpus.boardPeers !== null && corpus.boardPeers <= 1;
+  const isSinglePeerNetwork = !corpus.solo && corpus.boardPeers !== null && corpus.boardPeers <= 1;
 
   useEffect(() => {
     const input = blank ? startInputRef.current : toolbarInputRef.current;
@@ -386,7 +386,7 @@ function BrowseContent({
                     <p className="text-xs text-muted-foreground/80">
                       Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
-                    {isSolo && (
+                    {isSinglePeerNetwork && (
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
                         <UserPlus className="size-3.5 text-info-foreground" />
                         <span>Running on this computer only.</span>

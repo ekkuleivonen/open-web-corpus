@@ -26,7 +26,7 @@ function screen(target, data, error, saved = []) {
       useRouterState: ({ select }) => select({ location: { pathname: "/browse" } }),
     },
     "./research": {
-      ResearchProvider: React.Fragment,
+      ResearchProvider: ({ children }) => children,
       useResearch: () => ({
         researches: [{ id: "research-1", view: "browse", browse: { view: { kind: "landing" } }, sql: {}, agent: {} }],
         activeResearchId: "research-1",
@@ -206,4 +206,66 @@ test("finish distinguishes a new fleet from a private invitation and connectivit
   const added = finish("fleet", { laptop: null });
   assert.match(added, /Connected to other peers/);
   assert.doesNotMatch(added, /cannot recover|Looking for other peers/);
+  const promoted = finish("promote", {});
+  assert.match(promoted, /Network created.*Invite someone.*Save fleet secret/);
+});
+
+test("solo onboarding shows start-or-join choices while keeping workspace mounted", () => {
+  const { Setup } = loader({
+    "@/features/network/queries": { useChangeConnection: () => ({ reset() {}, isPending: false }) },
+    "@/lib/control": {},
+    "@tanstack/react-router": { useNavigate: () => () => {} },
+  })("@/features/network/setup");
+  const html = renderToStaticMarkup(
+    React.createElement(Setup, {
+      solo: true,
+      saved: 1,
+      generation: 1,
+      cancel: () => {},
+      connect: () => {},
+      remote: () => {},
+      finish: () => {},
+    }),
+  ).replace(/<[^>]*>/g, " ");
+  assert.match(html, /Back to workspace.*Start or join a network.*Start your own network.*Join a network/);
+});
+
+test("SSH solo peer does not offer local onboarding and status bar shows skipped solo views", () => {
+  const statusBarMod = loader({
+    "@tanstack/react-router": { Link: ({ children }) => React.createElement("a", null, children) },
+    "@/app/research": { useOptionalResearch: () => null },
+    "@/features/network/network-switcher": { NetworkSwitcher: () => null },
+    "@/features/network/queries": {
+      useChoices: () => ({ data: { selected: remote, saved: [{ target: remote }], generation: 1 } }),
+    },
+    "@/features/peer/queries": {
+      useStatus: () => ({
+        data: {
+          network: null,
+          peer: {
+            peerId: "remote-solo",
+            networkId: "abc123456789",
+            activeCrawls: 0,
+            neighbours: {},
+            boardPeers: 1,
+            solo: true,
+            soloImport: {
+              imported: 2,
+              total: 5,
+              bytesRemaining: 1024,
+              skippedViews: ["shared_view"],
+              error: null,
+            },
+          },
+        },
+        isError: false,
+        isPending: false,
+      }),
+    },
+    "@/features/update/update-pill": { UpdatePill: () => null },
+  })("@/app/status-bar");
+  const html = renderToStaticMarkup(React.createElement(statusBarMod.StatusBar)).replace(/<[^>]*>/g, " ");
+  assert.match(html, /Not in a network/);
+  assert.doesNotMatch(html, /Start or join a network|Solo mode/);
+  assert.match(html, /Moving your captures \(2\/5\).*Skipped views: shared_view/);
 });

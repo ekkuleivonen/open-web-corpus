@@ -344,6 +344,8 @@ pub struct Peer {
     pub name: Option<String>,
     pub peer_id: String,
     pub state: PeerState,
+    #[serde(default)]
+    pub solo: bool,
 }
 
 fn check_version(version: u32) -> Result<(), String> {

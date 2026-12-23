@@ -129,6 +129,11 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
       "@tanstack/react-router": { Link: "a" },
       "@/app/research": { useOptionalResearch: () => null },
       "@/features/network/network-switcher": { NetworkSwitcher: () => null },
+      "@/features/network/queries": {
+        useChoices: () => ({
+          data: { selected: { ssh: null, data: null }, saved: [], generation: 3 },
+        }),
+      },
       "@/features/peer/queries": {
         useStatus: () => ({
           isPending: false,
@@ -148,7 +153,7 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
       },
       "@/lib/control": {},
       "@/lib/store": { useStore: () => null },
-      "./session": { lastActionError: {} },
+      "@/app/session": { lastActionError: {}, openSoloOnboarding: () => {} },
     })("@/app/status-bar");
     return renderToStaticMarkup(createElement(StatusBar));
   }
