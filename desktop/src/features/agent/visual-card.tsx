@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { ArrowUpRight, Copy, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Loader } from "vega";
 import type { VisualizationSpec } from "vega-embed";
@@ -9,6 +9,8 @@ import { CoverageStamp, parseCoverageMetrics } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { WorldMap, isKnownCountryCode, regionName } from "@/components/world-map";
 import { control, type QueryResult, type Scope, type Value } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { copyText, exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import {
   buildVegaLiteSpec,
@@ -20,6 +22,7 @@ import {
 } from "./visual-spec";
 
 export type VisualCardProps = {
+  itemId?: string;
   visual: VisualDefinition;
   scope: Scope;
   sqlNumber?: number;
@@ -29,7 +32,7 @@ export type VisualCardProps = {
   chartRenderer?: (props: { spec: Record<string, unknown>; rows: Record<string, Value>[] }) => ReactNode;
 };
 
-type ViewMode = "chart" | "map" | "table";
+type ViewMode = "chart" | "map" | "table" | "spec";
 type SortState = { column: number; direction: "ascending" | "descending" } | null;
 type IndexedRow = { index: number; values: Value[] };
 
@@ -163,6 +166,7 @@ function formatMapMetric(value: number | null, unit?: string): string {
 }
 
 export function VisualCard({
+  itemId,
   visual,
   scope,
   sqlNumber,
@@ -184,7 +188,7 @@ export function VisualCard({
   }, [visual.kind, visual.sql]);
 
   const query = useQuery({
-    queryKey: ["agent-visual", scope, visual.kind, visual.sql],
+    queryKey: ["agent-visual", scope, itemId ?? "", visual.kind, visual.sql],
     queryFn: ({ signal }) => control.sql(visual.sql, signal, scope),
     networkMode: "always",
     retry: false,
@@ -229,6 +233,22 @@ export function VisualCard({
     return aggregateMap(result, visual.spec);
   }, [visual, result]);
 
+  const visibleTableRows = useMemo<IndexedRow[]>(() => {
+    if (!result) return [];
+    let rows = result.rows.map((values, index) => ({ index, values }));
+    const countryCol = mapData?.countryColumnIndex ?? -1;
+    if (visual.kind === "map" && selectedCountry && countryCol >= 0) {
+      rows = rows.filter((row) => normalizeCountryCode(row.values[countryCol] ?? null) === selectedCountry);
+    }
+    if (sort) {
+      const direction = sort.direction === "ascending" ? 1 : -1;
+      rows = [...rows].sort((a, b) => direction * compareValues(a.values[sort.column] ?? null, b.values[sort.column] ?? null));
+    }
+    return rows;
+  }, [result, visual.kind, selectedCountry, mapData?.countryColumnIndex, sort]);
+
+  const isCountryFiltered = Boolean(visual.kind === "map" && selectedCountry && (mapData?.countryColumnIndex ?? -1) >= 0);
+
   const sqlTag = sqlNumber !== undefined ? `SQL #${sqlNumber}` : "SQL";
   const primaryLabel = visual.kind === "chart" ? "Chart" : visual.kind === "map" ? "Map" : null;
 
@@ -263,6 +283,18 @@ export function VisualCard({
               >
                 Table
               </Button>
+              {visual.kind === "chart" && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="segment"
+                  aria-pressed={view === "spec"}
+                  onClick={() => setView("spec")}
+                  className="h-5"
+                >
+                  Spec
+                </Button>
+              )}
             </div>
           )}
           <Button
@@ -287,6 +319,27 @@ export function VisualCard({
           >
             {expanded ? <Minimize2 /> : <Maximize2 />}
           </Button>
+          {result && visibleTableRows.length > 0 && (
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              onClick={() => {
+                const slug = visual.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "visual";
+                void exportCsv(
+                  `owc-${slug}.csv`,
+                  toCsv(
+                    result.columns,
+                    visibleTableRows.map((row) => row.values),
+                  ),
+                );
+              }}
+              aria-label={`Export ${visibleTableRows.length} rows as CSV`}
+              title={isCountryFiltered ? `Export ${visibleTableRows.length} filtered rows as CSV` : `Export ${visibleTableRows.length} rows as CSV`}
+            >
+              <Download />
+            </Button>
+          )}
           <Button
             type="button"
             size="xs"
@@ -403,6 +456,24 @@ export function VisualCard({
               </>
             )}
           </div>
+        ) : view === "spec" && visual.kind === "chart" ? (
+          <div className="space-y-2 p-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>Vega-Lite specification</span>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => copyText(JSON.stringify(visual.spec, null, 2))}
+              >
+                <Copy />
+                Copy spec
+              </Button>
+            </div>
+            <pre className="max-h-72 overflow-auto rounded-md border bg-panel p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap select-text">
+              {JSON.stringify(visual.spec, null, 2)}
+            </pre>
+          </div>
         ) : (
           <VisualTable
             result={result}
@@ -431,7 +502,23 @@ export function VisualCard({
           <span className="inline-flex items-center gap-1.5 text-muted-foreground">
             <span className="type-tag text-foreground">{sqlTag}</span>
             <span aria-hidden="true">·</span>
-            <span>{count(result.rows.length, "row")}</span>
+            <span>
+              {isCountryFiltered
+                ? `${formatNumber(visibleTableRows.length)} of ${count(result.rows.length, "row")}`
+                : count(result.rows.length, "row")}
+            </span>
+            {query.dataUpdatedAt > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  ran{" "}
+                  {new Date(query.dataUpdatedAt).toLocaleTimeString([], {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              </>
+            )}
           </span>
           <CoverageStamp metrics={coverageMetrics} />
         </footer>

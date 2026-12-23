@@ -861,7 +861,7 @@ test("QueryScreen renders slim toolbar with Browse back-switch for Start Page SQ
 
   assert.equal(document.querySelector("h1"), null);
   assert.match(document.body.textContent, /Read-only SQL across the network/);
-  assert.match(document.body.textContent, /start from one of these/);
+  assert.match(document.body.textContent, /pick one to see results/);
   const browseBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Browse");
   assert.ok(browseBtn);
   await act(async () => browseBtn.click());
@@ -871,8 +871,8 @@ test("QueryScreen renders slim toolbar with Browse back-switch for Start Page SQ
   await act(async () => {
     root.render(createElement(queryScreenMod.QueryScreen, { tab: prefilledTab }));
   });
-  assert.doesNotMatch(document.body.textContent, /start from one of these/);
-  assert.match(document.body.textContent, /click Run to execute this query/);
+  assert.doesNotMatch(document.body.textContent, /pick one to see results/);
+  assert.match(document.body.textContent, /click Run to execute this SQL/);
 });
 
 test("Network icon uses Waypoints consistently in navigation, Menu, and TabStrip", async (t) => {

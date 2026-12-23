@@ -37,6 +37,8 @@ pub enum Source {
 pub struct Input {
     source: Source,
     recovery: Option<PathBuf>,
+    #[serde(default)]
+    separate: bool,
 }
 
 pub use owc_control::fleet::Amounts as Limits;
@@ -46,6 +48,31 @@ pub struct Confirmation {
     fingerprint: String,
     limits: Limits,
     replace: bool,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+fn slug_for_name(name: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !slug.is_empty() && !dash {
+            slug.push('-');
+            dash = true;
+        }
+        if slug.len() >= 48 {
+            break;
+        }
+    }
+    let trimmed = slug.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "network".into()
+    } else {
+        trimmed.into()
+    }
 }
 
 #[tauri::command]
@@ -94,15 +121,50 @@ impl Connections {
         Ok(())
     }
 
+    fn allocate_managed_dir(&self, preferred: &str) -> Result<(String, PathBuf), String> {
+        let root = self.managed_peers_dir();
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let base = slug_for_name(preferred);
+        for index in 1..=1000u32 {
+            let slug = if index == 1 {
+                base.clone()
+            } else {
+                format!("{base}-{index}")
+            };
+            let dir = root.join(&slug);
+            if !dir.exists() {
+                return Ok((slug, dir));
+            }
+        }
+        Err("Could not create a new local data folder.".into())
+    }
+
     async fn setup(
         &self,
         generation: u64,
         input: Input,
         confirmation: Option<Confirmation>,
     ) -> Result<String, String> {
+        if input.separate && confirmation.is_none() {
+            let temp = tempfile::tempdir().map_err(|_| LOST)?;
+            return self
+                .setup_in(generation, &temp.path().join("fresh"), input, None)
+                .await;
+        }
+        self.setup_in(generation, &self.local_data, input, confirmation)
+            .await
+    }
+
+    async fn setup_in(
+        &self,
+        generation: u64,
+        data_dir: &Path,
+        input: Input,
+        confirmation: Option<Confirmation>,
+    ) -> Result<String, String> {
         self.check_setup(generation)?;
         let mut command = Command::new(bundled_owc()?);
-        command.arg("--data").arg(&self.local_data);
+        command.arg("--data").arg(data_dir);
         let bytes = match input.source {
             Source::Create(name) => {
                 check_network_name(&name)?;
@@ -177,11 +239,92 @@ impl Connections {
         input: Input,
         confirmation: Confirmation,
     ) -> Result<Choices, String> {
-        let peer_id = self.setup(generation, input, Some(confirmation)).await?;
-        let peer = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
+        let separate = input.separate;
+        let preferred = confirmation
+            .name
+            .clone()
+            .or_else(|| match &input.source {
+                Source::Create(name) => Some(name.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "network".into());
+        let (target, data_dir) = if separate {
+            let (slug, dir) = self.allocate_managed_dir(&preferred)?;
+            (
+                Target {
+                    ssh: None,
+                    data: Some(slug),
+                },
+                dir,
+            )
+        } else {
+            (Target::local(), self.local_data.clone())
+        };
+        let peer_id = self
+            .setup_in(generation, &data_dir, input, Some(confirmation))
+            .await?;
+        let peer = reads::local_peer(&data_dir).await?.ok_or(LOST)?;
         if peer.peer_id != peer_id || !matches!(peer.state, PeerState::Running) {
             return Err(LOST.into());
         }
+        self.replace(
+            Some(target.clone()),
+            Some(Connection { target, peer_id }),
+            None,
+            Some(generation),
+            true,
+        )
+        .map_err(|_| LOST)?;
+        Ok(self.snapshot())
+    }
+
+    pub(crate) async fn quick_start(&self, generation: u64) -> Result<Choices, String> {
+        self.check_setup(generation)?;
+        if !self.snapshot().saved.is_empty() {
+            return Err("Saved connections already exist.".into());
+        }
+        let existing = reads::local_peer(&self.local_data).await?;
+        let peer_id = match existing {
+            Some(peer) if matches!(peer.state, PeerState::Running) => peer.peer_id,
+            Some(peer) if matches!(peer.state, PeerState::Stopped) => {
+                crate::start_peer(&bundled_owc()?, &self.local_data).await?;
+                let started = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
+                if started.peer_id != peer.peer_id || !matches!(started.state, PeerState::Running) {
+                    return Err(LOST.into());
+                }
+                started.peer_id
+            }
+            Some(_) => return Err("An existing peer on this computer did not answer.".into()),
+            None => {
+                let mut command = Command::new(bundled_owc()?);
+                command
+                    .arg("--data")
+                    .arg(&self.local_data)
+                    .args(["network", "create", "--name=My corpus", "--yes"])
+                    .kill_on_drop(true)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                let output = timeout(Duration::from_secs(25), command.output())
+                    .await
+                    .map_err(|_| LOST)?
+                    .map_err(|_| LOST)?;
+                self.check_setup(generation).map_err(|_| LOST)?;
+                if !output.status.success() {
+                    let message = String::from_utf8_lossy(&output.stderr);
+                    return Err(if message.trim().is_empty() {
+                        LOST.into()
+                    } else {
+                        message.trim().into()
+                    });
+                }
+                let started = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
+                if !matches!(started.state, PeerState::Running) {
+                    return Err(LOST.into());
+                }
+                started.peer_id
+            }
+        };
         let target = Target::local();
         self.replace(
             Some(target.clone()),
@@ -193,6 +336,14 @@ impl Connections {
         .map_err(|_| LOST)?;
         Ok(self.snapshot())
     }
+}
+
+#[tauri::command]
+pub async fn quick_start(
+    state: State<'_, Connections>,
+    generation: u64,
+) -> Result<Choices, String> {
+    state.quick_start(generation).await
 }
 
 #[tauri::command]
@@ -408,7 +559,11 @@ mod tests {
                 .1
                 .setup(
                     self.1.snapshot().generation,
-                    Input { source, recovery },
+                    Input {
+                        source,
+                        recovery,
+                        separate: false,
+                    },
                     None,
                 )
                 .await
@@ -425,6 +580,7 @@ mod tests {
                     ..Default::default()
                 },
                 replace: !review["replaces"].is_null(),
+                name: None,
             }
         }
 
@@ -438,7 +594,11 @@ mod tests {
                 .1
                 .finish_setup(
                     self.1.snapshot().generation,
-                    Input { source, recovery },
+                    Input {
+                        source,
+                        recovery,
+                        separate: false,
+                    },
                     confirmation,
                 )
                 .await
@@ -465,6 +625,7 @@ mod tests {
         let input = Input {
             source: create(),
             recovery: None,
+            separate: false,
         };
         let generation = computer.1.snapshot().generation;
         let refused = computer.1.finish_setup(generation, input, reviewed).await;
@@ -488,6 +649,7 @@ mod tests {
                 ..reviewed.limits
             },
             replace: reviewed.replace,
+            name: None,
         };
         assert!(
             computer
@@ -497,6 +659,7 @@ mod tests {
                     Input {
                         source: create(),
                         recovery: None,
+                        separate: false,
                     },
                     too_high,
                 )
@@ -510,6 +673,7 @@ mod tests {
                 ..reviewed.limits
             },
             replace: reviewed.replace,
+            name: None,
         };
         assert!(
             computer
@@ -519,6 +683,7 @@ mod tests {
                     Input {
                         source: create(),
                         recovery: None,
+                        separate: false,
                     },
                     too_high,
                 )
@@ -593,7 +758,8 @@ mod tests {
                     desktop.1.snapshot().generation,
                     Input {
                         source: file(),
-                        recovery: None
+                        recovery: None,
+                        separate: false,
                     },
                     before
                 )
@@ -663,7 +829,8 @@ mod tests {
                     generation,
                     Input {
                         source: source(),
-                        recovery: None
+                        recovery: None,
+                        separate: false,
                     },
                     confirmation
                 )
@@ -748,5 +915,73 @@ mod tests {
         clock.advance(PRIVATE_CLIPBOARD_TTL).await;
         assert_eq!(backend.text(), None);
         assert!(!clipboard.status().active);
+    }
+
+    #[tokio::test]
+    async fn quick_start_and_separate_network_keep_both_local_peers() {
+        let computer = Computer::new();
+        let choices = computer
+            .1
+            .quick_start(computer.1.snapshot().generation)
+            .await
+            .unwrap();
+        assert_eq!(choices.saved.len(), 1);
+        assert_eq!(choices.selected, Some(Target::local()));
+        let solo_id = choices.saved[0].peer_id.clone();
+
+        computer.1.select(choices.generation, None).unwrap();
+        let generation = computer.1.snapshot().generation;
+        let review_text = computer
+            .1
+            .setup(
+                generation,
+                Input {
+                    source: Source::Create("Team Archive".into()),
+                    recovery: None,
+                    separate: true,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let review: serde_json::Value = serde_json::from_str(&review_text).unwrap();
+        assert!(review["replaces"].is_null());
+        let joined = computer
+            .1
+            .finish_setup(
+                generation,
+                Input {
+                    source: Source::Create("Team Archive".into()),
+                    recovery: None,
+                    separate: true,
+                },
+                Confirmation {
+                    fingerprint: review["fingerprint"].as_str().unwrap().into(),
+                    limits: Limits {
+                        cpu_millicores: Some(19),
+                        disk_bytes: review["recommended"]["disk_bytes"].as_u64(),
+                        ..Default::default()
+                    },
+                    replace: false,
+                    name: Some("Team Archive".into()),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(joined.saved.len(), 2);
+        let slug = joined
+            .selected
+            .as_ref()
+            .and_then(|t| t.data.as_deref())
+            .unwrap();
+        assert_eq!(slug, "team-archive");
+        let second_dir = computer.1.resolve_local_data(Some(slug)).unwrap();
+        let solo_after = reads::local_peer(computer.0.path()).await.unwrap().unwrap();
+        assert_eq!(solo_after.peer_id, solo_id);
+        let _ = std::process::Command::new(bundled_owc().unwrap())
+            .arg("--data")
+            .arg(&second_dir)
+            .args(["peer", "stop"])
+            .output();
     }
 }

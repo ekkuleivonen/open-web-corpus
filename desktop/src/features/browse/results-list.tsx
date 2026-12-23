@@ -1,7 +1,12 @@
+import { Download } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
+import { useOptionalTabs } from "@/app/tabs";
 import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
+import { Button } from "@/components/ui/button";
 import type { OmniboxReply } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { exportCsv } from "@/lib/native";
 import { count } from "@/lib/text";
 import { displayTitle, formatCoverage } from "./history";
 
@@ -52,6 +57,7 @@ function renderSnippet(snippet: string, terms: string[]): ReactNode {
 }
 
 export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
+  const tabs = useOptionalTabs();
   const coverage = formatCoverage(reply);
   const siteCount = new Set(reply.results.map((hit) => hit.site)).size;
   const searchTerms = useMemo(() => extractSearchTerms(query), [query]);
@@ -65,7 +71,35 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
         <span className="font-medium text-foreground">
           {count(reply.results.length, "page")} across {count(siteCount, "site")}
         </span>
-        <CoverageStamp metrics={coverage.metrics} />
+        <div className="flex items-center gap-2">
+          {reply.results.length > 0 && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void exportCsv(
+                  "owc-results.csv",
+                  toCsv(
+                    ["url", "title", "site", "format", "captures", "observed_at"],
+                    reply.results.map((hit) => [
+                      hit.url,
+                      hit.title ?? "",
+                      hit.site,
+                      hit.format,
+                      hit.captures,
+                      hit.observedAt,
+                    ]),
+                  ),
+                )
+              }
+            >
+              <Download />
+              Export CSV
+            </Button>
+          )}
+          <CoverageStamp metrics={coverage.metrics} />
+        </div>
       </div>
 
       {reply.results.length === 0 ? (
@@ -81,7 +115,13 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
             <li key={hit.url}>
               <button
                 type="button"
-                onClick={() => onOpenUrl(hit.url)}
+                onClick={(event) => {
+                  if (tabs && (event.metaKey || event.ctrlKey)) {
+                    tabs.openBrowseTab(hit.url);
+                    return;
+                  }
+                  onOpenUrl(hit.url);
+                }}
                 className="flex w-full px-4 py-3 text-left transition-colors hover:bg-accent/60 focus-visible:bg-accent/60"
               >
                 <div className="flex min-w-0 max-w-3xl flex-1 flex-col gap-1">

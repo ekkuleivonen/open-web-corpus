@@ -4,19 +4,19 @@ mod setup;
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode, Stdio};
 use std::time::Duration;
 
-use clap::{ArgGroup, Parser, Subcommand};
+use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 use owc::daemon::{DaemonOptions, FleetAutoUpdate, ServeOutcome, serve_with_update};
 use owc::display::{Theme, short_id, write_stderr, write_stdout};
 use owc::format::{
-    answer_table, crawl_file, crawl_summary, doctor_report, format_client_error, log_line,
-    parse_crawl_request,
+    answer_delimited, answer_json, answer_jsonl, answer_table, crawl_file, crawl_summary,
+    doctor_report, format_client_error, is_complete_status, log_line, parse_crawl_request,
 };
 use owc::network::{Membership, Network, Protection};
 use owc_control::{
@@ -33,6 +33,15 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const PEERS_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Open Web Corpus: the public web, kept as tables.
+#[derive(Clone, Copy, ValueEnum)]
+enum SqlOutputFormat {
+    Table,
+    Json,
+    Jsonl,
+    Csv,
+    Tsv,
+}
+
 #[derive(Parser)]
 #[command(
     name = "owc",
@@ -106,9 +115,18 @@ enum Command {
     Sql {
         /// The SQL query to run.
         query: Option<String>,
-        /// A file holding the SQL query.
+        /// A file holding the SQL query, or '-' to read from standard input.
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Output format: table, json, jsonl, csv or tsv.
+        #[arg(long, value_enum, default_value_t = SqlOutputFormat::Table)]
+        format: SqlOutputFormat,
+        /// Print JSON instead of a table.
+        #[arg(long, conflicts_with = "format")]
+        json: bool,
+        /// Exit non-zero if any holder is missing or captures await indexing.
+        #[arg(long)]
+        require_complete: bool,
     },
     /// Ask for a crawl of an address pattern.
     #[command(subcommand_negates_reqs=true, args_conflicts_with_subcommands=true, group(
@@ -125,8 +143,8 @@ enum Command {
         /// The page to start from, instead of the pattern's own start.
         #[arg(long, conflicts_with = "file")]
         from: Option<String>,
-        /// The most pages to capture, up to 1,000,000.
-        #[arg(long, conflicts_with = "file")]
+        /// The most pages to capture, up to 1,000,000. Also used as default with --file.
+        #[arg(long)]
         limit: Option<u64>,
         /// A file of up to 10,000 patterns, one per line, each with its own --limit or --from if wanted.
         #[arg(long)]
@@ -704,9 +722,22 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 &Theme::for_stdout(),
             )))
         }
-        Command::Sql { query, file } => {
+        Command::Sql {
+            query,
+            file,
+            format,
+            json,
+            require_complete,
+        } => {
             let sql = match (query, file) {
                 (Some(query), _) => query,
+                (None, Some(path)) if path.as_os_str() == "-" => {
+                    let mut buf = String::new();
+                    io::stdin()
+                        .read_to_string(&mut buf)
+                        .map_err(|error| format!("stdin: {error}"))?;
+                    buf
+                }
                 (None, Some(path)) => fs::read_to_string(&path)
                     .map_err(|error| format!("{}: {error}", path.display()))?,
                 (None, None) => unreachable!("clap requires a query or --file"),
@@ -725,7 +756,41 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 })
                 .await
                 .map_err(client_error)?;
-            Ok(Some(answer_table(&answer, started.elapsed(), status)))
+            let elapsed = started.elapsed();
+            let effective = if json { SqlOutputFormat::Json } else { format };
+            let output = match effective {
+                SqlOutputFormat::Table => answer_table(&answer, elapsed, status.clone()),
+                SqlOutputFormat::Json => answer_json(&answer, elapsed, &status),
+                SqlOutputFormat::Jsonl => {
+                    write_stderr(&format!(
+                        "({} rows, {:.1} s, {status})\n",
+                        answer.rows.len(),
+                        elapsed.as_secs_f64()
+                    ));
+                    answer_jsonl(&answer)
+                }
+                SqlOutputFormat::Csv => {
+                    write_stderr(&format!(
+                        "({} rows, {:.1} s, {status})\n",
+                        answer.rows.len(),
+                        elapsed.as_secs_f64()
+                    ));
+                    answer_delimited(&answer, ',')
+                }
+                SqlOutputFormat::Tsv => {
+                    write_stderr(&format!(
+                        "({} rows, {:.1} s, {status})\n",
+                        answer.rows.len(),
+                        elapsed.as_secs_f64()
+                    ));
+                    answer_delimited(&answer, '\t')
+                }
+            };
+            if require_complete && !is_complete_status(&status) {
+                write_stdout(&format!("{output}\n"));
+                return Err(format!("incomplete coverage: {status}"));
+            }
+            Ok(Some(output))
         }
         Command::Crawl {
             command: Some(command),
@@ -758,11 +823,21 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             file,
         } => {
             let crawls = match (pattern, file) {
-                (_, Some(path)) => crawl_file(
-                    &fs::read_to_string(&path)
-                        .map_err(|error| format!("{}: {error}", path.display()))?,
-                )
-                .map_err(|error| format!("{}: {error}", path.display()))?,
+                (_, Some(path)) => {
+                    let mut parsed = crawl_file(
+                        &fs::read_to_string(&path)
+                            .map_err(|error| format!("{}: {error}", path.display()))?,
+                    )
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                    if let Some(default_limit) = limit {
+                        for entry in &mut parsed {
+                            if entry.limit.is_none() {
+                                entry.limit = Some(default_limit);
+                            }
+                        }
+                    }
+                    parsed
+                }
                 (Some(pattern), None) => {
                     let args = CrawlArgs {
                         pattern,

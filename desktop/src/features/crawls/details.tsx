@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Copy } from "lucide-react";
+import { Copy, Compass } from "lucide-react";
 import { useState } from "react";
 import { openNewCrawl } from "@/app/session";
+import { useOptionalTabs } from "@/app/tabs";
 import { InspectorSection, PropertyList } from "@/components/layout/screen";
 import { StateLabel, type Tone } from "@/components/state-dot";
+import { CrawlTileMeter } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
 import { RecentLogs } from "@/features/peer/details";
@@ -43,38 +45,90 @@ function RemoteLogs({ member }: { member: Member }) {
   return <RecentLogs logs={query.data.logs} />;
 }
 
-function Coverage({ progress: p, peer }: { progress: CrawlStatus; peer: PeerStatus }) {
-  const copies = (count: number, holders: number) => `${count} of ${holders}${count === 1 ? " · Not durable yet" : ""}`;
+function Coverage({
+  progress: p,
+  peer,
+  finished,
+  onGrowNetwork,
+}: {
+  progress: CrawlStatus;
+  peer: PeerStatus;
+  finished: boolean;
+  onGrowNetwork?: () => void;
+}) {
+  const isOnlyThisPeer = p.archivers === 1 && p.holders.length === 1 && p.holders[0]?.peer_id === peer.peerId;
+  const copies = (count: number, holders: number) =>
+    `${count} of ${holders}${count === 1 ? (holders === 1 ? (isOnlyThisPeer ? " · This peer only" : " · One holder") : " · Not durable yet") : ""}`;
+  const endNoteDurable = !finished || p.end_note_copies >= 2;
+  const durableSummary = p.partial
+    ? "Partial"
+    : p.archivers <= 1
+      ? isOnlyThisPeer
+        ? "This peer only"
+        : "One archiver"
+      : p.archive_copies >= 2 && p.crawl_copies >= 2 && endNoteDurable
+        ? "Durable"
+        : "Not durable yet";
   return (
-    <InspectorSection title="Holder coverage">
-      <PropertyList rows={[
-        ["Crawl copies", copies(p.crawl_copies, p.dispatchers)],
-        ["End note copies", copies(p.end_note_copies, p.dispatchers)],
-        ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
-        ["Archive copies", p.archive_answered ? copies(p.archive_copies, p.archivers) : "Unknown"],
-        ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
-        ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
-      ]} />
-      {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
-      {!!p.holders.length && <table className="type-telemetry w-full text-right text-[11px]">
-        <thead>
-          <tr className="font-mono text-[10px] tracking-[0.07em] uppercase text-muted-foreground">
-            <th className="pb-1.5 text-left font-medium">Peer</th>
-            <th className="pb-1.5 font-medium">Job</th>
-            <th className="pb-1.5 font-medium">Ready</th>
-            <th className="pb-1.5 font-medium">Archived</th>
-          </tr>
-        </thead>
-        <tbody>{p.holders.map((holder) => (
-          <tr key={holder.peer_id} className="border-t">
-            <td className="py-1.5 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
-            <td className="text-muted-foreground">{holder.job}</td>
-            <td>{holder.job === "Archiver" ? "—" : formatNumber(holder.ready)}</td>
-            <td>{holder.job === "Indexer" ? "—" : formatNumber(holder.archived)}</td>
-          </tr>
-        ))}</tbody>
-      </table>}
-      <details className="text-xs wrap-anywhere select-text"><summary>Peer report</summary>{p.text}</details>
+    <InspectorSection>
+      <details open={durableSummary !== "Durable"} className="space-y-2.5">
+        <summary className="flex cursor-default items-center justify-between gap-2 text-xs font-medium">
+          <span>Holder coverage</span>
+          <span className="text-[11px] font-normal text-muted-foreground">{durableSummary}</span>
+        </summary>
+        {peer.boardPeers <= 1 && onGrowNetwork && (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-2 text-xs">
+            <span className="text-muted-foreground">Stored on this computer only.</span>
+            <button
+              type="button"
+              onClick={onGrowNetwork}
+              className="shrink-0 font-medium text-info-foreground hover:underline"
+            >
+              Add a peer for backups →
+            </button>
+          </div>
+        )}
+        <PropertyList rows={[
+          ["Crawl copies", copies(p.crawl_copies, p.dispatchers)],
+          ["End note copies", copies(p.end_note_copies, p.dispatchers)],
+          ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
+          ["Archive copies", p.archive_answered ? copies(p.archive_copies, p.archivers) : "Unknown"],
+          ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
+          ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
+        ]} />
+        {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
+        {!!p.holders.length && <table className="type-telemetry w-full text-right text-[11px]">
+          <thead>
+            <tr className="font-mono text-[10px] tracking-[0.07em] uppercase text-muted-foreground">
+              <th className="pb-1.5 text-left font-medium">Peer</th>
+              <th className="pb-1.5 font-medium">Job</th>
+              <th className="pb-1.5 font-medium">Ready</th>
+              <th className="pb-1.5 font-medium">Archived</th>
+            </tr>
+          </thead>
+          <tbody>{p.holders.map((holder) => (
+            <tr key={holder.peer_id} className="border-t">
+              <td className="py-1.5 text-left"><PeerId peer={holder.peer_id} yours={peer.fleetIds[holder.peer_id] === peer.fleetId} /></td>
+              <td className="text-muted-foreground">{holder.job}</td>
+              <td>{holder.job === "Archiver" ? "—" : formatNumber(holder.ready)}</td>
+              <td>{holder.job === "Indexer" ? "—" : formatNumber(holder.archived)}</td>
+            </tr>
+          ))}</tbody>
+        </table>}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <details className="min-w-0 flex-1 text-xs wrap-anywhere select-text"><summary>Raw status</summary>{p.text}</details>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => copyText(JSON.stringify(p, null, 2))}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            <Copy />
+            Copy JSON
+          </Button>
+        </div>
+      </details>
     </InspectorSection>
   );
 }
@@ -83,6 +137,7 @@ type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number; stale:
 
 export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
   const { pattern, from, limit, starter, progress } = crawl;
+  const tabs = useOptionalTabs();
   const [logs, showLogs] = useState(false);
   const remote = starter && starter !== peer.peerId && members(peer).includes(starter);
   return (
@@ -105,9 +160,26 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             </div>
           ))}
         </div>
+        {crawl.saved !== null && crawl.indexed !== null && (
+          <CrawlTileMeter
+            indexed={crawl.indexed}
+            awaiting={progress?.awaiting_indexing ?? 0}
+            captured={crawl.saved}
+            limit={limit}
+            active={crawl.status === "StillCollecting"}
+            tiles={40}
+            size="sm"
+          />
+        )}
         {crawl.saved !== null && progress?.over_limit != null && <p className="type-telemetry text-[11px] text-muted-foreground">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
         {crawl.indexed !== null && progress && <p className="type-telemetry text-[11px] text-muted-foreground">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
         <div className="flex flex-wrap gap-2">
+          {tabs && pattern && (
+            <Button size="xs" onClick={() => tabs.openBrowseTab(`pattern:${pattern}`)}>
+              <Compass />
+              Browse pattern
+            </Button>
+          )}
           {pattern && <Button size="xs" variant="outline" onClick={() => openNewCrawl(scope, { pattern, limit, from })}>Crawl again</Button>}
           {starter === peer.peerId && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}
           {remote && <Button size="xs" variant="outline" aria-expanded={logs} onClick={() => showLogs(!logs)}>Starter logs</Button>}
@@ -126,7 +198,14 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             ["Starter", starter ? <PeerId peer={starter} yours={remote || starter === peer.peerId} /> : "Unknown"],
           ]} />
         </InspectorSection>
-        {progress && <Coverage progress={progress} peer={peer} />}
+        {progress && (
+          <Coverage
+            progress={progress}
+            peer={peer}
+            finished={crawl.ended !== null}
+            onGrowNetwork={tabs ? () => tabs.openUtilityTab("network") : undefined}
+          />
+        )}
       </CaptureDetails>
     </>
   );

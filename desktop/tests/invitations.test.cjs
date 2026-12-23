@@ -73,7 +73,9 @@ const localStatus = {
 
 const clickButton = (label) =>
   act(async () => {
-    const button = [...document.querySelectorAll("button")].find((el) => el.textContent.trim() === label);
+    const button = [...document.querySelectorAll("button")].find(
+      (el) => el.textContent.trim() === label || el.textContent.trim().startsWith(label),
+    );
     assert.ok(button, `missing button: ${label}`);
     button.click();
   });

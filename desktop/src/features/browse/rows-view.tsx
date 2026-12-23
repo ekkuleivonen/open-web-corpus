@@ -1,5 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, Download, SquareTerminal, X } from "lucide-react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
@@ -7,8 +7,11 @@ import { useOptionalTabs } from "@/app/tabs";
 import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { buildRowContextChip } from "@/features/agent/state";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatSqlCoverage } from "./history";
@@ -116,7 +119,7 @@ function noBodyReason(capture: TimelineCapture): string {
     return "This capture was a redirect and kept no response body, so no indexed rows exist.";
   }
   if (capture.httpStatus === null) {
-    return "This fetch failed with no response body, so no indexed rows exist.";
+    return "This capture failed with no response body, so no indexed rows exist.";
   }
   if (capture.flagged) {
     return "This flagged capture kept no response body, so no indexed rows exist.";
@@ -149,6 +152,9 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
     offset: 0,
     selectedIndex: null,
   });
+  const [filterState, setFilterState] = useState<{ key: string; text: string }>({ key: targetKey, text: "" });
+  const filterKey = `${targetKey}:${viewState.key === targetKey ? viewState.table : (baseTable ?? "dom")}`;
+  const filterText = filterState.key === filterKey ? filterState.text : "";
 
   const activeTable: RowsTable =
     baseTable === null
@@ -191,10 +197,17 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
 
   const rawRows = rowsQuery.isSuccess ? rowsQuery.data.rows : [];
   const hasMore = rawRows.length > ROWS_PAGE_SIZE;
-  const rows = useMemo<IndexedRow[]>(
+  const pageRows = useMemo<IndexedRow[]>(
     () => (hasMore ? rawRows.slice(0, ROWS_PAGE_SIZE) : rawRows).map((values, index) => ({ index: offset + index, values })),
     [hasMore, offset, rawRows],
   );
+  const rows = useMemo<IndexedRow[]>(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return pageRows;
+    return pageRows.filter((row) =>
+      row.values.some((cell) => cell !== null && String(cell).toLowerCase().includes(q)),
+    );
+  }, [pageRows, filterText]);
 
   const columnSpecs = TABLE_COLUMNS[activeTable];
   const columns = useMemo<Column<IndexedRow>[]>(
@@ -368,15 +381,44 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
           )}
         </div>
 
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => openQuery(rowsDraftSql(hit.site, capture.id, activeTable))}
-        >
-          <SquareTerminal />
-          Open in SQL
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            type="search"
+            aria-label="Filter these rows"
+            placeholder="Filter these rows…"
+            value={filterText}
+            onChange={(event) => setFilterState({ key: filterKey, text: event.target.value })}
+            className="h-7 w-44 text-xs"
+          />
+          {rows.length > 0 && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() =>
+                void exportCsv(
+                  `owc-${activeTable}-${hit.site}.csv`,
+                  toCsv(
+                    columnSpecs.map((spec) => spec.name),
+                    rows.map((row) => row.values),
+                  ),
+                )
+              }
+            >
+              <Download />
+              {filterText.trim() ? `Export ${rows.length} matches` : `Export ${rows.length} rows`}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => openQuery(rowsDraftSql(hit.site, capture.id, activeTable))}
+          >
+            <SquareTerminal />
+            Open in SQL
+          </Button>
+        </div>
       </div>
 
       {indexingUncertain && (
@@ -423,7 +465,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
           <LoadingTiles />
           <span>Loading {activeTable} rows…</span>
         </div>
-      ) : rows.length === 0 ? (
+      ) : pageRows.length === 0 ? (
         <div className="p-6 text-xs text-muted-foreground">
           {indexingUncertain
             ? "No rows indexed yet. Check indexing before ruling out rows for this capture."
@@ -431,22 +473,31 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <DataTable
-            label={`Indexed ${activeTable} rows`}
-            rememberWidthsAs={`browse-rows-${activeTable}`}
-            rows={rows}
-            columns={columns}
-            rowKey={(row) => String(row.index)}
-            selectedKey={selectedIndex === null ? null : String(selectedIndex)}
-            onSelect={(row) =>
-              setViewState({
-                key: targetKey,
-                table: activeTable,
-                offset,
-                selectedIndex: row.index,
-              })
-            }
-          />
+          {rows.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+              <p>No matches in rows {formatNumber(offset + 1)}–{formatNumber(offset + pageRows.length)}.</p>
+              <Button type="button" size="xs" variant="outline" onClick={() => setFilterState({ key: filterKey, text: "" })}>
+                Clear filter
+              </Button>
+            </div>
+          ) : (
+            <DataTable
+              label={`Indexed ${activeTable} rows`}
+              rememberWidthsAs={`browse-rows-${activeTable}`}
+              rows={rows}
+              columns={columns}
+              rowKey={(row) => String(row.index)}
+              selectedKey={selectedIndex === null ? null : String(selectedIndex)}
+              onSelect={(row) =>
+                setViewState({
+                  key: targetKey,
+                  table: activeTable,
+                  offset,
+                  selectedIndex: row.index,
+                })
+              }
+            />
+          )}
 
           {selectedRow && (
             <section
@@ -513,7 +564,9 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
 
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-1.5 text-xs text-muted-foreground">
             <span>
-              Rows {formatNumber(offset + 1)}–{formatNumber(offset + rows.length)}
+              {filterText.trim()
+                ? `${count(rows.length, "match")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
+                : `Rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`}
               {activeCount !== null ? ` of ${formatNumber(activeCount)}` : ""}
               <span className="ml-2 text-[11px] text-muted-foreground/80">· Select a row to inspect</span>
             </span>

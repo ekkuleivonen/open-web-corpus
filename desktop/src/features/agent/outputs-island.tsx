@@ -210,6 +210,7 @@ function OutputsSections({
     <div className="max-h-[min(32rem,70vh)] divide-y divide-border overflow-y-auto">
       {orderedCrawls.length > 0 && (
         <div className="p-2.5">
+          <h3 className="type-label px-2.5 pb-1">Crawls</h3>
           <ul className="space-y-1">
             {orderedCrawls.map((entry) => (
               <CrawlOutputRow
@@ -227,6 +228,7 @@ function OutputsSections({
 
       {outputs.visuals.length > 0 && (
         <div className="p-2.5">
+          <h3 className="type-label px-2.5 pb-1">Visuals</h3>
           <ul className="space-y-1">
             {outputs.visuals.map((entry) => (
               <li key={entry.itemId} className="flex items-center gap-1 rounded-lg transition-colors hover:bg-accent/70">
@@ -267,6 +269,7 @@ function OutputsSections({
 
       {orderedSqls.length > 0 && (
         <div className="p-2.5">
+          <h3 className="type-label px-2.5 pb-1">SQL</h3>
           <ul className="space-y-1">
             {visibleSqls.map((entry) => (
               <li key={entry.itemId} className="flex items-center gap-1 rounded-lg transition-colors hover:bg-accent/70">

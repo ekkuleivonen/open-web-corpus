@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Laptop, Pencil, Plus, Server, Trash2 } from "lucide-react";
-import { useContext, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { setupIntent } from "@/app/session";
 import { RemoteUpdate } from "@/features/network/remote-update";
 import { Setup, type Completion } from "@/features/network/setup";
 import { FirstRemotePeer } from "@/features/network/first-remote-peer";
 import { OwcLogo } from "@/components/brand/owc-logo";
+import { LoadingTiles } from "@/components/loading-progress";
 import { StateLabel } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,6 +15,7 @@ import type { useStatus } from "@/features/peer/queries";
 import { control, type Connection, type Target } from "@/lib/control";
 import { connectionLabel, type connectionState } from "@/features/network/connection-state";
 import { useChangeConnection, type useChoices } from "@/features/network/queries";
+import { useStore } from "@/lib/store";
 import { UpdatePill } from "@/features/update/update-pill";
 
 type Props = {
@@ -34,13 +37,43 @@ export function StartPage({ choices, status, state, finish }: Props) {
   const [editor, setEditor] = useState<Editor | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [forget, setForget] = useState<Connection | null>(null);
+  const [startingSolo, setStartingSolo] = useState(false);
+  const autoStartedGeneration = useRef<number | null>(null);
+  const intent = useStore(setupIntent);
   const change = useChangeConnection();
   const selected = choices.data?.selected;
   const saved = choices.data?.saved ?? [];
   const error = choices.error ?? change.error;
+  const canAutoStart = Boolean(
+    choices.data &&
+      !selected &&
+      saved.length === 0 &&
+      !picker &&
+      !remote &&
+      intent === "auto" &&
+      typeof control?.quickStart === "function",
+  );
+
+  useEffect(() => {
+    if (!canAutoStart || !choices.data) return;
+    const gen = choices.data.generation;
+    if (autoStartedGeneration.current === gen) return;
+    autoStartedGeneration.current = gen;
+    setStartingSolo(true);
+    change.mutate(() => control.quickStart(gen), {
+      onError: () => {
+        setStartingSolo(false);
+        setupIntent.set("welcome");
+      },
+      onSuccess: () => {
+        setStartingSolo(false);
+      },
+    });
+  }, [canAutoStart, choices.data]);
 
   function choose(next: Editor | null, remove: Connection | null = null) {
     change.reset();
+    setupIntent.set("welcome");
     setPicker(true);
     setRemote(false);
     setEditor(next);
@@ -62,11 +95,38 @@ export function StartPage({ choices, status, state, finish }: Props) {
     );
   }
   if (!selected && !picker && !remote && choices.data) {
+    if (startingSolo && intent === "auto") {
+      return (
+        <main className="flex h-screen flex-col bg-background text-sm text-foreground">
+          <div data-tauri-drag-region className="flex h-16 shrink-0 items-center px-5 mac:pl-23">
+            <OwcLogo className="pointer-events-none h-4 w-auto" />
+          </div>
+          <div className="m-auto flex max-w-sm flex-col items-center gap-4 px-6 text-center" role="status" aria-live="polite">
+            <LoadingTiles />
+            <div className="space-y-1">
+              <h1 className="text-lg font-semibold tracking-tight">Setting up your workspace…</h1>
+              <p className="text-xs text-muted-foreground">Starting Open Web Corpus on this computer.</p>
+            </div>
+            <Button
+              variant="link"
+              size="sm"
+              onClick={() => {
+                setStartingSolo(false);
+                setupIntent.set("join");
+              }}
+            >
+              Have an invitation? Join a network
+            </Button>
+          </div>
+        </main>
+      );
+    }
     return (
       <Setup
         saved={saved.length}
-        key={choices.data.generation}
+        key={`${choices.data.generation}-${intent}`}
         generation={choices.data.generation}
+        initialPage={intent === "join" ? "join" : "welcome"}
         connect={() => setPicker(true)}
         remote={() => setRemote(true)}
         finish={finish}
@@ -261,15 +321,31 @@ function Heading({ children }: { children: string }) {
   return <h1 className="text-2xl font-semibold tracking-tight">{children}</h1>;
 }
 
-function Confirm({ connection, save }: { connection: Connection; save: (item: Connection) => void }) {
+function Confirm({
+  connection,
+  previous,
+  save,
+}: {
+  connection: Connection;
+  previous?: Connection | null;
+  save: (item: Connection) => void;
+}) {
   return (
     <>
       <p>Check the peer ID before saving or replacing this connection.</p>
-      <dl className="rounded-lg border bg-muted/30 p-4 text-xs select-text">
-        <dt>Peer ID</dt>
-        <dd className="mt-1 font-mono break-all">{connection.peerId}</dd>
+      <dl className="space-y-2 rounded-lg border bg-muted/30 p-4 text-xs select-text">
+        {previous && (
+          <div>
+            <dt className="text-muted-foreground">Previous peer ID</dt>
+            <dd className="mt-1 font-mono break-all text-muted-foreground">{previous.peerId}</dd>
+          </div>
+        )}
+        <div>
+          <dt>{previous ? "New peer ID" : "Peer ID"}</dt>
+          <dd className="mt-1 font-mono break-all">{connection.peerId}</dd>
+        </div>
       </dl>
-      <Button onClick={() => save(connection)}>Save and connect</Button>
+      <Button onClick={() => save(connection)}>{previous ? "Replace connection" : "Save and connect"}</Button>
     </>
   );
 }
@@ -307,7 +383,7 @@ function Discover({
         <Heading>Confirm connection</Heading>
         {previous && <p className="text-muted-foreground">Replacing {name(previous.target)}</p>}
         <p className="font-medium">{name(candidate.target)}</p>
-        <Confirm connection={candidate} save={save} />
+        <Confirm connection={candidate} previous={previous} save={save} />
         <Button variant="outline" onClick={() => setCandidate(null)}>
           Back
         </Button>
@@ -343,7 +419,7 @@ function Discover({
             />
           </label>
           <label className="block space-y-1">
-            Remote data folder (optional)
+            Data folder on remote computer (optional)
             <Input
               value={folder}
               onChange={(e) => {

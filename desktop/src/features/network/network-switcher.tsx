@@ -1,4 +1,5 @@
-import { ChevronsUpDown, Unplug } from "lucide-react";
+import { ChevronsUpDown, Plus, Unplug } from "lucide-react";
+import { setupIntent } from "@/app/session";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,7 +42,21 @@ export function NetworkSwitcher() {
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={() => change.mutate(() => control.selectConnection(null))}>
+        <DropdownMenuItem
+          onSelect={() => {
+            setupIntent.set("join");
+            change.mutate(() => control.selectConnection(null));
+          }}
+        >
+          <Plus />
+          Join or create network…
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => {
+            setupIntent.set("welcome");
+            change.mutate(() => control.selectConnection(null));
+          }}
+        >
           <Unplug />
           Disconnect
         </DropdownMenuItem>

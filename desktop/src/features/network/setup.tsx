@@ -20,6 +20,7 @@ type Props = {
   saved: number;
   remote: () => void;
   finish: (done: Completion) => void;
+  initialPage?: "welcome" | "join" | "create";
 };
 
 function SetupPage({ step, busy, children }: { step: number; busy?: boolean; children: React.ReactNode }) {
@@ -65,8 +66,9 @@ function Heading({ children }: { children: React.ReactNode }) {
   return <h1 className="text-2xl font-semibold tracking-tight text-balance">{children}</h1>;
 }
 
-export function Setup({ generation, connect, finish, remote, saved }: Props) {
-  const [page, setPage] = useState<"welcome" | "join" | "create">("welcome");
+export function Setup({ generation, connect, finish, remote, saved, initialPage = "welcome" }: Props) {
+  const [page, setPage] = useState<"welcome" | "join" | "create">(initialPage);
+  const separate = saved > 0;
   const [name, setName] = useState("");
   const [review, setReview] = useState<SetupReview | null>(null);
   const [limits, setLimits] = useState<Limits>({});
@@ -82,11 +84,13 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
   const change = useChangeConnection();
   const busy = checking || change.isPending;
   function back() {
-    if (!review) setPage("welcome");
+    if (!review) {
+      setPage("welcome");
+      setLimits({});
+    }
     input.current = null;
     setReview(null);
     setError("");
-    setLimits({});
     change.reset();
   }
   async function inspect(source?: SetupInput["source"], recover = false) {
@@ -105,7 +109,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
         source = { file };
       }
       if (!source) return;
-      const next = { source, recovery };
+      const next: SetupInput = { source, recovery, ...(separate ? { separate: true } : {}) };
       const result = await control.reviewSetup(next);
       if (recover && result.action !== "recover")
         throw Error("Choose a network invitation to recover your fleet.");
@@ -129,6 +133,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
         confirmedLimits(limits, review.recommended),
         review.replaces != null,
         generation,
+        review.name,
       );
       input.current = null;
       finish({ generation: choices.generation, action: review.action });
@@ -150,22 +155,31 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
             Collect public pages together and explore how they change over time.
           </p>
           <div className="mt-6 grid gap-3">
-            <Button className="h-12 justify-start px-4 text-sm" onClick={() => setPage("join")}>
-              <Mail />
-              Join a network
-              <ArrowRight className="ml-auto!" />
+            <Button className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={() => setPage("join")}>
+              <Mail className="shrink-0" />
+              <span className="min-w-0">
+                <span className="block font-medium">Join a network</span>
+                <span className="block text-xs font-normal text-primary-foreground/75">Use an invitation from someone or another computer</span>
+              </span>
+              <ArrowRight className="ml-auto! shrink-0" />
             </Button>
             <Button
-              className="h-12 justify-start px-4 text-sm"
+              className="h-auto justify-start px-4 py-3 text-left text-sm"
               variant="outline"
               onClick={() => setPage("create")}
             >
-              <Plus />
-              Start a new network
+              <Plus className="shrink-0" />
+              <span className="min-w-0">
+                <span className="block font-medium">Start a new network</span>
+                <span className="block text-xs font-normal text-muted-foreground">Create a new collection on this computer</span>
+              </span>
             </Button>
-            <Button variant="outline" className="h-12 justify-start px-4 text-sm" onClick={connect}>
-              <Laptop />
-              Connect to an existing peer
+            <Button variant="outline" className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={connect}>
+              <Laptop className="shrink-0" />
+              <span className="min-w-0">
+                <span className="block font-medium">Connect to an existing peer</span>
+                <span className="block text-xs font-normal text-muted-foreground">Open a local or SSH peer already set up</span>
+              </span>
             </Button>
             {saved > 0 && (
               <Button variant="link" onClick={connect}>
@@ -300,6 +314,19 @@ function InvitationInput({
       void stop.then((unlisten) => unlisten?.());
     };
   }, [fail]);
+  async function pasteFromClipboard() {
+    if (busy) return;
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        fail("Clipboard is empty.");
+        return;
+      }
+      await inspect({ paste: text });
+    } catch {
+      fail("Paste with Ctrl+V / Cmd+V or open the invitation file.");
+    }
+  }
   return (
     <div className="grid justify-items-center gap-3 rounded-xl border border-dashed border-input bg-muted/30 p-6">
       <Mail className="size-6 text-primary" />
@@ -308,14 +335,19 @@ function InvitationInput({
         type="password"
         autoComplete="off"
         aria-label="Paste invitation"
-        placeholder="Paste your invitation or drop a file here"
+        placeholder={busy ? "Reading invitation…" : "Paste your invitation or drop a file here"}
         className="text-center"
         value=""
         onChange={() => fail("Paste the entire invitation at once or open it as a file.")}
       />
-      <Button onClick={() => void inspect()}>
-        Open invitation…
-      </Button>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button type="button" onClick={() => void pasteFromClipboard()}>
+          Paste invitation
+        </Button>
+        <Button type="button" variant="outline" onClick={() => void inspect()}>
+          Open invitation…
+        </Button>
+      </div>
     </div>
   );
 }
@@ -331,32 +363,53 @@ export function Finish({
 }) {
   const navigate = useNavigate();
   const waiting = !Object.keys(status.peer!.neighbours).length;
+  const created = action === "create";
+  const browser = status.peer?.browser;
   return (
     <SetupPage step={2}>
       <Heading>{status.network}</Heading>
       <p className="font-medium" role="status">
-        {waiting ? "Looking for other peers" : "Connected to other peers"}
+        {waiting ? (created ? "Network created" : "Looking for other peers") : "Connected to other peers"}
       </p>
       <p className="text-muted-foreground">
-        This computer is set up. {waiting && "OWC will keep looking. You don’t need to join again."}
+        This computer is set up. {waiting && !created && "OWC will keep looking. You don’t need to join again."}
       </p>
-      <BrowserSandboxBanner browser={status.peer?.browser} generation={status.generation} variant="card" />
+      <BrowserSandboxBanner browser={browser} generation={status.generation} variant="card" />
+      {browser && !browser.page && !browser.sandboxBlocked && (
+        <p
+          role={browser.problem ? "alert" : "status"}
+          className={`text-xs ${browser.problem ? "text-warning-foreground" : "text-muted-foreground"}`}
+        >
+          {browser.problem
+            ? `Browser not ready: ${browser.problem}`
+            : "Getting headless browser ready in the background…"}
+        </p>
+      )}
       <InviteSomeone />
       <Invitations status={status} newFleet={action === "network" || action === "create"} />
-      <Button
-        className="mt-3 w-full"
-        size="lg"
-        onClick={() => {
-          void navigate({ to: "/network" });
-          done();
-        }}
-      >
-        Open Network
-        <ArrowRight />
-      </Button>
-      <p className="text-center text-xs text-muted-foreground">
-        You can also back up and invite later from My fleet.
-      </p>
+      <div className="mt-3 flex flex-col gap-2">
+        <Button
+          className="w-full"
+          size="lg"
+          onClick={() => {
+            void navigate({ to: "/browse" });
+            done();
+          }}
+        >
+          Open workspace
+          <ArrowRight />
+        </Button>
+        <Button
+          className="w-full"
+          variant="outline"
+          onClick={() => {
+            void navigate({ to: "/network" });
+            done();
+          }}
+        >
+          Open Network
+        </Button>
+      </div>
     </SetupPage>
   );
 }

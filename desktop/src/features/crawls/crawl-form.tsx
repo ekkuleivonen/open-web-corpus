@@ -72,12 +72,14 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
     gcTime: 0,
   });
   const problem = check.data;
-  const ready = !pending && !!pattern && check.isSuccess && !problem && (from ? choices.isSuccess : editing);
+  const parsedLimit = limit ? Number(limit) : null;
+  const limitInvalid = parsedLimit !== null && (parsedLimit < 1 || parsedLimit > 1_000_000);
+  const ready = !pending && !limitInvalid && !!pattern && check.isSuccess && !problem && (from ? choices.isSuccess : editing);
 
   return (
     <form onSubmit={(event) => {
       event.preventDefault();
-      if (ready) submit({ pattern, from: from || null, limit: limit ? Number(limit) : null });
+      if (ready) submit({ pattern, from: from || null, limit: parsedLimit });
     }}>
       <fieldset className="min-w-0 space-y-4" disabled={pending}>
         <div className="space-y-1.5">
@@ -85,7 +87,15 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
             Start at {editing && <span className="font-normal text-muted-foreground">(optional)</span>}
           </Label>
           <Input id="crawl-start" autoFocus={!editing} value={start} required={!editing} aria-invalid={choices.isError}
-            onChange={(event) => setStart(event.target.value)} placeholder="books.toscrape.com" className="font-mono text-xs" />
+            onChange={(event) => {
+              const next = event.target.value;
+              if (!editing && next.includes("*")) {
+                setStart("");
+                edit(next.trim());
+                return;
+              }
+              setStart(next);
+            }} placeholder="books.toscrape.com" className="font-mono text-xs" />
           {choices.isError && <p role="alert" className="text-xs text-destructive-foreground">{String(choices.error)}</p>}
         </div>
         {!editing && choices.data && <Collect choices={choices.data} pattern={pattern} choose={choose} />}
@@ -108,10 +118,40 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="crawl-limit" className="flex h-4 items-center text-xs">Capture limit</Label>
-              <Input id="crawl-limit" inputMode="numeric" value={limit} placeholder="1000000" className="font-mono text-xs tabular-nums"
+              <Input id="crawl-limit" inputMode="numeric" value={limit} placeholder="1000000" aria-invalid={limitInvalid} className="font-mono text-xs tabular-nums"
                 onChange={(event) => setLimit(event.target.value.replace(/[^0-9]/g, "").slice(0, 7))} />
             </div>
           </div>
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            {([25, 100, 1000] as const).map((preset) => (
+              <Button
+                key={preset}
+                type="button"
+                size="xs"
+                variant={limit === String(preset) ? "secondary" : "ghost"}
+                aria-pressed={limit === String(preset)}
+                className="h-5 px-2 font-mono text-[11px]"
+                onClick={() => setLimit(String(preset))}
+              >
+                {preset.toLocaleString()}
+              </Button>
+            ))}
+            <Button
+              type="button"
+              size="xs"
+              variant={limit === "" ? "secondary" : "ghost"}
+              aria-pressed={limit === ""}
+              className="h-5 px-2 text-[11px]"
+              onClick={() => setLimit("")}
+            >
+              Max
+            </Button>
+          </div>
+          {limitInvalid && (
+            <p role="alert" className="text-xs text-destructive-foreground">
+              Enter a capture limit between 1 and 1,000,000.
+            </p>
+          )}
           {editing && problem && <>
             <p id="pattern-error" role="alert" className="text-xs text-destructive-foreground">
               {problem.reason} {problem.fixes.length > 1 && "Did you mean one of these?"}

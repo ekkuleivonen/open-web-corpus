@@ -60,7 +60,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Segment** — A fixed part of a site, shared by the archive and index. A site starts with one segment. As it grows, the count doubles to 2, 4, 8 and so on. A hash of the URL determines the segment, so all captures of one address stay together.
 
-**Capture** — The record of one attempt to fetch a URL, including a redirect, a failure or an attempt with no response. The site’s dispatcher supplies the clock, even when another peer fetches. Copies share the same **capture ID**. Fetching the same URL again creates a new capture. The `captures` table contains indexed captures.
+**Capture** — A snapshot recorded from one attempt to retrieve a URL, including a redirect, a failure or an attempt with no response. To **capture** a page is to record a fresh snapshot of it through the ranking. The site’s dispatcher supplies the clock, even when another peer performs the fetch. Copies share the same **capture ID**. Capturing the same URL again creates a new capture. The `captures` table contains indexed captures.
 
 **Chunk** — One `.warc.gz` file in a segment’s archive. A segment can accumulate many chunks. An **open chunk** can grow. To **seal** it, the writer fixes its end and records its hash. A **sealed chunk** never changes. The size target is at most 256 MiB; a chunk can also seal on age or at midnight UTC.
 
@@ -86,7 +86,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Dispatch / Dispatcher** — Dispatchers keep a site’s crawls, frontier checkpoints and end notes. The first available dispatcher in the ranking lends addresses at the site’s pace.
 
-**Fetch / Fetcher** — A fetcher requests a URL lent by a dispatcher and sends the signed capture to an archiver. It keeps nothing for this job. The capture is attributed to the fetcher’s fleet.
+**Fetch / Fetcher** — The network role that requests a URL lent by a dispatcher and sends the signed capture to an archiver. It keeps nothing for this job. The capture is attributed to the fetcher’s fleet. User-facing actions use **capture**; **fetch** and **fetcher** refer to this protocol role and its telemetry.
 
 **Fetch method** — How a capture’s document was obtained: `http` for a plain HTTP response, or `browser` for the rendered HTML snapshot captured from a headless browser (`fetch_browser` records its name and version; `NULL` for `http`).
 
@@ -116,7 +116,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 
-**Browse** — The desktop web data browser for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Fetch now** to capture a fresh version through the ranking.
+**Browse** — The desktop web data browser for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Capture now** to record a fresh version through the ranking.
 
 **Agent** — A desktop workspace tab where you investigate the corpus with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl or fleet **view** changes against the **connected peer**.
 

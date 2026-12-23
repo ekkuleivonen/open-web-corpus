@@ -1,4 +1,4 @@
-import { CheckCircle2, ShieldAlert, XCircle } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, ShieldAlert, XCircle } from "lucide-react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import type { AgentViewApprovalItem } from "@/features/agent/state";
@@ -7,9 +7,11 @@ import { SqlCode } from "@/features/query/sql-code";
 export function ViewApprovalCard({
   item,
   onDecision,
+  onOpenSql,
 }: {
   item: AgentViewApprovalItem;
   onDecision: (allow: boolean) => void;
+  onOpenSql?: (sql: string) => void;
 }) {
   const isDelete = item.action === "delete";
   const isReplace = !isDelete && Boolean(item.replace);
@@ -124,6 +126,18 @@ export function ViewApprovalCard({
 
       {item.decision === "pending" && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+          {!isDelete && item.sql && onOpenSql && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onOpenSql(item.sql!)}
+              className="mr-auto"
+            >
+              Test in SQL
+              <ArrowUpRight />
+            </Button>
+          )}
           <Button
             type="button"
             size="xs"

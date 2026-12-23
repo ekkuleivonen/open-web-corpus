@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, ShieldAlert, Workflow, XCircle } from "lucide-react";
+import { AlertTriangle, ArrowUpRight, CheckCircle2, Eye, EyeOff, ShieldAlert, Workflow, XCircle } from "lucide-react";
 import { LoadingTiles } from "@/components/loading-progress";
 import type { Tone } from "@/components/state-dot";
 import { CrawlTileMeter, CrawlTileSwatch } from "@/components/tile-meters";
@@ -9,15 +9,36 @@ import type { AgentCrawlApprovalItem, AgentCrawlStatusItem } from "@/features/ag
 import { control, type CrawlStatus, type Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 
+function describeCrawlScope(pattern: string | null, limit: number | null): string | null {
+  if (!pattern) return null;
+  const cleaned = pattern.replace(/^https?:\/\//i, "");
+  const slash = cleaned.indexOf("/");
+  const host = slash === -1 ? cleaned : cleaned.slice(0, slash);
+  const path = slash === -1 ? "" : cleaned.slice(slash);
+  const sub = host.startsWith("*.");
+  const bareHost = sub ? host.slice(2) : host;
+  const scope = sub
+    ? `Links on ${bareHost} and subdomains`
+    : path === "/*" || path === "" || path === "/"
+      ? `Links on ${bareHost}`
+      : path.includes("*")
+        ? `Links under ${bareHost}${path.replace(/\*+$/, "")}`
+        : `Single page ${bareHost}${path}`;
+  return limit !== null ? `${scope} · up to ${count(limit, "page")}` : scope;
+}
+
 export function CrawlApprovalCard({
   item,
   onDecision,
+  onQuickReply,
 }: {
   item: AgentCrawlApprovalItem;
   onDecision: (allow: boolean) => void;
+  onQuickReply?: (draft: string) => void;
 }) {
   const isCrawl = item.toolName === "mcp__owc__crawl" || item.toolName === "crawl";
   const busy = item.decision === "approving" || item.decision === "declining";
+  const scopeSummary = isCrawl ? describeCrawlScope(item.pattern, item.limit) : null;
 
   return (
     <section
@@ -50,6 +71,10 @@ export function CrawlApprovalCard({
           </span>
         )}
       </div>
+
+      {scopeSummary && (
+        <p className="mt-2 text-xs font-medium text-foreground">{scopeSummary}</p>
+      )}
 
       {(item.from || item.pattern || item.limit !== null) && (
         <dl className="mt-3 grid grid-cols-[max-content_1fr] items-baseline gap-x-4 gap-y-1.5 rounded-lg border border-border/60 bg-panel px-3.5 py-2.5">
@@ -86,6 +111,17 @@ export function CrawlApprovalCard({
 
       {item.decision === "pending" && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+          {isCrawl && onQuickReply && (item.limit === null || item.limit > 25) && (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => onQuickReply(`Please crawl ${item.pattern ?? item.from ?? "that site"} with a limit of 25 pages instead.`)}
+              className="mr-auto text-muted-foreground hover:text-foreground"
+            >
+              Ask for 25 pages instead
+            </Button>
+          )}
           <Button
             type="button"
             size="xs"
@@ -140,10 +176,12 @@ export function CrawlStatusCard({
   item,
   scope,
   onOpenCrawls,
+  onToggleWatch,
 }: {
   item: AgentCrawlStatusItem;
   scope: Scope;
   onOpenCrawls: () => void;
+  onToggleWatch?: () => void;
 }) {
   const shouldPoll = Boolean(item.crawlKey && item.state === "accepted");
   const statusQuery = useQuery({
@@ -229,16 +267,32 @@ export function CrawlStatusCard({
             </span>
           )}
         </div>
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          onClick={onOpenCrawls}
-          className="text-muted-foreground hover:text-foreground"
-        >
-          View in Crawls
-          <ArrowUpRight />
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {onToggleWatch && item.crawlKey && (item.watch === "watching" || item.watch === "off") && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-pressed={item.watch === "watching"}
+              onClick={onToggleWatch}
+              title={item.watch === "watching" ? "Resume when done (click to turn off)" : "Resume when done is off (click to turn on)"}
+              className={item.watch === "watching" ? "text-info-foreground" : "text-muted-foreground hover:text-foreground"}
+            >
+              {item.watch === "watching" ? <Eye /> : <EyeOff />}
+              {item.watch === "watching" ? "Resume when done" : "Resume off"}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={onOpenCrawls}
+            className="text-muted-foreground hover:text-foreground"
+          >
+            View in Crawls
+            <ArrowUpRight />
+          </Button>
+        </div>
       </div>
 
       {live ? (

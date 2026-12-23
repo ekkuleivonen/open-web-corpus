@@ -1,9 +1,11 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ChevronRight, ExternalLink } from "lucide-react";
+import { AlertTriangle, ChevronRight, Download, ExternalLink } from "lucide-react";
 import { type MouseEvent, useMemo, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { control, type Scope } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { formatHttpStatus, formatSqlCoverage } from "./history";
 import { prepareReadableHtml } from "./html-reader";
@@ -16,6 +18,23 @@ import {
 const JSON_PAGE_LIMIT = 100;
 const CSV_PAGE_SIZE = 200;
 const NUMERIC_CELL = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/;
+
+const FLAG_DISPLAY: Record<string, string> = {
+  blocked: "Blocked",
+  captcha: "Captcha",
+  challenge: "Challenge",
+  rate_limited: "Rate limited",
+  login_wall: "Sign-in wall",
+  paywall: "Paywall",
+  empty_shell: "Empty shell",
+  refused: "Refused",
+  timeout: "Timed out",
+  truncated: "Truncated",
+  document_too_large: "Too large",
+  not_text: "Non-text",
+  network_error: "Network error",
+  http_error: "HTTP error",
+};
 
 function isNumericCell(value: string): boolean {
   const trimmed = value.trim();
@@ -271,6 +290,7 @@ export function JsonViewer({ text }: { text: string }) {
 
 export function DelimitedGrid({ text, format }: { text: string; format: "csv" | "tsv" }) {
   const [page, setPage] = useState(0);
+  const [firstRowHeader, setFirstRowHeader] = useState(false);
   const rows = useMemo(() => parseDelimited(text, format === "tsv" ? "\t" : ","), [text, format]);
 
   if (rows.length === 0) {
@@ -278,40 +298,74 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
   }
 
   const columnCount = Math.max(1, ...rows.map((row) => row.length));
-  const totalPages = Math.max(1, Math.ceil(rows.length / CSV_PAGE_SIZE));
+  const useHeader = firstRowHeader && rows.length > 1;
+  const headerLabels = useHeader
+    ? Array.from({ length: columnCount }, (_, index) => rows[0][index] || `col ${index + 1}`)
+    : Array.from({ length: columnCount }, (_, index) => `col ${index + 1}`);
+  const dataRows = useHeader ? rows.slice(1) : rows;
+  const totalPages = Math.max(1, Math.ceil(dataRows.length / CSV_PAGE_SIZE));
   const currentPage = Math.min(page, totalPages - 1);
   const start = currentPage * CSV_PAGE_SIZE;
-  const visibleRows = rows.slice(start, start + CSV_PAGE_SIZE);
+  const visibleRows = dataRows.slice(start, start + CSV_PAGE_SIZE);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs text-muted-foreground">
         <span>
-          Rows {formatNumber(start + 1)}–{formatNumber(start + visibleRows.length)} of {formatNumber(rows.length)} ·{" "}
+          Rows {formatNumber(start + 1)}–{formatNumber(start + visibleRows.length)} of {formatNumber(dataRows.length)} ·{" "}
           {count(columnCount, "column")}
         </span>
-        {totalPages > 1 && (
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={currentPage === 0}
-              onClick={() => setPage((value) => Math.max(0, value - 1))}
-            >
-              Previous
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={currentPage >= totalPages - 1}
-              onClick={() => setPage((value) => Math.min(totalPages - 1, value + 1))}
-            >
-              Next
-            </Button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {rows.length > 1 && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={firstRowHeader}
+                onChange={(event) => {
+                  setFirstRowHeader(event.target.checked);
+                  setPage(0);
+                }}
+              />
+              First row as header
+            </label>
+          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() =>
+              void exportCsv(
+                `owc-document.${format}`,
+                useHeader ? toCsv(headerLabels, dataRows) : toCsv(rows[0] ?? [], rows.slice(1)),
+              )
+            }
+          >
+            <Download />
+            Export CSV
+          </Button>
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={currentPage === 0}
+                onClick={() => setPage((value) => Math.max(0, value - 1))}
+              >
+                Previous
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={currentPage >= totalPages - 1}
+                onClick={() => setPage((value) => Math.min(totalPages - 1, value + 1))}
+              >
+                Next
+              </Button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto">
@@ -324,13 +378,13 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
               >
                 #
               </th>
-              {Array.from({ length: columnCount }, (_, index) => (
+              {headerLabels.map((label, index) => (
                 <th
                   key={index}
                   scope="col"
                   className="h-7 min-w-[6rem] max-w-[32rem] border-r border-b px-3 font-sans text-[11px] font-medium whitespace-nowrap text-muted-foreground"
                 >
-                  col {index + 1}
+                  {label}
                 </th>
               ))}
               <th aria-hidden="true" className="border-b" />
@@ -569,9 +623,10 @@ export function ContentView({
                   {capture.flags.map((flag) => (
                     <span
                       key={flag}
-                      className="rounded border border-warning/35 bg-background/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                      title={flag}
+                      className="rounded border border-warning/35 bg-background/70 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
                     >
-                      {flag}
+                      {FLAG_DISPLAY[flag] ?? flag}
                     </span>
                   ))}
                 </div>

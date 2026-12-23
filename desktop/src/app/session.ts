@@ -7,6 +7,8 @@ import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
 export const selectedViewName = createStore<string | null>(null);
+export type SetupIntent = "auto" | "welcome" | "join";
+export const setupIntent = createStore<SetupIntent>("auto");
 
 type QueryOrigin = "/crawls" | "/browse" | "/views";
 export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);

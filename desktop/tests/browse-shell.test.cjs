@@ -513,7 +513,7 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   const firstResult = [...document.querySelectorAll("ul button")].find((b) => b.textContent.includes("Acme Pricing"));
   await act(async () => firstResult.click());
   assert.equal(ui.input().value, "https://acme.example/pricing");
-  assert.match(ui.text(), /Timeline.*Fetch now.*Acme Pricing/);
+  assert.match(ui.text(), /Timeline.*Capture now.*Acme Pricing/);
   assert.equal(ui.button("Content").getAttribute("aria-selected"), "true");
   assert.equal(ui.button("Links").getAttribute("aria-selected"), "false");
   assert.equal(ui.button("Rows").getAttribute("aria-selected"), "false");
@@ -523,7 +523,7 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   await ui.click("Rows");
   assert.equal(ui.button("Rows").getAttribute("aria-selected"), "true");
 
-  await ui.click("Fetch now");
+  await ui.click("Capture now");
   assert.deepEqual(crawls, [
     {
       scope: ui.scope,
@@ -633,14 +633,14 @@ test("omnibar URL not in network triggers 1-page crawl and shows loading state u
     },
   ]);
   assert.doesNotMatch(ui.text(), /No captures found for this URL/);
-  assert.match(ui.text(), /Requesting fetch…/);
+  assert.match(ui.text(), /Requesting capture…/);
   assert.match(ui.text(), /https:\/\/acme\.example\/terms/);
 
   await act(async () => {
     resolveCrawl();
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
-  assert.match(ui.text(), /Fetching page…/);
+  assert.match(ui.text(), /Capturing page…/);
   assert.doesNotMatch(ui.text(), /No captures found for this URL/);
   assert.ok(resolvePoll);
 
@@ -892,7 +892,7 @@ test("auto-fetch handles requestCrawl failure with retry, timeout fallback, canc
   queryBehavior = "empty";
   crawlDeferred = true;
   await ui.submit(pageB.url);
-  assert.match(ui.text(), /Requesting fetch…/);
+  assert.match(ui.text(), /Requesting capture…/);
   await ui.click("Cancel");
   assert.match(ui.text(), /Alpha Home/);
   assert.equal(ui.input().value, pageA.url);
@@ -903,9 +903,9 @@ test("auto-fetch handles requestCrawl failure with retry, timeout fallback, canc
     await new Promise((resolve) => setTimeout(resolve, 40));
   });
   assert.match(ui.text(), /Still waiting for a capture/);
-  assert.match(ui.text(), /Fetch requested for this page/);
+  assert.match(ui.text(), /Capture requested for this page/);
   assert.ok(ui.button("Refresh"));
-  assert.ok(ui.button("Fetch again"));
+  assert.ok(ui.button("Capture again"));
 
   const crawlsBeforeLink = crawls.length;
   queryBehavior = "found";
@@ -926,7 +926,7 @@ test("auto-fetch handles requestCrawl failure with retry, timeout fallback, canc
   assert.match(ui.text(), /No captures found for this URL/);
 
   queryBehavior = "found";
-  await ui.click("Fetch this page");
+  await ui.click("Capture this page");
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
   });

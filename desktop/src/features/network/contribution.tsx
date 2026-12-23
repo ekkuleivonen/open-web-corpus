@@ -14,14 +14,24 @@ import type { Contribution, Limits, Edit } from "@/lib/control";
 import { amount } from "@/lib/text";
 
 const fields = [
-  { key: "cpu_millicores", label: "CPU", Icon: Cpu, unit: "millicores", scale: 1 },
-  { key: "memory_bytes", label: "Memory", Icon: MemoryStick, unit: "MiB", scale: 2 ** 20 },
-  { key: "disk_bytes", label: "Storage", Icon: HardDrive, unit: "GiB", scale: 2 ** 30 },
+  { key: "cpu_millicores", label: "CPU", Icon: Cpu, unit: "cores", scale: 1000, step: 0.25 },
+  { key: "memory_bytes", label: "Memory", Icon: MemoryStick, unit: "GiB", scale: 2 ** 30, step: 0.5 },
+  { key: "disk_bytes", label: "Storage", Icon: HardDrive, unit: "GiB", scale: 2 ** 30, step: 1 },
 ] as const;
 
 function units(field: (typeof fields)[number], value?: number | null) {
   if (value == null || value <= 0 || value >= field.scale) return field;
-  return value >= 2 ** 20 ? { scale: 2 ** 20, unit: "MiB" } : { scale: 1, unit: "bytes" };
+  if (field.key === "cpu_millicores") return { scale: 1, unit: "millicores", step: 1 };
+  return value >= 2 ** 20 ? { scale: 2 ** 20, unit: "MiB", step: 1 } : { scale: 1, unit: "bytes", step: 1 };
+}
+
+function quantize(value: number, scale: number, step: number) {
+  if (step >= 1) return Math.floor(value / scale);
+  return Math.max(step, Math.floor(value / scale / step) * step);
+}
+
+function formatScaled(value: number, scale: number, step: number) {
+  return quantize(value, scale, step).toLocaleString();
 }
 
 type Props = { name: string; recommended: Contribution; limits: Limits; save: (limits: Limits) => void };
@@ -31,14 +41,12 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
   const custom = fields.some(({ key }) => limits[key] != null && limits[key] !== recommended[key]);
   return (
     <div className="space-y-3">
-      <p>Help fetch and index public pages, answer queries, and store and share archives.</p>
+      <p>Help capture and index public pages, answer queries, and store and share archives.</p>
       <details className="text-xs leading-relaxed text-muted-foreground">
         <summary className="cursor-default font-medium">What gets shared?</summary>
         <p className="mt-1">
-          Members can pass on signed reports of your peer and fleet IDs, software version, contribution, IP country when known
-          and OWC CPU, memory and storage usage. They can also see crawl activity and parts of
-          your queries. They can keep copies of
-          pages and headers, including cookies, even after you stop sharing.
+          Public responses and headers captured by your peer (never personal browser logins), plus signed peer reports,
+          crawl activity and query filters.
         </p>
       </details>
       <div className="space-y-3 rounded-xl border bg-muted/30 p-4">
@@ -49,7 +57,7 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
           {fields.map((field) => {
             const { key, label, Icon } = field;
             const value = limits[key] ?? recommended[key];
-            const { unit, scale } = units(field, value);
+            const { unit, scale, step } = units(field, value);
             return (
               <div key={key}>
                 <dt className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -57,7 +65,7 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
                   {label}
                 </dt>
                 <dd className="mt-1 text-[13px] font-medium tabular-nums">
-                  {value == null ? "Unknown" : `${Math.floor(value / scale).toLocaleString()} ${unit}`}
+                  {value == null ? "Unknown" : `${formatScaled(value, scale, step)} ${unit}`}
                 </dd>
               </div>
             );
@@ -104,20 +112,20 @@ export function editedLimits(form: FormData, recommended: Contribution, saved: L
   const next: Limits = {};
   for (const field of fields) {
     const { key } = field;
-    const { scale } = units(field, saved[key] ?? recommended[key]);
+    const { scale, step } = units(field, saved[key] ?? recommended[key]);
     const amount = form.get(key);
     const max = recommended[key];
     const previous = saved[key];
-    if (previous != null && amount === String(Math.floor(previous / scale))) {
+    if (previous != null && amount === String(quantize(previous, scale, step))) {
       next[key] = previous;
       continue;
     }
     if (amount === null || amount === "") continue;
-    if (max != null && (previous == null || previous <= max) && Number(amount) === Math.floor(max / scale)) {
+    if (max != null && (previous == null || previous <= max) && Number(amount) === quantize(max, scale, step)) {
       if (key === "disk_bytes") next[key] = max;
       continue;
     }
-    next[key] = Number(amount) * scale;
+    next[key] = Math.round(Number(amount) * scale);
   }
   return next;
 }
@@ -146,8 +154,7 @@ export function Editor({
       <DialogHeader>
         <DialogTitle>Edit contribution to {name}</DialogTitle>
         <DialogDescription>
-          Each limit must be greater than zero. Limits are not reservations. OWC uses less when fewer resources are available. One core is 1,000
-          millicores.
+          Limits are caps, not reservations. OWC uses less when resources are busy.
         </DialogDescription>
       </DialogHeader>
       <form
@@ -197,10 +204,14 @@ function Amount({
   limit?: number | null;
 }) {
   const { key, label } = field;
-  const { unit, scale } = units(field, limit ?? recommended);
+  const { unit, scale, step } = units(field, limit ?? recommended);
   const max =
-    recommended == null && limit == null ? undefined : Math.floor(Math.max(recommended ?? 0, limit ?? 0) / scale);
-  const [value, setValue] = useState(String(limit == null ? (max ?? "") : Math.floor(limit / scale)));
+    recommended == null && limit == null
+      ? undefined
+      : quantize(Math.max(recommended ?? 0, limit ?? 0), scale, step);
+  const [value, setValue] = useState(
+    String(limit == null ? (max ?? "") : quantize(limit, scale, step)),
+  );
   return (
     <div className="space-y-1.5 text-sm">
       <label className="flex items-baseline justify-between gap-3 font-medium" htmlFor={key}>
@@ -217,9 +228,9 @@ function Amount({
             className="w-full accent-primary"
             aria-label={`${label} limit in ${unit}`}
             type="range"
-            min={1}
+            min={step}
             max={max}
-            step={1}
+            step={step}
             value={Number(value)}
             onChange={(e) => setValue(e.target.value)}
           />
@@ -229,9 +240,9 @@ function Amount({
           name={key}
           type="number"
           required={max != null}
-          min={1}
+          min={step}
           max={max ?? Math.floor(Number.MAX_SAFE_INTEGER / scale)}
-          step={1}
+          step={step}
           value={value}
           onChange={(e) => setValue(e.target.value)}
         />

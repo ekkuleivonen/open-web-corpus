@@ -10,6 +10,21 @@ const GROUPS: { title: string; tables: string[] }[] = [
   { title: "Parsed", tables: ["dom", "links", "json", "csv"] },
 ];
 
+const TABLE_HINTS: Record<string, string> = {
+  hosts: "Summary counts per host",
+  pages: "Latest clean capture per URL",
+  captures: "All capture attempts and history",
+  documents: "Kept text and parse errors",
+  dom: "HTML and XML nodes",
+  links: "Outgoing links per capture",
+  json: "Parsed JSON values",
+  csv: "Parsed CSV and TSV rows",
+};
+
+function insertableIdentifier(name: string): string {
+  return /^[a-z_][a-z0-9_]*$/.test(name) ? name : quoteIdentifier(name);
+}
+
 type TableBrowserProps = {
   onPreview: (table: TableInfo) => void;
   onPreviewView?: (view: ViewInfo) => void;
@@ -28,7 +43,15 @@ export function TableBrowser({
   viewsError,
 }: TableBrowserProps) {
   const { data: tables = [], error } = useTables();
-  const [open, setOpen] = useState<string | null>(null);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  function toggle(key: string) {
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }
   const grouped = GROUPS.map((group) => ({
     title: group.title,
     tables: group.tables.flatMap((name) => tables.filter((table) => table.name === name)),
@@ -52,8 +75,8 @@ export function TableBrowser({
             <TableEntry
               key={table.name}
               table={table}
-              expanded={open === `table:${table.name}`}
-              onToggle={() => setOpen(open === `table:${table.name}` ? null : `table:${table.name}`)}
+              expanded={open.has(`table:${table.name}`)}
+              onToggle={() => toggle(`table:${table.name}`)}
               onPreview={() => onPreview(table)}
               onInsert={onInsert}
             />
@@ -74,8 +97,8 @@ export function TableBrowser({
             <ViewEntry
               key={view.name}
               view={view}
-              expanded={open === `view:${view.name}`}
-              onToggle={() => setOpen(open === `view:${view.name}` ? null : `view:${view.name}`)}
+              expanded={open.has(`view:${view.name}`)}
+              onToggle={() => toggle(`view:${view.name}`)}
               onPreview={onPreviewView ? () => onPreviewView(view) : undefined}
               onInspect={onInspectView ? () => onInspectView(view) : undefined}
               onInsert={onInsert}
@@ -115,7 +138,7 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
           <button
             type="button"
             onClick={onPreview}
-            title={`Replace the query with a preview of ${table.name}`}
+            title={`Run preview of ${table.name}`}
             aria-label={`Preview ${table.name}`}
             className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
           >
@@ -125,6 +148,9 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
       </div>
       {expanded && (
         <div className="mb-2 ml-3.5 border-l pl-2.5">
+          {TABLE_HINTS[table.name] && (
+            <p className="px-1 pt-0.5 pb-1 text-[11px] text-muted-foreground">{TABLE_HINTS[table.name]}</p>
+          )}
           <ul className="py-1">
             {table.columns.map((column) => (
               <li key={column.name}>
@@ -186,7 +212,7 @@ function ViewEntry({ view, expanded, onToggle, onPreview, onInspect, onInsert }:
               <button
                 type="button"
                 onClick={onPreview}
-                title={`Replace the query with a preview of ${qualified}`}
+                title={`Run preview of ${qualified}`}
                 aria-label={`Preview ${qualified}`}
                 className="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
               >
@@ -209,6 +235,9 @@ function ViewEntry({ view, expanded, onToggle, onPreview, onInspect, onInsert }:
       </div>
       {expanded && (
         <div className="mb-2 ml-3.5 border-l pl-2.5">
+          {view.description && (
+            <p className="px-1 pt-0.5 pb-1 text-[11px] text-muted-foreground wrap-anywhere">{view.description}</p>
+          )}
           {view.error && (
             <p className="px-1 py-1 font-mono text-[11px] leading-snug text-destructive-foreground [overflow-wrap:anywhere]">
               {view.error}
@@ -219,8 +248,8 @@ function ViewEntry({ view, expanded, onToggle, onPreview, onInspect, onInsert }:
               <li key={column.name}>
                 <button
                   type="button"
-                  onClick={() => onInsert(quoteIdentifier(column.name))}
-                  title="Click to insert at the cursor"
+                  onClick={() => onInsert(insertableIdentifier(column.name))}
+                  title={column.description ? `${column.description} — click to insert` : "Click to insert at the cursor"}
                   className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-foreground/5"
                 >
                   <span className="truncate font-mono">{column.name}</span>
