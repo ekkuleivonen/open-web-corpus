@@ -450,7 +450,13 @@ async fn conflicting_flags_fail_in_clap() {
             "p.txt",
         ],
         vec![
-            "--data", data_arg, "crawl", "--file", "p.txt", "--limit", "5",
+            "--data",
+            data_arg,
+            "crawl",
+            "--file",
+            "p.txt",
+            "--from",
+            "https://example.com/",
         ],
         vec![
             "--data",
