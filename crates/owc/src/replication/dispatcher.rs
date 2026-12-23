@@ -7,8 +7,9 @@ use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::{
     EndpointId,
-    endpoint::{Connection, SendStream},
+    endpoint::{Connection, RecvStream, SendStream},
 };
+use iroh_util::connection_pool::ConnectionRef;
 use owc_crawl::{
     CrawlRequest, Ending, Pattern, Report, Update,
     frontier::{Address, Frontier, Handoff},
@@ -23,7 +24,7 @@ use owc_store::SignedCapture;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::atomic::Ordering, time::Duration};
 use tokio::{
-    sync::mpsc,
+    sync::{OwnedSemaphorePermit, mpsc},
     time::{Instant, timeout, timeout_at},
 };
 use url::Url;
@@ -35,6 +36,11 @@ const LOAN_REFUSED: u32 = u32::MAX;
 const MAX_ATTEMPTS: u64 = 16;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
+
+enum Fetcher {
+    Own(usize),
+    Peer(OwnedSemaphorePermit, ConnectionRef, SendStream, RecvStream),
+}
 
 pub(super) enum LoanReply {
     Done(Box<ResultPage>, Outcome),
@@ -118,24 +124,14 @@ fn saved_crawl(request: &CrawlRequest, name: &str, began: i64) -> owc_store::Sav
     owc_store::SavedCrawl {
         name: name.to_owned(),
         pattern: request.pattern.to_string(),
-        from: request
-            .from
-            .clone()
-            .unwrap_or_else(|| request.pattern.start())
-            .to_string(),
+        from: request.starting_address().to_string(),
         limit: request.limit,
         began,
     }
 }
 
 fn start(request: &CrawlRequest) -> Result<String> {
-    site(
-        &request
-            .from
-            .clone()
-            .unwrap_or_else(|| request.pattern.start()),
-    )
-    .context("crawl has no site")
+    site(&request.starting_address()).context("crawl has no site")
 }
 
 pub(super) struct Running<'a>(&'a Replication, (String, String));
@@ -494,13 +490,8 @@ impl Replication {
                     || Instant::now() >= flush
                     || (dirty && pending.is_empty() && !links.is_empty()))
             {
-                let ranks = self.keep.dispatchers(&name);
-                let give_back = ranks.first() != Some(&self.endpoint.id())
-                    && self
-                        .dispatch_job(&name, dispatch.footprint()?.0)
-                        .await
-                        .is_err();
-                if dirty || done || give_back {
+                let save = dirty || done;
+                let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
                     let c = &mut dispatch.checkpoint;
                     c.matched = captured;
                     c.capped = registration.capped;
@@ -525,11 +516,27 @@ impl Replication {
                             capped: registration.capped,
                         });
                     }
-                    if give_back {
-                        self.hand_back_dispatch(dispatch, &ranks).await?;
-                        return Ok(None);
+                    Ok(())
+                };
+                if save {
+                    checkpoint(dispatch)?;
+                }
+                let ranks = self.keep.dispatchers(&name);
+                let ranks = if ranks.first() == Some(&self.endpoint.id()) {
+                    ranks
+                } else if let Ok((ranks, _)) =
+                    self.dispatch_job(&name, dispatch.footprint()?.0).await
+                {
+                    ranks
+                } else {
+                    if !save {
+                        checkpoint(dispatch)?;
                     }
-                    *dispatch = self.save_dispatch(dispatch).await?;
+                    self.hand_back_dispatch(dispatch, &ranks).await?;
+                    return Ok(None);
+                };
+                if save {
+                    *dispatch = self.commit_dispatch(dispatch, &ranks).await?;
                     dirty = false;
                 }
                 flush = Instant::now() + Duration::from_millis(50);
@@ -654,6 +661,14 @@ impl Replication {
     pub(super) async fn visit(&self, mut job: Job, keep: bool) -> Result<(ResultPage, Outcome)> {
         let helper = self.helper.get().context("fetcher not running")?;
         let name = site(&job.address).context("no site")?;
+        let own = self.endpoint.id();
+        let dispatching = || -> Result<()> {
+            ensure!(
+                self.keep.dispatchers(&name).contains(&own),
+                "dispatcher changed for {name}"
+            );
+            Ok(())
+        };
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let mut board = self.keep.board_view();
@@ -671,189 +686,158 @@ impl Replication {
             let slot_freed = self.fetching.notified();
             tokio::pin!(slot_freed);
             slot_freed.as_mut().enable();
-            ensure!(
-                self.keep.dispatchers(&name).contains(&self.endpoint.id()),
-                "dispatcher changed for {name}"
-            );
+            dispatching()?;
             let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
             let mut busy = false;
             for id in ranking {
                 if failed_peers.contains(&id) || refused_peers.contains(&id) {
                     continue;
                 }
-                ensure!(
-                    self.keep.dispatchers(&name).contains(&self.endpoint.id()),
-                    "dispatcher changed for {name}"
-                );
-                if id == self.endpoint.id() {
-                    if !self.renders_pages() {
-                        refused_peers.insert(id);
-                        continue;
-                    }
-                    let limit = super::crawl::fetch_concurrency(&self.capacity()?);
+                dispatching()?;
+                let fetcher = if id == own {
+                    let limit = if self.renders_pages() {
+                        super::crawl::fetch_concurrency(&self.capacity()?)
+                    } else {
+                        0
+                    };
                     if limit == 0 {
                         refused_peers.insert(id);
                         continue;
                     }
-                    let slot = pace.start().await;
-                    if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
-                        slot.unused();
-                        anyhow::bail!("dispatcher changed for {name}");
+                    Fetcher::Own(limit)
+                } else {
+                    let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
+                        let place = self.requests.place(id, Place::Borrow).await;
+                        let (conn, tx, rx) = self.frontier_stream(self.address(id).await).await?;
+                        anyhow::Ok(Fetcher::Peer(place, conn, tx, rx))
+                    })
+                    .await;
+                    match opened.unwrap_or_else(|e| Err(e.into())) {
+                        Ok(fetcher) => fetcher,
+                        Err(e) => {
+                            last = e;
+                            failed_peers.insert(id);
+                            continue;
+                        }
                     }
+                };
+                let mut slot = pace.start().await;
+                if let Err(e) = dispatching() {
+                    slot.unused();
+                    return Err(e);
+                }
+                let permit = if let Fetcher::Own(limit) = fetcher {
                     let Some(permit) = self.fetching.try_acquire(limit) else {
                         slot.unused();
                         busy = true;
                         continue;
                     };
-                    if job.render_hint.is_none() {
-                        job.render_hint = Some(
-                            self.keep
-                                .method_cache(&name)
-                                .lock()
-                                .unwrap()
-                                .hint(&job.address),
-                        );
-                    }
-                    let result = self
-                        .fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
-                        .await;
-                    drop(permit);
-                    match result {
-                        Ok(visit) => {
-                            if visit.0.capture.flag.is_none()
-                                && let Some(obs) = visit.0.capture.render
-                            {
-                                self.keep
-                                    .method_cache(&name)
-                                    .lock()
-                                    .unwrap()
-                                    .record(&job.address, obs);
-                            }
-                            slot.finish(visit.1);
-                            return Ok(visit);
-                        }
-                        Err(e) => {
-                            last = e;
-                            failed_peers.insert(id);
-                            slot.lost();
-                            job.attempt += 1;
-                            if job.attempt >= MAX_ATTEMPTS {
-                                return Err(last);
-                            }
-                        }
-                    }
+                    Some(permit)
                 } else {
-                    let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
-                        let place = self.requests.place(id, Place::Borrow).await;
-                        let stream = self.frontier_stream(self.address(id).await).await?;
-                        anyhow::Ok((place, stream))
-                    })
-                    .await;
-                    let (_place, (_conn, mut tx, mut rx)) = match opened {
-                        Ok(Ok(stream)) => stream,
-                        Ok(Err(e)) => {
-                            last = e;
-                            failed_peers.insert(id);
-                            continue;
-                        }
-                        Err(e) => {
-                            last = e.into();
-                            failed_peers.insert(id);
-                            continue;
-                        }
-                    };
-                    let mut slot = pace.start().await;
-                    if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
-                        slot.unused();
-                        anyhow::bail!("dispatcher changed for {name}");
+                    None
+                };
+                if job.render_hint.is_none() {
+                    job.render_hint = Some(
+                        self.keep
+                            .method_cache(&name)
+                            .lock()
+                            .unwrap()
+                            .hint(&job.address),
+                    );
+                }
+                let result = match fetcher {
+                    Fetcher::Own(_) => {
+                        self.fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
+                            .await
                     }
-                    if job.render_hint.is_none() {
-                        job.render_hint = Some(
-                            self.keep
-                                .method_cache(&name)
-                                .lock()
-                                .unwrap()
-                                .hint(&job.address),
-                        );
-                    }
-                    let until = Instant::now() + helper.fetch_timeout();
-                    slot.lent(until);
-                    let lent = dispatcher_date(&clock);
-                    let started = Instant::now();
-                    let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
-                        Box::new(job.clone()),
-                        lent,
-                        keep,
-                    )));
-                    let loan = async {
-                        timeout(HANDSHAKE, self.requests.send_request(&mut tx, &request)).await??;
-                        let reply = Self::loan_reply(&mut rx, lent, started).await?;
-                        if let LoanReply::Done(page, _) = &reply {
-                            ensure!(
-                                page.capture.address == job.address
-                                    && page.capture.id.is_some() == keep
-                            );
-                            if keep {
-                                let Archive::Saved {
-                                    holder,
-                                    segments,
-                                    copies,
-                                } = page.capture.archive
-                                else {
-                                    anyhow::bail!("missing archive receipt");
-                                };
+                    Fetcher::Peer(_place, _conn, mut tx, mut rx) => {
+                        let until = Instant::now() + helper.fetch_timeout();
+                        slot.lent(until);
+                        let lent = dispatcher_date(&clock);
+                        let started = Instant::now();
+                        let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
+                            Box::new(job.clone()),
+                            lent,
+                            keep,
+                        )));
+                        let loan = async {
+                            timeout(HANDSHAKE, self.requests.send_request(&mut tx, &request))
+                                .await??;
+                            let reply = Self::loan_reply(&mut rx, lent, started).await?;
+                            if let LoanReply::Done(page, _) = &reply {
                                 ensure!(
-                                    copies > 0
-                                        && self
-                                            .confirms_capture(
-                                                &name,
-                                                job.address.as_str(),
-                                                holder,
-                                                segments
-                                            )
-                                            .await?
+                                    page.capture.address == job.address
+                                        && page.capture.id.is_some() == keep
+                                );
+                                if keep {
+                                    let Archive::Saved {
+                                        holder,
+                                        segments,
+                                        copies,
+                                    } = page.capture.archive
+                                    else {
+                                        anyhow::bail!("missing archive receipt");
+                                    };
+                                    ensure!(
+                                        copies > 0
+                                            && self
+                                                .confirms_capture(
+                                                    &name,
+                                                    job.address.as_str(),
+                                                    holder,
+                                                    segments
+                                                )
+                                                .await?
+                                    );
+                                }
+                                clock.fetch_max(
+                                    lent.saturating_add(started.elapsed().as_nanos() as i64),
+                                    Ordering::Relaxed,
                                 );
                             }
-                            clock.fetch_max(
-                                lent.saturating_add(started.elapsed().as_nanos() as i64),
-                                Ordering::Relaxed,
-                            );
-                        }
-                        anyhow::Ok(reply)
-                    };
-                    let reply = timeout_at(until, loan)
-                        .await
-                        .unwrap_or_else(|e| Err(e.into()));
-                    match reply {
-                        Ok(LoanReply::Done(page, outcome)) => {
-                            if page.capture.flag.is_none()
-                                && let Some(obs) = page.capture.render
-                            {
-                                self.keep
-                                    .method_cache(&name)
-                                    .lock()
-                                    .unwrap()
-                                    .record(&job.address, obs);
+                            anyhow::Ok(reply)
+                        };
+                        match timeout_at(until, loan)
+                            .await
+                            .unwrap_or_else(|e| Err(e.into()))
+                        {
+                            Ok(LoanReply::Done(page, outcome)) => Ok((*page, outcome)),
+                            Ok(LoanReply::Busy) => {
+                                slot.unused();
+                                busy = true;
+                                continue;
                             }
-                            slot.finish(outcome);
-                            return Ok((*page, outcome));
-                        }
-                        Ok(LoanReply::Busy) => {
-                            slot.unused();
-                            busy = true;
-                        }
-                        Ok(LoanReply::Refused) => {
-                            slot.unused();
-                            refused_peers.insert(id);
-                        }
-                        Err(e) => {
-                            last = e;
-                            slot.lost();
-                            failed_peers.insert(id);
-                            job.attempt += 1;
-                            if job.attempt >= MAX_ATTEMPTS {
-                                return Err(last);
+                            Ok(LoanReply::Refused) => {
+                                slot.unused();
+                                refused_peers.insert(id);
+                                continue;
                             }
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+                drop(permit);
+                match result {
+                    Ok((page, outcome)) => {
+                        if page.capture.flag.is_none()
+                            && let Some(obs) = page.capture.render
+                        {
+                            self.keep
+                                .method_cache(&name)
+                                .lock()
+                                .unwrap()
+                                .record(&job.address, obs);
+                        }
+                        slot.finish(outcome);
+                        return Ok((page, outcome));
+                    }
+                    Err(e) => {
+                        last = e;
+                        slot.lost();
+                        failed_peers.insert(id);
+                        job.attempt += 1;
+                        if job.attempt >= MAX_ATTEMPTS {
+                            return Err(last);
                         }
                     }
                 }
@@ -881,7 +865,7 @@ impl Replication {
     }
 
     pub(super) async fn loan_reply(
-        rx: &mut iroh::endpoint::RecvStream,
+        rx: &mut RecvStream,
         lent: i64,
         started: Instant,
     ) -> Result<LoanReply> {
