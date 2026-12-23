@@ -13,7 +13,7 @@ use super::reads::network_label;
 use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
 const OLDER: &str = "networks";
-pub const SOLO_IMPORT: &str = "solo-import";
+pub const SOLO_STAGE_PREFIX: &str = ".owc-solo-stage-";
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq)]
@@ -36,12 +36,45 @@ pub struct Found {
     folder: Option<PathBuf>,
 }
 
-pub fn recover_staged_solo(data: &Path) -> Result<bool, String> {
-    let staged = data.join(SOLO_IMPORT);
+pub fn lock_setup(data: &Path) -> Result<File, String> {
+    fs::create_dir_all(data).map_err(|e| e.to_string())?;
+    let dir = File::open(data).map_err(|e| format!("{}: {e}", data.display()))?;
+    dir.lock().map_err(|e| format!("{}: {e}", data.display()))?;
+    Ok(dir)
+}
+
+fn cleanup_solo_stages(data: &Path) {
+    let Ok(entries) = fs::read_dir(data) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(SOLO_STAGE_PREFIX) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
+    cleanup_solo_stages(data);
+    let staged = owc::solo_import::staged_dir(data);
     let peer = peer_dir(data);
     let staged_exists = staged.try_exists().map_err(|e| e.to_string())?;
     let peer_exists = peer.try_exists().map_err(|e| e.to_string())? || peer.is_symlink();
     if staged_exists && !peer_exists {
+        let (saved, _) = Membership::load(&staged).map_err(|e| {
+            format!(
+                "staged solo folder {} is incomplete ({e}); inspect it before continuing",
+                staged.display()
+            )
+        })?;
+        if !saved.solo {
+            return Err(format!(
+                "staged folder {} is not a solo peer; inspect it before continuing",
+                staged.display()
+            ));
+        }
+        let _ = owc::solo_import::remove_manifest(&staged);
         fs::rename(&staged, &peer).map_err(|e| format!("{}: {e}", staged.display()))?;
         File::open(data)
             .and_then(|dir| dir.sync_all())
@@ -52,10 +85,18 @@ pub fn recover_staged_solo(data: &Path) -> Result<bool, String> {
 }
 
 pub fn found(data: &Path) -> Result<Option<Found>, String> {
-    recover_staged_solo(data)?;
+    if !data.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let _lock = lock_setup(data)?;
+    found_locked(data)
+}
+
+pub fn found_locked(data: &Path) -> Result<Option<Found>, String> {
+    recover_staged_solo_locked(data)?;
     let peer = peer_dir(data);
     let older = data.join(OLDER);
-    let staged = data.join(SOLO_IMPORT);
+    let staged = owc::solo_import::staged_dir(data);
     let exists = |path: &Path| -> Result<bool, String> {
         Ok(path.try_exists().map_err(|e| e.to_string())? || path.is_symlink())
     };
@@ -217,10 +258,10 @@ pub async fn stop_and_lock(peer: &Path) -> Result<Option<File>, String> {
     stopped(peer).await
 }
 
-pub async fn delete(data: &Path, reviewed: &Found) -> Result<(), String> {
+pub async fn delete_locked(data: &Path, reviewed: &Found) -> Result<(), String> {
     let peer = peer_dir(data);
     let _lock = stop_and_lock(&peer).await?;
-    if found(data)?.map(|now| now.key()) != Some(reviewed.key()) {
+    if found_locked(data)?.map(|now| now.key()) != Some(reviewed.key()) {
         return Err(
             "the data folder changed since the review; nothing was deleted. Review again".into(),
         );
@@ -229,7 +270,7 @@ pub async fn delete(data: &Path, reviewed: &Found) -> Result<(), String> {
         .prefix(".owc-deleting")
         .tempdir_in(data)
         .map_err(|e| e.to_string())?;
-    for name in ["peer", OLDER, SOLO_IMPORT] {
+    for name in [owc::solo_import::STAGED_DIR, "peer", OLDER] {
         let from = data.join(name);
         if from.try_exists().map_err(|e| e.to_string())? || from.is_symlink() {
             fs::rename(&from, trash.path().join(name))
@@ -239,6 +280,12 @@ pub async fn delete(data: &Path, reviewed: &Found) -> Result<(), String> {
     trash
         .close()
         .map_err(|e| format!("could not delete the old data: {e}"))
+}
+
+#[cfg(test)]
+pub async fn delete(data: &Path, reviewed: &Found) -> Result<(), String> {
+    let _lock = lock_setup(data)?;
+    delete_locked(data, reviewed).await
 }
 
 async fn stopped(peer: &Path) -> Result<Option<File>, String> {

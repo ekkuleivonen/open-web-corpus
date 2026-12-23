@@ -492,9 +492,18 @@ pub(crate) enum Peers {
 }
 
 async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, String> {
-    replace::recover_staged_solo(data)?;
     let peer_dir = peer_dir(data);
-    let (saved, _) = Membership::load(&peer_dir)?;
+    let saved = {
+        let _setup_lock = if data.try_exists().map_err(|e| e.to_string())? {
+            let lock = replace::lock_setup(data)?;
+            replace::recover_staged_solo_locked(data)?;
+            Some(lock)
+        } else {
+            None
+        };
+        let (saved, _) = Membership::load(&peer_dir)?;
+        saved
+    };
     let network = saved.network.id();
     match probe_status(&peer_dir, PROBE_TIMEOUT).await {
         Ok(_) => return Err(format!("peer for {network} is already running")),

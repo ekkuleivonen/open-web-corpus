@@ -32,18 +32,30 @@ function name(target: Target) {
 }
 
 export function StartPage({ choices, status, state, finish }: Props) {
-  const [picker, setPicker] = useState(false);
-  const [remote, setRemote] = useState(false);
+  const intent = useStore(setupIntent);
+  const [picker, setPicker] = useState(intent === "picker");
+  const [remote, setRemote] = useState(intent === "remote");
   const [editor, setEditor] = useState<Editor | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [forget, setForget] = useState<Connection | null>(null);
   const [startingSolo, setStartingSolo] = useState(false);
   const autoStartedGeneration = useRef<number | null>(null);
-  const intent = useStore(setupIntent);
   const change = useChangeConnection();
   const selected = choices.data?.selected;
   const saved = choices.data?.saved ?? [];
   const error = choices.error ?? change.error;
+
+  useEffect(() => {
+    if (intent === "picker") {
+      setPicker(true);
+      setRemote(false);
+      setupIntent.set("welcome");
+    } else if (intent === "remote") {
+      setRemote(true);
+      setPicker(false);
+      setupIntent.set("welcome");
+    }
+  }, [intent]);
   const canAutoStart = Boolean(
     choices.data &&
       !selected &&

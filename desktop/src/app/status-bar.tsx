@@ -3,21 +3,25 @@ import { UserPlus, X } from "lucide-react";
 import { useOptionalResearch } from "@/app/research";
 import { PeerClusterTiles } from "@/components/tile-meters";
 import { NetworkSwitcher } from "@/features/network/network-switcher";
+import { useChoices } from "@/features/network/queries";
 import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
-import { lastActionError, openSoloOnboarding } from "./session";
+import { lastActionError, openSoloOnboarding } from "@/app/session";
 
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
+  const choices = useChoices().data;
   const actionError = useStore(lastActionError);
   const research = useOptionalResearch();
   const peer = data?.peer;
   const network = data?.network;
   const isSolo = Boolean(peer?.solo);
+  const isLocalSolo = isSolo && !choices?.selected?.ssh;
   const soloImport = peer?.soloImport ?? null;
+  const skippedViews = soloImport?.skippedViews ?? [];
   const shortNetworkId = peer ? peer.networkId.slice(0, 12) : null;
   const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
 
@@ -81,16 +85,22 @@ export function StatusBar() {
                 Solo mode
               </span>
               <span aria-hidden className="text-muted-foreground/50">·</span>
-              <button
-                type="button"
-                onClick={() => openSoloOnboarding("welcome")}
-                className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
-              >
-                <UserPlus className="size-3 text-info-foreground" />
-                <span className="font-sans font-medium tracking-normal text-info-foreground">
-                  Start or join a network
+              {isLocalSolo ? (
+                <button
+                  type="button"
+                  onClick={() => openSoloOnboarding("welcome")}
+                  className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
+                >
+                  <UserPlus className="size-3 text-info-foreground" />
+                  <span className="font-sans font-medium tracking-normal text-info-foreground">
+                    Start or join a network
+                  </span>
+                </button>
+              ) : (
+                <span className="font-sans text-[11px] tracking-normal text-muted-foreground">
+                  Remote solo peer
                 </span>
-              </button>
+              )}
             </span>
           ) : (
             network && shortNetworkId && (
@@ -140,11 +150,17 @@ export function StatusBar() {
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
               <span
                 role={soloImport.error ? "alert" : "status"}
+                title={
+                  skippedViews.length > 0
+                    ? `Skipped solo views (existing fleet views kept): ${skippedViews.join(", ")}`
+                    : undefined
+                }
                 className={`whitespace-nowrap font-sans text-[11px] tracking-normal ${soloImport.error ? "text-warning-foreground" : "text-info-foreground"}`}
               >
                 {soloImport.error
                   ? `Solo import paused: ${soloImport.error}`
                   : `Importing solo data (${soloImport.imported}/${soloImport.total})…`}
+                {skippedViews.length > 0 && ` · Skipped views: ${skippedViews.join(", ")}`}
               </span>
             </span>
           )}

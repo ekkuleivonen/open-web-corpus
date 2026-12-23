@@ -229,3 +229,43 @@ test("solo onboarding shows start-or-join choices while keeping workspace mounte
   ).replace(/<[^>]*>/g, " ");
   assert.match(html, /Back to workspace.*Start or join a network.*Start your own network.*Join a network/);
 });
+
+test("SSH solo peer does not offer local onboarding and status bar shows skipped solo views", () => {
+  const statusBarMod = loader({
+    "@tanstack/react-router": { Link: ({ children }) => React.createElement("a", null, children) },
+    "@/app/research": { useOptionalResearch: () => null },
+    "@/features/network/network-switcher": { NetworkSwitcher: () => null },
+    "@/features/network/queries": {
+      useChoices: () => ({ data: { selected: remote, saved: [{ target: remote }], generation: 1 } }),
+    },
+    "@/features/peer/queries": {
+      useStatus: () => ({
+        data: {
+          network: null,
+          peer: {
+            peerId: "remote-solo",
+            networkId: "abc123456789",
+            activeCrawls: 0,
+            neighbours: {},
+            boardPeers: 1,
+            solo: true,
+            soloImport: {
+              imported: 2,
+              total: 5,
+              bytesRemaining: 1024,
+              skippedViews: ["shared_view"],
+              error: null,
+            },
+          },
+        },
+        isError: false,
+        isPending: false,
+      }),
+    },
+    "@/features/update/update-pill": { UpdatePill: () => null },
+  })("@/app/status-bar");
+  const html = renderToStaticMarkup(React.createElement(statusBarMod.StatusBar)).replace(/<[^>]*>/g, " ");
+  assert.match(html, /Solo mode.*Remote solo peer/);
+  assert.doesNotMatch(html, /Start or join a network/);
+  assert.match(html, /Importing solo data \(2\/5\).*Skipped views: shared_view/);
+});

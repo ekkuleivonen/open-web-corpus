@@ -379,7 +379,11 @@ impl Connections {
         if dropped {
             book.saved.retain(|c| !is_legacy_managed(&c.target));
             if book.selected.as_ref().is_some_and(is_legacy_managed) {
-                book.selected = book.saved.first().map(|c| c.target.clone());
+                book.selected = book
+                    .saved
+                    .iter()
+                    .find(|c| c.target == Target::local())
+                    .map(|c| c.target.clone());
             }
         }
         let selected = book.selected.clone();

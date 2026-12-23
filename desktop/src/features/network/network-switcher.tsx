@@ -18,7 +18,12 @@ export function NetworkSwitcher() {
   const selected = choices?.selected;
   if (!selected) return null;
   const isSolo = Boolean(status?.peer?.solo);
-  const label = isSolo ? "Solo mode" : selected.ssh ?? "This computer";
+  const isLocalSolo = isSolo && !selected.ssh;
+  const label = isLocalSolo
+    ? "Solo mode"
+    : isSolo
+      ? `${selected.ssh} (Solo)`
+      : selected.ssh ?? "This computer";
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -33,7 +38,7 @@ export function NetworkSwitcher() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" className="max-w-sm min-w-52">
-        {isSolo && (
+        {isLocalSolo && (
           <>
             <DropdownMenuItem onSelect={() => openSoloOnboarding("welcome")}>
               <Plus />
@@ -48,13 +53,13 @@ export function NetworkSwitcher() {
             onSelect={() => change.mutate(() => control.selectConnection(target))}
           >
             <span className="wrap-anywhere">
-              {target.ssh ?? (isSolo ? "This computer (Solo)" : "This computer")}
+              {target.ssh ?? (isLocalSolo ? "This computer (Solo)" : "This computer")}
               {target.data && ` · ${target.data}`}
             </span>
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        {!isSolo && (
+        {!isLocalSolo && (
           <DropdownMenuItem
             onSelect={() => {
               setupIntent.set("join");

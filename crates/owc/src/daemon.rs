@@ -380,8 +380,11 @@ where
         task.abort();
         let _ = timeout(Duration::from_secs(2), task).await;
     }
-    if let Some(task) = solo_importer {
-        let _ = timeout(Duration::from_secs(5), task).await;
+    if let Some(mut task) = solo_importer
+        && timeout(Duration::from_secs(3), &mut task).await.is_err()
+    {
+        task.abort();
+        let _ = timeout(Duration::from_secs(2), task).await;
     }
     drop(replicate);
     drop(reporting);

@@ -18,9 +18,9 @@ import { Finish, Setup, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
-import { control, type BrowserCheck, type Scope } from "@/lib/control";
+import { control, type BrowserCheck, type Scope, type Target } from "@/lib/control";
 import { useStore } from "@/lib/store";
-import { setupIntent, soloOnboarding } from "@/app/session";
+import { reportActionError, setupIntent, soloOnboarding, type SetupIntent } from "@/app/session";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
@@ -43,11 +43,15 @@ export function Shell() {
     change.mutate(() => control.peerAction(next, current.generation), { onSuccess: () => setAction(null) });
   }
   const state = connectionState(choices.data?.selected ?? null, status.data, status.error);
+  const onboardingOpen =
+    useStore(soloOnboarding) !== null &&
+    Boolean(status.data?.peer?.solo) &&
+    !current?.selected?.ssh;
   return (
     <RunPeerAction.Provider value={run}>
       <NetworkScope />
       <NewCrawlDialog />
-      <MenuBar choices={current} state={state} blocked={!!action} />
+      <MenuBar choices={current} state={state} blocked={!!action || onboardingOpen} />
       {action && current?.selected ? (
         <main className="flex h-screen overflow-y-auto bg-background p-8 text-sm text-foreground">
           <div className="m-auto max-w-md space-y-4 wrap-anywhere" aria-live="polite">
@@ -81,11 +85,12 @@ export function Shell() {
           <Workspace
             scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
             peer={status.data.peer}
+            selected={current?.selected ?? null}
             browser={status.data.peer.browser}
             saved={current?.saved.length ?? 0}
             finish={finish}
-            disconnect={() => {
-              setupIntent.set("welcome");
+            disconnect={(next = "welcome") => {
+              setupIntent.set(next);
               change.mutate(() => control.selectConnection(null));
             }}
             key={`${status.data.generation}/${status.data.peer.networkId}`}
@@ -101,6 +106,7 @@ export function Shell() {
 function Workspace({
   scope,
   peer,
+  selected,
   browser,
   saved,
   finish,
@@ -108,22 +114,37 @@ function Workspace({
 }: {
   scope: Scope;
   peer: import("@/lib/control").PeerStatus;
+  selected: Target | null;
   browser: BrowserCheck | null | undefined;
   saved: number;
   finish: (done: Completion) => void;
-  disconnect: () => void;
+  disconnect: (next?: SetupIntent) => void;
 }) {
   const onboarding = useStore(soloOnboarding);
   const isSolo = Boolean(peer.solo);
-  const showOnboarding = isSolo && onboarding !== null;
+  const isLocalSolo = isSolo && !selected?.ssh;
+  const showOnboarding = isLocalSolo && onboarding !== null;
   useEffect(() => {
-    if (!isSolo && soloOnboarding.get() !== null) {
+    if (!isLocalSolo && soloOnboarding.get() !== null) {
       soloOnboarding.set(null);
     }
-  }, [isSolo]);
+  }, [isLocalSolo]);
   useFleetUpdateWatcher(peer, scope);
   return (
-    <ResearchProvider scope={scope} solo={isSolo} onOpenSoloOnboarding={() => soloOnboarding.set("welcome")}>
+    <ResearchProvider
+      scope={scope}
+      solo={isSolo}
+      suspended={showOnboarding}
+      onOpenSoloOnboarding={() => {
+        if (isLocalSolo) {
+          soloOnboarding.set("welcome");
+        } else {
+          reportActionError(
+            "This remote peer is in solo mode. Run `owc network create` or `owc join` on that computer.",
+          );
+        }
+      }}
+    >
       {showOnboarding && (
         <Setup
           solo
@@ -133,11 +154,11 @@ function Workspace({
           cancel={() => soloOnboarding.set(null)}
           connect={() => {
             soloOnboarding.set(null);
-            disconnect();
+            disconnect("picker");
           }}
           remote={() => {
             soloOnboarding.set(null);
-            disconnect();
+            disconnect("remote");
           }}
           finish={(done) => {
             soloOnboarding.set(null);
@@ -160,7 +181,7 @@ function Workspace({
           </main>
         </div>
         <StatusBar />
-        <MenuCommands scope={scope} />
+        {!showOnboarding && <MenuCommands scope={scope} />}
         <RouteResearchBridge />
       </div>
     </ResearchProvider>

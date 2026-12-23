@@ -642,7 +642,7 @@ fn describe_status(
         sections
     };
     if let Some(import) = &info.solo_import {
-        let summary = if let Some(error) = &import.error {
+        let mut line = if let Some(error) = &import.error {
             theme.warn(format!(
                 "Importing solo data ({}/{} captures, {} left): {error}",
                 import.imported,
@@ -657,7 +657,16 @@ fn describe_status(
                 format_bytes(import.bytes_remaining)
             ))
         };
-        sections.push(summary);
+        if !import.skipped_views.is_empty() {
+            line.push_str(&format!(
+                "\n{}",
+                theme.warn(format!(
+                    "Kept existing fleet views instead of solo views: {}",
+                    import.skipped_views.join(", ")
+                ))
+            ));
+        }
+        sections.push(line);
     }
     sections.join("\n\n")
 }
@@ -727,9 +736,6 @@ pub async fn status(
         "softwareVersion": env!("CARGO_PKG_VERSION"),
         "peer": null,
     });
-    if let Some(parent) = folder.parent() {
-        let _ = super::replace::recover_staged_solo(parent);
-    }
     if json && !folder.try_exists().map_err(|e| e.to_string())? {
         result["recommended"] = json!(owc::Limits::recommended(folder));
         return Ok(StatusOutput::Running(result.to_string()));
@@ -797,11 +803,10 @@ pub async fn status(
     {
         protection["segment_archive_bytes"] = bytes;
     }
-    let offline_import = folder.parent().and_then(owc::solo_import::disk_status);
     let solo_import = status
         .as_ref()
         .and_then(|s| s.solo_import.clone())
-        .or(offline_import);
+        .or_else(|| folder.parent().and_then(owc::solo_import::disk_status));
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
         "solo": saved.solo,

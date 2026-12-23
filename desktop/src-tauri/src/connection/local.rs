@@ -86,17 +86,25 @@ async fn invitation(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl Connections {
-    fn check_setup(&self, generation: u64) -> Result<(), String> {
+    fn check_setup_generation(&self, generation: u64, allow_local: bool) -> Result<bool, String> {
         let choices = self.snapshot();
         if choices.generation != generation {
             return Err(CHANGED.into());
         }
-        if choices
-            .selected
-            .as_ref()
-            .is_some_and(|target| target != &Target::local())
-        {
-            return Err(CHANGED.into());
+        match choices.selected.as_ref() {
+            None => Ok(false),
+            Some(target) if allow_local && target == &Target::local() => Ok(true),
+            Some(_) => Err(CHANGED.into()),
+        }
+    }
+
+    async fn check_setup_ready(&self, generation: u64, data_dir: &Path) -> Result<(), String> {
+        let selected_local = self.check_setup_generation(generation, true)?;
+        if selected_local {
+            let peer = reads::local_peer(data_dir).await.map_err(|_| CHANGED)?;
+            if !peer.is_some_and(|p| p.solo) {
+                return Err(CHANGED.into());
+            }
         }
         Ok(())
     }
@@ -118,7 +126,7 @@ impl Connections {
         input: Input,
         confirmation: Option<Confirmation>,
     ) -> Result<String, String> {
-        self.check_setup(generation)?;
+        self.check_setup_ready(generation, data_dir).await?;
         let mut command = Command::new(bundled_owc()?);
         command.arg("--data").arg(data_dir);
         let bytes = match input.source {
@@ -153,7 +161,7 @@ impl Connections {
         } else {
             command.arg("--review");
         }
-        self.check_setup(generation)?;
+        self.check_setup_generation(generation, true)?;
         let mut child = command
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -174,7 +182,8 @@ impl Connections {
             .await
             .map_err(|_| LOST)?
             .map_err(|_| LOST)?;
-        self.check_setup(generation).map_err(|_| LOST)?;
+        self.check_setup_generation(generation, true)
+            .map_err(|_| LOST)?;
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(if message.is_empty() {
@@ -215,7 +224,7 @@ impl Connections {
     }
 
     pub(crate) async fn quick_start(&self, generation: u64) -> Result<Choices, String> {
-        self.check_setup(generation)?;
+        self.check_setup_generation(generation, false)?;
         if !self.snapshot().saved.is_empty() {
             return Err("Saved connections already exist.".into());
         }
@@ -245,7 +254,8 @@ impl Connections {
                     .await
                     .map_err(|_| LOST)?
                     .map_err(|_| LOST)?;
-                self.check_setup(generation).map_err(|_| LOST)?;
+                self.check_setup_generation(generation, false)
+                    .map_err(|_| LOST)?;
                 if !output.status.success() {
                     let message = String::from_utf8_lossy(&output.stderr);
                     return Err(if message.trim().is_empty() {
@@ -912,6 +922,20 @@ mod tests {
             .1;
         assert!(!after.is_solo());
         assert_eq!(after.name.as_deref(), Some("Team Archive"));
+
+        let refused = computer
+            .1
+            .setup(
+                promoted.generation,
+                Input {
+                    source: Source::Create("Another".into()),
+                    recovery: None,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(refused, CHANGED);
     }
 
     #[test]
@@ -927,7 +951,7 @@ mod tests {
             "selected": { "ssh": null, "data": "my-corpus" }
         });
         std::fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        let loaded = Connections::load(path, dir.path().into()).unwrap();
+        let loaded = Connections::load(path.clone(), dir.path().into()).unwrap();
         let snap = loaded.snapshot();
         assert_eq!(snap.saved.len(), 2);
         assert_eq!(snap.saved[0].target, Target::local());
@@ -939,5 +963,21 @@ mod tests {
             }
         );
         assert_eq!(snap.selected, Some(Target::local()));
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(persisted["saved"].as_array().unwrap().len(), 2);
+
+        let ssh_only_path = dir.path().join("computers-ssh.json");
+        let ssh_only = serde_json::json!({
+            "saved": [
+                { "target": { "ssh": null, "data": "my-corpus" }, "peerId": "managed-peer" },
+                { "target": { "ssh": "vps", "data": "/srv/owc" }, "peerId": "remote-peer" }
+            ],
+            "selected": { "ssh": null, "data": "my-corpus" }
+        });
+        std::fs::write(&ssh_only_path, serde_json::to_vec(&ssh_only).unwrap()).unwrap();
+        let ssh_loaded = Connections::load(ssh_only_path, dir.path().into()).unwrap();
+        assert_eq!(ssh_loaded.snapshot().saved.len(), 1);
+        assert_eq!(ssh_loaded.snapshot().selected, None);
     }
 }

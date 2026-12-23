@@ -116,7 +116,7 @@ function loadWorkspaceModules(imports = {}) {
   return map;
 }
 
-async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage } = {}) {
+async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo = false } = {}) {
   const { window } = new JSDOM("<main></main>", storage ? { url: "http://localhost/" } : undefined);
   if (storage) {
     Object.defineProperty(window, "localStorage", { value: storage, configurable: true });
@@ -178,10 +178,16 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage } = {
     "@/features/peer/queries": {
       useStatus: () => ({
         data: {
-          network: "atlas",
-          peer: { activeCrawls, neighbours: {}, networkId: "atlas123456789", boardPeers: 1 },
+          network: solo ? null : "atlas",
+          peer: { activeCrawls, neighbours: {}, networkId: "atlas123456789", boardPeers: 1, solo },
         },
       }),
+    },
+    "@/features/network/queries": {
+      useChoices: () => ({
+        data: { selected: { ssh: null, data: null }, saved: [], generation: 5 },
+      }),
+      useChangeConnection: () => ({ mutate: () => {}, isPending: false }),
     },
     "@/features/network/network-switcher": {
       NetworkSwitcher: () =>
@@ -258,14 +264,33 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage } = {
     );
   }
 
-  await act(async () => {
-    root.render(
+  let onboardingOpened = 0;
+  let setSuspendedExternal = null;
+
+  function Root() {
+    const [suspended, setSuspended] = useState(false);
+    setSuspendedExternal = setSuspended;
+    return createElement(
+      QueryClientProvider,
+      { client },
       createElement(
-        QueryClientProvider,
-        { client },
-        createElement(ResearchProvider, { scope }, createElement(Harness)),
+        ResearchProvider,
+        {
+          scope,
+          solo,
+          suspended,
+          onOpenSoloOnboarding: () => {
+            onboardingOpened += 1;
+            setSuspended(true);
+          },
+        },
+        createElement(Harness),
       ),
     );
+  }
+
+  await act(async () => {
+    root.render(createElement(Root));
   });
 
   const flush = async () => {
@@ -316,6 +341,8 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage } = {
     submitBrowse,
     menu: (id) => act(async () => menuListener(id)),
     visible,
+    onboardingOpened: () => onboardingOpened,
+    setSuspended: (next) => act(async () => setSuspendedExternal(next)),
   };
 }
 
@@ -710,4 +737,27 @@ test("SQL inspector open/closed state persists via localStorage", () => {
     if (prevWindow === undefined) delete global.window;
     else global.window = prevWindow;
   }
+});
+
+test("solo mode gates Network and My fleet behind onboarding and suspends workspace shortcuts while open", async (t) => {
+  const ui = await mountWorkspace(t, {}, { solo: true });
+  await ui.keydown({ key: "t", ctrlKey: true });
+  assert.equal(ui.api().researches.length, 2);
+
+  await ui.keydown({ key: "\\", ctrlKey: true });
+  const nav = document.querySelector('nav[aria-label="Peer and network"]');
+  assert.ok(nav !== null);
+  const netBtn = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes("Network"));
+  assert.ok(netBtn !== undefined);
+  await act(async () => netBtn.click());
+  assert.equal(ui.onboardingOpened(), 1);
+  assert.equal(ui.api().operationalView, null);
+  assert.equal(ui.api().researches.length, 2);
+
+  await ui.keydown({ key: "w", ctrlKey: true });
+  assert.equal(ui.api().researches.length, 2);
+
+  await ui.setSuspended(false);
+  await ui.keydown({ key: "w", ctrlKey: true });
+  assert.equal(ui.api().researches.length, 1);
 });

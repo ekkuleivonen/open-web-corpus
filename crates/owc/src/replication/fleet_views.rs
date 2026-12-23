@@ -364,7 +364,12 @@ impl Replication {
                 .iter()
                 .map(|entry| (entry.name.as_str(), entry))
                 .collect();
-            let mut to_commit = Vec::new();
+            let existing_active: Vec<FleetView> = snapshot
+                .iter()
+                .filter(|entry| !entry.deleted)
+                .map(StoredView::to_fleet_view)
+                .collect();
+            let mut candidates: Vec<FleetView> = Vec::new();
             let mut skipped = Vec::new();
             for view in &solo_views {
                 if let Some(current) = existing.get(view.name.as_str()) {
@@ -380,25 +385,85 @@ impl Replication {
                     skipped.push(view.name.clone());
                     continue;
                 }
-                to_commit.push(StoredView {
+                candidates.push(candidate);
+            }
+            loop {
+                if candidates.is_empty() {
+                    break;
+                }
+                let mut combined = existing_active.clone();
+                combined.extend(candidates.iter().cloned());
+                let resolved = owc_query::views::resolve_views(&combined)
+                    .await
+                    .map_err(ViewError::Internal)?;
+                let broken: std::collections::BTreeSet<String> = resolved
+                    .into_iter()
+                    .filter(|v| v.error.is_some())
+                    .map(|v| v.name)
+                    .collect();
+                let before = candidates.len();
+                candidates.retain(|candidate| {
+                    if broken.contains(&candidate.name) {
+                        skipped.push(candidate.name.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if candidates.len() == before {
+                    break;
+                }
+            }
+            let room = MAX_VIEWS.saturating_sub(snapshot.len());
+            if candidates.len() > room {
+                for overflow in candidates.drain(room..) {
+                    skipped.push(overflow.name);
+                }
+            }
+            if candidates.is_empty() {
+                skipped.sort();
+                skipped.dedup();
+                return Ok(skipped);
+            }
+            let mut to_commit: Vec<StoredView> = candidates
+                .into_iter()
+                .map(|candidate| StoredView {
                     fleet_id: fleet_id.clone(),
                     name: candidate.name,
-                    updated_at: view.updated_at.clamp(1, MAX_UPDATED_AT),
+                    updated_at: 1,
                     author: author.clone(),
                     deleted: false,
                     sql: candidate.sql,
                     description: candidate.description,
                     column_descriptions: candidate.column_descriptions,
-                });
-            }
-            if to_commit.is_empty() {
-                return Ok(skipped);
-            }
-            match self.commit_local_views(snapshot, to_commit).await? {
-                LocalCommit::Committed => return Ok(skipped),
-                LocalCommit::Retry => continue,
-                LocalCommit::Rejected(msg) => return Err(ViewError::Invalid(msg)),
-                LocalCommit::StorageFailed(msg) => return Err(ViewError::Internal(msg)),
+                })
+                .collect();
+            let mut trimmed = Vec::new();
+            loop {
+                if to_commit.is_empty() {
+                    skipped.extend(trimmed);
+                    skipped.sort();
+                    skipped.dedup();
+                    return Ok(skipped);
+                }
+                match self
+                    .commit_local_views(snapshot.clone(), to_commit.clone())
+                    .await?
+                {
+                    LocalCommit::Committed => {
+                        skipped.extend(trimmed);
+                        skipped.sort();
+                        skipped.dedup();
+                        return Ok(skipped);
+                    }
+                    LocalCommit::Retry => break,
+                    LocalCommit::Rejected(_) => {
+                        if let Some(dropped) = to_commit.pop() {
+                            trimmed.push(dropped.name);
+                        }
+                    }
+                    LocalCommit::StorageFailed(msg) => return Err(ViewError::Internal(msg)),
+                }
             }
         }
         Err(ViewError::Internal(
