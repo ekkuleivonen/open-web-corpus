@@ -29,6 +29,18 @@ pub fn save_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
+pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    File::open(dir)?.sync_all()
+}
+
 pub fn create(dir: &Path, fleet: &FleetSecret) -> io::Result<SecretKey> {
     let key = SecretKey::generate();
     save_private(&dir.join(KEY), &key.to_bytes())?;

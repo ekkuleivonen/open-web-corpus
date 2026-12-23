@@ -53,6 +53,7 @@ type HostsSummary = {
 export type StartPageCorpus = {
   network: string | null;
   boardPeers: number | null;
+  solo: boolean;
   hosts: HostsSummary | null;
   siteCount: number;
   pageCount: number | null;
@@ -136,6 +137,7 @@ export function useStartPageCorpus(scope: Scope, enabled: boolean): StartPageCor
   return {
     network: status.data?.network ?? null,
     boardPeers: peer?.boardPeers ?? null,
+    solo: Boolean(peer?.solo),
     hosts,
     siteCount,
     pageCount,
@@ -256,7 +258,8 @@ export function CorpusTelemetry({
       ? `${corpus.sitesTruncated ? `${formatNumber(corpus.siteCount)}+ sites` : count(corpus.siteCount, "site")} · ${count(corpus.pageCount, "page")}`
       : null;
 
-  const hasAnyItem = Boolean(corpus.network) || corpus.boardPeers !== null || Boolean(corpusSummary);
+  const hasNetworkInfo = !corpus.solo && (Boolean(corpus.network) || corpus.boardPeers !== null);
+  const hasAnyItem = hasNetworkInfo || Boolean(corpusSummary);
 
   if (!hasAnyItem) return <div className="mb-5" />;
 
@@ -265,35 +268,39 @@ export function CorpusTelemetry({
       aria-label="Corpus overview"
       className="type-telemetry mb-7 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-[11px] text-muted-foreground"
     >
-      {corpus.network && (
-        <button
-          type="button"
-          onClick={onOpenNetwork}
-          title="Open Network"
-          className="inline-flex cursor-default items-center gap-1.5 font-sans text-[11.5px] tracking-normal text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1.5px] bg-success opacity-85" />
-          <span>{corpus.network}</span>
-        </button>
-      )}
-
-      {corpus.boardPeers !== null && (
+      {!corpus.solo && (
         <>
-          {corpus.network && <span aria-hidden="true" className="h-2.5 w-px bg-border" />}
-          <button
-            type="button"
-            onClick={onOpenNetwork}
-            title={`${count(corpus.boardPeers, "peer")} on the board — open Network`}
-            className="inline-flex cursor-default items-center text-muted-foreground transition-colors hover:text-foreground"
-          >
-            {count(corpus.boardPeers, "peer")} on the board
-          </button>
+          {corpus.network && (
+            <button
+              type="button"
+              onClick={onOpenNetwork}
+              title="Open Network"
+              className="inline-flex cursor-default items-center gap-1.5 font-sans text-[11.5px] tracking-normal text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1.5px] bg-success opacity-85" />
+              <span>{corpus.network}</span>
+            </button>
+          )}
+
+          {corpus.boardPeers !== null && (
+            <>
+              {corpus.network && <span aria-hidden="true" className="h-2.5 w-px bg-border" />}
+              <button
+                type="button"
+                onClick={onOpenNetwork}
+                title={`${count(corpus.boardPeers, "peer")} on the board — open Network`}
+                className="inline-flex cursor-default items-center text-muted-foreground transition-colors hover:text-foreground"
+              >
+                {count(corpus.boardPeers, "peer")} on the board
+              </button>
+            </>
+          )}
         </>
       )}
 
       {corpusSummary && (
         <>
-          {(corpus.network || corpus.boardPeers !== null) && (
+          {hasNetworkInfo && (
             <span aria-hidden="true" className="h-2.5 w-px bg-border" />
           )}
           <button

@@ -879,6 +879,25 @@ pub fn scan_warc(
     scan_entries(BufReader::new(File::open(path)?), start, bodies, take)
 }
 
+pub struct CaptureRange {
+    pub capture_id: [u8; 32],
+    pub record: CaptureRecord,
+    pub range: std::ops::Range<u64>,
+}
+
+pub fn scan_capture_ranges(bytes: &[u8]) -> io::Result<Vec<CaptureRange>> {
+    let mut entries = Vec::new();
+    scan_entries(io::Cursor::new(bytes), 0, Bodies::None, |stored, range| {
+        entries.push(CaptureRange {
+            capture_id: stored.capture_id,
+            record: stored.record,
+            range,
+        });
+        Ok(true)
+    })?;
+    Ok(entries)
+}
+
 pub(crate) fn scan_entries(
     mut reader: impl BufRead + Seek,
     mut start: u64,

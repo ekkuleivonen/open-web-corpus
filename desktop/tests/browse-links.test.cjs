@@ -444,7 +444,7 @@ test("LinksView renders incoming and outgoing orbs, marks uncaptured sites dashe
     hit: makeHit({ url: "https://acme.example/other" }),
     capture: makeCapture({ id: "cap-2" }),
   });
-  assert.equal(document.querySelector('section[aria-label^="Links for "]'), null);
+  assert.ok(document.querySelector('section[aria-label^="Links for "]') === null);
 });
 
 test("LinksView works for JSON and CSV pages with incoming backlinks only", async (t) => {

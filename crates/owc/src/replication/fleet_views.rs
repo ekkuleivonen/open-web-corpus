@@ -49,7 +49,7 @@ impl fmt::Display for ViewError {
 impl std::error::Error for ViewError {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct StoredView {
+pub(crate) struct StoredView {
     pub fleet_id: String,
     pub name: String,
     pub updated_at: u64,
@@ -338,6 +338,137 @@ impl Replication {
         .map_err(|e| ViewError::Internal(e.to_string()))?
         .map_err(ViewError::Internal)?;
         Ok(outcome)
+    }
+
+    pub(crate) async fn import_solo_views(
+        &self,
+        incoming: Vec<StoredView>,
+    ) -> Result<Vec<String>, ViewError> {
+        if !self.fleets.in_my_fleet(self.endpoint.id()) {
+            return Err(ViewError::Internal("Not in this fleet.".into()));
+        }
+        let mut solo_views: Vec<StoredView> = incoming
+            .into_iter()
+            .filter(|entry| !entry.deleted)
+            .collect();
+        if solo_views.is_empty() {
+            return Ok(Vec::new());
+        }
+        solo_views.sort_by(|a, b| a.name.cmp(&b.name));
+        let author = self.endpoint.id().to_string();
+        let fleet_id = self.fleets.own.binding.fleet_id.to_string();
+        let _guard = self.fleet_views.mutate_lock.lock().await;
+        for _ in 0..MAX_COMMIT_RETRIES {
+            let snapshot = self.fleet_views.entries.lock().unwrap().clone();
+            let existing: BTreeMap<&str, &StoredView> = snapshot
+                .iter()
+                .map(|entry| (entry.name.as_str(), entry))
+                .collect();
+            let existing_active: Vec<FleetView> = snapshot
+                .iter()
+                .filter(|entry| !entry.deleted)
+                .map(StoredView::to_fleet_view)
+                .collect();
+            let mut candidates: Vec<FleetView> = Vec::new();
+            let mut skipped = Vec::new();
+            for view in &solo_views {
+                if let Some(current) = existing.get(view.name.as_str()) {
+                    if current.deleted || current.to_fleet_view() != view.to_fleet_view() {
+                        skipped.push(view.name.clone());
+                    }
+                    continue;
+                }
+                let candidate = view.to_fleet_view();
+                if owc_query::views::validate_name(&candidate.name).is_err()
+                    || owc_query::views::validate_fields(&candidate).is_err()
+                {
+                    skipped.push(view.name.clone());
+                    continue;
+                }
+                candidates.push(candidate);
+            }
+            loop {
+                if candidates.is_empty() {
+                    break;
+                }
+                let mut combined = existing_active.clone();
+                combined.extend(candidates.iter().cloned());
+                let resolved = owc_query::views::resolve_views(&combined)
+                    .await
+                    .map_err(ViewError::Internal)?;
+                let broken: std::collections::BTreeSet<String> = resolved
+                    .into_iter()
+                    .filter(|v| v.error.is_some())
+                    .map(|v| v.name)
+                    .collect();
+                let before = candidates.len();
+                candidates.retain(|candidate| {
+                    if broken.contains(&candidate.name) {
+                        skipped.push(candidate.name.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if candidates.len() == before {
+                    break;
+                }
+            }
+            let room = MAX_VIEWS.saturating_sub(snapshot.len());
+            if candidates.len() > room {
+                for overflow in candidates.drain(room..) {
+                    skipped.push(overflow.name);
+                }
+            }
+            if candidates.is_empty() {
+                skipped.sort();
+                skipped.dedup();
+                return Ok(skipped);
+            }
+            let mut to_commit: Vec<StoredView> = candidates
+                .into_iter()
+                .map(|candidate| StoredView {
+                    fleet_id: fleet_id.clone(),
+                    name: candidate.name,
+                    updated_at: 1,
+                    author: author.clone(),
+                    deleted: false,
+                    sql: candidate.sql,
+                    description: candidate.description,
+                    column_descriptions: candidate.column_descriptions,
+                })
+                .collect();
+            let mut trimmed = Vec::new();
+            loop {
+                if to_commit.is_empty() {
+                    skipped.extend(trimmed);
+                    skipped.sort();
+                    skipped.dedup();
+                    return Ok(skipped);
+                }
+                match self
+                    .commit_local_views(snapshot.clone(), to_commit.clone())
+                    .await?
+                {
+                    LocalCommit::Committed => {
+                        skipped.extend(trimmed);
+                        skipped.sort();
+                        skipped.dedup();
+                        return Ok(skipped);
+                    }
+                    LocalCommit::Retry => break,
+                    LocalCommit::Rejected(_) => {
+                        if let Some(dropped) = to_commit.pop() {
+                            trimmed.push(dropped.name);
+                        }
+                    }
+                    LocalCommit::StorageFailed(msg) => return Err(ViewError::Internal(msg)),
+                }
+            }
+        }
+        Err(ViewError::Internal(
+            "could not commit imported fleet views after retries".into(),
+        ))
     }
 
     pub(crate) async fn list_views(&self) -> Result<Vec<ViewInfo>, ViewError> {

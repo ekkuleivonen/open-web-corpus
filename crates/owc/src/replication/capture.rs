@@ -92,7 +92,7 @@ impl Replication {
         Ok(self.keep.archivers(&key).contains(&holder))
     }
 
-    pub(super) async fn deliver_capture(
+    pub(crate) async fn deliver_capture(
         &self,
         capture: &SignedCapture,
     ) -> Result<(EndpointId, u32, u8)> {

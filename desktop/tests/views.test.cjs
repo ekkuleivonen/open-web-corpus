@@ -363,12 +363,12 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
       useStatus: () => ({ isSuccess: true, data: { generation: 1, peer: { networkId: "net-1", fleetId: "fleet-1" } } }),
     },
     "@/features/query/queries": { useTables: () => ({ data: [] }) },
-    "@/app/tabs": {
-      useOptionalTabs: () => ({
+    "@/app/research": {
+      useOptionalResearch: () => ({
         scope,
-        openSqlTab: (sql) => openedSql.push(sql),
-        openAgentTab: (opts) => openedAgent.push(opts),
-        openBrowseTab: () => {},
+        openSql: (sql) => openedSql.push(sql),
+        openAgent: (opts) => openedAgent.push(opts),
+        openBrowse: () => {},
       }),
     },
     "@tanstack/react-router": { useNavigate: () => () => {} },
@@ -515,7 +515,7 @@ test("ViewsWorkspace create flow enforces create_only overwrite guard, validates
       useStatus: () => ({ isSuccess: true, data: { generation: 2, peer: { networkId: "net-2", fleetId: "fleet-2" } } }),
     },
     "@/features/query/queries": { useTables: () => ({ data: [] }) },
-    "@/app/tabs": { useOptionalTabs: () => null },
+    "@/app/research": { useOptionalResearch: () => null },
     "@tanstack/react-router": { useNavigate: () => () => {} },
   });
 
@@ -652,7 +652,7 @@ test("ViewsWorkspace edit flow preserves matching column descriptions when repai
       useStatus: () => ({ isSuccess: true, data: { generation: 4, peer: { networkId: "net-4", fleetId: "fleet-4" } } }),
     },
     "@/features/query/queries": { useTables: () => ({ data: [] }) },
-    "@/app/tabs": { useOptionalTabs: () => null },
+    "@/app/research": { useOptionalResearch: () => null },
     "@tanstack/react-router": { useNavigate: () => () => {} },
   });
 
@@ -674,7 +674,7 @@ test("ViewsWorkspace edit flow preserves matching column descriptions when repai
   assert.equal(saveCalls[0].dry_run, true);
   assert.deepEqual(saveCalls[0].column_descriptions, {});
   assert.equal(document.querySelector('[aria-label="Description for site"]').value, "Registrable site host");
-  assert.equal(document.querySelector('[aria-label="Description for obsolete_col"]'), null);
+  assert.ok(document.querySelector('[aria-label="Description for obsolete_col"]') === null);
 
   const form = document.querySelector("form");
   await act(async () => {

@@ -440,11 +440,15 @@ fn describe_status(
     full: bool,
     theme: &Theme,
 ) -> String {
-    let heading = theme.heading(format!(
-        "{} · {} on the board",
-        network_heading(info.name.as_deref(), &info.network_id),
-        count(info.board_peers as usize, "peer", "peers"),
-    ));
+    let heading = if info.is_solo() {
+        theme.heading(format!("Solo mode · {}", short_id(&info.peer_id)))
+    } else {
+        theme.heading(format!(
+            "{} · {} on the board",
+            network_heading(info.name.as_deref(), &info.network_id),
+            count(info.board_peers as usize, "peer", "peers"),
+        ))
+    };
 
     let mut peer_lines = vec![
         theme.heading("Peer"),
@@ -616,12 +620,53 @@ fn describe_status(
         }
     }
 
-    let peers_section = peers_lines.join("\n");
-    let mut sections = vec![heading, peer_section, contribution_section, peers_section];
-    if !full && (!other_fleet_peers.is_empty() || info.fleet_ids.len() > COMPACT_PEER_LIMIT) {
-        sections.push(
-            theme.muted("Use `owc status --full` for full 64-character IDs and every known peer."),
-        );
+    let mut sections = if info.is_solo() {
+        vec![
+            heading,
+            peer_section,
+            contribution_section,
+            theme.muted(
+                "Solo mode: networking is disabled. Start a network with `owc network create --name <name>` or join one with `owc join`.",
+            ),
+        ]
+    } else {
+        let peers_section = peers_lines.join("\n");
+        let mut sections = vec![heading, peer_section, contribution_section, peers_section];
+        if !full && (!other_fleet_peers.is_empty() || info.fleet_ids.len() > COMPACT_PEER_LIMIT) {
+            sections.push(
+                theme.muted(
+                    "Use `owc status --full` for full 64-character IDs and every known peer.",
+                ),
+            );
+        }
+        sections
+    };
+    if let Some(import) = &info.solo_import {
+        let mut line = if let Some(error) = &import.error {
+            theme.warn(format!(
+                "Moving captures paused ({}/{} captures, {} left): {error}",
+                import.imported,
+                import.total,
+                format_bytes(import.bytes_remaining)
+            ))
+        } else {
+            theme.muted(format!(
+                "Moving captures: {}/{} captures ({} left)",
+                import.imported,
+                import.total,
+                format_bytes(import.bytes_remaining)
+            ))
+        };
+        if !import.skipped_views.is_empty() {
+            line.push_str(&format!(
+                "\n{}",
+                theme.warn(format!(
+                    "Kept existing fleet views instead of imported views: {}",
+                    import.skipped_views.join(", ")
+                ))
+            ));
+        }
+        sections.push(line);
     }
     sections.join("\n\n")
 }
@@ -632,6 +677,7 @@ struct OfflinePeer<'a> {
     fleet: &'a str,
     peer: &'a str,
     state: &'a str,
+    solo: bool,
     data: Option<&'a Path>,
 }
 
@@ -641,7 +687,11 @@ fn describe_offline(
     full: bool,
     theme: &Theme,
 ) -> String {
-    let heading = theme.heading(network_heading(offline.name, offline.network));
+    let heading = if offline.solo {
+        theme.heading(format!("Solo mode · {}", short_id(offline.peer)))
+    } else {
+        theme.heading(network_heading(offline.name, offline.network))
+    };
     let mut peer_lines = vec![
         theme.heading("Peer"),
         format!("  Status:   {}", theme.warn(offline.state)),
@@ -737,6 +787,7 @@ pub async fn status(
                 fleet: &fleet,
                 peer: &peer,
                 state,
+                solo: saved.solo,
                 data,
             },
             cached.as_ref(),
@@ -752,8 +803,14 @@ pub async fn status(
     {
         protection["segment_archive_bytes"] = bytes;
     }
+    let solo_import = status
+        .as_ref()
+        .and_then(|s| s.solo_import.clone())
+        .or_else(|| folder.parent().and_then(owc::solo_import::disk_status));
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
+        "solo": saved.solo,
+        "soloImport": solo_import,
         "softwareVersion": status.as_ref().and_then(|s| s.software_version.as_deref()),
         "fleetId": saved.fleet_id.to_string(),
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
@@ -1142,6 +1199,8 @@ mod tests {
                 sandbox_blocked: false,
                 allow_no_sandbox: false,
             }),
+            solo: Some(false),
+            solo_import: None,
         }
     }
 
@@ -1252,6 +1311,7 @@ mod tests {
                 fleet: &hex_id(2),
                 peer: &hex_id(3),
                 state: "stopped",
+                solo: false,
                 data: None,
             },
             None,

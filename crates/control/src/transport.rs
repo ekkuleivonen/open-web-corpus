@@ -19,6 +19,12 @@ pub fn socket_path(data: &Path) -> PathBuf {
     data.join(RUN_DIR).join(SOCKET_NAME)
 }
 
+pub fn check_socket_path(data: &Path) -> io::Result<PathBuf> {
+    let path = socket_path(data);
+    check_path_length(&path)?;
+    Ok(path)
+}
+
 fn check_path_length(path: &Path) -> io::Result<()> {
     let length = path.as_os_str().as_bytes().len();
     if length > MAX_SOCKET_PATH_BYTES {
@@ -77,8 +83,7 @@ pub struct ControlListener {
 
 impl ControlListener {
     pub fn bind(data: &Path) -> io::Result<ControlListener> {
-        let path = socket_path(data);
-        check_path_length(&path)?;
+        let path = check_socket_path(data)?;
         prepare_run_dir(data)?;
         remove_if_socket(&path)?;
         let listener = UnixListener::bind(&path)?;
@@ -118,7 +123,6 @@ impl Drop for ControlListener {
 }
 
 pub async fn connect(data: &Path) -> io::Result<UnixStream> {
-    let path = socket_path(data);
-    check_path_length(&path)?;
+    let path = check_socket_path(data)?;
     UnixStream::connect(&path).await
 }

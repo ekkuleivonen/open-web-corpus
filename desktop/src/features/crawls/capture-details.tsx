@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Compass, Download, SquareTerminal } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useOpenQuery } from "@/app/session";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { InspectorSection } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -46,7 +46,7 @@ const flagLabels: Record<string, string> = {
 
 export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope; crawl: Crawl; fleet: string; children: ReactNode }) {
   const [filters, setFilters] = useState<CaptureFilters>({ outcome: "", flagged: false, url: "" });
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const groups = useQuery(activityQuery(scope, crawl));
   const preview = useQuery(previewQuery(scope, crawl, filters));
   const data = groups.data?.value;
@@ -101,12 +101,12 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
           Flagged only{data && ` · ${formatNumber(data.flagged)} across all outcomes`}
         </label>
         <div className="flex flex-wrap gap-2">
-          {tabs && crawl.pattern && (
+          {research && crawl.pattern && (
             <Button
               className="flex-1"
               size="sm"
               variant="outline"
-              onClick={() => tabs.openBrowseTab(`pattern:${crawl.pattern}`)}
+              onClick={() => research.openBrowse(`pattern:${crawl.pattern}`)}
             >
               <Compass />
               Browse pattern
@@ -162,10 +162,15 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
                 <span className="font-mono font-medium">{status ?? "No response"}</span>
                 <span className="text-[11px] text-muted-foreground"><Timestamp value={String(time)} /></span>
               </div>
-              {tabs ? (
+              {research ? (
                 <button
                   type="button"
-                  onClick={() => tabs.openBrowseTab(String(url), { autoFetch: false })}
+                  onClick={(event) =>
+                    research.openBrowse(String(url), {
+                      autoFetch: false,
+                      newResearch: event.metaKey || event.ctrlKey,
+                    })
+                  }
                   className="block w-full text-left font-mono wrap-anywhere text-foreground hover:text-primary hover:underline"
                 >
                   {url}

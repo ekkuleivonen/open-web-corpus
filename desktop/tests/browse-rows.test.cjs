@@ -321,7 +321,7 @@ test("RowsView renders standalone JSON and CSV tables with count headers and Ope
 
   assert.match(ui.text(), /json 2 rows/);
   assert.match(ui.text(), /\["a"\]/);
-  assert.equal(document.querySelector('[role="tablist"]'), null);
+  assert.ok(document.querySelector('[role="tablist"]') === null);
 
   await ui.render({
     hit: makeHit({ url: "https://acme.example/table.csv", format: "csv" }),
@@ -425,7 +425,7 @@ test("RowsView surfaces uncertain coverage and discards partial rows on error wi
 
   assert.match(ui.text(), /8 of 10 archived captures · 2 captures awaiting indexing/);
   assert.match(ui.text(), /Could not load dom rows.*holder stopped mid-stream/);
-  assert.equal(document.querySelector('table[role="grid"]'), null);
+  assert.ok(document.querySelector('table[role="grid"]') === null);
 
   failRows = false;
   await ui.click("Try again");

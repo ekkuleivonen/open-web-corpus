@@ -26,12 +26,13 @@ pub use protocol::{
     RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE,
     RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED,
     RESPONSE_VIEW, RESPONSE_VIEWS, RESPONSE_VIEWS_DELETED, RecentLogs, Request, Response,
-    SaveViewRequest, SealedFile, StatusInfo, Value, ViewColumn, ViewInfo,
+    SaveViewRequest, SealedFile, SoloImportStatus, StatusInfo, Value, ViewColumn, ViewInfo,
 };
 
 #[cfg(unix)]
 pub use client::{Client, ClientError, StartedCrawl};
 #[cfg(unix)]
 pub use transport::{
-    ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, SOCKET_NAME, prepare_run_dir, socket_path,
+    ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, SOCKET_NAME, check_socket_path,
+    prepare_run_dir, socket_path,
 };

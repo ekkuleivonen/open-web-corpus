@@ -14,18 +14,21 @@ import { useStatus } from "@/features/peer/queries";
 import { useFleetUpdateWatcher } from "@/features/update/use-app-update";
 import { QueryScreen } from "@/features/query/query-screen";
 import { ViewsScreen } from "@/features/views/views-screen";
-import { Finish, type Completion } from "@/features/network/setup";
+import { Finish, Setup, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
-import { control, type BrowserCheck, type Scope } from "@/lib/control";
-import { TabStrip } from "./tab-strip";
+import { control, type BrowserCheck, type Scope, type Target } from "@/lib/control";
+import { useStore } from "@/lib/store";
+import { reportActionError, setupIntent, soloOnboarding, type SetupIntent } from "@/app/session";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
+import { ResearchProvider, useResearch } from "./research";
+import { ResearchHeader } from "./research-header";
+import { ResearchSidebar } from "./research-sidebar";
+import type { OperationalView } from "./research-state";
 import { StatusBar } from "./status-bar";
-import { TabsProvider, useTabs } from "./tabs";
-import type { UtilityView } from "./tabs-state";
 
 export function Shell() {
   const choices = useChoices();
@@ -40,11 +43,15 @@ export function Shell() {
     change.mutate(() => control.peerAction(next, current.generation), { onSuccess: () => setAction(null) });
   }
   const state = connectionState(choices.data?.selected ?? null, status.data, status.error);
+  const onboardingOpen =
+    useStore(soloOnboarding) !== null &&
+    Boolean(status.data?.peer?.solo) &&
+    !current?.selected?.ssh;
   return (
     <RunPeerAction.Provider value={run}>
       <NetworkScope />
       <NewCrawlDialog />
-      <MenuBar choices={current} state={state} blocked={!!action} />
+      <MenuBar choices={current} state={state} blocked={!!action || onboardingOpen} />
       {action && current?.selected ? (
         <main className="flex h-screen overflow-y-auto bg-background p-8 text-sm text-foreground">
           <div className="m-auto max-w-md space-y-4 wrap-anywhere" aria-live="polite">
@@ -78,7 +85,14 @@ export function Shell() {
           <Workspace
             scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
             peer={status.data.peer}
+            selected={current?.selected ?? null}
             browser={status.data.peer.browser}
+            saved={current?.saved.length ?? 0}
+            finish={finish}
+            disconnect={(next = "welcome") => {
+              setupIntent.set(next);
+              change.mutate(() => control.selectConnection(null));
+            }}
             key={`${status.data.generation}/${status.data.peer.networkId}`}
           />
         )
@@ -92,104 +106,155 @@ export function Shell() {
 function Workspace({
   scope,
   peer,
+  selected,
   browser,
+  saved,
+  finish,
+  disconnect,
 }: {
   scope: Scope;
   peer: import("@/lib/control").PeerStatus;
+  selected: Target | null;
   browser: BrowserCheck | null | undefined;
+  saved: number;
+  finish: (done: Completion) => void;
+  disconnect: (next?: SetupIntent) => void;
 }) {
+  const onboarding = useStore(soloOnboarding);
+  const isSolo = Boolean(peer.solo);
+  const isLocalSolo = isSolo && !selected?.ssh;
+  const showOnboarding = isLocalSolo && onboarding !== null;
+  useEffect(() => {
+    if (!isLocalSolo && soloOnboarding.get() !== null) {
+      soloOnboarding.set(null);
+    }
+  }, [isLocalSolo]);
   useFleetUpdateWatcher(peer, scope);
   return (
-    <TabsProvider scope={scope}>
-      <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
-        <TabStrip />
-        <main className="flex min-h-0 flex-1 flex-col">
-          <BrowserSandboxBanner browser={browser} generation={scope.generation} />
-          <CrawlView>
-            <TabPanels />
-          </CrawlView>
-          <StatusBar />
-        </main>
-        <MenuCommands scope={scope} />
-        <RouteTabBridge />
+    <ResearchProvider
+      scope={scope}
+      solo={isSolo}
+      suspended={showOnboarding}
+      onOpenSoloOnboarding={() => {
+        if (isLocalSolo) {
+          soloOnboarding.set("welcome");
+        } else {
+          reportActionError(
+            "This remote computer isn’t in a network yet. Run `owc network create` or `owc join` there.",
+          );
+        }
+      }}
+    >
+      {showOnboarding && (
+        <Setup
+          solo
+          saved={saved}
+          generation={scope.generation}
+          initialPage={onboarding}
+          cancel={() => soloOnboarding.set(null)}
+          connect={() => {
+            soloOnboarding.set(null);
+            disconnect("picker");
+          }}
+          remote={() => {
+            soloOnboarding.set(null);
+            disconnect("remote");
+          }}
+          finish={(done) => {
+            soloOnboarding.set(null);
+            finish(done);
+          }}
+        />
+      )}
+      <div
+        hidden={showOnboarding}
+        className="flex h-screen flex-col overflow-hidden bg-background text-foreground"
+      >
+        <ResearchHeader />
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          <ResearchSidebar />
+          <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <BrowserSandboxBanner browser={browser} generation={scope.generation} />
+            <CrawlView>
+              <ResearchPanels />
+            </CrawlView>
+          </main>
+        </div>
+        <StatusBar />
+        {!showOnboarding && <MenuCommands scope={scope} />}
+        <RouteResearchBridge />
       </div>
-    </TabsProvider>
+    </ResearchProvider>
   );
 }
 
-function TabPanels() {
-  const {
-    tabs,
-    activeId,
-    convertSqlTabToBrowse,
-    convertSqlTabToAgent,
-    setSqlText,
-    runSql,
-    cancelSql,
-    clearSql,
-    toggleSqlInspector,
-  } = useTabs();
+export function ResearchPanels() {
+  const { researches, activeResearchId, operationalView } = useResearch();
 
   return (
     <>
-      {tabs.map((tab) => {
-        const active = tab.id === activeId;
-        if (tab.kind === "browse") {
-          return <BrowseScreen key={tab.id} tab={tab} active={active} />;
-        }
-        if (tab.kind === "sql") {
-          return (
-            <div key={tab.id} hidden={!active} className="flex min-h-0 flex-1 flex-col">
-              <QueryScreen
-                tab={tab}
-                onSqlChange={(sql) => setSqlText(tab.id, sql)}
-                onRun={() => runSql(tab.id)}
-                onCancel={() => cancelSql(tab.id)}
-                onClear={() => clearSql(tab.id)}
-                onToggleInspector={() => toggleSqlInspector(tab.id)}
-                onSwitchToBrowse={() => convertSqlTabToBrowse(tab.id)}
-                onSwitchToAgent={() => convertSqlTabToAgent(tab.id)}
-              />
-            </div>
-          );
-        }
-        if (tab.kind === "agent") {
-          return <AgentScreen key={tab.id} tab={tab} active={active} />;
-        }
+      {researches.map((research) => {
+        const researchActive = operationalView === null && research.id === activeResearchId;
         return (
-          <div key={tab.id} hidden={!active} className="flex min-h-0 flex-1 flex-col">
-            {tab.view === "crawls" ? (
-              <CrawlsScreen />
-            ) : tab.view === "peer" ? (
-              <PeerScreen />
-            ) : tab.view === "logs" ? (
-              <LogsScreen />
-            ) : tab.view === "views" ? (
-              <ViewsScreen />
-            ) : (
-              <NetworkScreen />
-            )}
+          <div
+            key={research.id}
+            hidden={!researchActive}
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+          >
+            <BrowseScreen
+              researchId={research.id}
+              browse={research.browse}
+              active={researchActive && research.view === "browse"}
+            />
+            <div
+              id={`research-panel-${research.id}-sql`}
+              role="tabpanel"
+              hidden={!(researchActive && research.view === "sql")}
+              className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            >
+              <QueryScreen researchId={research.id} sqlState={research.sql} />
+            </div>
+            <AgentScreen
+              researchId={research.id}
+              tab={research.agent}
+              active={researchActive && research.view === "agent"}
+            />
           </div>
         );
       })}
+      {operationalView !== null && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {operationalView === "crawls" ? (
+            <CrawlsScreen />
+          ) : operationalView === "peer" ? (
+            <PeerScreen />
+          ) : operationalView === "logs" ? (
+            <LogsScreen />
+          ) : operationalView === "views" ? (
+            <ViewsScreen />
+          ) : (
+            <NetworkScreen />
+          )}
+        </div>
+      )}
     </>
   );
 }
 
-function RouteTabBridge() {
+function RouteResearchBridge() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
-  const { openUtilityTab, focusOrOpenSqlTab, focusOrOpenAgentTab } = useTabs();
+  const { openOperational, setResearchView } = useResearch();
 
   const syncRoute = useEffectEvent((path: string) => {
     if (path === "/crawls" || path === "/peer" || path === "/logs" || path === "/network" || path === "/views") {
-      openUtilityTab(path.slice(1) as UtilityView);
+      openOperational(path.slice(1) as OperationalView);
       void navigate({ to: "/browse", replace: true });
     } else if (path === "/sql") {
-      focusOrOpenSqlTab();
+      setResearchView("sql");
       void navigate({ to: "/browse", replace: true });
     } else if (path === "/agent") {
-      focusOrOpenAgentTab();
+      setResearchView("agent");
       void navigate({ to: "/browse", replace: true });
     }
   });

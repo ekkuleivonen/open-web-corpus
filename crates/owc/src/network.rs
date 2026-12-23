@@ -6,19 +6,22 @@ use std::path::Path;
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
 use iroh_tickets::{ParseError, Ticket, endpoint::EndpointTicket};
 use owc_control::{MAX_INVITATION, check_network_name};
-use owc_keys::{FleetSecret, save_private};
+use owc_keys::{FleetSecret, replace_private, save_private};
 use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
 const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
 const LABEL: &[u8] = b"owc:invitation:v3:";
+pub const SOLO_REFUSAL: &str = "this peer is in solo mode; start a network with `owc network create --name <name>` or join one with `owc join`";
 
 #[derive(Serialize, Deserialize)]
 pub struct Membership {
     pub peer: EndpointId,
     pub fleet_id: EndpointId,
     pub network: Network,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::Args)]
@@ -143,6 +146,19 @@ impl Membership {
         }
         Ok((saved, key, store))
     }
+
+    pub fn promote(&mut self, dir: &Path, name: Option<String>) -> Result<(), String> {
+        if !self.solo {
+            return Err("this peer is already in a network".into());
+        }
+        if let Some(label) = &name {
+            check_network_name(label)?;
+        }
+        self.network.name = name;
+        self.solo = false;
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        replace_private(&dir.join(FILE), &bytes).map_err(|e| e.to_string())
+    }
 }
 
 impl Network {
@@ -185,7 +201,7 @@ impl Network {
         blake3::Hash::from(self.network_id()).to_string()
     }
 
-    pub(crate) fn network_id(&self) -> [u8; 32] {
+    pub fn network_id(&self) -> [u8; 32] {
         *blake3::hash(&self.topic).as_bytes()
     }
 
@@ -195,10 +211,24 @@ impl Network {
 
     pub fn initialise(self, dir: &Path) -> io::Result<Membership> {
         let fleet = FleetSecret::generate(self.network_id());
-        self.initialise_fleet(dir, fleet)
+        self.initialise_fleet_mode(dir, fleet, false)
+    }
+
+    pub fn initialise_solo(self, dir: &Path) -> io::Result<Membership> {
+        let fleet = FleetSecret::generate(self.network_id());
+        self.initialise_fleet_mode(dir, fleet, true)
     }
 
     pub fn initialise_fleet(self, dir: &Path, fleet: FleetSecret) -> io::Result<Membership> {
+        self.initialise_fleet_mode(dir, fleet, false)
+    }
+
+    fn initialise_fleet_mode(
+        self,
+        dir: &Path,
+        fleet: FleetSecret,
+        solo: bool,
+    ) -> io::Result<Membership> {
         if fleet.network_id != self.network_id() {
             return Err(io::Error::other(
                 "fleet secret belongs to a different network",
@@ -209,6 +239,7 @@ impl Network {
             peer,
             fleet_id: fleet.key.public(),
             network: self,
+            solo,
         };
         save_private(&dir.join(FILE), &serde_json::to_vec(&saved)?)?;
         Ok(saved)
