@@ -76,7 +76,7 @@ function Coverage({
           <span>Holder coverage</span>
           <span className="text-[11px] font-normal text-muted-foreground">{durableSummary}</span>
         </summary>
-        {peer.boardPeers <= 1 && onGrowNetwork && (
+        {!peer.solo && peer.boardPeers <= 1 && onGrowNetwork && (
           <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-2 text-xs">
             <span className="text-muted-foreground">Stored on this computer only.</span>
             <button

@@ -54,7 +54,6 @@ export type StartPageCorpus = {
   network: string | null;
   boardPeers: number | null;
   solo: boolean;
-  localSolo: boolean;
   hosts: HostsSummary | null;
   siteCount: number;
   pageCount: number | null;
@@ -139,7 +138,6 @@ export function useStartPageCorpus(scope: Scope, enabled: boolean): StartPageCor
     network: status.data?.network ?? null,
     boardPeers: peer?.boardPeers ?? null,
     solo: Boolean(peer?.solo),
-    localSolo: Boolean(peer?.solo) && !status.data?.ssh,
     hosts,
     siteCount,
     pageCount,
@@ -260,8 +258,8 @@ export function CorpusTelemetry({
       ? `${corpus.sitesTruncated ? `${formatNumber(corpus.siteCount)}+ sites` : count(corpus.siteCount, "site")} · ${count(corpus.pageCount, "page")}`
       : null;
 
-  const hasAnyItem =
-    corpus.solo || Boolean(corpus.network) || corpus.boardPeers !== null || Boolean(corpusSummary);
+  const hasNetworkInfo = !corpus.solo && (Boolean(corpus.network) || corpus.boardPeers !== null);
+  const hasAnyItem = hasNetworkInfo || Boolean(corpusSummary);
 
   if (!hasAnyItem) return <div className="mb-5" />;
 
@@ -270,17 +268,7 @@ export function CorpusTelemetry({
       aria-label="Corpus overview"
       className="type-telemetry mb-7 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-[11px] text-muted-foreground"
     >
-      {corpus.solo ? (
-        <button
-          type="button"
-          onClick={onOpenNetwork}
-          title="Start or join a network"
-          className="inline-flex cursor-default items-center gap-1.5 font-sans text-[11.5px] tracking-normal text-muted-foreground transition-colors hover:text-foreground"
-        >
-          <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1.5px] bg-info opacity-85" />
-          <span>Solo mode</span>
-        </button>
-      ) : (
+      {!corpus.solo && (
         <>
           {corpus.network && (
             <button
@@ -312,7 +300,7 @@ export function CorpusTelemetry({
 
       {corpusSummary && (
         <>
-          {(corpus.solo || corpus.network || corpus.boardPeers !== null) && (
+          {hasNetworkInfo && (
             <span aria-hidden="true" className="h-2.5 w-px bg-border" />
           )}
           <button

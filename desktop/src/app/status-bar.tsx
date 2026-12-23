@@ -81,10 +81,6 @@ export function StatusBar() {
           {isSolo ? (
             <span className="flex min-w-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-              <span className="font-sans text-[11px] font-medium tracking-normal text-foreground/85">
-                Solo mode
-              </span>
-              <span aria-hidden className="text-muted-foreground/50">·</span>
               {isLocalSolo ? (
                 <button
                   type="button"
@@ -98,7 +94,7 @@ export function StatusBar() {
                 </button>
               ) : (
                 <span className="font-sans text-[11px] tracking-normal text-muted-foreground">
-                  Remote solo peer
+                  Not in a network
                 </span>
               )}
             </span>
@@ -152,14 +148,14 @@ export function StatusBar() {
                 role={soloImport.error ? "alert" : "status"}
                 title={
                   skippedViews.length > 0
-                    ? `Skipped solo views (existing fleet views kept): ${skippedViews.join(", ")}`
+                    ? `Skipped views (existing fleet views kept): ${skippedViews.join(", ")}`
                     : undefined
                 }
                 className={`whitespace-nowrap font-sans text-[11px] tracking-normal ${soloImport.error ? "text-warning-foreground" : "text-info-foreground"}`}
               >
                 {soloImport.error
-                  ? `Solo import paused: ${soloImport.error}`
-                  : `Importing solo data (${soloImport.imported}/${soloImport.total})…`}
+                  ? `Moving captures paused: ${soloImport.error}`
+                  : `Moving your captures (${soloImport.imported}/${soloImport.total})…`}
                 {skippedViews.length > 0 && ` · Skipped views: ${skippedViews.join(", ")}`}
               </span>
             </span>

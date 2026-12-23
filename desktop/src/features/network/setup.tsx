@@ -180,7 +180,7 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
                 <span className="min-w-0">
                   <span className="block font-medium">Join a network</span>
                   <span className="block text-xs font-normal text-muted-foreground">
-                    Use an invitation — your solo captures and views move over automatically
+                    Use an invitation — your captures and views move over automatically
                   </span>
                 </span>
                 <ArrowRight className="ml-auto! shrink-0" />
@@ -242,7 +242,7 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
           </Heading>
           <p>
             {review.action === "promote"
-              ? "This starts your own network and fleet using your existing solo captures, crawls and saved views."
+              ? "This starts your own network and fleet using your captures, crawls and saved views."
               : review.action === "fleet"
                 ? "This computer will join the sender’s fleet. Only do this on your own computers. Clear the clipboard or delete any saved copies of the fleet invitation after joining."
                 : review.action === "recover"
@@ -251,7 +251,7 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
           </p>
           {review.migratesSolo && (
             <div className="rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
-              Your solo captures and saved views will move into {review.name} automatically. Solo crawl history won’t transfer.
+              Your captures and saved views will move into {review.name} automatically. Crawl history won’t transfer.
             </div>
           )}
           {review.action === "network" && (

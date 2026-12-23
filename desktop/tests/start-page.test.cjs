@@ -265,7 +265,7 @@ test("SSH solo peer does not offer local onboarding and status bar shows skipped
     "@/features/update/update-pill": { UpdatePill: () => null },
   })("@/app/status-bar");
   const html = renderToStaticMarkup(React.createElement(statusBarMod.StatusBar)).replace(/<[^>]*>/g, " ");
-  assert.match(html, /Solo mode.*Remote solo peer/);
-  assert.doesNotMatch(html, /Start or join a network/);
-  assert.match(html, /Importing solo data \(2\/5\).*Skipped views: shared_view/);
+  assert.match(html, /Not in a network/);
+  assert.doesNotMatch(html, /Start or join a network|Solo mode/);
+  assert.match(html, /Moving your captures \(2\/5\).*Skipped views: shared_view/);
 });

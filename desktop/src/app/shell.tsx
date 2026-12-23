@@ -140,7 +140,7 @@ function Workspace({
           soloOnboarding.set("welcome");
         } else {
           reportActionError(
-            "This remote peer is in solo mode. Run `owc network create` or `owc join` on that computer.",
+            "This remote computer isn’t in a network yet. Run `owc network create` or `owc join` there.",
           );
         }
       }}
