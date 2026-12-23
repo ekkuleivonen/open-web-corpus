@@ -14,11 +14,13 @@ import { useStatus } from "@/features/peer/queries";
 import { useFleetUpdateWatcher } from "@/features/update/use-app-update";
 import { QueryScreen } from "@/features/query/query-screen";
 import { ViewsScreen } from "@/features/views/views-screen";
-import { Finish, type Completion } from "@/features/network/setup";
+import { Finish, Setup, type Completion } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { useChoices, useChangeConnection } from "@/features/network/queries";
 import { control, type BrowserCheck, type Scope } from "@/lib/control";
+import { useStore } from "@/lib/store";
+import { setupIntent, soloOnboarding } from "@/app/session";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
@@ -80,6 +82,12 @@ export function Shell() {
             scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
             peer={status.data.peer}
             browser={status.data.peer.browser}
+            saved={current?.saved.length ?? 0}
+            finish={finish}
+            disconnect={() => {
+              setupIntent.set("welcome");
+              change.mutate(() => control.selectConnection(null));
+            }}
             key={`${status.data.generation}/${status.data.peer.networkId}`}
           />
         )
@@ -94,15 +102,53 @@ function Workspace({
   scope,
   peer,
   browser,
+  saved,
+  finish,
+  disconnect,
 }: {
   scope: Scope;
   peer: import("@/lib/control").PeerStatus;
   browser: BrowserCheck | null | undefined;
+  saved: number;
+  finish: (done: Completion) => void;
+  disconnect: () => void;
 }) {
+  const onboarding = useStore(soloOnboarding);
+  const isSolo = Boolean(peer.solo);
+  const showOnboarding = isSolo && onboarding !== null;
+  useEffect(() => {
+    if (!isSolo && soloOnboarding.get() !== null) {
+      soloOnboarding.set(null);
+    }
+  }, [isSolo]);
   useFleetUpdateWatcher(peer, scope);
   return (
-    <ResearchProvider scope={scope}>
-      <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
+    <ResearchProvider scope={scope} solo={isSolo} onOpenSoloOnboarding={() => soloOnboarding.set("welcome")}>
+      {showOnboarding && (
+        <Setup
+          solo
+          saved={saved}
+          generation={scope.generation}
+          initialPage={onboarding}
+          cancel={() => soloOnboarding.set(null)}
+          connect={() => {
+            soloOnboarding.set(null);
+            disconnect();
+          }}
+          remote={() => {
+            soloOnboarding.set(null);
+            disconnect();
+          }}
+          finish={(done) => {
+            soloOnboarding.set(null);
+            finish(done);
+          }}
+        />
+      )}
+      <div
+        hidden={showOnboarding}
+        className="flex h-screen flex-col overflow-hidden bg-background text-foreground"
+      >
         <ResearchHeader />
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <ResearchSidebar />

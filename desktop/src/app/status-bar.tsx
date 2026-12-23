@@ -8,7 +8,7 @@ import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
-import { lastActionError } from "./session";
+import { lastActionError, openSoloOnboarding } from "./session";
 
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
@@ -16,6 +16,8 @@ export function StatusBar() {
   const research = useOptionalResearch();
   const peer = data?.peer;
   const network = data?.network;
+  const isSolo = Boolean(peer?.solo);
+  const soloImport = peer?.soloImport ?? null;
   const shortNetworkId = peer ? peer.networkId.slice(0, 12) : null;
   const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
 
@@ -72,45 +74,78 @@ export function StatusBar() {
       )}
       {peer && (
         <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
-          {network && shortNetworkId && (
+          {isSolo ? (
             <span className="flex min-w-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-              <span className="flex min-w-0 items-center gap-1.5 truncate">
-                {network !== shortNetworkId && (
-                  <>
-                    <span className="truncate font-sans text-[11px] font-medium tracking-normal text-foreground/85">
-                      {network}
-                    </span>
-                    <span aria-hidden className="text-muted-foreground/50">·</span>
-                  </>
-                )}
-                <span className="shrink-0 text-muted-foreground/85">{shortNetworkId}</span>
-                <span aria-hidden className="text-muted-foreground/50">·</span>
-                {research ? (
-                  <button
-                    type="button"
-                    onClick={() => research.openOperational("network")}
-                    className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
-                  >
-                    {peer.boardPeers <= 1 && noNeighbours ? (
-                      <>
-                        <UserPlus className="size-3 text-info-foreground" />
-                        <span className="font-sans font-medium tracking-normal text-info-foreground">Solo · Add a peer</span>
-                      </>
-                    ) : (
-                      <span>{count(peer.boardPeers, "peer")} on the board</span>
-                    )}
-                  </button>
-                ) : (
-                  <span className="shrink-0">{count(peer.boardPeers, "peer")} on the board</span>
-                )}
+              <span className="font-sans text-[11px] font-medium tracking-normal text-foreground/85">
+                Solo mode
               </span>
+              <span aria-hidden className="text-muted-foreground/50">·</span>
+              <button
+                type="button"
+                onClick={() => openSoloOnboarding("welcome")}
+                className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
+              >
+                <UserPlus className="size-3 text-info-foreground" />
+                <span className="font-sans font-medium tracking-normal text-info-foreground">
+                  Start or join a network
+                </span>
+              </button>
             </span>
+          ) : (
+            network && shortNetworkId && (
+              <span className="flex min-w-0 items-center gap-2.5">
+                <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  {network !== shortNetworkId && (
+                    <>
+                      <span className="truncate font-sans text-[11px] font-medium tracking-normal text-foreground/85">
+                        {network}
+                      </span>
+                      <span aria-hidden className="text-muted-foreground/50">·</span>
+                    </>
+                  )}
+                  <span className="shrink-0 text-muted-foreground/85">{shortNetworkId}</span>
+                  <span aria-hidden className="text-muted-foreground/50">·</span>
+                  {research ? (
+                    <button
+                      type="button"
+                      onClick={() => research.openOperational("network")}
+                      className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
+                    >
+                      {peer.boardPeers <= 1 && noNeighbours ? (
+                        <>
+                          <UserPlus className="size-3 text-info-foreground" />
+                          <span className="font-sans font-medium tracking-normal text-info-foreground">Invite a peer</span>
+                        </>
+                      ) : (
+                        <span>{count(peer.boardPeers, "peer")} on the board</span>
+                      )}
+                    </button>
+                  ) : (
+                    <span className="shrink-0">{count(peer.boardPeers, "peer")} on the board</span>
+                  )}
+                </span>
+              </span>
+            )
           )}
-          {noNeighbours && peer.boardPeers > 1 && (
+          {!isSolo && noNeighbours && peer.boardPeers > 1 && (
             <span className="flex shrink-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
               <span className="whitespace-nowrap font-sans text-[11px] tracking-normal">Looking for other peers</span>
+            </span>
+          )}
+          {soloImport && (
+            <span className="flex shrink-0 items-center gap-2.5">
+              <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
+              <span
+                role={soloImport.error ? "alert" : "status"}
+                className={`whitespace-nowrap font-sans text-[11px] tracking-normal ${soloImport.error ? "text-warning-foreground" : "text-info-foreground"}`}
+              >
+                {soloImport.error
+                  ? `Solo import paused: ${soloImport.error}`
+                  : `Importing solo data (${soloImport.imported}/${soloImport.total})…`}
+              </span>
             </span>
           )}
           <span className="flex shrink-0 items-center gap-2.5">

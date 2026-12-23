@@ -310,7 +310,9 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     Network::new(None).unwrap().initialise(laptop.path())?;
     let start = async |dir: &Path| {
         let (saved, key) = Membership::load(dir).unwrap();
-        Discovery::start(dir, saved.network, key).await.unwrap()
+        Discovery::start(dir, saved.network, key, saved.solo)
+            .await
+            .unwrap()
     };
     let first = start(laptop.path()).await;
     Network::join(&first.invite())
@@ -388,9 +390,14 @@ async fn the_network_secret_alone_does_not_admit_a_gossip_connection() -> anyhow
     let dir = tempfile::tempdir()?;
     let saved = Network::new(None).unwrap().initialise(dir.path())?;
     let key = saved.network.membership_key();
-    let peer = Discovery::start(dir.path(), saved.network, owc_keys::load(dir.path())?)
-        .await
-        .unwrap();
+    let peer = Discovery::start(
+        dir.path(),
+        saved.network,
+        owc_keys::load(dir.path())?,
+        saved.solo,
+    )
+    .await
+    .unwrap();
     let unbound = Endpoint::bind(presets::Minimal).await?;
     let conn = unbound
         .connect(peer.router.endpoint().addr(), replication::ALPN)

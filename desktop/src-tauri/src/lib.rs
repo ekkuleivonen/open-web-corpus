@@ -51,10 +51,13 @@ struct PeerStatus {
     board_peers: u32,
     browser: Option<owc_control::BrowserCheck>,
     software_version: Option<String>,
+    solo: bool,
+    solo_import: Option<owc_control::SoloImportStatus>,
 }
 
 impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
+        let solo = info.is_solo();
         PeerStatus {
             network_id: info.network_id,
             fleet_id: info.fleet_id,
@@ -67,6 +70,8 @@ impl From<StatusInfo> for PeerStatus {
             board_peers: info.board_peers,
             browser: info.browser,
             software_version: info.software_version,
+            solo,
+            solo_import: info.solo_import,
         }
     }
 }

@@ -1,5 +1,5 @@
 import { ChevronsUpDown, Plus, Unplug } from "lucide-react";
-import { setupIntent } from "@/app/session";
+import { openSoloOnboarding, setupIntent } from "@/app/session";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -7,15 +7,18 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useStatus } from "@/features/peer/queries";
 import { control } from "@/lib/control";
 import { useChoices, useChangeConnection } from "./queries";
 
 export function NetworkSwitcher() {
   const choices = useChoices().data;
+  const status = useStatus().data;
   const change = useChangeConnection();
   const selected = choices?.selected;
   if (!selected) return null;
-  const label = selected.ssh ?? "This computer";
+  const isSolo = Boolean(status?.peer?.solo);
+  const label = isSolo ? "Solo mode" : selected.ssh ?? "This computer";
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -30,27 +33,38 @@ export function NetworkSwitcher() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" className="max-w-sm min-w-52">
+        {isSolo && (
+          <>
+            <DropdownMenuItem onSelect={() => openSoloOnboarding("welcome")}>
+              <Plus />
+              Start or join a network…
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {choices.saved.map(({ target }) => (
           <DropdownMenuItem
             key={JSON.stringify(target)}
             onSelect={() => change.mutate(() => control.selectConnection(target))}
           >
             <span className="wrap-anywhere">
-              {target.ssh ?? "This computer"}
+              {target.ssh ?? (isSolo ? "This computer (Solo)" : "This computer")}
               {target.data && ` · ${target.data}`}
             </span>
           </DropdownMenuItem>
         ))}
         <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onSelect={() => {
-            setupIntent.set("join");
-            change.mutate(() => control.selectConnection(null));
-          }}
-        >
-          <Plus />
-          Join or create network…
-        </DropdownMenuItem>
+        {!isSolo && (
+          <DropdownMenuItem
+            onSelect={() => {
+              setupIntent.set("join");
+              change.mutate(() => control.selectConnection(null));
+            }}
+          >
+            <Plus />
+            Join or switch network…
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem
           onSelect={() => {
             setupIntent.set("welcome");

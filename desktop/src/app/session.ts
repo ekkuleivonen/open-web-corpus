@@ -9,6 +9,12 @@ export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | n
 export const selectedViewName = createStore<string | null>(null);
 export type SetupIntent = "auto" | "welcome" | "join";
 export const setupIntent = createStore<SetupIntent>("auto");
+export type SoloOnboardingPage = "welcome" | "join" | "create";
+export const soloOnboarding = createStore<SoloOnboardingPage | null>(null);
+
+export function openSoloOnboarding(page: SoloOnboardingPage = "welcome") {
+  soloOnboarding.set(page);
+}
 
 type QueryOrigin = "/crawls" | "/browse" | "/views";
 export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);

@@ -5,7 +5,7 @@ mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
 mod fleet_crawls;
-mod fleet_views;
+pub(crate) mod fleet_views;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;

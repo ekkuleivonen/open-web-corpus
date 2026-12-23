@@ -25,6 +25,8 @@ fn status(peer: &str) -> Response {
         contribution: Default::default(),
         sql: None,
         neighbours: Default::default(),
+        solo: None,
+        solo_import: None,
     })
 }
 
