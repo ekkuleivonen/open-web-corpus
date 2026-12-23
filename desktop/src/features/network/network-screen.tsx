@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
+import { Copy, ShieldCheck, Users, Zap } from "lucide-react";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
 import { Screen, EmptyState } from "@/components/layout/screen";
@@ -7,9 +7,9 @@ import { Button, RefreshButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Timestamp } from "@/components/timestamp";
 import { WorldMap } from "@/components/world-map";
-import { InviteSomeone } from "@/features/network/invitations";
+import { Invitations, InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
-import { control, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
+import { control, type NetworkStatus, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { copyText } from "@/lib/native";
 import { amount, count, formatNumber } from "@/lib/text";
 import {
@@ -28,6 +28,7 @@ export function NetworkScreen() {
     <Network
       key={`${generation}/${peer.networkId}`}
       scope={{ generation, networkId: peer.networkId }}
+      status={status.data}
       name={network}
       fleetId={peer.fleetId}
       removed={peer.removed}
@@ -37,11 +38,13 @@ export function NetworkScreen() {
 
 function Network({
   scope,
+  status,
   name,
   fleetId,
   removed,
 }: {
   scope: Scope;
+  status: NetworkStatus;
   name: string;
   fleetId: string;
   removed: string[];
@@ -55,6 +58,10 @@ function Network({
     retry: false,
   });
   const excluded = new Set(removed);
+  const filteredReports = query.data
+    ? query.data.reports.filter((report) => !excluded.has(report.peer_id))
+    : null;
+  const isSolo = Boolean(query.data && !query.data.neighbours && filteredReports && filteredReports.length <= 1);
   return (
     <Screen title="Network" subtitle={name} actions={<>
       <Button
@@ -68,12 +75,12 @@ function Network({
         {scope.networkId.slice(0, 12)}
         <Copy className="size-3" />
       </Button>
-      <InviteSomeone />
+      {!isSolo && <InviteSomeone />}
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
     </>}>
       {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
-        : !query.data ? <EmptyState>Reading peer reports…</EmptyState>
-        : <Overview view={{ ...query.data, reports: query.data.reports.filter((report) => !excluded.has(report.peer_id)) }} fleetId={fleetId} />}
+        : !query.data || !filteredReports ? <EmptyState>Reading peer reports…</EmptyState>
+        : <Overview view={{ ...query.data, reports: filteredReports }} fleetId={fleetId} status={status} />}
     </Screen>
   );
 }
@@ -82,90 +89,154 @@ function statement(reports: Report[]) {
   return `${count(reports.length, "peer")} from ${count(new Set(reports.map((r) => r.fleet_id)).size, "fleet")}`;
 }
 
-function Overview({ view, fleetId }: { view: NetworkView; fleetId: string }) {
+function GrowNetworkCard({ status }: { status: NetworkStatus }) {
+  return (
+    <section className="space-y-4 rounded-xl border bg-panel/60 p-5">
+      <div className="space-y-1">
+        <h2 className="text-base font-semibold tracking-tight text-foreground">Running on this computer only</h2>
+        <p className="text-xs text-muted-foreground">
+          Add another computer of your own or invite someone to turn this into a shared, resilient network.
+        </p>
+      </div>
+      <div className="grid gap-3 @xl:grid-cols-3">
+        <div className="space-y-1 rounded-lg border bg-background p-3">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <ShieldCheck className="size-3.5 text-info-foreground" />
+            Automatic backups
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+            A second peer keeps a durable copy of every capture and crawl.
+          </p>
+        </div>
+        <div className="space-y-1 rounded-lg border bg-background p-3">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <Zap className="size-3.5 text-info-foreground" />
+            Faster crawls
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+            Extra peers share capture work and storage across the network.
+          </p>
+        </div>
+        <div className="space-y-1 rounded-lg border bg-background p-3">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+            <Users className="size-3.5 text-info-foreground" />
+            Shared corpus
+          </div>
+          <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+            Browse, run SQL and ask Agent over the same archive together.
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-start gap-2 pt-1">
+        <InviteSomeone />
+        <Invitations status={status} showBackup={false} />
+      </div>
+    </section>
+  );
+}
+
+function Overview({ view, fleetId, status }: { view: NetworkView; fleetId: string; status: NetworkStatus }) {
   const [metric, map] = useState<Metric>("peers");
   const [continents, group] = useState(false);
   const [place, choose] = useState("");
   const { reports } = view;
+  const isSolo = !view.neighbours && reports.length <= 1;
   const groups = byPlace(reports, continents);
   const missing = groups.get(unknown)?.length ?? 0;
   const countryCount = new Set(reports.flatMap((r) => r.contribution.ip_country ?? [])).size;
   const selected = groups.get(place) ?? (place ? [] : reports);
   const places = [...groups.keys()].filter((key) => key !== unknown).sort((a, b) => placeName(a).localeCompare(placeName(b)));
   if (place && place !== unknown && !groups.has(place)) places.push(place);
+  const boardBody = (
+    <>
+      <section className="space-y-2">
+        <h2 className="text-sm font-semibold">
+          {reports.length ? `${statement(reports)} reported on the board` : "No peer reports yet"}
+        </h2>
+        <p className={note} role="status">
+          {!view.neighbours && "Looking for other peers. "}
+          {view.catching_up && "Catching up or at the report limit. "}
+          These figures are self-reported and may be incomplete. Reporting doesn’t mean a peer is online or ready to fetch.
+        </p>
+        <dl className="grid grid-cols-2 gap-4 pt-1 @2xl:grid-cols-4">
+          <div className="space-y-0.5">
+            <dt className="type-label">Known IP countries</dt>
+            <dd className="type-telemetry text-[19px] font-semibold text-foreground">{countryCount}</dd>
+            <dd className={`${note} type-telemetry text-[10.5px]`}>{reports.length - missing} of {reports.length} peers reported an IP country</dd>
+          </div>
+          {resources.map((field) => {
+            const { total, values } = readings(reports, field);
+            return <div key={field} className="space-y-0.5">
+              <dt className="type-label">{names[field]}</dt>
+              <dd className="type-telemetry text-[19px] font-semibold text-foreground">{amount(field, total)}</dd>
+              <dd className={`${note} type-telemetry text-[10.5px]`}>{values.length} of {reports.length} peers reported</dd>
+            </div>;
+          })}
+        </dl>
+      </section>
+      <section className="space-y-2 border-y py-3" aria-label="Map of contributions">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div role="group" aria-label="Map metric" className="flex flex-wrap rounded-md border bg-accent p-0.5">
+            {(["peers", ...resources] as const).map((key) => (
+              <Button key={key} size="xs" variant="segment" aria-pressed={key === metric} onClick={() => map(key)}>
+                {names[key]}
+              </Button>
+            ))}
+          </div>
+          <Select aria-label="Group by" value={continents ? "continent" : "country"} onChange={(event) => {
+            group(event.target.value === "continent");
+            choose("");
+          }}>
+            <option value="country">By IP country</option><option value="continent">By continent</option>
+          </Select>
+        </div>
+        <World {...{ groups, continents, metric, place, choose }} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex flex-wrap items-center gap-2 font-medium">Show figures for
+            <Select value={place} onChange={(event) => choose(event.target.value)}>
+              <option value="">Whole network</option>
+              {[...places, unknown].map((key) => {
+                const group = groups.get(key) ?? [];
+                return <option key={key} value={key}>{placeName(key)} · {group.length ? display(metric, readings(group, metric).total) : "No reports"}</option>;
+              })}
+            </Select>
+          </label>
+          <Button size="sm" variant="outline" aria-pressed={place === unknown} onClick={() => choose(unknown)}>Unknown · {count(missing, "peer")}</Button>
+        </div>
+        <p className={note}>IP country is a hint, not a person’s location or proof of where a page was fetched. Filtering doesn’t change where crawls or queries start.</p>
+        <p className={note}>Map: Natural Earth · IP Geolocation by DB-IP (db-ip.com, CC BY 4.0)</p>
+      </section>
+      <section aria-live="polite" className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className={heading}>{placeName(place)}</h2>
+          {place && <Button variant="outline" size="sm" onClick={() => choose("")}>Whole network</Button>}
+        </div>
+        {selected.length ? <>
+          <p>{statement(selected)}</p>
+          <Contributions reports={selected} />
+          <Usage reports={selected} />
+          <Distribution reports={selected} connected={view.connected_peer} />
+          <BoardPeers reports={selected} connected={view.connected_peer} fleetId={fleetId} />
+        </> : <p className={note}>No recent reports for this selection. Resource amounts are unknown.</p>}
+      </section>
+    </>
+  );
   return (
     <div className="min-h-0 flex-1 overflow-auto text-[13px] tabular-nums select-text">
-      <div className="@container space-y-3 px-5 py-3">
-        <section className="space-y-2">
-          <h2 className="text-sm font-semibold">
-            {reports.length ? `${statement(reports)} reported on the board` : "No peer reports yet"}
-          </h2>
-          <p className={note} role="status">
-            {!view.neighbours && "Looking for other peers. "}
-            {view.catching_up && "Catching up or at the report limit. "}
-            These figures are self-reported and may be incomplete. Reporting doesn’t mean a peer is online or ready to fetch.
-          </p>
-          <dl className="grid grid-cols-2 gap-4 pt-1 @2xl:grid-cols-4">
-            <div className="space-y-0.5">
-              <dt className="type-label">Known IP countries</dt>
-              <dd className="type-telemetry text-[19px] font-semibold text-foreground">{countryCount}</dd>
-              <dd className={`${note} type-telemetry text-[10.5px]`}>{reports.length - missing} of {reports.length} peers reported an IP country</dd>
-            </div>
-            {resources.map((field) => {
-              const { total, values } = readings(reports, field);
-              return <div key={field} className="space-y-0.5">
-                <dt className="type-label">{names[field]}</dt>
-                <dd className="type-telemetry text-[19px] font-semibold text-foreground">{amount(field, total)}</dd>
-                <dd className={`${note} type-telemetry text-[10.5px]`}>{values.length} of {reports.length} peers reported</dd>
-              </div>;
-            })}
-          </dl>
-        </section>
-        <section className="space-y-2 border-y py-3" aria-label="Map of contributions">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div role="group" aria-label="Map metric" className="flex flex-wrap rounded-md border bg-accent p-0.5">
-              {(["peers", ...resources] as const).map((key) => (
-                <Button key={key} size="xs" variant="segment" aria-pressed={key === metric} onClick={() => map(key)}>
-                  {names[key]}
-                </Button>
-              ))}
-            </div>
-            <Select aria-label="Group by" value={continents ? "continent" : "country"} onChange={(event) => {
-              group(event.target.value === "continent");
-              choose("");
-            }}>
-              <option value="country">By IP country</option><option value="continent">By continent</option>
-            </Select>
-          </div>
-          <World {...{ groups, continents, metric, place, choose }} />
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="flex flex-wrap items-center gap-2 font-medium">Show figures for
-              <Select value={place} onChange={(event) => choose(event.target.value)}>
-                <option value="">Whole network</option>
-                {[...places, unknown].map((key) => {
-                  const group = groups.get(key) ?? [];
-                  return <option key={key} value={key}>{placeName(key)} · {group.length ? display(metric, readings(group, metric).total) : "No reports"}</option>;
-                })}
-              </Select>
-            </label>
-            <Button size="sm" variant="outline" aria-pressed={place === unknown} onClick={() => choose(unknown)}>Unknown · {count(missing, "peer")}</Button>
-          </div>
-          <p className={note}>IP country is a hint, not a person’s location or proof of where a page was fetched. Filtering doesn’t change where crawls or queries start.</p>
-          <p className={note}>Map: Natural Earth · IP Geolocation by DB-IP (db-ip.com, CC BY 4.0)</p>
-        </section>
-        <section aria-live="polite" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className={heading}>{placeName(place)}</h2>
-            {place && <Button variant="outline" size="sm" onClick={() => choose("")}>Whole network</Button>}
-          </div>
-          {selected.length ? <>
-            <p>{statement(selected)}</p>
-            <Contributions reports={selected} />
-            <Usage reports={selected} />
-            <Distribution reports={selected} connected={view.connected_peer} />
-            <BoardPeers reports={selected} connected={view.connected_peer} fleetId={fleetId} />
-          </> : <p className={note}>No recent reports for this selection. Resource amounts are unknown.</p>}
-        </section>
+      <div className="@container space-y-4 px-5 py-4">
+        {isSolo ? (
+          <>
+            <GrowNetworkCard status={status} />
+            <details className="space-y-3 rounded-lg border px-4 py-3">
+              <summary className="cursor-default text-xs font-medium text-muted-foreground hover:text-foreground">
+                This computer’s board report
+              </summary>
+              <div className="space-y-3 pt-2">{boardBody}</div>
+            </details>
+          </>
+        ) : (
+          boardBody
+        )}
       </div>
     </div>
   );

@@ -45,7 +45,17 @@ function RemoteLogs({ member }: { member: Member }) {
   return <RecentLogs logs={query.data.logs} />;
 }
 
-function Coverage({ progress: p, peer, finished }: { progress: CrawlStatus; peer: PeerStatus; finished: boolean }) {
+function Coverage({
+  progress: p,
+  peer,
+  finished,
+  onGrowNetwork,
+}: {
+  progress: CrawlStatus;
+  peer: PeerStatus;
+  finished: boolean;
+  onGrowNetwork?: () => void;
+}) {
   const isOnlyThisPeer = p.archivers === 1 && p.holders.length === 1 && p.holders[0]?.peer_id === peer.peerId;
   const copies = (count: number, holders: number) =>
     `${count} of ${holders}${count === 1 ? (holders === 1 ? (isOnlyThisPeer ? " · This peer only" : " · One holder") : " · Not durable yet") : ""}`;
@@ -66,6 +76,18 @@ function Coverage({ progress: p, peer, finished }: { progress: CrawlStatus; peer
           <span>Holder coverage</span>
           <span className="text-[11px] font-normal text-muted-foreground">{durableSummary}</span>
         </summary>
+        {peer.boardPeers <= 1 && onGrowNetwork && (
+          <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-2 text-xs">
+            <span className="text-muted-foreground">Stored on this computer only.</span>
+            <button
+              type="button"
+              onClick={onGrowNetwork}
+              className="shrink-0 font-medium text-info-foreground hover:underline"
+            >
+              Add a peer for backups →
+            </button>
+          </div>
+        )}
         <PropertyList rows={[
           ["Crawl copies", copies(p.crawl_copies, p.dispatchers)],
           ["End note copies", copies(p.end_note_copies, p.dispatchers)],
@@ -176,7 +198,14 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             ["Starter", starter ? <PeerId peer={starter} yours={remote || starter === peer.peerId} /> : "Unknown"],
           ]} />
         </InspectorSection>
-        {progress && <Coverage progress={progress} peer={peer} finished={crawl.ended !== null} />}
+        {progress && (
+          <Coverage
+            progress={progress}
+            peer={peer}
+            finished={crawl.ended !== null}
+            onGrowNetwork={tabs ? () => tabs.openUtilityTab("network") : undefined}
+          />
+        )}
       </CaptureDetails>
     </>
   );

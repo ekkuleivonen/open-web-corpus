@@ -119,7 +119,7 @@ function noBodyReason(capture: TimelineCapture): string {
     return "This capture was a redirect and kept no response body, so no indexed rows exist.";
   }
   if (capture.httpStatus === null) {
-    return "This fetch failed with no response body, so no indexed rows exist.";
+    return "This capture failed with no response body, so no indexed rows exist.";
   }
   if (capture.flagged) {
     return "This flagged capture kept no response body, so no indexed rows exist.";

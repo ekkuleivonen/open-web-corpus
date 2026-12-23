@@ -66,7 +66,7 @@ export function UncapturedView({
 
         {requested && (
           <p role="status" className="text-xs text-success-foreground">
-            Fetch requested for this page. Refresh to check for the new capture.
+            Capture requested for this page. Refresh to check for the new capture.
           </p>
         )}
 
@@ -88,7 +88,7 @@ export function UncapturedView({
               }
             }}
           >
-            {fetchState.isPending ? "Requesting fetch…" : fetchRequested ? "Fetch again" : "Fetch this page"}
+            {fetchState.isPending ? "Requesting capture…" : fetchRequested ? "Capture again" : "Capture this page"}
           </Button>
           {requested && !holderError && (
             <Button type="button" size="sm" variant="outline" onClick={onRefresh}>

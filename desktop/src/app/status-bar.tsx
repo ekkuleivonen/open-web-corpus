@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { X } from "lucide-react";
+import { UserPlus, X } from "lucide-react";
 import { useOptionalTabs } from "@/app/tabs";
 import { PeerClusterTiles } from "@/components/tile-meters";
 import { NetworkSwitcher } from "@/features/network/network-switcher";
@@ -86,11 +86,28 @@ export function StatusBar() {
                 )}
                 <span className="shrink-0 text-muted-foreground/85">{shortNetworkId}</span>
                 <span aria-hidden className="text-muted-foreground/50">·</span>
-                <span className="shrink-0">{count(peer.boardPeers, "peer")} on the board</span>
+                {tabs ? (
+                  <button
+                    type="button"
+                    onClick={() => tabs.openUtilityTab("network")}
+                    className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
+                  >
+                    {peer.boardPeers <= 1 && noNeighbours ? (
+                      <>
+                        <UserPlus className="size-3 text-info-foreground" />
+                        <span className="font-sans font-medium tracking-normal text-info-foreground">Solo · Add a peer</span>
+                      </>
+                    ) : (
+                      <span>{count(peer.boardPeers, "peer")} on the board</span>
+                    )}
+                  </button>
+                ) : (
+                  <span className="shrink-0">{count(peer.boardPeers, "peer")} on the board</span>
+                )}
               </span>
             </span>
           )}
-          {noNeighbours && (
+          {noNeighbours && peer.boardPeers > 1 && (
             <span className="flex shrink-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
               <span className="whitespace-nowrap font-sans text-[11px] tracking-normal">Looking for other peers</span>

@@ -228,6 +228,7 @@ export type Limits = Partial<Pick<Contribution, "cpu_millicores" | "memory_bytes
 export type SetupInput = {
   source: { create: string } | { paste: string } | { file: string };
   recovery?: string;
+  separate?: boolean;
 };
 export type SetupReview = {
   action: "create" | "network" | "fleet" | "recover";

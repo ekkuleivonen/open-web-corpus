@@ -13,7 +13,7 @@ const GROUPS: { title: string; tables: string[] }[] = [
 const TABLE_HINTS: Record<string, string> = {
   hosts: "Summary counts per host",
   pages: "Latest clean capture per URL",
-  captures: "All fetch attempts and history",
+  captures: "All capture attempts and history",
   documents: "Kept text and parse errors",
   dom: "HTML and XML nodes",
   links: "Outgoing links per capture",

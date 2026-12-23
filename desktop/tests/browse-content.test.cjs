@@ -512,7 +512,7 @@ test("Timeline rail renders dot kinds without fleet or peer IDs, skips flagged d
   const loadedTimes = [...aside.querySelectorAll("li time")].map((el) => el.textContent);
   assert.ok(loadedTimes.some((text) => text.includes("2025") && !text.includes("UTC")), `Expected cross-year timestamp in ${loadedTimes.join(" | ")}`);
 
-  await ui.click("Fetch now");
+  await ui.click("Capture now");
   assert.deepEqual(ui.crawls, [
     {
       scope: ui.scope,
@@ -960,11 +960,11 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
   assert.ok(aside);
 
   resolveCrawl = "defer";
-  await ui.click("Fetch now");
-  assert.equal(ui.button("Fetch now").disabled, true);
+  await ui.click("Capture now");
+  assert.equal(ui.button("Capture now").disabled, true);
   assert.ok(aside.querySelector('[data-timeline-pending="true"]'));
   assert.ok(aside.querySelector('[data-timeline-dot="loading"]'));
-  assert.match(aside.textContent, /Fetching….*Requesting…/);
+  assert.match(aside.textContent, /Capturing….*Requesting…/);
   assert.doesNotMatch(aside.textContent, /Fetch requested\./);
 
   await act(async () => {
@@ -973,7 +973,7 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
   });
 
   assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
-  assert.equal(ui.button("Fetch now").disabled, false);
+  assert.equal(ui.button("Capture now").disabled, false);
   assert.doesNotMatch(aside.textContent, /Fetch requested\./);
   assert.match(aside.textContent, /Latest.*First/);
   assert.match(ui.text(), /Updated pricing/);
@@ -981,12 +981,12 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
   deliverFreshOnPoll = 0;
   resolveCrawl = null;
   crawlError = "dispatcher unavailable";
-  await ui.click("Fetch now");
+  await ui.click("Capture now");
   assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
   assert.match(aside.textContent, /dispatcher unavailable/);
 
   crawlError = null;
-  await ui.click("Fetch now");
+  await ui.click("Capture now");
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 45));
   });

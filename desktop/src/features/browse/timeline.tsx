@@ -396,7 +396,7 @@ export function TimelineRail({
               <Plus className="size-3" />
             </span>
           </span>
-          <span className="truncate">Fetch now</span>
+          <span className="truncate">Capture now</span>
         </button>
 
         {fetchState.timedOut && (
@@ -492,7 +492,7 @@ export function TimelineRail({
                     </span>
                     <span className="flex min-w-0 flex-col gap-0.5">
                       <span className="flex items-baseline justify-between gap-2">
-                        <span className="live-tool-shine font-sans text-xs font-medium">Fetching…</span>
+                        <span className="live-tool-shine font-sans text-xs font-medium">Capturing…</span>
                         {fetchState.startedAt !== null && <TimelineElapsed since={fetchState.startedAt} />}
                       </span>
                       <span className="text-[11px] text-muted-foreground">

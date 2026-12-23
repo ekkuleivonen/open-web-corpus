@@ -14,7 +14,7 @@ export function buildStarterQueries(site?: string | null) {
     },
     {
       title: "Latest captures",
-      detail: "Newest fetches and their flags",
+      detail: "Newest captures and their flags",
       sql: "SELECT url, http_status, observed_at, flags\nFROM captures\nORDER BY observed_at DESC\nLIMIT 50",
     },
     {

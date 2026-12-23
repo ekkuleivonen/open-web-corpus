@@ -25,6 +25,14 @@ pub struct Target {
     pub data: Option<String>,
 }
 
+pub(crate) fn is_managed_slug(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 impl Target {
     pub fn local() -> Self {
         Self {
@@ -394,6 +402,21 @@ impl Connections {
         self.local_data.clone()
     }
 
+    pub(crate) fn managed_peers_dir(&self) -> PathBuf {
+        self.path
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join("peers")
+    }
+
+    pub(crate) fn resolve_local_data(&self, data: Option<&str>) -> Result<PathBuf, String> {
+        match data {
+            None => Ok(self.local_data.clone()),
+            Some(slug) if is_managed_slug(slug) => Ok(self.managed_peers_dir().join(slug)),
+            Some(_) => Err("Use the local data folder.".into()),
+        }
+    }
+
     pub fn active(&self) -> Result<Session, String> {
         self.inner
             .lock()
@@ -427,7 +450,7 @@ impl Connections {
     ) -> Result<(), String> {
         if let Some(t) = &target
             && t.ssh.is_none()
-            && t.data.is_some()
+            && t.data.as_deref().is_some_and(|d| !is_managed_slug(d))
         {
             return Err("Use the local data folder.".into());
         }
@@ -470,10 +493,16 @@ impl Connections {
         }
         inner.generation += 1;
         inner.active = target.map(|target| {
+            let local_data = if target.ssh.is_none() {
+                self.resolve_local_data(target.data.as_deref())
+                    .unwrap_or_else(|_| self.local_data.clone())
+            } else {
+                self.local_data.clone()
+            };
             Session(Arc::new(Selection {
                 saved: book.saved.iter().find(|c| c.target == target).cloned(),
                 target,
-                local_data: self.local_data.clone(),
+                local_data,
                 tunnel: tokio::sync::Mutex::new(None),
                 closed: watch::channel(false).0,
                 changing: tokio::sync::Mutex::new(()),
@@ -621,7 +650,13 @@ pub async fn save_connection(
     previous: Option<Connection>,
 ) -> Result<Choices, String> {
     let target = &connection.target;
-    let found = crate::reads::find(target).await?.ok_or(MISMATCH)?;
+    let found = if target.ssh.is_none() {
+        let folder = state.resolve_local_data(target.data.as_deref())?;
+        crate::reads::local_peer(&folder).await?
+    } else {
+        crate::reads::find(target).await?
+    }
+    .ok_or(MISMATCH)?;
     if found.peer_id != connection.peer_id {
         return Err(MISMATCH.into());
     }

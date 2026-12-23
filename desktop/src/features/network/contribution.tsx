@@ -41,11 +41,11 @@ export function ContributionReview({ name, recommended, limits, save }: Props) {
   const custom = fields.some(({ key }) => limits[key] != null && limits[key] !== recommended[key]);
   return (
     <div className="space-y-3">
-      <p>Help fetch and index public pages, answer queries, and store and share archives.</p>
+      <p>Help capture and index public pages, answer queries, and store and share archives.</p>
       <details className="text-xs leading-relaxed text-muted-foreground">
         <summary className="cursor-default font-medium">What gets shared?</summary>
         <p className="mt-1">
-          Public responses and headers fetched by your peer (never personal browser logins), plus signed peer reports,
+          Public responses and headers captured by your peer (never personal browser logins), plus signed peer reports,
           crawl activity and query filters.
         </p>
       </details>

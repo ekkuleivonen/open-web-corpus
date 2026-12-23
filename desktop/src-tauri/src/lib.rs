@@ -648,6 +648,7 @@ pub fn run() {
             connection::local::choose_setup_file,
             connection::local::review_setup,
             connection::local::finish_setup,
+            connection::local::quick_start,
             connection::local::network_invitation,
             connection::local::save_private_file,
             connection::local::copy_private_invitation,

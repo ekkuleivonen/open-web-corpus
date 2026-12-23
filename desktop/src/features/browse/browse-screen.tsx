@@ -1,5 +1,6 @@
-import { ArrowLeft, ArrowRight, Compass, Globe, Search, SquareTerminal, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Compass, Globe, Search, SquareTerminal, UserPlus, X } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
+import { setupIntent } from "@/app/session";
 import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
 import {
   type BrowseTab,
@@ -21,7 +22,8 @@ import {
 } from "@/components/start-page-corpus";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import type { Scope } from "@/lib/control";
+import { useChangeConnection } from "@/features/network/queries";
+import { control, type Scope } from "@/lib/control";
 import { isMac, shortcut } from "@/lib/native";
 import { detectUrlCandidate, formatCoverage } from "./history";
 import { OmniboxInput } from "./omnibox";
@@ -171,6 +173,8 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
   const toolbarInputRef = useRef<HTMLInputElement | null>(null);
   const corpus = useStartPageCorpus(scope, active && blank);
   const liveChips = buildBrowseCorpusChips(corpus);
+  const changeConnection = useChangeConnection();
+  const isSolo = corpus.boardPeers !== null && corpus.boardPeers <= 1;
 
   useEffect(() => {
     const input = blank ? startInputRef.current : toolbarInputRef.current;
@@ -365,6 +369,30 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                     <p className="text-xs text-muted-foreground/80">
                       Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
+                    {isSolo && (
+                      <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
+                        <UserPlus className="size-3.5 text-info-foreground" />
+                        <span>Running on this computer only.</span>
+                        <button
+                          type="button"
+                          onClick={() => openUtilityTab("network")}
+                          className="font-medium text-info-foreground hover:underline"
+                        >
+                          Add a peer for backups & faster crawls
+                        </button>
+                        <span aria-hidden className="text-border">·</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setupIntent.set("join");
+                            changeConnection.mutate(() => control.selectConnection(null));
+                          }}
+                          className="hover:text-foreground hover:underline"
+                        >
+                          Have an invitation?
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -377,7 +405,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
         ) : tab.view.kind === "fetching" ? (
           <LoadingProgress
             startedAt={tab.view.startedAt}
-            label={tab.view.phase === "requesting" ? "Requesting fetch…" : "Fetching page…"}
+            label={tab.view.phase === "requesting" ? "Requesting capture…" : "Capturing page…"}
             detail={tab.view.url}
             onCancel={() => cancelBrowse(tab.id)}
             handleEscape={false}

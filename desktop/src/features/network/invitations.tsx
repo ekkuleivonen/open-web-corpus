@@ -7,7 +7,15 @@ import { FirstRemotePeer } from "@/features/network/first-remote-peer";
 import { control, type ClipboardStatus, type NetworkStatus } from "@/lib/control";
 import { copyText } from "@/lib/native";
 
-export function Invitations({ status, newFleet = false }: { status: NetworkStatus; newFleet?: boolean }) {
+export function Invitations({
+  status,
+  newFleet = false,
+  showBackup = true,
+}: {
+  status: NetworkStatus;
+  newFleet?: boolean;
+  showBackup?: boolean;
+}) {
   const { ssh } = status;
   const [dialog, show] = useState<"add" | "ssh" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -187,7 +195,7 @@ export function Invitations({ status, newFleet = false }: { status: NetworkStatu
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        {!ssh && (
+        {!ssh && showBackup && (
           <Button disabled={busy} variant="outline" onClick={() => void act("backup")}>
             <KeyRound />
             Save fleet secret…

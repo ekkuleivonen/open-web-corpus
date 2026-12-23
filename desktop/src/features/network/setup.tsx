@@ -20,6 +20,7 @@ type Props = {
   saved: number;
   remote: () => void;
   finish: (done: Completion) => void;
+  initialPage?: "welcome" | "join" | "create";
 };
 
 function SetupPage({ step, busy, children }: { step: number; busy?: boolean; children: React.ReactNode }) {
@@ -65,8 +66,9 @@ function Heading({ children }: { children: React.ReactNode }) {
   return <h1 className="text-2xl font-semibold tracking-tight text-balance">{children}</h1>;
 }
 
-export function Setup({ generation, connect, finish, remote, saved }: Props) {
-  const [page, setPage] = useState<"welcome" | "join" | "create">("welcome");
+export function Setup({ generation, connect, finish, remote, saved, initialPage = "welcome" }: Props) {
+  const [page, setPage] = useState<"welcome" | "join" | "create">(initialPage);
+  const separate = saved > 0;
   const [name, setName] = useState("");
   const [review, setReview] = useState<SetupReview | null>(null);
   const [limits, setLimits] = useState<Limits>({});
@@ -107,7 +109,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
         source = { file };
       }
       if (!source) return;
-      const next = { source, recovery };
+      const next: SetupInput = { source, recovery, ...(separate ? { separate: true } : {}) };
       const result = await control.reviewSetup(next);
       if (recover && result.action !== "recover")
         throw Error("Choose a network invitation to recover your fleet.");
@@ -131,6 +133,7 @@ export function Setup({ generation, connect, finish, remote, saved }: Props) {
         confirmedLimits(limits, review.recommended),
         review.replaces != null,
         generation,
+        review.name,
       );
       input.current = null;
       finish({ generation: choices.generation, action: review.action });
