@@ -10,7 +10,7 @@ import {
   isBlankBrowse,
   researchElementId,
 } from "@/app/research-state";
-import { setupIntent } from "@/app/session";
+import { openSoloOnboarding, setupIntent } from "@/app/session";
 import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import {
   CorpusTelemetry,
@@ -204,7 +204,9 @@ function BrowseContent({
   const corpus = useStartPageCorpus(scope, active && blank);
   const liveChips = buildBrowseCorpusChips(corpus);
   const changeConnection = useChangeConnection();
-  const isSolo = corpus.boardPeers !== null && corpus.boardPeers <= 1;
+  const isSoloMode = Boolean(corpus.solo);
+  const isLocalSolo = Boolean(corpus.localSolo);
+  const isSinglePeerNetwork = !isSoloMode && corpus.boardPeers !== null && corpus.boardPeers <= 1;
 
   useEffect(() => {
     const input = blank ? startInputRef.current : toolbarInputRef.current;
@@ -386,7 +388,31 @@ function BrowseContent({
                     <p className="text-xs text-muted-foreground/80">
                       Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
-                    {isSolo && (
+                    {isSoloMode ? (
+                      <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
+                        <UserPlus className="size-3.5 text-info-foreground" />
+                        <span>Running on this computer only.</span>
+                        <button
+                          type="button"
+                          onClick={() => openOperational("network")}
+                          className="font-medium text-info-foreground hover:underline"
+                        >
+                          Start or join a network
+                        </button>
+                        {isLocalSolo && (
+                          <>
+                            <span aria-hidden className="text-border">·</span>
+                            <button
+                              type="button"
+                              onClick={() => openSoloOnboarding("join")}
+                              className="hover:text-foreground hover:underline"
+                            >
+                              Have an invitation?
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    ) : isSinglePeerNetwork ? (
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
                         <UserPlus className="size-3.5 text-info-foreground" />
                         <span>Running on this computer only.</span>
@@ -409,7 +435,7 @@ function BrowseContent({
                           Have an invitation?
                         </button>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </div>
