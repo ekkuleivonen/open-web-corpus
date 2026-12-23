@@ -8,7 +8,6 @@ use iroh::EndpointId;
 use owc_control::SoloImportStatus;
 use owc_crawl::{CrawlStore, Signal};
 use owc_keys::replace_private;
-use owc_logs::{Line, Logs};
 use owc_store::{CaptureRecord, Segment, SignedCapture, scan_capture_ranges, signed_capture};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -390,7 +389,6 @@ async fn migrate_views(
     manifest: &mut SoloImportManifest,
     discovery: &Discovery,
     bytes_remaining: u64,
-    logs: &Logs,
     shutdown: &mut watch::Receiver<Signal>,
 ) -> Option<String> {
     if manifest.views_done {
@@ -402,7 +400,7 @@ async fn migrate_views(
             Ok(views) => views,
             Err(error) => {
                 let msg = format!("reading solo views: {error}");
-                logs.write(Line::new("solo_import_failed").text("error", &msg));
+                tracing::error!(error = %msg, "solo import failed");
                 update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                 return Some(msg);
             }
@@ -410,7 +408,7 @@ async fn migrate_views(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => {
             let msg = format!("reading solo views: {error}");
-            logs.write(Line::new("solo_import_failed").text("error", &msg));
+            tracing::error!(error = %msg, "solo import failed");
             update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
             return Some(msg);
         }
@@ -430,7 +428,7 @@ async fn migrate_views(
                 manifest.skipped_views = skipped;
                 if let Err(error) = write_manifest(staged, manifest) {
                     let msg = format!("saving solo import state: {error}");
-                    logs.write(Line::new("solo_import_failed").text("error", &msg));
+                    tracing::error!(error = %msg, "solo import failed");
                     update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                     return Some(msg);
                 }
@@ -438,12 +436,12 @@ async fn migrate_views(
                 return None;
             }
             Err(ViewError::Invalid(msg)) => {
-                logs.write(Line::new("solo_import_failed").text("error", &msg));
+                tracing::error!(error = %msg, "solo import failed");
                 update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                 return Some(msg);
             }
             Err(ViewError::Internal(msg)) => {
-                logs.write(Line::new("solo_import_retry").text("error", &msg));
+                tracing::warn!(error = %msg, "solo import failed; retrying");
                 update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                 if attempt + 1 == MAX_VIEW_RETRIES {
                     return Some(msg);
@@ -468,7 +466,6 @@ struct ImportContext<'a> {
     crawl_store: &'a Arc<CrawlStore>,
     follows_map: &'a Arc<BTreeMap<[u8; 32], [u8; 32]>>,
     discovery: &'a Discovery,
-    logs: &'a Logs,
 }
 
 async fn import_chunk(
@@ -489,8 +486,7 @@ async fn import_chunk(
     {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(error)) => {
-            ctx.logs
-                .write(Line::new("solo_import_failed").text("error", &error));
+            tracing::error!(error = %error, "solo import failed");
             update_status(
                 ctx.discovery,
                 manifest,
@@ -501,8 +497,7 @@ async fn import_chunk(
         }
         Err(error) => {
             let msg = error.to_string();
-            ctx.logs
-                .write(Line::new("solo_import_failed").text("error", &msg));
+            tracing::error!(error = %msg, "solo import failed");
             update_status(ctx.discovery, manifest, bytes_remaining, Some(msg.clone()));
             return ChunkOutcome::PermanentFailure(msg);
         }
@@ -552,8 +547,7 @@ async fn import_chunk(
         {
             Ok(Ok(capture)) => capture,
             Ok(Err(error)) => {
-                ctx.logs
-                    .write(Line::new("solo_import_failed").text("error", &error));
+                tracing::error!(error = %error, "solo import failed");
                 update_status(
                     ctx.discovery,
                     manifest,
@@ -564,8 +558,7 @@ async fn import_chunk(
             }
             Err(error) => {
                 let msg = error.to_string();
-                ctx.logs
-                    .write(Line::new("solo_import_failed").text("error", &msg));
+                tracing::error!(error = %msg, "solo import failed");
                 update_status(ctx.discovery, manifest, bytes_remaining, Some(msg.clone()));
                 return ChunkOutcome::PermanentFailure(msg);
             }
@@ -592,8 +585,7 @@ async fn import_chunk(
                 }
                 Err(error) => {
                     last_error = error.to_string();
-                    ctx.logs
-                        .write(Line::new("solo_import_retry").text("error", &last_error));
+                    tracing::warn!(error = %last_error, "solo import failed; retrying");
                     update_status(
                         ctx.discovery,
                         manifest,
@@ -621,7 +613,6 @@ pub(crate) async fn run(
     discovery: Arc<Discovery>,
     crawl_store: Arc<CrawlStore>,
     has_bootstrap: bool,
-    logs: Logs,
     mut shutdown: watch::Receiver<Signal>,
 ) {
     let staged = staged_dir(&data_dir);
@@ -632,12 +623,12 @@ pub(crate) async fn run(
         Ok(Some(manifest)) => manifest,
         Ok(None) => {
             let msg = format!("{} is missing its solo import manifest", staged.display());
-            logs.write(Line::new("solo_import_failed").text("error", &msg));
+            tracing::error!(error = %msg, "solo import failed");
             set_status(&discovery, disk_status(&data_dir));
             return;
         }
         Err(error) => {
-            logs.write(Line::new("solo_import_failed").text("error", &error));
+            tracing::error!(error = %error, "solo import failed");
             set_status(&discovery, disk_status(&data_dir));
             return;
         }
@@ -650,7 +641,7 @@ pub(crate) async fn run(
         || manifest.target_fleet_id != own_fleet
     {
         let msg = "staged solo import belongs to a different peer or network".to_owned();
-        logs.write(Line::new("solo_import_failed").text("error", &msg));
+        tracing::error!(error = %msg, "solo import failed");
         update_status(&discovery, &manifest, 0, Some(msg));
         return;
     }
@@ -667,13 +658,13 @@ pub(crate) async fn run(
         Ok(Ok(Some(plan))) => Some(plan),
         Ok(Ok(None)) => return,
         Ok(Err(error)) => {
-            logs.write(Line::new("solo_import_failed").text("error", &error));
+            tracing::error!(error = %error, "solo import failed");
             update_status(&discovery, &manifest, 0, Some(error));
             return;
         }
         Err(error) => {
             let message = error.to_string();
-            logs.write(Line::new("solo_import_failed").text("error", &message));
+            tracing::error!(error = %message, "solo import failed");
             update_status(&discovery, &manifest, 0, Some(message));
             return;
         }
@@ -687,7 +678,7 @@ pub(crate) async fn run(
         manifest.total_captures = manifest.imported_captures + plan.unique_captures;
         if let Err(error) = write_manifest(&staged, &manifest) {
             let msg = format!("saving solo import state: {error}");
-            logs.write(Line::new("solo_import_failed").text("error", &msg));
+            tracing::error!(error = %msg, "solo import failed");
             update_status(&discovery, &manifest, bytes_remaining, Some(msg));
             return;
         }
@@ -707,7 +698,6 @@ pub(crate) async fn run(
         &mut manifest,
         &discovery,
         bytes_remaining,
-        &logs,
         &mut shutdown,
     )
     .await;
@@ -719,7 +709,6 @@ pub(crate) async fn run(
         crawl_store: &crawl_store,
         follows_map: &follows_map,
         discovery: &discovery,
-        logs: &logs,
     };
     let mut delivered_ids = BTreeSet::new();
     let mut pending = plan.chunks;
@@ -747,7 +736,7 @@ pub(crate) async fn run(
                             "removing imported solo chunk {}: {error}",
                             chunk.path.display()
                         );
-                        logs.write(Line::new("solo_import_failed").text("error", &msg));
+                        tracing::error!(error = %msg, "solo import failed");
                         chunk_error = Some(msg.clone());
                         permanent_failures += 1;
                         update_status(&discovery, &manifest, bytes_remaining, Some(msg));
@@ -759,7 +748,7 @@ pub(crate) async fn run(
                     bytes_remaining = bytes_remaining.saturating_sub(chunk.size);
                     if let Err(error) = write_manifest(&staged, &manifest) {
                         let msg = format!("saving solo import state: {error}");
-                        logs.write(Line::new("solo_import_failed").text("error", &msg));
+                        tracing::error!(error = %msg, "solo import failed");
                         chunk_error = Some(msg.clone());
                     }
                     update_status(
@@ -799,16 +788,17 @@ pub(crate) async fn run(
 
     if let Err(error) = fs::remove_dir_all(&staged) {
         let msg = format!("removing staged solo folder: {error}");
-        logs.write(Line::new("solo_import_failed").text("error", &msg));
+        tracing::error!(error = %msg, "solo import failed");
         update_status(&discovery, &manifest, 0, Some(msg));
         return;
     }
     let _ = File::open(&data_dir).and_then(|dir| dir.sync_all());
     set_status(&discovery, None);
-    let mut line =
-        Line::new("solo_import_completed").text("imported", manifest.imported_captures.to_string());
-    if !manifest.skipped_views.is_empty() {
-        line = line.text("skipped_views", manifest.skipped_views.join(", "));
-    }
-    logs.write(line);
+    let skipped_views =
+        (!manifest.skipped_views.is_empty()).then(|| manifest.skipped_views.join(", "));
+    tracing::info!(
+        imported = manifest.imported_captures,
+        skipped_views,
+        "solo import completed"
+    );
 }

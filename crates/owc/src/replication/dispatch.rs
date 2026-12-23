@@ -537,7 +537,14 @@ impl Replication {
                     && checking.insert(key.clone())
                 {
                     active.push(async move {
-                        let _ = self.recover_dispatch(&key.0, &key.1).await;
+                        if let Err(error) = self.recover_dispatch(&key.0, &key.1).await {
+                            tracing::debug!(
+                                site = %key.0,
+                                crawl = %key.1,
+                                error = format!("{error:#}"),
+                                "recovering a crawl's dispatch failed"
+                            );
+                        }
                         key
                     });
                 }
@@ -558,7 +565,14 @@ impl Replication {
                 keys.extend(all);
             }
             for (site, name) in keys {
-                let _ = self.repair_dispatch(&site, &name, scan).await;
+                if let Err(error) = self.repair_dispatch(&site, &name, scan).await {
+                    tracing::debug!(
+                        %site,
+                        crawl = %name,
+                        error = format!("{error:#}"),
+                        "repairing a crawl's dispatch failed"
+                    );
+                }
             }
         }
     }

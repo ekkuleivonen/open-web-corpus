@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(second.fleet_id, first.fleet_id);
         assert_ne!(second.peer_id, first.peer_id);
 
-        let logs = crate::recent_logs(&session).await.unwrap();
+        let logs = crate::recent_logs(&session, None).await.unwrap();
         let logs_json = serde_json::to_string(&logs).unwrap();
         assert!(!logs_json.contains(&ticket));
 

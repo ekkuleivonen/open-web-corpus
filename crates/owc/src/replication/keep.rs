@@ -493,14 +493,12 @@ impl Keep {
             Ok::<_, anyhow::Error>(())
         };
         reply.await.inspect_err(|error| {
-            if !self.archivers(site).contains(&peer.endpoint.id())
-                && let Some(helper) = peer.helper.get()
-            {
-                helper.logs().write(
-                    owc_logs::Line::new("keeping site until holder confirms")
-                        .text("site", site)
-                        .text("holder", id)
-                        .text("reason", error),
+            if !self.archivers(site).contains(&peer.endpoint.id()) {
+                tracing::warn!(
+                    %site,
+                    holder = %id,
+                    reason = %error,
+                    "keeping site until holder confirms"
                 );
             }
         })
@@ -634,7 +632,7 @@ impl Keep {
             })
             .await
             {
-                eprintln!("owc: confirming captures: {e}");
+                tracing::warn!(error = %e, "confirming captures failed");
                 return;
             }
         }

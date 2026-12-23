@@ -116,9 +116,7 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
             .set(Capacity::controlled(8000, 4 << 30))
             .is_ok()
     );
-    fetcher
-        .service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    fetcher.service.enable_crawling(Arc::new(server.fetcher()));
     let url = server.url("status.test/");
     let job = owc_crawl::work::Job {
         address: url.clone(),
@@ -171,9 +169,7 @@ async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> 
             .set(Capacity::controlled(8000, 4 << 30))
             .is_ok()
     );
-    fetcher
-        .service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    fetcher.service.enable_crawling(Arc::new(server.fetcher()));
     let _store = dispatcher.attach()?;
     let url = server.url("status.test/");
     let job = owc_crawl::work::Job {
@@ -244,8 +240,7 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
                 .is_ok()
         );
         assert_eq!(crawl::fetch_concurrency(&peer.service.capacity()?), 2);
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
     }
 
     let check = async {
@@ -423,10 +418,9 @@ async fn failed_peer_is_not_retried_during_busy_passes_and_busy_wait_is_bounded(
             .set(Capacity::controlled(0, 0))
             .is_ok()
     );
-    dispatcher.service.enable_crawling(
-        Arc::new(server.fetcher_with(short_limits)),
-        Default::default(),
-    );
+    dispatcher
+        .service
+        .enable_crawling(Arc::new(server.fetcher_with(short_limits)));
     for peer in [&busy_peer, &failing_peer] {
         assert!(
             peer.service
@@ -434,8 +428,7 @@ async fn failed_peer_is_not_retried_during_busy_passes_and_busy_wait_is_bounded(
                 .set(Capacity::controlled(4000, 6 << 30))
                 .is_ok()
         );
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
     }
 
     let check = async {
@@ -589,7 +582,7 @@ async fn refused_peer_is_not_polled_repeatedly_while_another_peer_is_busy() -> R
     );
     dispatcher
         .service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        .enable_crawling(Arc::new(server.fetcher()));
     assert!(
         busy_peer
             .service
@@ -599,7 +592,7 @@ async fn refused_peer_is_not_polled_repeatedly_while_another_peer_is_busy() -> R
     );
     busy_peer
         .service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        .enable_crawling(Arc::new(server.fetcher()));
     assert!(
         refusing_peer
             .service
@@ -609,7 +602,7 @@ async fn refused_peer_is_not_polled_repeatedly_while_another_peer_is_busy() -> R
     );
     refusing_peer
         .service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        .enable_crawling(Arc::new(server.fetcher()));
 
     let check = async {
         let url = (0..)

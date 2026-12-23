@@ -109,8 +109,8 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
         match builder.bind().await {
             Ok(endpoint) if saved.is_some() => {
                 if saved != Some([v4, v6]) {
-                    eprintln!(
-                        "owc: the previous UDP ports were unavailable; offline neighbours may not reconnect"
+                    tracing::warn!(
+                        "the previous UDP ports were unavailable; offline neighbours may not reconnect"
                     );
                 }
                 return Ok(endpoint);
@@ -130,7 +130,7 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
         file.persist_noclobber(path)?;
         Ok(())
     }) {
-        eprintln!("owc: cannot save UDP ports for offline reconnection: {error}");
+        tracing::warn!(%error, "cannot save UDP ports for offline reconnection");
     }
     Ok(endpoint)
 }
@@ -324,7 +324,7 @@ impl Discovery {
                 .map_err(std::io::Error::other)
                 .and_then(|result| result)
         {
-            eprintln!("owc: cannot save neighbour contacts: {error}");
+            tracing::warn!(%error, "cannot save neighbour contacts");
         }
     }
 
@@ -368,7 +368,7 @@ impl Discovery {
                     if let Err(error) = result && error.is_panic()
                         && let Some((&id, task)) = sharing.iter_mut().find(|(_, task)| task.id() == error.id())
                     {
-                        eprintln!("owc: fleet updates to {id} stopped unexpectedly; retrying");
+                        tracing::warn!(peer = %id, "fleet updates stopped unexpectedly; retrying");
                         let replication = self.replication.clone();
                         *task = deliveries.spawn(async move {
                             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -390,6 +390,7 @@ impl Discovery {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
+                            tracing::debug!(peer = %id, "neighbour connected");
                             self.replication.fleet_neighbour_changed(id);
                             self.neighbours().connected(id);
                             self.replication.compare_board_now.notify_one();
@@ -399,6 +400,7 @@ impl Discovery {
                             self.refresh_contacts(dir).await;
                         }
                         Event::NeighborDown(id) => {
+                            tracing::debug!(peer = %id, "neighbour disconnected");
                             self.replication.fleet_neighbour_changed(id);
                             if let Some(task) = sharing.remove(&id) {
                                 task.abort();
@@ -414,12 +416,16 @@ impl Discovery {
                             if fleets.removed(id) {
                                 continue;
                             }
-                            if matches!(msg.scope, DeliveryScope::Swarm(_)) {
-                                let _ = self.replication.receive_peer_report(id, &msg.content);
+                            if matches!(msg.scope, DeliveryScope::Swarm(_))
+                                && let Err(error) =
+                                    self.replication.receive_peer_report(id, &msg.content)
+                            {
+                                tracing::debug!(peer = %id, %error, "peer report refused");
                             }
                             continue;
                         }
                         Event::Lagged => {
+                            tracing::warn!("missed network events; listening again");
                             deliveries.abort_all();
                             sharing.clear();
                             self.neighbours().direct.clear();

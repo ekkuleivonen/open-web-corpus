@@ -278,16 +278,18 @@ impl Replication {
         })?;
         let contribution = self.contribution_from(&measured, &limits, None);
         let (capacity, available) = measured.readings();
-        let logs = owc_logs::recent(&self.dir, 20).ok().map(|entries| {
-            let mut remaining: usize = 128 << 10;
-            entries
-                .into_iter()
-                .map_while(|entry| {
-                    remaining = remaining.checked_sub(entry.line.len())?;
-                    Some(entry.line)
-                })
-                .collect()
-        });
+        let logs = owc_logs::recent(&self.dir, 20, tracing::Level::TRACE)
+            .ok()
+            .map(|entries| {
+                let mut remaining: usize = 128 << 10;
+                entries
+                    .into_iter()
+                    .map_while(|entry| {
+                        remaining = remaining.checked_sub(entry.line.len())?;
+                        Some(entry.line)
+                    })
+                    .collect()
+            });
         let active = self.active_crawls.lock().unwrap();
         Ok(Details {
             peer_id: self.endpoint.id().to_string(),

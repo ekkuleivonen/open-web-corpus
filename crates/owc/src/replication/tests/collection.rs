@@ -1,7 +1,6 @@
 use super::{Peer as Node, *};
 use crate::test_server::TestServer;
 use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, Report};
-use owc_logs::Logs;
 use owc_store::{Segment, Store, Stored};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +58,6 @@ impl TestServer {
 struct Peer {
     node: Node,
     store: Arc<CrawlStore>,
-    logs: Logs,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -74,9 +72,7 @@ impl Peer {
         let net = Network::new(None).unwrap();
         let node = Node::new(&net, &MemoryLookup::new()).await;
         node.service.keep.refresh(offers(&[node.id()]));
-        let logs = Logs::open(node.dir.path());
-        node.service
-            .enable_crawling(Arc::new(server.fetcher()), logs.clone());
+        node.service.enable_crawling(Arc::new(server.fetcher()));
         let store = Arc::new(CrawlStore::new(
             Store::open(node.dir.path()).unwrap(),
             owc_store::Readers::new(),
@@ -84,12 +80,7 @@ impl Peer {
         node.service.writer.set(Arc::downgrade(&store)).unwrap();
         let service = node.service.clone();
         let task = tokio::spawn(async move { service.run().await });
-        Self {
-            node,
-            store,
-            logs,
-            task,
-        }
+        Self { node, store, task }
     }
 
     fn stored(&self, site: &str) -> Vec<Stored> {
@@ -416,17 +407,18 @@ async fn the_logs_give_both_the_status_and_the_problem_of_a_fetch() {
     let server = TestServer::start().await;
 
     let mut peer = Peer::new(&server).await;
+    let data = peer.node.dir.path().to_owned();
+    let logs = tracing::subscriber::set_default(owc_logs::subscriber(&data).unwrap());
     server
         .crawl(&mut peer, "size.test/over-limit/stated", None, CEILING)
         .await
         .unwrap();
-    peer.logs.clone().close();
-    let data = &peer.node.dir;
-    let fetch: Value = owc_logs::recent(data.path(), 250)
+    drop(logs);
+    let fetch: Value = owc_logs::recent(&data, 250, tracing::Level::TRACE)
         .unwrap()
         .iter()
         .map(|entry| serde_json::from_str::<Value>(&entry.line).unwrap())
-        .find(|line| line["what"] == "fetch")
+        .find(|line| line["message"] == "fetch")
         .unwrap();
     assert_eq!(fetch["status"], 200);
     assert_eq!(fetch["problem"], "document_too_large");

@@ -45,11 +45,11 @@ Closing the terminal doesn’t stop an accepted crawl. Press **Ctrl-C** to stop 
 
 ### Read the logs
 
-`owc logs` asks the running peer for its recent events and prints one line each, oldest first.
+`owc logs` asks the running peer for its recent events and prints one line each, oldest first: the time, the level (`ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`), what happened and its details.
 
-Lines that involve another peer name it, so you can follow a capture across computers by reading each peer’s logs. `--limit` chooses how many events, from 1 to 250 (default 250). `--json` prints the same events newest first, as `{"version":1,"peerId":…,"entries":[{"id":…,"fields":{…}}]}`. Each entry’s `id` stays the same while the entry is kept. If the peer is stopped, start it first; the logs are read through its private control socket.
+Lines that involve another peer name it, so you can follow a capture across computers by reading each peer’s logs. `--limit` chooses how many events, from 1 to 250 (default 250). `--level` shows only events at a [log level](glossary.md#reading-and-desktop) and above, for example `owc logs --level warn` for warnings and errors; the limit counts only those. `--json` prints the same events newest first, as `{"version":1,"peerId":…,"entries":[{"id":…,"fields":{…}}]}`. Each entry’s `id` stays the same while the entry is kept. If the peer is stopped, start it first; the logs are read through its private control socket.
 
-The peer keeps its logs in `peer/logs.jsonl` and `peer/logs.older.jsonl`, readable only by you. Each file holds at most 16 MiB; when the newest is full it replaces the older one. A long value is cut to 4 KiB.
+The peer keeps its logs in `peer/logs/`, readable only by you, with one file per day named like `logs.2026-12-23.jsonl`. It keeps the 7 newest files and deletes older ones. By default the peer writes `INFO` and above from OWC and `WARN` and above from the libraries it uses, except the browser driver’s messages about browser events it does not recognise. To write more, start the peer with [`RUST_LOG`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives) set, for example `RUST_LOG=warn,owc=debug owc peer start`.
 
 ## Share a crawl
 

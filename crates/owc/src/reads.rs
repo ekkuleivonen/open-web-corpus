@@ -842,6 +842,8 @@ const FIRST: [&str; 11] = [
     "error",
 ];
 
+const SHOWN: [&str; 4] = ["timestamp", "level", "message", "target"];
+
 pub fn logs(logs: RecentLogs, json: bool) -> Result<String, String> {
     let mut entries = Vec::with_capacity(logs.entries.len());
     for entry in logs.entries {
@@ -866,16 +868,16 @@ pub fn logs(logs: RecentLogs, json: bool) -> Result<String, String> {
 
 fn readable(fields: &Map<String, Value>) -> String {
     let text = |key| fields.get(key).and_then(Value::as_str).unwrap_or_default();
-    let time: String = text("time")
+    let time: String = text("timestamp")
         .replacen('T', " ", 1)
         .chars()
         .take(23)
         .collect();
-    let mut line = format!("{time}  {:<13}", text("what"));
+    let mut line = format!("{time}  {:<5}  {}", text("level"), text("message"));
     let rest = fields
         .keys()
         .map(String::as_str)
-        .filter(|key| !FIRST.contains(key) && *key != "time" && *key != "what");
+        .filter(|key| !FIRST.contains(key) && !SHOWN.contains(key));
     for key in FIRST.into_iter().chain(rest) {
         match fields.get(key) {
             Some(Value::String(said))

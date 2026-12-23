@@ -15,7 +15,6 @@ use owc_control::{
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
-use owc_logs::{Line, Logs};
 use owc_query::QueryLimits;
 use owc_store::{Readers, RowsBuilder, RowsPolicy};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -175,14 +174,13 @@ where
     let solo = saved.solo;
     let has_bootstrap = saved.network.bootstrap.is_some();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key, solo).await?);
-    let logs = Logs::open(&data);
     let started = tokio::time::Instant::now();
-    logs.write(Line::new("peer_started").text("peer", &peer_id));
+    tracing::info!(peer = %peer_id, "peer started");
     let listener = match ControlListener::bind(&data) {
         Ok(listener) => listener,
         Err(error) => {
             let error = format!("{}: {error}", data.display());
-            close_logs(logs, &peer_id, started, Some(&error)).await;
+            log_stopped(&peer_id, started, Some(&error));
             return Err(error);
         }
     };
@@ -195,7 +193,7 @@ where
     };
     let rows_builder =
         RowsBuilder::start_with(data.clone(), Arc::clone(&readers), policy, |error| {
-            eprintln!("owc: building rows: {error}");
+            tracing::warn!(%error, "building rows failed");
         });
     store.tell_when_changed(rows_builder.waker());
     let (deadline, mut due) = watch::channel(None);
@@ -223,14 +221,11 @@ where
         fetcher.with_browsers(browsers.clone())
     };
     let fetcher = Arc::new(fetcher);
-    discovery
-        .replication
-        .enable_crawling(fetcher.clone(), logs.clone());
+    discovery.replication.enable_crawling(fetcher.clone());
     let browser_recheck = Arc::new(tokio::sync::Notify::new());
     let browser_check = tokio::spawn(crate::browser::keep_checking(
         browsers.clone(),
         Arc::clone(&discovery.replication),
-        logs.clone(),
         Arc::clone(&browser_recheck),
     ));
     let shutdown_fetcher = Arc::clone(&fetcher);
@@ -256,7 +251,6 @@ where
             tokio::spawn(follow_fleet_updates(
                 Arc::clone(&discovery),
                 Arc::clone(&data),
-                logs.clone(),
                 config,
                 restart_tx,
             ))
@@ -271,7 +265,6 @@ where
                 Arc::clone(&discovery),
                 Arc::clone(&crawl_store),
                 has_bootstrap,
-                logs.clone(),
                 cancel_rx.clone(),
             ))
         });
@@ -416,7 +409,7 @@ where
 
     let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
     let remove_result = listener.remove();
-    close_logs(logs, &peer_id, started, fatal_error.as_deref()).await;
+    log_stopped(&peer_id, started, fatal_error.as_deref());
     drop(crawl_store);
 
     while let Ok(stream) = stop_rx.try_recv() {
@@ -451,7 +444,6 @@ where
 async fn follow_fleet_updates(
     discovery: Arc<Discovery>,
     peer_folder: Arc<PathBuf>,
-    logs: Logs,
     config: FleetAutoUpdate,
     restart_tx: mpsc::UnboundedSender<(String, PathBuf)>,
 ) {
@@ -472,27 +464,27 @@ async fn follow_fleet_updates(
             override_path.clone()
         } else {
             let Some(exe) = &config.install_path else {
-                logs.write(
-                    Line::new("fleet_update_skipped")
-                        .text("version", &target_version)
-                        .text("reason", "could not locate running owc executable"),
+                tracing::warn!(
+                    version = %target_version,
+                    reason = "could not locate running owc executable",
+                    "fleet update skipped"
                 );
                 continue;
             };
             match owc_update::check_cli_install_target(exe) {
                 Ok(path) => path,
                 Err(error) => {
-                    logs.write(
-                        Line::new("fleet_update_skipped")
-                            .text("version", &target_version)
-                            .text("reason", format!("{error:#}")),
+                    tracing::warn!(
+                        version = %target_version,
+                        reason = format!("{error:#}"),
+                        "fleet update skipped"
                     );
                     continue;
                 }
             }
         };
 
-        logs.write(Line::new("fleet_update_started").text("version", &target_version));
+        tracing::info!(version = %target_version, "fleet update started");
         let staged = match owc_update::stage_cli(
             &config.source,
             &config.current_version,
@@ -505,10 +497,10 @@ async fn follow_fleet_updates(
         {
             Ok(staged) => staged,
             Err(error) => {
-                logs.write(
-                    Line::new("fleet_update_failed")
-                        .text("version", &target_version)
-                        .text("error", format!("{error:#}")),
+                tracing::error!(
+                    version = %target_version,
+                    error = format!("{error:#}"),
+                    "fleet update failed"
                 );
                 continue;
             }
@@ -523,10 +515,10 @@ async fn follow_fleet_updates(
         if let Err(error) =
             owc_update::replace_executable(&staged.binary, config.target_path_override.as_deref())
         {
-            logs.write(
-                Line::new("fleet_update_failed")
-                    .text("version", &target_version)
-                    .text("error", format!("{error:#}")),
+            tracing::error!(
+                version = %target_version,
+                error = format!("{error:#}"),
+                "fleet update failed"
             );
             continue;
         }
@@ -545,7 +537,7 @@ async fn follow_fleet_updates(
             );
         }
 
-        logs.write(Line::new("fleet_update_restarting").text("version", &staged.version));
+        tracing::info!(version = %staged.version, "fleet update restarting");
         let _ = restart_tx.send((staged.version, exec_path));
         return;
     }
@@ -585,19 +577,14 @@ async fn seal_when_due(
     }
 }
 
-async fn close_logs(
-    logs: Logs,
-    peer_id: &str,
-    started: tokio::time::Instant,
-    problem: Option<&str>,
-) {
-    let stopped = Line::new("peer_stopped").text("peer", peer_id);
-    let stopped = match problem {
-        Some(problem) => stopped.text("problem", problem),
-        None => stopped,
-    };
-    logs.write(stopped.took(started.elapsed()));
-    let _ = tokio::task::spawn_blocking(move || logs.close()).await;
+fn log_stopped(peer_id: &str, started: tokio::time::Instant, problem: Option<&str>) {
+    let took_ms = started.elapsed().as_millis() as u64;
+    match problem {
+        Some(problem) => {
+            tracing::error!(peer = %peer_id, problem, took_ms, "peer stopped");
+        }
+        None => tracing::info!(peer = %peer_id, took_ms, "peer stopped"),
+    }
 }
 
 async fn run_crawl_worker(
@@ -872,10 +859,21 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = unless_hung_up(&mut reader, examining).await;
         }
         COMMAND_LOGS => {
-            let response = match request.logs {
-                Some(limit @ 1..=MAX_LOG_ENTRIES) => {
+            let at_least = match request.log_level.as_deref() {
+                None => Ok(tracing::Level::TRACE),
+                Some(level) => level.parse::<tracing::Level>().map_err(|_| level),
+            };
+            let response = match (request.logs, at_least) {
+                (_, Err(level)) => Response::error(
+                    ErrorCode::InvalidRequest,
+                    format!(
+                        "unknown log level {level:?}; use one of {}",
+                        owc_control::LOG_LEVELS.join(", ")
+                    ),
+                ),
+                (Some(limit @ 1..=MAX_LOG_ENTRIES), Ok(at_least)) => {
                     match tokio::task::spawn_blocking(move || {
-                        owc_logs::recent(&folder, usize::from(limit))
+                        owc_logs::recent(&folder, usize::from(limit), at_least)
                     })
                     .await
                     {
@@ -909,7 +907,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             } else {
                 match request.peer_id.and_then(|id| id.parse().ok()) {
                     Some(id) => match discovery.replication.fleets.remove(id) {
-                        Ok(()) => Response::removed(),
+                        Ok(()) => {
+                            tracing::info!(peer = %id, "peer removed from the fleet");
+                            Response::removed()
+                        }
                         Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
                     },
                     None => Response::error(ErrorCode::InvalidRequest, "invalid peer ID"),
@@ -954,10 +955,18 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         COMMAND_SAVE_VIEW => {
             let response = match request.save_view {
-                Some(save) => match discovery.replication.save_view(save).await {
-                    Ok(view) => Response::view(view),
-                    Err(e) => Response::error(e.error_code(), e.to_string()),
-                },
+                Some(save) => {
+                    let (dry_run, name) = (save.dry_run, save.name.clone());
+                    match discovery.replication.save_view(save).await {
+                        Ok(view) => {
+                            if !dry_run {
+                                tracing::info!(view = %name, "view saved");
+                            }
+                            Response::view(view)
+                        }
+                        Err(e) => Response::error(e.error_code(), e.to_string()),
+                    }
+                }
                 None => Response::error(ErrorCode::InvalidRequest, "missing view payload"),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
@@ -965,7 +974,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         COMMAND_DELETE_VIEW => {
             let response = match request.delete_view {
                 Some(delete) => match discovery.replication.delete_view(delete).await {
-                    Ok(deleted) => Response::views_deleted(deleted),
+                    Ok(deleted) => {
+                        tracing::info!(views = deleted.join(", "), "views deleted");
+                        Response::views_deleted(deleted)
+                    }
                     Err(e) => Response::error(e.error_code(), e.to_string()),
                 },
                 None => Response::error(ErrorCode::InvalidRequest, "missing view payload"),

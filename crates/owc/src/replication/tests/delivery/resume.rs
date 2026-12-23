@@ -3,8 +3,7 @@ use super::*;
 const SITE: &str = "resume.test";
 
 fn enable(peer: &Peer, server: &TestServer) -> Result<(Arc<CrawlStore>, RowsBuilder)> {
-    peer.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
     writer(&peer.service, None)
 }
 

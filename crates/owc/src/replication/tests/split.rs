@@ -578,8 +578,7 @@ async fn root_dispatch_accepts_remote_fetches_saved_on_other_segment_holders() -
                 .set(Capacity::controlled(8000, 4 << 30))
                 .is_ok()
         );
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
     }
     let keep = &peers[0].service.keep;
     let site = "other.test";
@@ -834,8 +833,7 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
                 .set(Capacity::controlled(8000, 4 << 30))
                 .is_ok()
         );
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
     }
     let keep = &peers[0].service.keep;
     let roots = keep.archivers(site);

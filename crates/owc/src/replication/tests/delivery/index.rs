@@ -204,8 +204,7 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
                 .set(Capacity::controlled(8000, 4 << 30))
                 .is_ok()
         );
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
         nodes.push(Node::new(peer, &board)?);
     }
     let archive = &nodes[0];
@@ -515,8 +514,7 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let board = offers(&[peer.id()]);
     let server = TestServer::start().await;
-    peer.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
     let node = Node::new(peer, &board)?;
     let name = crawl_page(&node, &server.url("size.test/terms")).await?;
     node.store.with_store(|s| s.seal_site("size.test"))?;

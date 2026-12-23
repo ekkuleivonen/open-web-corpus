@@ -159,34 +159,11 @@ fn parse_saved_crawl_key(message: &str) -> Option<String> {
     }
 }
 
-fn is_problem_event(fields: &Map<String, serde_json::Value>) -> bool {
-    if fields.contains_key("error")
-        || fields.contains_key("problem")
-        || fields.contains_key("parse_error")
-        || fields.contains_key("reason")
-    {
-        return true;
-    }
-    if let Some(status) = fields.get("status").and_then(serde_json::Value::as_u64)
-        && status >= 400
-    {
-        return true;
-    }
-    if let Some(what) = fields.get("what").and_then(serde_json::Value::as_str)
-        && (what.contains("fail") || what.contains("error") || what.contains("refus"))
-    {
-        return true;
-    }
-    matches!(
-        fields.get("outcome").and_then(serde_json::Value::as_str),
-        Some("failed" | "error" | "refused" | "cancelled")
-    )
-}
-
 fn project_problem_event(fields: &Map<String, serde_json::Value>) -> serde_json::Value {
-    const ALLOWED: [&str; 9] = [
-        "time",
-        "what",
+    const ALLOWED: [&str; 10] = [
+        "timestamp",
+        "level",
+        "message",
         "crawl",
         "site",
         "address",
@@ -512,7 +489,7 @@ struct StatusParams {
     )]
     max_crawls: Option<usize>,
     #[schemars(
-        description = "How many recent peer log entries to scan for problems (1 to 250, default 50)."
+        description = "How many recent peer warnings and errors to read (1 to 250, default 50)."
     )]
     log_limit: Option<u16>,
 }
@@ -915,15 +892,12 @@ impl OwcMcp {
         let mut logs_error: Option<String> = None;
 
         match self.connect().await {
-            Ok(client) => match client.logs(log_limit).await {
+            Ok(client) => match client.logs(log_limit, Some("warn")).await {
                 Ok(logs) => {
                     logs_inspected = logs.entries.len();
                     for entry in logs.entries {
                         match serde_json::from_str::<Map<String, serde_json::Value>>(&entry.line) {
                             Ok(fields) => {
-                                if !is_problem_event(&fields) {
-                                    continue;
-                                }
                                 if let Some(filter) = crawl_filter.as_deref()
                                     && !event_matches_crawl(&fields, filter)
                                 {

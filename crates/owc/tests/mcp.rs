@@ -606,8 +606,9 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         LogEntry {
                             id: "1".into(),
                             line: json!({
-                                "time": "2026-12-21T01:00:00Z",
-                                "what": "keeping site until holder confirms",
+                                "timestamp": "2026-12-21T01:00:00Z",
+                                "level": "WARN",
+                                "message": "keeping site until holder confirms",
                                 "site": "example.com",
                                 "holder": "secret-holder-peer-id",
                                 "reason": "connection timed out"
@@ -617,8 +618,9 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         LogEntry {
                             id: "2".into(),
                             line: json!({
-                                "time": "2026-12-21T01:00:01Z",
-                                "what": "fetch",
+                                "timestamp": "2026-12-21T01:00:01Z",
+                                "level": "WARN",
+                                "message": "fetch",
                                 "crawl": "example.com/news",
                                 "site": "example.com",
                                 "address": "https://example.com/news/fail",
@@ -630,8 +632,9 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         LogEntry {
                             id: "3".into(),
                             line: json!({
-                                "time": "2026-12-21T01:00:02Z",
-                                "what": "fetch",
+                                "timestamp": "2026-12-21T01:00:02Z",
+                                "level": "WARN",
+                                "message": "fetch",
                                 "crawl": "example.com/shop",
                                 "site": "example.com",
                                 "address": "https://example.com/shop/fail",
@@ -642,8 +645,9 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         LogEntry {
                             id: "4".into(),
                             line: json!({
-                                "time": "2026-12-21T01:00:03Z",
-                                "what": "fetch",
+                                "timestamp": "2026-12-21T01:00:03Z",
+                                "level": "WARN",
+                                "message": "fetch",
                                 "crawl": "news",
                                 "site": "other.com",
                                 "address": "https://other.com/news/fail",
