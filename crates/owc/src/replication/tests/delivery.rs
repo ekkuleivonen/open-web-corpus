@@ -1061,7 +1061,9 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         capped: false,
     });
     primary.save_dispatch(&other).await?;
-    primary.repair_dispatch("example.com", "empty").await?;
+    primary
+        .repair_dispatch("example.com", "empty", false)
+        .await?;
     let status = a.service.crawl_status("example.com/empty").await?;
     assert_eq!((status.crawl_copies, status.end_note_copies), (2, 2));
     assert!(status.text.contains("finished, 0 captures"));
@@ -1083,7 +1085,9 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         capped: true,
     });
     primary.save_dispatch(&state).await?;
-    primary.repair_dispatch("example.com", "news").await?;
+    primary
+        .repair_dispatch("example.com", "news", false)
+        .await?;
     a.service.note_other_version(&b.service);
     let status = a.service.crawl_status(key).await?;
     assert_eq!(
@@ -1728,7 +1732,7 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
         .await?;
     primary
         .service
-        .repair_dispatch("example.com", "news")
+        .repair_dispatch("example.com", "news", false)
         .await?;
     let next = prepare_capture(&middle, TERMS, 12);
     middle.with_store(|s| s.archive_group(&[next]))?;

@@ -88,7 +88,7 @@ async fn each_dispatcher_passes_its_saved_copy_to_the_next_rank() -> Result<()> 
                 tokio::task::yield_now().await;
             }
             assert_ne!(here(&c).await?.as_ref(), Some(&saved));
-            b.service.repair_dispatch(SITE, NAME).await?;
+            b.service.repair_dispatch(SITE, NAME, false).await?;
             assert_eq!(here(&c).await?.as_ref(), Some(&saved));
             assert!(
                 a.service
@@ -119,7 +119,7 @@ async fn full_or_incompatible_second_dispatcher_is_skipped() -> Result<()> {
     a.service
         .save_dispatch(&a.service.new_dispatch(crawl()))
         .await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     let mut state = here(&a).await?.unwrap();
     assert_eq!(here(&c).await?, Some(state.clone()));
     fs::remove_file(b.dir.path().join("contribution.json"))?;
@@ -129,14 +129,14 @@ async fn full_or_incompatible_second_dispatcher_is_skipped() -> Result<()> {
         .store(true, Ordering::Relaxed);
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&b).await?, None);
     assert_eq!(here(&c).await?, Some(saved.clone()));
     b.service
         .requests
         .other_version
         .store(false, Ordering::Relaxed);
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&b).await?, Some(saved));
     Ok(())
 }
@@ -150,7 +150,7 @@ async fn takeover_uses_the_last_copy_and_hands_back_without_an_archive() -> Resu
         .await?;
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     for p in [&b, &c] {
         p.service.keep.refresh(offers(&[b.id(), c.id()]));
     }
@@ -245,7 +245,7 @@ async fn a_displaced_dispatcher_backfills_after_another_board_change() -> Result
             .other_version
             .store(true, Ordering::Relaxed);
     }
-    assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert!(a.service.repair_dispatch(SITE, NAME, false).await.is_err());
     assert_eq!(here(&a).await?.as_ref(), Some(&saved));
     board[3].cpu_millicores /= 2;
     for peer in peers {
@@ -259,7 +259,7 @@ async fn a_displaced_dispatcher_backfills_after_another_board_change() -> Result
             .other_version
             .store(false, Ordering::Relaxed);
     }
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     for peer in [&b, &c, &d] {
         assert_eq!(here(peer).await?.as_ref(), Some(&saved));
     }
@@ -288,7 +288,7 @@ async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newc
     state.checkpoint = progress();
     state.end = Some(end());
     let saved = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     for peer in [&a, &b, &c, &d] {
         peer.service.keep.refresh(board.clone());
         assert_eq!(
@@ -296,7 +296,7 @@ async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newc
             [b.id(), c.id(), d.id()]
         );
     }
-    assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert!(a.service.repair_dispatch(SITE, NAME, false).await.is_err());
     assert_eq!(here(&d).await?.as_ref(), Some(&saved));
     assert_eq!(here(&a).await?.as_ref(), Some(&saved));
     for peer in [&b, &c] {
@@ -306,7 +306,7 @@ async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newc
             .other_version
             .store(false, Ordering::Relaxed);
     }
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     for peer in [&b, &c, &d] {
         assert_eq!(here(peer).await?.as_ref(), Some(&saved));
     }
@@ -330,7 +330,7 @@ async fn a_displaced_dispatcher_passes_on_the_initial_save_before_any_checkpoint
     for peer in [&a, &b, &c, &old] {
         peer.service.keep.refresh(board.clone());
     }
-    old.service.repair_dispatch(SITE, NAME).await?;
+    old.service.repair_dispatch(SITE, NAME, false).await?;
     let sent = old
         .service
         .traffic
@@ -358,18 +358,18 @@ async fn a_displaced_replica_passes_on_the_checkpoint_when_the_author_cannot_ans
         .await?;
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     for peer in [&a, &b, &c] {
         peer.service.keep.refresh(offers(&[c.id()]));
     }
-    b.service.repair_dispatch(SITE, NAME).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&c).await?, None);
     assert_eq!(here(&b).await?.as_ref(), Some(&saved));
     a.service
         .requests
         .other_version
         .store(true, Ordering::Relaxed);
-    b.service.repair_dispatch(SITE, NAME).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&c).await?, Some(saved));
     assert_eq!(here(&b).await?, None);
     Ok(())
@@ -383,7 +383,7 @@ async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it()
         .service
         .save_dispatch(&a.service.new_dispatch(crawl()))
         .await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&b).await?.as_ref(), Some(&state));
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
@@ -394,16 +394,16 @@ async fn displaced_dispatcher_keeps_its_copy_until_all_current_holders_have_it()
         .requests
         .other_version
         .store(true, Ordering::Relaxed);
-    assert!(a.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert!(a.service.repair_dispatch(SITE, NAME, false).await.is_err());
     assert_eq!(here(&a).await?, Some(saved.clone()));
     assert_eq!(here(&b).await?, Some(saved.clone()));
     c.service
         .requests
         .other_version
         .store(false, Ordering::Relaxed);
-    b.service.repair_dispatch(SITE, NAME).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&c).await?, Some(saved));
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&a).await?, None);
     assert_eq!(a.service.used(), used);
     Ok(())
@@ -432,7 +432,7 @@ async fn a_full_first_dispatcher_gives_way_and_accepts_a_missing_copy_from_anoth
     b.service
         .save_dispatch(&b.service.new_dispatch(crawl()))
         .await?;
-    b.service.repair_dispatch(SITE, NAME).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
     let saved = here(&b).await?.unwrap();
     assert_eq!(here(&c).await?, Some(saved.clone()));
     assert_eq!(here(&a).await?, None);
@@ -500,10 +500,10 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
     state.checkpoint.matched = 10_000;
     assert!(serde_json::to_vec(&state)?.len() > 512 << 10);
     let saved = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert!(here(&b).await?.as_ref() == Some(&saved));
     assert!(here(&c).await?.is_none());
-    b.service.repair_dispatch(SITE, NAME).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
     let a = with_board(a, &order, &net, &lookup).await?;
     let b = with_board(b, &order, &net, &lookup).await?;
     let c = with_board(c, &order, &net, &lookup).await?;
@@ -536,13 +536,13 @@ async fn recovered_second_dispatcher_gets_the_very_next_checkpoint() -> Result<(
         .service
         .save_dispatch(&a.service.new_dispatch(crawl()))
         .await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&c).await?, Some(state.clone()));
     let b = with_board(b, &order, &net, &lookup).await?;
     a.service.traffic.lock().unwrap().clear();
     state.checkpoint = progress();
     let saved = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(a.service.traffic.lock().unwrap()[0].0, b.id());
     assert_eq!(here(&b).await?, Some(saved));
     assert_eq!(here(&c).await?.unwrap().checkpoint.matched, 0);
@@ -580,7 +580,7 @@ async fn a_missing_crawl_keeps_the_signed_copy_if_the_higher_dispatcher_disconne
     }
     assert_eq!(here(&second).await?, Some(saved));
     let first = with_board(first, &ranks, &net, &lookup).await?;
-    first.service.repair_dispatch(SITE, NAME).await?;
+    first.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&second).await?.as_ref(), Some(&current));
     assert!(matches!(
         old.service.pass_dispatch(SITE, &file, second.id()).await?,
@@ -702,14 +702,19 @@ async fn a_displaced_writer_removes_its_higher_revision_only_after_all_holders_c
         .requests
         .other_version
         .store(true, Ordering::Relaxed);
-    assert!(old.service.repair_dispatch(SITE, NAME).await.is_err());
+    assert!(
+        old.service
+            .repair_dispatch(SITE, NAME, false)
+            .await
+            .is_err()
+    );
     assert_eq!(here(&old).await?, Some(fork));
     c.service
         .requests
         .other_version
         .store(false, Ordering::Relaxed);
     repair_fork([&a, &b, &c], &advanced).await?;
-    old.service.repair_dispatch(SITE, NAME).await?;
+    old.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&old).await?, None);
     Ok(())
 }
@@ -740,7 +745,7 @@ async fn displaced_fork(
     let mut handed = here(&a).await?.unwrap();
     handed.checkpoint.clock = 4;
     let advanced = a.service.save_dispatch(&handed).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&b).await?.as_ref(), Some(&advanced));
     for (clock, note) in [(90, None), (91, note)] {
         fork.checkpoint.clock = clock;
@@ -782,7 +787,7 @@ async fn displaced_fork(
 
 async fn repair_fork([a, b, c]: [&Peer; 3], advanced: &Crawl) -> Result<()> {
     for peer in [c, a, b] {
-        peer.service.repair_dispatch(SITE, NAME).await?;
+        peer.service.repair_dispatch(SITE, NAME, false).await?;
     }
     for peer in [a, b, c] {
         assert_eq!(here(peer).await?.as_ref(), Some(advanced));
@@ -797,7 +802,7 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
         .service
         .save_dispatch(&a.service.new_dispatch(crawl()))
         .await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     let file = b
         .dir
         .path()
@@ -824,7 +829,7 @@ async fn a_returning_dispatcher_sees_the_takeover_before_the_first_fetch() -> Re
         .service
         .save_dispatch(&a.service.new_dispatch(crawl()))
         .await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     b.service.reached_gate.notified().await;
     a.service
         .requests
@@ -859,7 +864,7 @@ async fn a_restarting_replica_checks_the_board_before_resuming_an_old_checkpoint
         .service
         .save_dispatch(&a.service.new_dispatch(crawl()))
         .await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     let board = [a.id(), b.id(), c.id()];
     let b = with_board(b, &board[1..2], &net, &lookup).await?;
     let mut finished = saved.clone();
@@ -869,7 +874,7 @@ async fn a_restarting_replica_checks_the_board_before_resuming_an_old_checkpoint
         .other_version
         .store(true, Ordering::Relaxed);
     let latest = a.service.save_dispatch(&finished).await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     b.service
         .requests
         .other_version
@@ -884,7 +889,7 @@ async fn a_restarting_replica_checks_the_board_before_resuming_an_old_checkpoint
     );
     b.service.keep.refresh(offers(&board));
     assert_eq!(timeout(Duration::from_secs(1), recovery).await??, None);
-    b.service.repair_dispatch(SITE, NAME).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
     assert_eq!(here(&b).await?, Some(latest));
     Ok(())
 }
@@ -896,7 +901,7 @@ async fn the_last_replica_can_resume_when_no_other_report_arrives() -> Result<()
         .service
         .save_dispatch(&a.service.new_dispatch(crawl()))
         .await?;
-    a.service.repair_dispatch(SITE, NAME).await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
     a.router.shutdown().await?;
     c.router.shutdown().await?;
     let id = b.id();

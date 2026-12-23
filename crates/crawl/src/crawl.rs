@@ -29,6 +29,12 @@ pub struct CrawlRequest {
     pub limit: u64,
 }
 
+impl CrawlRequest {
+    pub fn starting_address(&self) -> Url {
+        self.from.clone().unwrap_or_else(|| self.pattern.start())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ending {
     Finished,

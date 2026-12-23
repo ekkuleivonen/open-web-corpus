@@ -162,7 +162,6 @@ impl Replication {
         guard: OwnedMutexGuard<()>,
         ranks: &[iroh::EndpointId],
     ) -> Result<Crawl> {
-        state.validate()?;
         let (snapshot, size) = blocking(move || {
             let size = state.footprint()?.0;
             anyhow::Ok((state, size))

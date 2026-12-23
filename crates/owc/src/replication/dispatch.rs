@@ -407,13 +407,19 @@ impl Replication {
         Ok(state.end.is_none().then_some((state, running)))
     }
 
-    pub(super) async fn repair_dispatch(&self, site: &str, name: &str) -> Result<()> {
+    pub(super) async fn repair_dispatch(&self, site: &str, name: &str, scan: bool) -> Result<()> {
         let ranks = self.keep.dispatchers(site);
+        ensure!(scan || !ranks.is_empty());
+        let state = self.local_dispatch(site, name).await?;
+        if scan {
+            let open = state.as_ref().is_some_and(|s| s.end.is_none());
+            self.dispatch.track(site.into(), name.into(), open);
+        }
         ensure!(!ranks.is_empty());
-        let own = self.endpoint.id();
-        let Some(state) = self.local_dispatch(site, name).await? else {
+        let Some(state) = state else {
             return Ok(());
         };
+        let own = self.endpoint.id();
         let digest = state.footprint()?.1;
         let Some(rank) = ranks.iter().position(|id| *id == own) else {
             if self
@@ -552,14 +558,7 @@ impl Replication {
                 keys.extend(all);
             }
             for (site, name) in keys {
-                if scan && let Ok(state) = self.local_dispatch(&site, &name).await {
-                    self.dispatch.track(
-                        site.clone(),
-                        name.clone(),
-                        state.is_some_and(|s| s.end.is_none()),
-                    );
-                }
-                let _ = self.repair_dispatch(&site, &name).await;
+                let _ = self.repair_dispatch(&site, &name, scan).await;
             }
         }
     }

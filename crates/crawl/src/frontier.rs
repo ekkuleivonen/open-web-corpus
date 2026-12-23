@@ -72,10 +72,7 @@ impl Frontier {
         let id = db.query_row("SELECT coalesce(max(want),0)+1 FROM interests", [], |row| {
             row.get(0)
         })?;
-        let start = request
-            .from
-            .clone()
-            .unwrap_or_else(|| request.pattern.start());
+        let start = request.starting_address();
         let keep = request.pattern.matches(&normal_form(&start));
         ensure!(is_start || keep, "handed link outside the pattern");
         let tx = db.transaction()?;
@@ -206,12 +203,7 @@ impl Crawl {
         front: Option<Url>,
         visit: impl FnOnce(&mut dyn FnMut(Candidate) -> Result<()>) -> Result<()>,
     ) -> Result<Vec<Handoff>> {
-        let site = owc_fetcher::site(
-            &request
-                .from
-                .clone()
-                .unwrap_or_else(|| request.pattern.start()),
-        );
+        let site = owc_fetcher::site(&request.starting_address());
         let mut handoffs = Vec::new();
         let mut known = tx.prepare("SELECT 1 FROM interests WHERE want=? AND address IN (?,?)")?;
         let mut consider = |Candidate {
@@ -315,10 +307,7 @@ impl Crawl {
                 params![self.id, address],
             )?;
         }
-        let start = request
-            .from
-            .clone()
-            .unwrap_or_else(|| request.pattern.start());
+        let mut site = None;
         let mut links = Vec::new();
         for link in pending {
             ensure!(request.pattern.matches(&normal_form(&link.linked)) == link.keep);
@@ -326,7 +315,9 @@ impl Crawl {
                 ensure!(self.left > 0);
                 self.left -= 1;
             }
-            if owc_fetcher::site(&link.linked) == owc_fetcher::site(&start) {
+            if owc_fetcher::site(&link.linked)
+                == *site.get_or_insert_with(|| owc_fetcher::site(&request.starting_address()))
+            {
                 ensure!(add(
                     &tx,
                     self.id,
