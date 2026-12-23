@@ -222,14 +222,12 @@ impl Replication {
                 for (peer, err) in results {
                     if let Some(err) = err {
                         let msg = err.to_string();
-                        if (!logged_failure || msg.contains("full"))
-                            && let Some(helper) = self.helper.get()
-                        {
-                            helper.logs().write(
-                                owc_logs::Line::new("fleet_sync_failed")
-                                    .text("kind", kind)
-                                    .text("peer", peer)
-                                    .text("reason", &msg),
+                        if !logged_failure || msg.contains("full") {
+                            tracing::warn!(
+                                kind = %kind,
+                                peer = %peer,
+                                reason = %msg,
+                                "fleet sync failed"
                             );
                             logged_failure = true;
                         }

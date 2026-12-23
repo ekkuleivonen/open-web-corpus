@@ -172,7 +172,7 @@ fn is_problem_event(fields: &Map<String, serde_json::Value>) -> bool {
     {
         return true;
     }
-    if let Some(what) = fields.get("what").and_then(serde_json::Value::as_str)
+    if let Some(what) = fields.get("message").and_then(serde_json::Value::as_str)
         && (what.contains("fail") || what.contains("error") || what.contains("refus"))
     {
         return true;
@@ -184,9 +184,10 @@ fn is_problem_event(fields: &Map<String, serde_json::Value>) -> bool {
 }
 
 fn project_problem_event(fields: &Map<String, serde_json::Value>) -> serde_json::Value {
-    const ALLOWED: [&str; 9] = [
-        "time",
-        "what",
+    const ALLOWED: [&str; 10] = [
+        "timestamp",
+        "level",
+        "message",
         "crawl",
         "site",
         "address",

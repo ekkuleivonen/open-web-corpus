@@ -871,6 +871,10 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
                 ignore_hangup();
+                let logs = owc_logs::subscriber(&peer_dir)
+                    .map_err(|error| format!("cannot open the logs: {error}"))?;
+                tracing::subscriber::set_global_default(logs)
+                    .map_err(|error| format!("cannot start the logs: {error}"))?;
                 let fleet_auto_update = (!owc_update::updates_disabled())
                     .then(|| {
                         owc_update::current_target()

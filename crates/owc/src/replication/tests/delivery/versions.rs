@@ -23,8 +23,7 @@ async fn a_misdirected_crawl_cannot_split_a_healthy_site() -> Result<()> {
     let _first = a.attach()?;
     let second = b.attach()?;
     for peer in [&a, &b] {
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
     }
     let mut board = offers(&[a.id(), b.id()]);
     board[1].cpu_millicores = 0;
@@ -81,8 +80,7 @@ async fn a_version_change_preserves_holders_for_crawls_links_and_queries() -> Re
     let site = "other.test";
     for peer in &peers {
         peer.service.keep.refresh(board.clone());
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
         assert!(
             peer.service
                 .capacity

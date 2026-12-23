@@ -16,8 +16,9 @@ function label(key: string) {
 }
 
 const columns: Column<LogEntry>[] = [
-  { key: "time", header: "Time", cell: ({ fields }) => <Timestamp value={fields.time} short exact /> },
-  { key: "what", header: "What happened", cell: ({ fields }) => fields.what.replaceAll("_", " ") },
+  { key: "time", header: "Time", cell: ({ fields }) => <Timestamp value={fields.timestamp} short exact /> },
+  { key: "level", header: "Level", cell: ({ fields }) => fields.level },
+  { key: "what", header: "What happened", cell: ({ fields }) => fields.message },
   {
     key: "took",
     header: "Took",
@@ -67,7 +68,7 @@ function Logs({ generation, network, computer }: { generation: number; network: 
         <Inspector open={open}>
           <InspectorSection title="Entry">
             <PropertyList rows={Object.entries(selected.fields).map(([key, value]) => [label(key),
-              key === "time" ? <Timestamp value={String(value)} exact /> : String(value)])} />
+              key === "timestamp" ? <Timestamp value={String(value)} exact /> : String(value)])} />
             <details className="mt-3 border-t pt-3 text-xs">
               <summary>Raw entry</summary>
               <pre className="mt-2 wrap-anywhere whitespace-pre-wrap select-text">{JSON.stringify(selected.fields, null, 2)}</pre>

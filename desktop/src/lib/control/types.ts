@@ -199,7 +199,7 @@ export type CrawlStatus = Crawl & {
 
 export type LogEntry = {
   id: string;
-  fields: Record<string, string | number> & { time: string; what: string; took_ms?: number };
+  fields: Record<string, string | number> & { timestamp: string; level: string; message: string; took_ms?: number };
 };
 
 export type RemoteCheck = {

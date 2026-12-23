@@ -343,8 +343,7 @@ async fn crawl(returns: bool) -> Result<()> {
     let site = "big.test";
     assert_eq!(a.service.keep.archivers(site), [a.id(), b.id()]);
     let server = TestServer::start().await;
-    a.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    a.service.enable_crawling(Arc::new(server.fetcher()));
     let (_store, _rows) = writer(&a.service, None)?;
     let copy = b.attach()?;
     let version = &b.service.requests.other_version;

@@ -744,6 +744,7 @@ async fn a_peer_answers_while_it_builds_rows_and_links_answer_once_they_are_buil
 async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
     let server = TestServer::start().await;
     let dir = short_dir();
+    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(dir.path()).unwrap());
     let data = dir.path().to_path_buf();
     let fetcher = server.fetcher();
     let daemon = tokio::spawn(async move { serve(data, fetcher, std::future::pending()).await });
@@ -798,7 +799,7 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
         .await
         .unwrap();
     assert_eq!(asked.peer_id, status.peer_id);
-    let kept: Vec<_> = owc_logs::recent(dir.path(), 250)
+    let kept: Vec<_> = owc_logs::recent(dir.path(), 250, tracing::Level::TRACE)
         .unwrap()
         .into_iter()
         .map(|e| (e.id, e.line))
@@ -838,11 +839,14 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
     assert!(!logs.contains("secret"), "{logs}");
     let what: Vec<&str> = lines
         .iter()
-        .map(|line| line["what"].as_str().unwrap())
+        .map(|line| line["message"].as_str().unwrap())
         .collect();
-    assert_eq!(what.first(), Some(&"peer_started"));
-    assert_eq!(what.last(), Some(&"peer_stopped"));
-    let fetched = lines.iter().filter(|line| line["what"] == "fetch").count();
+    assert_eq!(what.first(), Some(&"peer started"));
+    assert_eq!(what.last(), Some(&"peer stopped"));
+    let fetched = lines
+        .iter()
+        .filter(|line| line["message"] == "fetch")
+        .count();
     assert_eq!(fetched, reports[0].captured as usize, "{logs}");
 }
 
@@ -850,6 +854,7 @@ async fn a_peer_writes_its_logs_and_no_query_reaches_it() {
 async fn a_peer_that_fails_to_start_says_why_in_its_logs() {
     let server = TestServer::start().await;
     let dir = short_dir();
+    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(dir.path()).unwrap());
     prepare_run_dir(dir.path()).unwrap();
     fs::write(socket_path(dir.path()), b"not a socket").unwrap();
     let error = serve(
@@ -860,16 +865,21 @@ async fn a_peer_that_fails_to_start_says_why_in_its_logs() {
     .await
     .unwrap_err();
     let lines = written(dir.path());
-    let what: Vec<&str> = lines
+    let said: Vec<(&str, &str)> = lines
         .iter()
-        .map(|line| line["what"].as_str().unwrap())
+        .map(|line| {
+            (
+                line["level"].as_str().unwrap(),
+                line["message"].as_str().unwrap(),
+            )
+        })
         .collect();
-    assert_eq!(what, ["peer_started", "peer_stopped"]);
+    assert_eq!(said, [("INFO", "peer started"), ("ERROR", "peer stopped")]);
     assert_eq!(lines[1]["problem"], error.as_str());
 }
 
 fn written(folder: &Path) -> Vec<serde_json::Value> {
-    let mut entries = owc_logs::recent(folder, usize::MAX).unwrap();
+    let mut entries = owc_logs::recent(folder, usize::MAX, tracing::Level::TRACE).unwrap();
     entries.reverse();
     entries
         .iter()
