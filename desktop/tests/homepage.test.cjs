@@ -37,12 +37,12 @@ test("the homepage follows the desktop order, opens a linked site and waits for 
   click("city:0");
   click("capture:3");
   assert.match(one(".plane").textContent, /503.*No document was saved/s);
-  assert.equal(one(".tree"), null);
+  assert.ok(one(".tree") === null);
   one("#workspace").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   click("capture:0");
   click("match");
   assert.match(one(".sql").textContent, /c.site = 'openmaps.test'.*e.name = 'h1'/s);
-  assert.equal(one(".table-wrap"), null);
+  assert.ok(one(".table-wrap") === null);
   click("run");
   assert.match(one(".table-wrap").textContent, /Helsinki on the map/);
   click("return");

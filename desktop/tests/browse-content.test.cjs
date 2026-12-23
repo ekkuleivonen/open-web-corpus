@@ -341,11 +341,11 @@ test("prepareReadableHtml strips unsafe elements, neutralises images offline, fo
   const h1 = parsed.querySelector("h1");
   assert.ok(h1);
   assert.equal(h1.textContent, "Wikipedia Article");
-  assert.equal(h1.closest("details.owc-folded"), null);
+  assert.ok(h1.closest("details.owc-folded") === null);
 
   const grid = parsed.querySelector("ol");
   assert.ok(grid);
-  assert.equal(grid.closest("details.owc-folded"), null);
+  assert.ok(grid.closest("details.owc-folded") === null);
   assert.equal(grid.querySelectorAll("article").length, 35);
 
   const aboutLink = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "About");
@@ -972,7 +972,7 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
     await new Promise((resolve) => setTimeout(resolve, 25));
   });
 
-  assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
+  assert.ok(aside.querySelector('[data-timeline-pending="true"]') === null);
   assert.equal(ui.button("Capture now").disabled, false);
   assert.doesNotMatch(aside.textContent, /Fetch requested\./);
   assert.match(aside.textContent, /Latest.*First/);
@@ -982,7 +982,7 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
   resolveCrawl = null;
   crawlError = "dispatcher unavailable";
   await ui.click("Capture now");
-  assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
+  assert.ok(aside.querySelector('[data-timeline-pending="true"]') === null);
   assert.match(aside.textContent, /dispatcher unavailable/);
 
   crawlError = null;
@@ -990,7 +990,7 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 45));
   });
-  assert.equal(aside.querySelector('[data-timeline-pending="true"]'), null);
+  assert.ok(aside.querySelector('[data-timeline-pending="true"]') === null);
   assert.match(aside.textContent, /Still waiting for a capture\./);
   assert.ok(ui.button("Refresh"));
 });

@@ -138,7 +138,7 @@ test("Add another computer warns with glossary terms, copies via Rust with count
   assert.match(document.querySelector('[data-dialog="open"]').textContent, /90 s.*Clear now|89 s.*Clear now/);
 
   await clickButton("Close dialog");
-  assert.equal(document.querySelector('[data-dialog="open"]'), null);
+  assert.ok(document.querySelector('[data-dialog="open"]') === null);
   assert.equal(clearCalls, 0);
 
   active = { active: true, remainingMs: 42_000, ttlMs: 90_000, clearError: null };
@@ -355,6 +355,6 @@ test("failed Clear now during countdown shows alert immediately and after reopen
 
   shouldFail = false;
   await clickButton("Clear now");
-  assert.equal(document.querySelector('[data-dialog="open"]').querySelector('[role="alert"]'), null);
+  assert.ok(document.querySelector('[data-dialog="open"]').querySelector('[role="alert"]') === null);
   assert.match(document.querySelector('[data-dialog="open"]').textContent, /Clipboard cleared\./);
 });

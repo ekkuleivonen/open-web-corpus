@@ -430,7 +430,7 @@ function HtmlReaderView({
 }: {
   text: string;
   baseUrl: string;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
 }) {
   const readableHtml = useMemo(() => prepareReadableHtml(text, baseUrl), [text, baseUrl]);
 
@@ -441,7 +441,7 @@ function HtmlReaderView({
     event.preventDefault();
     const destination = anchor.getAttribute("data-owc-url") ?? anchor.getAttribute("href");
     if (destination && (destination.startsWith("http://") || destination.startsWith("https://"))) {
-      onOpenUrl(destination);
+      onOpenUrl(destination, event.metaKey || event.ctrlKey);
     }
   }
 
@@ -478,7 +478,7 @@ function DocumentBody({
   site: string;
   url: string;
   capture: TimelineCapture;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
   refreshTick: number;
 }) {
   const query = useQuery({
@@ -574,7 +574,7 @@ export type ContentViewProps = {
   site: string;
   url: string;
   capture: TimelineCapture;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
   refreshTick?: number;
 };
 
@@ -641,7 +641,7 @@ export function ContentView({
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => onOpenUrl(capture.redirectUrl!)}
+                    onClick={(event) => onOpenUrl(capture.redirectUrl!, event.metaKey || event.ctrlKey)}
                   >
                     <ExternalLink />
                     Open redirect target

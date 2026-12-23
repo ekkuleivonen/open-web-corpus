@@ -21,11 +21,11 @@ export function currentEntry(history: HistoryState): HistoryEntry | null {
 }
 
 export function canBack(history: HistoryState): boolean {
-  return history.index > 0;
+  return history.index >= 0;
 }
 
 export function canForward(history: HistoryState): boolean {
-  return history.index >= 0 && history.index < history.entries.length - 1;
+  return history.index < history.entries.length - 1;
 }
 
 export function pushHistory(history: HistoryState, input: string, tab: PageTab = "content"): HistoryState {

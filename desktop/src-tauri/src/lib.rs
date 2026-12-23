@@ -468,6 +468,8 @@ async fn logs(state: State<'_, Connections>, generation: u64) -> Result<Vec<LogE
 
 const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
+const CLOSE_RESEARCH: &str = "close-research";
+const CLOSE_WINDOW: &str = "close-window";
 const REFRESH: &str = "refresh";
 
 const GO_ITEMS: [(&str, &str, &str); 8] = [
@@ -482,7 +484,10 @@ const GO_ITEMS: [(&str, &str, &str); 8] = [
 ];
 
 fn is_app_command(id: &str) -> bool {
-    id == NEW_CRAWL || id == REFRESH || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
+    id == NEW_CRAWL
+        || id == CLOSE_RESEARCH
+        || id == REFRESH
+        || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
 }
 
 fn item<R: Runtime>(
@@ -502,7 +507,8 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &[
             &item(app, (NEW_CRAWL, "New Crawl Request…", "CmdOrCtrl+N"))?,
             &separator()?,
-            &PredefinedMenuItem::close_window(app, None)?,
+            &item(app, (CLOSE_RESEARCH, "Close Research", "CmdOrCtrl+W"))?,
+            &item(app, (CLOSE_WINDOW, "Close Window", "CmdOrCtrl+Shift+W"))?,
         ],
     )?;
     let edit = Submenu::with_items(
@@ -606,6 +612,15 @@ pub fn run() {
                 }
                 "owc-quit" => return app.exit(0),
                 _ => {}
+            }
+            if id == CLOSE_WINDOW {
+                if let Some(window) = app.get_webview_window("main") {
+                    #[cfg(target_os = "macos")]
+                    let _ = window.hide();
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = window.close();
+                }
+                return;
             }
             if id == owc_command::INSTALL_OWC {
                 owc_command::install(app);

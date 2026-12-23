@@ -24,14 +24,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { useTabs } from "@/app/tabs";
-import { type WorkspaceTab, tabElementId } from "@/app/tabs-state";
+import { useResearch } from "@/app/research";
+import { type Research, hasCustomSql, researchElementId } from "@/app/research-state";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
 import {
-  CorpusTelemetry,
-  HOSTS_OVERVIEW_SQL,
-  StartPageMark,
   buildAgentCorpusChips,
   useStartPageCorpus,
 } from "@/components/start-page-corpus";
@@ -57,7 +54,6 @@ import {
   buildSqlContextChip,
   collectOutputs,
   hasPendingApproval,
-  isBlankAgentStartPage,
   loadLastHarnessId,
 } from "@/features/agent/state";
 import { useTimelineFollow } from "@/features/agent/use-timeline-follow";
@@ -98,9 +94,11 @@ function bannerErrorDetails(error: { message: string; raw?: string } | null): st
 const COMPOSER_MIN_HEIGHT_PX = 44;
 const COMPOSER_MAX_HEIGHT_PX = 208;
 
-function keyboardFocusIsOnTab(tabId: string): boolean {
+function keyboardFocusIsOnChrome(researchId: string): boolean {
   const focused = document.activeElement;
-  return focused?.id === tabElementId(tabId) && focused.matches(":focus-visible");
+  if (!focused) return false;
+  if (focused.id === researchElementId(researchId) && focused.matches(":focus-visible")) return true;
+  return Boolean(focused.closest('header [role="tablist"], aside[aria-label="Researches and navigation"]'));
 }
 
 function hasOpenOverlay(): boolean {
@@ -161,35 +159,39 @@ function removeMentionToken(value: string, match: MentionMatch): { text: string;
   return { text: `${before}${after}`, caret: before.length };
 }
 
-function openTabContextChoices(
-  tabs: readonly WorkspaceTab[],
-  currentTabId: string,
+function openResearchContextChoices(
+  researches: readonly Research[],
+  currentResearchId: string,
   attached: readonly AgentContextChip[],
 ): AgentContextChip[] {
   const attachedIds = new Set(attached.map((chip) => chip.id));
   const choices: AgentContextChip[] = [];
+  const ordered = [
+    ...researches.filter((item) => item.id === currentResearchId),
+    ...researches.filter((item) => item.id !== currentResearchId),
+  ];
 
-  for (const item of tabs) {
-    if (item.id === currentTabId) continue;
-    if (item.kind === "browse" && item.view.kind === "page") {
+  for (const item of ordered) {
+    if (item.browse.view.kind === "page") {
       const chip = buildBrowseContextChip({
-        url: item.view.hit.url,
-        site: item.view.hit.site,
-        title: item.view.hit.title,
-        observedAt: item.view.hit.observedAt,
+        url: item.browse.view.hit.url,
+        site: item.browse.view.hit.site,
+        title: item.browse.view.hit.title,
+        observedAt: item.browse.view.hit.observedAt,
       });
       if (!attachedIds.has(chip.id)) {
         attachedIds.add(chip.id);
         choices.push(chip);
       }
-    } else if (item.kind === "sql" && item.sql.trim().length > 0) {
+    }
+    if (hasCustomSql(item.sql) && item.sql.sql.trim().length > 0) {
       const summary =
-        item.run.status === "done"
-          ? `${count(item.run.result.rows.length, "row")} · ${item.run.result.coverage}`
+        item.sql.run.status === "done"
+          ? `${count(item.sql.run.result.rows.length, "row")} · ${item.sql.run.result.coverage}`
           : null;
-      const error = item.run.status === "failed" ? item.run.message : null;
+      const error = item.sql.run.status === "failed" ? item.sql.run.message : null;
       const chip = buildSqlContextChip({
-        sql: item.sql,
+        sql: item.sql.sql,
         summary,
         error,
         idSuffix: item.id,
@@ -319,15 +321,22 @@ function ContextChipPill({
   );
 }
 
-export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean }) {
+export function AgentScreen({
+  researchId,
+  tab,
+  active,
+}: {
+  researchId?: string;
+  tab: AgentTab;
+  active: boolean;
+}) {
   const {
     scope,
-    tabs,
-    openBrowseTab,
-    openSqlTab,
-    openUtilityTab,
-    convertAgentTabToBrowse,
-    convertAgentTabToSql,
+    researches,
+    openBrowse,
+    openSql,
+    openOperational,
+    setResearchView,
     setAgentDraft,
     setAgentHarness,
     addAgentContext,
@@ -341,10 +350,10 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     respondAgentPermission,
     updateAgentVisualSummary,
     toggleAgentCrawlWatch,
-  } = useTabs();
+  } = useResearch();
 
+  const currentId = researchId ?? tab.id;
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const startInputRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
 
@@ -386,8 +395,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     return () => window.removeEventListener("focus", onFocus);
   }, [active, noHarnessAvailable, harnessesQuery]);
 
-  const blankStartPage = isBlankAgentStartPage(tab);
-  const corpus = useStartPageCorpus(scope, active && blankStartPage);
+  const corpus = useStartPageCorpus(scope, active && tab.items.length === 0 && tab.contexts.length === 0);
   const liveChips = buildAgentCorpusChips(corpus);
   const busy = tab.sessionStatus === "starting" || tab.sessionStatus === "streaming";
   const pendingApproval = useMemo(() => hasPendingApproval(tab), [tab]);
@@ -395,8 +403,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   const hasOutputs = outputs.crawls.length + outputs.visuals.length + outputs.sqls.length > 0;
   const timelineEntries = useMemo(() => buildTimelineEntries(tab.items, busy), [tab.items, busy]);
   const contextChoices = useMemo(
-    () => openTabContextChoices(tabs, tab.id, tab.contexts),
-    [tabs, tab.id, tab.contexts],
+    () => openResearchContextChoices(researches, currentId, tab.contexts),
+    [researches, currentId, tab.contexts],
   );
 
   const latestTurnInfo = useMemo(() => {
@@ -429,8 +437,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   }, [tab.items]);
 
   const timelineFollow = useTimelineFollow({
-    tabId: tab.id,
-    active: active && !blankStartPage,
+    tabId: currentId,
+    active,
     scrollRef,
     contentRef,
     turnExpandedPastAnchor: latestTurnInfo.hasExpandedWork,
@@ -443,13 +451,13 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     const nextUserId = latestTurnInfo.latestUserId;
     if (nextUserId && nextUserId !== lastObservedUserIdRef.current) {
       lastObservedUserIdRef.current = nextUserId;
-      if (active && !blankStartPage) {
+      if (active) {
         timelineFollow.anchorToTurn(nextUserId);
       }
     } else if (!nextUserId) {
       lastObservedUserIdRef.current = null;
     }
-  }, [active, blankStartPage, latestTurnInfo.latestUserId, timelineFollow.anchorToTurn]);
+  }, [active, latestTurnInfo.latestUserId, timelineFollow.anchorToTurn]);
 
   useEffect(() => {
     setErrorDetailsOpen(false);
@@ -467,7 +475,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   );
 
   useEffect(() => {
-    if (!active || blankStartPage || pendingApprovalIds.length === 0) {
+    if (!active || pendingApprovalIds.length === 0) {
       setOffscreenApprovalId(null);
       return;
     }
@@ -498,12 +506,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     }
 
     return () => observer.disconnect();
-  }, [active, blankStartPage, pendingApprovalIds]);
+  }, [active, pendingApprovalIds]);
 
-  const rawMentionMatch = useMemo(() => {
-    if (blankStartPage) return null;
-    return findMentionMatch(tab.draft, mentionCursor);
-  }, [blankStartPage, tab.draft, mentionCursor]);
+  const rawMentionMatch = useMemo(() => findMentionMatch(tab.draft, mentionCursor), [tab.draft, mentionCursor]);
 
   const mentionMatch = useMemo(() => {
     if (!rawMentionMatch) return null;
@@ -528,29 +533,23 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
 
   useLayoutEffect(() => {
     if (!active) return;
-    if (blankStartPage) {
-      syncTextareaHeight(startInputRef.current, 68, COMPOSER_MAX_HEIGHT_PX);
-    } else {
-      syncTextareaHeight(inputRef.current, COMPOSER_MIN_HEIGHT_PX, COMPOSER_MAX_HEIGHT_PX);
-    }
-  }, [active, blankStartPage, tab.draft]);
+    syncTextareaHeight(inputRef.current, COMPOSER_MIN_HEIGHT_PX, COMPOSER_MAX_HEIGHT_PX);
+  }, [active, tab.draft]);
 
   const restoreComposerFocus = useCallback(() => {
     if (!active) return;
     queueMicrotask(() => {
       if (hasOpenOverlay()) return;
-      (blankStartPage ? startInputRef.current : inputRef.current)?.focus();
+      inputRef.current?.focus();
     });
-  }, [active, blankStartPage]);
+  }, [active]);
 
   useEffect(() => {
-    if (!active || keyboardFocusIsOnTab(tab.id)) return;
-    if (blankStartPage) {
-      startInputRef.current?.focus();
-    } else if (tab.items.length === 0) {
+    if (!active || keyboardFocusIsOnChrome(currentId)) return;
+    if (tab.items.length === 0) {
       inputRef.current?.focus();
     }
-  }, [active, blankStartPage, tab.id, tab.items.length]);
+  }, [active, currentId, tab.items.length]);
 
   useEffect(() => {
     if (!pendingJumpItemId) return;
@@ -563,9 +562,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
 
   function handleSelectMention(chip: AgentContextChip) {
     if (!mentionMatch) return;
-    addAgentContext(tab.id, chip);
+    addAgentContext(currentId, chip);
     const { text, caret } = removeMentionToken(tab.draft, mentionMatch);
-    setAgentDraft(tab.id, text);
+    setAgentDraft(currentId, text);
     setMentionCursor(caret);
     setMentionDismissedAt(null);
     queueMicrotask(() => {
@@ -581,32 +580,25 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
     const trimmed = tab.draft.trim();
     if (!trimmed) return;
     if (busy) {
-      enqueueAgentPrompt(tab.id, trimmed, tab.contexts);
+      enqueueAgentPrompt(currentId, trimmed, tab.contexts);
       setMentionCursor(0);
       restoreComposerFocus();
       return;
     }
     if (!selectedHarness) return;
     setMentionCursor(0);
-    void sendAgentPrompt(tab.id, trimmed, selectedHarness.id);
+    void sendAgentPrompt(currentId, trimmed, selectedHarness.id);
     restoreComposerFocus();
   }
 
   function handleStop() {
-    void cancelAgentTurn(tab.id);
+    void cancelAgentTurn(currentId);
     restoreComposerFocus();
   }
 
   function handlePermissionDecision(requestId: string, allow: boolean, sessionId?: string | null) {
-    void respondAgentPermission(tab.id, requestId, allow, sessionId);
+    void respondAgentPermission(currentId, requestId, allow, sessionId);
     restoreComposerFocus();
-  }
-
-  function handleStartTextareaKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      handleSubmit();
-    }
   }
 
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -689,9 +681,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   }
 
   function handleStarterPick(starter: string) {
-    setAgentDraft(tab.id, starter);
+    setAgentDraft(currentId, starter);
     setMentionCursor(starter.length);
-    (blankStartPage ? startInputRef.current : inputRef.current)?.focus();
+    inputRef.current?.focus();
   }
 
   const clampedMentionIndex =
@@ -704,268 +696,102 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
   const errorDetails = bannerErrorDetails(tab.bannerError);
 
   return (
-    <div hidden={!active} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      {blankStartPage ? (
-        active ? (
-          <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[19.5vh] pb-16">
-            <div className="flex w-full max-w-2xl flex-col items-center text-center">
-              <StartPageMark />
-              <CorpusTelemetry
-                corpus={corpus}
-                onOpenNetwork={() => openUtilityTab("network")}
-                onOpenCorpusSql={() => openSqlTab(HOSTS_OVERVIEW_SQL)}
-              />
-              <div
-                role="group"
-                aria-label="New tab mode"
-                className="mb-6 inline-flex rounded-xl border border-border bg-card p-1"
-              >
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="segment"
-                  aria-pressed={false}
-                  onClick={() => convertAgentTabToBrowse(tab.id)}
-                  className="h-7 min-w-24 px-3.5"
-                >
-                  <Compass className="size-3.5" />
-                  Browse
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="segment"
-                  aria-pressed={false}
-                  onClick={() => convertAgentTabToSql(tab.id)}
-                  className="h-7 min-w-24 px-3.5"
-                >
-                  <SquareTerminal className="size-3.5" />
-                  SQL
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="segment"
-                  aria-pressed={true}
-                  onClick={() => startInputRef.current?.focus()}
-                  className="h-7 min-w-24 px-3.5"
-                >
-                  <AgentIcon className="size-3.5" />
-                  Agent
-                </Button>
-              </div>
+    <div id={`research-panel-${currentId}-agent`} role="tabpanel" hidden={!active} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="pointer-events-none absolute top-4 right-5 z-20 flex justify-end">
+          <OutputsIsland
+            outputs={outputs}
+            scope={scope}
+            onJumpTo={handleJumpTo}
+            onOpenSql={(sql) => openSql(sql)}
+            onOpenCrawls={() => openOperational("crawls")}
+            onToggleCrawlWatch={(itemId) => toggleAgentCrawlWatch(currentId, itemId)}
+          />
+        </div>
 
-              {noHarnessAvailable ? (
-                <NoHarnessCard
-                  harnesses={harnesses}
-                  error={
-                    harnessesQuery.isError
-                      ? harnessesQuery.error instanceof Error
-                        ? harnessesQuery.error.message
-                        : String(harnessesQuery.error)
-                      : null
-                  }
-                  busy={harnessesQuery.isFetching}
-                  onRescan={() => void harnessesQuery.refetch()}
-                  onOpenBrowse={() => convertAgentTabToBrowse(tab.id)}
-                />
-              ) : (
-                <>
-                  <form
-                    className="mb-7 w-full rounded-[20px] border border-border bg-card px-5 py-4 text-left transition-colors focus-within:border-input"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      handleSubmit();
-                    }}
-                  >
-                    <textarea
-                      ref={startInputRef}
-                      rows={3}
-                      aria-label="Ask Agent"
-                      placeholder="Ask about saved pages, build charts or maps, or plan a crawl…"
-                      value={tab.draft}
-                      onChange={(event) => setAgentDraft(tab.id, event.target.value)}
-                      onKeyDown={handleStartTextareaKeyDown}
-                      className="max-h-52 w-full resize-none bg-transparent text-[14px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
-                    />
-                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        {contextChoices.length > 0 && (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="ghost"
-                                className="text-muted-foreground hover:text-foreground"
-                              >
-                                <Plus />
-                                Context
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="start" className="max-w-72 min-w-56">
-                              {contextChoices.map((chip) => (
-                                <DropdownMenuItem key={chip.id} onSelect={() => addAgentContext(tab.id, chip)}>
-                                  {chip.kind === "browse" ? <Globe /> : <SquareTerminal />}
-                                  <span className="truncate">{chip.label}</span>
-                                </DropdownMenuItem>
-                              ))}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        {harnessesQuery.isPending ? (
-                          <span className="inline-flex items-center gap-2 text-xs text-muted-foreground">
-                            <LoadingTiles />
-                            Checking harnesses…
-                          </span>
-                        ) : (
-                          selectedHarness && (
-                            <HarnessPicker
-                              harnesses={availableHarnesses}
-                              selected={selectedHarness}
-                              size="sm"
-                              menuSide="top"
-                              align="end"
-                              onSelect={(id) => setAgentHarness(tab.id, id)}
-                            />
-                          )
-                        )}
-                        <Button
-                          type="submit"
-                          size="icon"
-                          aria-label="Send"
-                          title="Send"
-                          disabled={!tab.draft.trim() || !selectedHarness || busy}
-                          className="rounded-full"
-                        >
-                          <ArrowUp />
-                        </Button>
-                      </div>
+        <div
+          ref={scrollRef}
+          data-agent-timeline="true"
+          data-following={timelineFollow.following ? "true" : "false"}
+          className={`min-h-0 flex-1 overflow-y-auto ${hasOutputs ? "lg:max-[1419px]:pr-[316px]" : ""}`}
+        >
+          <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 pt-6 pb-12">
+            {tab.items.length === 0 && (
+              <div className="flex flex-col items-center py-10 text-center">
+                {noHarnessAvailable ? (
+                  <NoHarnessCard
+                    harnesses={harnesses}
+                    error={
+                      harnessesQuery.isError
+                        ? harnessesQuery.error instanceof Error
+                          ? harnessesQuery.error.message
+                          : String(harnessesQuery.error)
+                        : null
+                    }
+                    busy={harnessesQuery.isFetching}
+                    onRescan={() => void harnessesQuery.refetch()}
+                    onOpenBrowse={() => setResearchView("browse", currentId)}
+                  />
+                ) : (
+                  <div className="max-w-lg space-y-3">
+                    <div className="mx-auto flex size-9 items-center justify-center rounded-full border bg-panel text-foreground">
+                      <AgentIcon className="size-4" aria-hidden="true" />
                     </div>
-                  </form>
-
-                  <div className="flex flex-wrap items-center justify-center gap-1.5">
-                    {liveChips.length > 0 ? (
-                      <>
-                        <span className="type-label mr-1">Ask</span>
-                        {liveChips.map((chip) => (
-                          <button
-                            key={chip.key}
-                            type="button"
-                            title={chip.title}
-                            onClick={() => handleStarterPick(chip.prompt)}
-                            className="inline-flex cursor-default items-center gap-1.5 rounded-full border border-border/60 bg-secondary/80 px-3 py-1 text-xs text-foreground/85 transition-colors hover:border-input hover:bg-accent hover:text-foreground"
-                          >
-                            <span>{chip.label}</span>
-                          </button>
-                        ))}
-                      </>
-                    ) : (
-                      <>
-                        <span className="type-label mr-1">Try</span>
-                        {STARTER_PROMPTS.map((starter) => (
+                    <div className="space-y-1">
+                      <h1 className="text-sm font-semibold text-foreground">
+                        {tab.contexts.length > 0
+                          ? "Ask Agent about your attached context"
+                          : "Investigate the corpus with Agent"}
+                      </h1>
+                      <p className="text-xs text-muted-foreground">
+                        {tab.contexts.length > 0
+                          ? "Your attached context chips below will be sent with your next message."
+                          : "Run read-only SQL, inspect pages, generate inline charts or maps, and request crawls with your approval."}
+                      </p>
+                    </div>
+                    {tab.contexts.length === 0 ? (
+                      <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                        {liveChips.length > 0
+                          ? liveChips.map((chip) => (
+                              <button
+                                key={chip.key}
+                                type="button"
+                                title={chip.title}
+                                onClick={() => handleStarterPick(chip.prompt)}
+                                className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                              >
+                                {chip.label}
+                              </button>
+                            ))
+                          : STARTER_PROMPTS.map((starter) => (
+                              <button
+                                key={starter}
+                                type="button"
+                                onClick={() => handleStarterPick(starter)}
+                                className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                              >
+                                {starter}
+                              </button>
+                            ))}
+                      </div>
+                    ) : tab.contexts.some((chip) => chip.kind === "browse") ? (
+                      <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                        {PAGE_CONTEXT_STARTERS.map((starter) => (
                           <button
                             key={starter}
                             type="button"
                             onClick={() => handleStarterPick(starter)}
-                            className="rounded-full bg-secondary px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                            className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                           >
                             {starter}
                           </button>
                         ))}
-                      </>
-                    )}
+                      </div>
+                    ) : null}
                   </div>
-                </>
-              )}
-            </div>
-          </div>
-        ) : null
-      ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div className="pointer-events-none absolute top-4 right-5 z-20 flex justify-end">
-            <OutputsIsland
-              outputs={outputs}
-              scope={scope}
-              onJumpTo={handleJumpTo}
-              onOpenSql={(sql) => openSqlTab(sql)}
-              onOpenCrawls={() => openUtilityTab("crawls")}
-              onToggleCrawlWatch={(itemId) => toggleAgentCrawlWatch(tab.id, itemId)}
-            />
-          </div>
-
-          <div
-            ref={scrollRef}
-            data-agent-timeline="true"
-            data-following={timelineFollow.following ? "true" : "false"}
-            className={`min-h-0 flex-1 overflow-y-auto ${hasOutputs ? "lg:max-[1419px]:pr-[316px]" : ""}`}
-          >
-            <div ref={contentRef} className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-6 pt-6 pb-12">
-              {tab.items.length === 0 && (
-                <div className="flex flex-col items-center py-10 text-center">
-                  {noHarnessAvailable ? (
-                    <NoHarnessCard
-                      harnesses={harnesses}
-                      error={
-                        harnessesQuery.isError
-                          ? harnessesQuery.error instanceof Error
-                            ? harnessesQuery.error.message
-                            : String(harnessesQuery.error)
-                          : null
-                      }
-                      busy={harnessesQuery.isFetching}
-                      onRescan={() => void harnessesQuery.refetch()}
-                    />
-                  ) : (
-                    <div className="max-w-lg space-y-3">
-                      <div className="mx-auto flex size-9 items-center justify-center rounded-full border bg-panel text-foreground">
-                        <AgentIcon className="size-4" aria-hidden="true" />
-                      </div>
-                      <div className="space-y-1">
-                        <h1 className="text-sm font-semibold text-foreground">
-                          {tab.contexts.length > 0
-                            ? "Ask Agent about your attached context"
-                            : "Investigate the corpus with Agent"}
-                        </h1>
-                        <p className="text-xs text-muted-foreground">
-                          {tab.contexts.length > 0
-                            ? "Your attached context chips below will be sent with your next message."
-                            : "Run read-only SQL, inspect pages, generate inline charts or maps, and request crawls with your approval."}
-                        </p>
-                      </div>
-                      {tab.contexts.length === 0 ? (
-                        <div className="flex flex-wrap justify-center gap-1.5 pt-1">
-                          {STARTER_PROMPTS.map((starter) => (
-                            <button
-                              key={starter}
-                              type="button"
-                              onClick={() => handleStarterPick(starter)}
-                              className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                            >
-                              {starter}
-                            </button>
-                          ))}
-                        </div>
-                      ) : tab.contexts.some((chip) => chip.kind === "browse") ? (
-                        <div className="flex flex-wrap justify-center gap-1.5 pt-1">
-                          {PAGE_CONTEXT_STARTERS.map((starter) => (
-                            <button
-                              key={starter}
-                              type="button"
-                              onClick={() => handleStarterPick(starter)}
-                              className="rounded-full bg-secondary px-3 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                            >
-                              {starter}
-                            </button>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              )}
+                )}
+              </div>
+            )}
 
               {timelineEntries.map((entry) => {
                 if (entry.kind === "fold") {
@@ -975,7 +801,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       group={entry}
                       expanded={expandedFolds.has(entry.id)}
                       onToggle={() => handleToggleFold(entry.id)}
-                      onOpenSql={(sql) => openSqlTab(sql)}
+                      onOpenSql={(sql) => openSql(sql)}
                     />
                   );
                 }
@@ -1004,15 +830,15 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       <AssistantMarkdown
                         text={item.text}
                         streaming={item.streaming}
-                        onOpenUrl={(url) => openBrowseTab(url)}
-                        onOpenSql={(sql) => openSqlTab(sql)}
+                        onOpenUrl={(url, newResearch) => openBrowse(url, { newResearch })}
+                        onOpenSql={(sql, newResearch) => openSql(sql, { newResearch })}
                       />
                     </article>
                   );
                 }
 
                 if (item.kind === "sql") {
-                  return <SqlWorkRow key={item.id} item={item} onOpenSql={(sql) => openSqlTab(sql)} />;
+                  return <SqlWorkRow key={item.id} item={item} onOpenSql={(sql) => openSql(sql)} />;
                 }
 
                 if (item.kind === "tool") {
@@ -1028,7 +854,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       onQuickReply={(draftText) => {
                         handlePermissionDecision(item.requestId, false, item.sessionId);
                         if (!tab.draft.trim()) {
-                          setAgentDraft(tab.id, draftText);
+                          setAgentDraft(currentId, draftText);
                         }
                         restoreComposerFocus();
                       }}
@@ -1041,7 +867,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <ViewApprovalCard
                       key={item.id}
                       item={item}
-                      onOpenSql={(sql) => openSqlTab(sql)}
+                      onOpenSql={(sql) => openSql(sql)}
                       onDecision={(allow) => handlePermissionDecision(item.requestId, allow, item.sessionId)}
                     />
                   );
@@ -1053,8 +879,8 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       key={item.id}
                       item={item}
                       scope={scope}
-                      onOpenCrawls={() => openUtilityTab("crawls")}
-                      onToggleWatch={() => toggleAgentCrawlWatch(tab.id, item.id)}
+                      onOpenCrawls={() => openOperational("crawls")}
+                      onToggleWatch={() => toggleAgentCrawlWatch(currentId, item.id)}
                     />
                   );
                 }
@@ -1085,9 +911,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       visual={item.visual}
                       scope={scope}
                       sqlNumber={item.sqlNumber}
-                      onOpenSql={(sql) => openSqlTab(sql)}
-                      onOpenUrl={(url) => openBrowseTab(url)}
-                      onResolved={(summary) => updateAgentVisualSummary(tab.id, item.id, summary)}
+                      onOpenSql={(sql, newResearch) => openSql(sql, { newResearch })}
+                      onOpenUrl={(url, newResearch) => openBrowse(url, { newResearch })}
+                      onResolved={(summary) => updateAgentVisualSummary(currentId, item.id, summary)}
                     />
                   </div>
                 );
@@ -1195,7 +1021,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       type="button"
                       size="xs"
                       variant="ghost"
-                      onClick={() => dismissAgentBannerError(tab.id)}
+                      onClick={() => dismissAgentBannerError(currentId)}
                       className="h-5 px-1.5 text-[11px] text-muted-foreground"
                     >
                       Dismiss
@@ -1237,7 +1063,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                           variant="ghost"
                           aria-label={`Edit queued message: ${queued.text}`}
                           onClick={() => {
-                            editQueuedPrompt(tab.id, queued.id);
+                            editQueuedPrompt(currentId, queued.id);
                             restoreComposerFocus();
                           }}
                           className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
@@ -1252,7 +1078,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                         variant="ghost"
                         aria-label={`Remove queued message: ${queued.crawlWakeup ? queued.crawlWakeup.summary : queued.text}`}
                         title="Remove queued message"
-                        onClick={() => removeQueuedPrompt(tab.id, queued.id)}
+                        onClick={() => removeQueuedPrompt(currentId, queued.id)}
                         className="size-5 text-muted-foreground hover:text-foreground"
                       >
                         <X className="size-3" />
@@ -1263,6 +1089,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
               </div>
             )}
 
+            {!(noHarnessAvailable && tab.items.length === 0) && (
             <form
               className="relative mx-auto w-full max-w-3xl rounded-[20px] border border-border bg-card px-5 py-4 transition-colors focus-within:border-input"
               onSubmit={(event) => {
@@ -1273,7 +1100,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
               {mentionMatch && (
                 <div
                   role="listbox"
-                  aria-label="Attach open tab"
+                  aria-label="Attach context"
                   className="absolute right-2 bottom-full left-2 z-30 mb-1.5 max-h-56 overflow-y-auto rounded-lg border bg-popover p-1 text-xs text-popover-foreground shadow-lg"
                 >
                   {mentionChoices.length > 0 ? (
@@ -1305,7 +1132,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       );
                     })
                   ) : (
-                    <div className="px-2 py-1.5 text-muted-foreground">No matching open Browse or SQL tabs</div>
+                    <div className="px-2 py-1.5 text-muted-foreground">No matching Browse or SQL context</div>
                   )}
                 </div>
               )}
@@ -1316,7 +1143,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <ContextChipPill
                       key={chip.id}
                       chip={chip}
-                      onRemove={() => removeAgentContext(tab.id, chip.id)}
+                      onRemove={() => removeAgentContext(currentId, chip.id)}
                     />
                   ))}
                 </div>
@@ -1328,15 +1155,15 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 aria-label="Ask Agent"
                 placeholder={
                   busy
-                    ? "Queue a follow-up message (Enter to queue, @ to mention an open tab)…"
-                    : "Ask a follow-up, build a visualisation, or type @ to attach a tab…"
+                    ? "Queue a follow-up message (Enter to queue, @ to attach context)…"
+                    : "Ask a follow-up, build a visualisation, or type @ to attach context…"
                 }
                 value={tab.draft}
                 onChange={(event) => {
                   const nextValue = event.target.value;
                   const nextCursor = event.target.selectionStart ?? nextValue.length;
                   setMentionCursor(nextCursor);
-                  setAgentDraft(tab.id, nextValue);
+                  setAgentDraft(currentId, nextValue);
                 }}
                 onSelect={(event) => {
                   const target = event.currentTarget;
@@ -1363,13 +1190,13 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                     <DropdownMenuContent align="start" className="max-w-72 min-w-56">
                       {contextChoices.length > 0 ? (
                         contextChoices.map((chip) => (
-                          <DropdownMenuItem key={chip.id} onSelect={() => addAgentContext(tab.id, chip)}>
+                          <DropdownMenuItem key={chip.id} onSelect={() => addAgentContext(currentId, chip)}>
                             {chip.kind === "browse" ? <Globe /> : <SquareTerminal />}
                             <span className="truncate">{chip.label}</span>
                           </DropdownMenuItem>
                         ))
                       ) : (
-                        <DropdownMenuItem disabled>No other open Browse or SQL tabs</DropdownMenuItem>
+                        <DropdownMenuItem disabled>No Browse or SQL context available</DropdownMenuItem>
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -1390,7 +1217,7 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                       disabled={busy}
                       menuSide="top"
                       align="end"
-                      onSelect={(id) => setAgentHarness(tab.id, id)}
+                      onSelect={(id) => setAgentHarness(currentId, id)}
                     />
                   ) : (
                     <Button
@@ -1442,9 +1269,9 @@ export function AgentScreen({ tab, active }: { tab: AgentTab; active: boolean })
                 </div>
               </div>
             </form>
+            )}
           </div>
         </div>
-      )}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import { AlertTriangle, Download, SquareTerminal, X } from "lucide-react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
@@ -135,7 +135,7 @@ export type RowsViewProps = {
 };
 
 export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps) {
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const openQuery = useOpenQuery("/browse", scope);
   const baseTable = rowsTableForFormat(capture.format);
   const supportsEmbeddedJson = capture.format === "html" || capture.format === "xml";
@@ -413,7 +413,14 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
             type="button"
             size="sm"
             variant="outline"
-            onClick={() => openQuery(rowsDraftSql(hit.site, capture.id, activeTable))}
+            onClick={(event) => {
+              const sql = rowsDraftSql(hit.site, capture.id, activeTable);
+              if (research) {
+                research.openSql(sql, { newResearch: event.metaKey || event.ctrlKey });
+                return;
+              }
+              openQuery(sql);
+            }}
           >
             <SquareTerminal />
             Open in SQL
@@ -505,13 +512,13 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
               className="relative max-h-48 shrink-0 overflow-auto border-t bg-panel px-4 py-3"
             >
               <div className="absolute top-2 right-2 flex items-center gap-1">
-                {tabs && (
+                {research && (
                   <Button
                     type="button"
                     size="xs"
                     variant="outline"
-                    onClick={() =>
-                      tabs.openAgentTab({
+                    onClick={(event) =>
+                      research.openAgent({
                         contexts: [
                           buildRowContextChip({
                             url: hit.url,
@@ -524,6 +531,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
                             values: selectedRow.values,
                           }),
                         ],
+                        newResearch: event.metaKey || event.ctrlKey,
                       })
                     }
                   >
@@ -549,7 +557,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
                   <X />
                 </Button>
               </div>
-              <dl className={`grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-xs ${tabs ? "pr-32" : "pr-8"}`}>
+              <dl className={`grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-xs ${research ? "pr-32" : "pr-8"}`}>
                 {columnSpecs.map((spec, colIndex) => (
                   <div key={spec.name} className="contents">
                     <dt className="font-mono text-muted-foreground">{spec.name}</dt>

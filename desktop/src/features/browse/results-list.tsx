@@ -1,6 +1,6 @@
 import { Download } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
@@ -57,7 +57,7 @@ function renderSnippet(snippet: string, terms: string[]): ReactNode {
 }
 
 export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const coverage = formatCoverage(reply);
   const siteCount = new Set(reply.results.map((hit) => hit.site)).size;
   const searchTerms = useMemo(() => extractSearchTerms(query), [query]);
@@ -116,8 +116,8 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
               <button
                 type="button"
                 onClick={(event) => {
-                  if (tabs && (event.metaKey || event.ctrlKey)) {
-                    tabs.openBrowseTab(hit.url);
+                  if (research && (event.metaKey || event.ctrlKey)) {
+                    research.openBrowse(hit.url, { newResearch: true });
                     return;
                   }
                   onOpenUrl(hit.url);

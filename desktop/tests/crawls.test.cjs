@@ -371,7 +371,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   assert.match(grid.textContent, /newsFinished.*offlineProgress unavailable.*slowChecking/);
   await act(async () => grid.parentNode.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
   assert.equal(calls.length, 2);
-  assert.equal(document.querySelector("aside a"), null);
+  assert.ok(document.querySelector("aside a") === null);
   await click("Starter logs");
   assert.match(document.querySelector("aside").textContent, /logs from vps/);
   await click("Open in SQL");
