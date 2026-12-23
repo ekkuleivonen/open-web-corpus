@@ -2,14 +2,6 @@ use super::*;
 use crate::{ArchiveChunk, ReadView, writer};
 use minicbor::bytes::ByteSlice;
 
-fn remove(path: &Path) -> io::Result<()> {
-    if path.try_exists()? {
-        fs::remove_file(path)?;
-        sync_dir(path.parent().unwrap())?;
-    }
-    Ok(())
-}
-
 pub(super) fn finish(root: &Path) -> io::Result<()> {
     let pending = root.join("dropping-input");
     if !pending.try_exists()? {
@@ -27,15 +19,11 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
     crate::parsed::write(&tmp, file)?;
     fs::rename(tmp, dir.join(hash.to_hex().as_str()))?;
     sync_dir(&dir)?;
-    remove(&writer::sealed(root, file.id, hash))?;
-    remove(&writer::segment_dir(root, &site).join(format!("{}-{hash}", file.id)))?;
-    remove(&writer::manifest(root, file.id))?;
-    remove(&writer::written(root, file.id))?;
-    remove(&writer::takeover(root, file.id))?;
-    remove(&writer::receipts(root, file.id))?;
-    remove(&dir.with_file_name(format!("through-{hash}")))?;
-    remove(&dir.with_file_name(format!("captures-{hash}")))?;
-    remove(&pending)
+    remove_file(&writer::sealed(root, file.id, hash))?;
+    forget(root, file.id, &takeover::location(root, &site, file))?;
+    remove_file(&dir.with_file_name(format!("through-{hash}")))?;
+    remove_file(&dir.with_file_name(format!("captures-{hash}")))?;
+    remove_file(&pending)
 }
 
 impl Store {
@@ -129,7 +117,7 @@ impl Store {
         let dir = self.segment_dir(&Segment::from_key(site));
         let marker = dir.join("transient");
         if archive {
-            remove(&marker)?;
+            remove_file(&marker)?;
         } else if !marker.try_exists()?
             && self.open_chunk(site).is_none()
             && self.sealed_chunks(site)?.is_empty()
@@ -150,7 +138,7 @@ impl Store {
             return Ok(());
         }
         let readers = self.publications.clone();
-        let mut work = || {
+        when_free(readers.as_deref(), || {
             let segment = Segment::from_key(site);
             let dir = self.segment_dir(&segment);
             let (view, read) = ReadView::open(&self.dir, segment.clone(), None)?;
@@ -183,11 +171,7 @@ impl Store {
             sync_dir(&dir)?;
             File::create(dir.join("transient"))?.sync_all()?;
             sync_dir(&dir)
-        };
-        match readers {
-            Some(readers) => readers.while_free(work).ok_or(io::ErrorKind::WouldBlock)?,
-            None => work(),
-        }
+        })?
     }
 
     pub fn drop_inputs(
@@ -242,20 +226,13 @@ impl Store {
     pub fn discard_tables(&self, site: &str) -> io::Result<()> {
         let segment = Segment::from_key(site);
         let dir = self.dir.join("index/parsed").join(segment.dir());
-        let work = || {
-            if dir.try_exists()? {
-                fs::remove_dir_all(&dir)?;
-                sync_dir(dir.parent().unwrap())?;
-            }
-            remove(
+        when_free(self.publications.as_deref(), || {
+            remove_dir(&dir)?;
+            remove_file(
                 &self
                     .segment_dir(&segment)
                     .join(format!("parsed-v{}", owc_parse::PARSER_VERSION)),
             )
-        };
-        match &self.publications {
-            Some(readers) => readers.while_free(work).ok_or(io::ErrorKind::WouldBlock)?,
-            None => work(),
-        }
+        })?
     }
 }

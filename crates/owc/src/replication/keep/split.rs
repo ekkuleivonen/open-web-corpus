@@ -1,5 +1,5 @@
 use super::*;
-use crate::replication::{LIVE_BYTES, Ordering, protocol::MAX_METADATA};
+use crate::replication::{LIVE_BYTES, protocol::MAX_METADATA};
 use bytes::Bytes;
 use iroh::endpoint::RecvStream;
 use owc_ranking::{root_site, segment_of_address, split_segment_key};
@@ -37,11 +37,8 @@ impl Delivery {
 
 impl Keep {
     pub(super) async fn splits(&self, peer: &Replication) {
-        let queue = &self.announcements.split;
         loop {
-            queue.ready.notified().await;
-            let pending = std::mem::take(&mut *queue.pending.lock().unwrap());
-            for ((site, _), _) in pending {
+            for site in self.announcements.split.next().await {
                 if let Err(error) = peer.split_segment(&site).await {
                     eprintln!("owc: keeping {site} until split confirmed: {error:#}");
                 }
@@ -176,10 +173,7 @@ impl Replication {
                     .all(|(key, confirmed)| holders(&board, key) == *confirmed)
             );
             holder.with_store(|s| -> Result<()> {
-                let (before, after) = work(&name, s)?;
-                used.update(Ordering::Relaxed, Ordering::Relaxed, |v| {
-                    v.saturating_sub(before).saturating_add(after)
-                });
+                account(&used, work(&name, s)?);
                 Ok(())
             })
         })

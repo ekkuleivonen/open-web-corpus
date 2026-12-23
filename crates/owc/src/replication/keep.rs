@@ -22,7 +22,7 @@ pub(super) use split::Delivery;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, Weak, atomic::AtomicU64},
     time::Duration,
 };
 use tokio::{
@@ -44,15 +44,16 @@ pub(super) struct View {
 
 impl View {
     pub(super) fn dispatchers(&self, site: &str) -> Vec<EndpointId> {
-        first_three(&ranking_for(&self.board, Job::Dispatch, site.as_bytes()))
+        ranks(&self.board, Job::Dispatch, site)
     }
 }
 
 pub(super) fn holders(view: &View, site: &str) -> Vec<EndpointId> {
-    archive_ranks(&view.board, site)
+    ranks(&view.board, Job::Archive, site)
 }
-fn archive_ranks(board: &[Offer<String>], site: &str) -> Vec<EndpointId> {
-    first_three(&ranking_for(board, Job::Archive, site.as_bytes()))
+
+fn ranks(board: &[Offer<String>], job: Job, site: &str) -> Vec<EndpointId> {
+    first_three(&ranking_for(board, job, site.as_bytes()))
 }
 
 fn first_three(order: &[impl AsRef<str> + Clone]) -> Vec<EndpointId> {
@@ -82,9 +83,9 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
             renders_pages: true,
         })
         .collect();
-    let first = archive_ranks(&board, "example.com");
+    let first = ranks(&board, Job::Archive, "example.com");
     board.reverse();
-    assert_eq!(first, archive_ranks(&board, "example.com"));
+    assert_eq!(first, ranks(&board, Job::Archive, "example.com"));
     assert_eq!(first.len(), 3);
 }
 
@@ -100,17 +101,16 @@ struct SegmentState {
 
 #[derive(Default)]
 struct Announcements {
-    cleanup: Mutex<BTreeSet<String>>,
-    clean: tokio::sync::Notify,
-    split: Queue,
+    cleanup: Queue<BTreeSet<String>>,
+    split: Queue<BTreeSet<String>>,
     start_index: Mutex<BTreeSet<String>>,
-    archive: Queue,
-    index: Queue,
+    archive: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
+    index: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
 }
 
 #[derive(Default)]
-struct Queue {
-    pending: Mutex<BTreeMap<(String, Option<EndpointId>), bool>>,
+struct Queue<T> {
+    pending: Mutex<T>,
     ready: tokio::sync::Notify,
 }
 
@@ -121,14 +121,28 @@ impl Announcements {
 
     fn announce(&self, site: &str, live: bool, failed: Option<EndpointId>) {
         if !live && failed.is_none() {
-            self.split.push(site, false, None);
+            self.split.push(site);
         }
         self.archive.push(site, live, failed);
         self.index.push(site, live, failed);
     }
 }
 
-impl Queue {
+impl<T: Default> Queue<T> {
+    async fn next(&self) -> T {
+        self.ready.notified().await;
+        std::mem::take(&mut *self.pending.lock().unwrap())
+    }
+}
+
+impl Queue<BTreeSet<String>> {
+    fn push(&self, site: &str) {
+        self.pending.lock().unwrap().insert(site.into());
+        self.ready.notify_one();
+    }
+}
+
+impl Queue<BTreeMap<(String, Option<EndpointId>), bool>> {
     fn push(&self, site: &str, live: bool, failed: Option<EndpointId>) {
         *self
             .pending
@@ -138,6 +152,43 @@ impl Queue {
             .or_default() |= live;
         self.ready.notify_one();
     }
+}
+
+fn account(used: &AtomicU64, (before, after): (u64, u64)) {
+    used.update(super::Ordering::Relaxed, super::Ordering::Relaxed, |v| {
+        v.saturating_sub(before).saturating_add(after)
+    });
+}
+
+fn free_space(
+    writer: &owc_crawl::CrawlStore,
+    used: &AtomicU64,
+    mut attempt: impl FnMut() -> io::Result<Option<u64>>,
+) -> io::Result<Option<u64>> {
+    loop {
+        writer.readers().wait_until_free();
+        match attempt() {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+            result => {
+                if let Ok(Some(freed)) = result {
+                    account(used, (freed, 0));
+                }
+                return result;
+            }
+        }
+    }
+}
+
+fn inputs(s: &owc_store::Store, site: &str, archive: bool) -> io::Result<Vec<ArchiveChunk>> {
+    if archive {
+        s.sealed_chunks(site)
+    } else {
+        s.known_inputs(site)
+    }
+}
+
+fn holds(s: &owc_store::Store, site: &str, archive: bool, hash: [u8; 32]) -> io::Result<bool> {
+    Ok(inputs(s, site, archive)?.iter().any(|f| f.hash == hash))
 }
 
 struct Pending {
@@ -180,11 +231,7 @@ pub(super) struct Keep {
 
 impl Keep {
     fn holders_for(&self, job: Job, site: &str) -> Vec<EndpointId> {
-        first_three(&ranking_for(
-            &self.view.borrow().board,
-            job,
-            site.as_bytes(),
-        ))
+        ranks(&self.view.borrow().board, job, site)
     }
 
     pub(super) fn archivers(&self, site: &str) -> Vec<EndpointId> {
@@ -304,14 +351,10 @@ impl Keep {
                 return false;
             }
             for (site, segment) in self.segments.lock().unwrap().iter_mut() {
-                if old.indexes(site)
-                    != first_three(&ranking_for(&view, Job::Index, site.as_bytes()))
-                {
+                if old.indexes(site) != ranks(&view, Job::Index, site) {
                     segment.forwarded.clear();
                 }
-                let before = holders(old, site);
-                let after = archive_ranks(&view, site);
-                if before != after {
+                if holders(old, site) != ranks(&view, Job::Archive, site) {
                     segment.confirmed.clear();
                     segment.receipts.send_replace(BTreeMap::new());
                 }
@@ -644,7 +687,7 @@ impl Keep {
                 else {
                     return;
                 };
-                self.announcements.split.push(&site, false, None);
+                self.announcements.split.push(&site);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
                     if only.is_some_and(|p| !holders.contains(&p)) {
@@ -680,9 +723,7 @@ impl Keep {
                 &self.announcements.archive
             };
             loop {
-                queue.ready.notified().await;
-                let sites = std::mem::take(&mut *queue.pending.lock().unwrap());
-                stream::iter(sites)
+                stream::iter(queue.next().await)
                     .for_each_concurrent(8, |((site, failed), live)| async move {
                         if index {
                             self.tell_index(peer, &site, live, failed).await;
@@ -789,7 +830,7 @@ impl Keep {
                     continue;
                 }
                 drop(writer);
-                self.announcements.split.push(&site, false, None);
+                self.announcements.split.push(&site);
                 self.repair(peer, &site).await;
                 self.index_reconcile(peer, &site, None, false).await;
                 break;
@@ -858,33 +899,23 @@ impl Keep {
         let view = self.view.subscribe();
         let announcements = self.announcements.clone();
         blocking(move || {
-            loop {
-                writer.readers().wait_until_free();
+            free_space(&writer, &used, || {
                 let current = view.borrow();
                 if self::holders(&current, &site) != holders {
-                    return Ok::<_, io::Error>(());
+                    return Ok(None);
                 }
-                match writer.with_store(|s| {
+                writer.with_store(|s| {
                     if current.indexes(&site).contains(&own) {
                         s.retain_index(&site, &files)?;
                         if s.transient(&site) {
                             announcements.index.push(&site, false, None);
                         }
-                        Ok(0)
+                        Ok(Some(0))
                     } else {
-                        s.let_go(&site, &files)
+                        s.let_go(&site, &files).map(Some)
                     }
-                }) {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    result => {
-                        let n = result?;
-                        used.update(super::Ordering::Relaxed, super::Ordering::Relaxed, |v| {
-                            v.saturating_sub(n)
-                        });
-                        return Ok(());
-                    }
-                }
-            }
+                })
+            })
         })
         .await??;
         Ok(())
@@ -1188,11 +1219,7 @@ impl Replication {
         }
         let (sealed, mut open, count) = self.archive_writer()?.with_store(|s| {
             Ok::<_, io::Error>((
-                if indexing {
-                    s.known_inputs(site)?
-                } else {
-                    s.sealed_chunks(site)?
-                },
+                inputs(s, site, !indexing)?,
                 s.open_chunk(site),
                 s.compacted_count(site)?,
             ))
@@ -1225,13 +1252,9 @@ impl Replication {
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
                 if indexing || keep.archivers(site).contains(&writer) {
-                    let files = self.archive_writer()?.with_store(|s| {
-                        if indexing {
-                            s.known_inputs(site)
-                        } else {
-                            s.sealed_chunks(site)
-                        }
-                    })?;
+                    let files = self
+                        .archive_writer()?
+                        .with_store(|s| inputs(s, site, !indexing))?;
                     if inventory(&files).as_bytes() == &header[17..] {
                         return Ok(true);
                     }
@@ -1318,16 +1341,7 @@ impl Replication {
                     holder.with_store(|s| -> Result<(bool, Option<u64>)> {
                         ensure!(s.compacted_count(&name)? == count);
                         s.select_storage(&name, archive)?;
-                        let known = |s: &owc_store::Store| -> io::Result<bool> {
-                            Ok((if archive {
-                                s.sealed_chunks(&name)?
-                            } else {
-                                s.known_inputs(&name)?
-                            })
-                            .iter()
-                            .any(|f| f.hash == file.hash))
-                        };
-                        if known(s)? {
+                        if holds(s, &name, archive, file.hash)? {
                             return Ok((false, None));
                         }
                         let mut sealed_here = false;
@@ -1335,7 +1349,7 @@ impl Replication {
                             if !s.following(&name) && s.open_chunk(&name).is_some() {
                                 s.seal_site(&name)?;
                                 sealed_here = true;
-                                if known(s)? {
+                                if holds(s, &name, archive, file.hash)? {
                                     return Ok((true, None));
                                 }
                             }

@@ -531,12 +531,7 @@ impl Replication {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved) if saved == file && sealed => {
-                    self.saved(site, id, file).await?;
-                    if let Some(count) = generation
-                        && !self.keep.archivers(site).contains(&self.endpoint.id())
-                    {
-                        self.keep.forwarded(site, count, id, &[file]);
-                    }
+                    self.delivered(site, id, file, generation).await?;
                     return Ok(true);
                 }
                 Reply::Saved(saved) if saved.id == file.id && !sealed => {
@@ -575,16 +570,27 @@ impl Replication {
             }
             if offset == file.end {
                 ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
-                self.saved(site, id, file).await?;
-                if let Some(count) = generation
-                    && !self.keep.archivers(site).contains(&self.endpoint.id())
-                {
-                    self.keep.forwarded(site, count, id, &[file]);
-                }
+                self.delivered(site, id, file, generation).await?;
                 return Ok(true);
             }
             ensure!(matches!(reply, Reply::More));
         }
+    }
+
+    async fn delivered(
+        &self,
+        site: &str,
+        id: EndpointId,
+        file: ArchiveChunk,
+        generation: Option<u32>,
+    ) -> Result<()> {
+        self.saved(site, id, file).await?;
+        if let Some(count) = generation
+            && !self.keep.archivers(site).contains(&self.endpoint.id())
+        {
+            self.keep.forwarded(site, count, id, &[file]);
+        }
+        Ok(())
     }
 }
 
@@ -626,13 +632,9 @@ impl Replication {
             writer.with_store(|s| {
                 let open = s.open_chunk(&site);
                 if open.is_none_or(|f| f.id != file)
-                    && let Some(seal) = (if s.transient(&site) {
-                        s.known_inputs(&site)?
-                    } else {
-                        s.sealed_chunks(&site)?
-                    })
-                    .into_iter()
-                    .find(|f| f.id == file)
+                    && let Some(seal) = inputs(s, &site, !s.transient(&site))?
+                        .into_iter()
+                        .find(|f| f.id == file)
                 {
                     return Ok(Reply::Saved(seal));
                 }
@@ -848,14 +850,7 @@ impl Replication {
                     && blake3::hash(&bytes).as_bytes() == &file.hash
                 {
                     s.select_storage(&name, archive)?;
-                    if (if archive {
-                        s.sealed_chunks(&name)?
-                    } else {
-                        s.known_inputs(&name)?
-                    })
-                    .iter()
-                    .any(|f| f.hash == file.hash)
-                    {
+                    if holds(s, &name, archive, file.hash)? {
                         return Ok::<_, anyhow::Error>(None);
                     }
                 }

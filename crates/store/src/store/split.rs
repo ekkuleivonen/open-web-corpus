@@ -1,7 +1,7 @@
 use super::*;
 use crate::{ArchiveChunk, archive::scan_entries, writer};
 use owc_ranking::{segment_key, segment_of_address, split_segment_key};
-use takeover::{install, location, remove};
+use takeover::location;
 
 struct Staging<'a> {
     path: &'a Path,
@@ -11,7 +11,7 @@ struct Staging<'a> {
 impl Drop for Staging<'_> {
     fn drop(&mut self) {
         if !self.committed {
-            let _ = remove(self.path);
+            let _ = remove_dir(self.path);
         }
     }
 }
@@ -62,37 +62,22 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
         let (site, old, new): (String, Vec<Commit>, Vec<Commit>) =
             minicbor::decode(&crate::parsed::checked(&marker)?).map_err(io::Error::other)?;
         for &file in &new {
-            install(&path(&stage, file), &path(root, file))?;
-            install(
-                &writer::manifest(&stage, file.id),
-                &writer::manifest(root, file.id),
-            )?;
-            install(&location(&stage, &site, file), &location(root, &site, file))?;
+            install_archive(&stage, root, &site, file)?;
         }
         let segment = Segment::from_key(&site).dir();
-        let input = stage.join("parts").join(&segment);
-        if input.try_exists()? {
-            let target = root.join("parts").join(&segment);
-            remove(&root.join("index/parsed").join(&segment))?;
-            remove(&target)?;
-            install(&input, &target)?;
-        }
+        install_rows(root, &segment, &stage.join("parts").join(&segment))?;
         for file in old {
             if !new
                 .iter()
                 .any(|f| f.hash == file.hash && path(root, *f) == path(root, file))
             {
-                remove(&path(root, file))?;
+                remove_file(&path(root, file))?;
             }
-            remove(&location(root, &site, file))?;
-            remove(&writer::manifest(root, file.id))?;
-            remove(&writer::written(root, file.id))?;
-            remove(&writer::takeover(root, file.id))?;
-            remove(&writer::receipts(root, file.id))?;
+            forget(root, file.id, &location(root, &site, file))?;
         }
-        remove(&marker)?;
+        remove_file(&marker)?;
     }
-    remove(&stage)
+    remove_dir(&stage)
 }
 
 impl Store {
@@ -334,7 +319,7 @@ impl Store {
         let before = self.segment_bytes(site)?;
         let segment = Segment::from_key(site);
         let stage = self.dir.join("compacting.tmp");
-        remove(&stage)?;
+        remove_dir(&stage)?;
         let mut staging = Staging {
             path: &stage,
             committed: false,
@@ -391,7 +376,7 @@ impl Store {
         crate::parsed::write(&plan, (site, commits(&old), commits(&new)))?;
         drop(next);
         let readers = self.publications.clone();
-        let work = || {
+        when_free(readers.as_deref(), || {
             fs::rename(plan, self.dir.join("compacting"))?;
             staging.committed = true;
             self.broken = true;
@@ -404,11 +389,7 @@ impl Store {
             self.broken = false;
             self.tell();
             Ok((before, self.segment_bytes(site)?))
-        };
-        match readers {
-            Some(readers) => readers.while_free(work).ok_or(io::ErrorKind::WouldBlock)?,
-            None => work(),
-        }
+        })?
     }
 }
 

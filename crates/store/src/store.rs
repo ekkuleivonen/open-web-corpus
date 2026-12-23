@@ -342,29 +342,85 @@ fn finish_retirement(dir: &Path) -> io::Result<()> {
         minicbor::decode(&crate::parsed::checked(&marker)?).map_err(io::Error::other)?;
     let segment = Segment::from_key(&site);
     for root in ["index/parsed", "parts"] {
-        let path = dir.join(root).join(segment.dir());
-        if path.try_exists()? {
-            fs::remove_dir_all(&path)?;
-            sync_dir(path.parent().unwrap())?;
-        }
+        remove_dir(&dir.join(root).join(segment.dir()))?;
     }
     for file in crate::writer::segment_files(dir, &site)? {
-        for path in [
-            file.path,
-            crate::writer::manifest(dir, file.id),
-            crate::writer::written(dir, file.id),
-            crate::writer::receipts(dir, file.id),
-            crate::writer::takeover(dir, file.id),
-            file.location,
-        ] {
-            if path.try_exists()? {
-                fs::remove_file(&path)?;
-                sync_dir(path.parent().unwrap())?;
-            }
-        }
+        remove_file(&file.path)?;
+        forget(dir, file.id, &file.location)?;
     }
     fs::remove_file(marker)?;
     sync_dir(dir)
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    removed(path, fs::remove_file(path))
+}
+
+fn remove_dir(path: &Path) -> io::Result<()> {
+    removed(path, fs::remove_dir_all(path))
+}
+
+fn removed(path: &Path, result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Ok(()) => sync_dir(path.parent().unwrap()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn install(source: &Path, target: &Path) -> io::Result<()> {
+    if source.try_exists()? {
+        make_dirs(target.parent().unwrap())?;
+        fs::rename(source, target)?;
+        sync_dir(target.parent().unwrap())?;
+        sync_dir(source.parent().unwrap())?;
+    } else if !target.try_exists()? {
+        return Err(corrupt("missing staged takeover file".into()));
+    }
+    Ok(())
+}
+
+fn forget(root: &Path, id: u64, location: &Path) -> io::Result<()> {
+    remove_file(&crate::writer::manifest(root, id))?;
+    remove_file(&crate::writer::written(root, id))?;
+    remove_file(&crate::writer::takeover(root, id))?;
+    remove_file(&crate::writer::receipts(root, id))?;
+    remove_file(location)
+}
+
+fn install_archive(stage: &Path, root: &Path, site: &str, file: Commit) -> io::Result<()> {
+    let hash = file.hash.into();
+    install(
+        &crate::writer::sealed(stage, file.id, hash),
+        &crate::writer::sealed(root, file.id, hash),
+    )?;
+    install(
+        &crate::writer::manifest(stage, file.id),
+        &crate::writer::manifest(root, file.id),
+    )?;
+    install(
+        &takeover::location(stage, site, file),
+        &takeover::location(root, site, file),
+    )
+}
+
+fn install_rows(root: &Path, segment: &Path, rows: &Path) -> io::Result<()> {
+    if rows.try_exists()? {
+        let target = root.join("parts").join(segment);
+        remove_dir(&root.join("index/parsed").join(segment))?;
+        remove_dir(&target)?;
+        install(rows, &target)?;
+    }
+    Ok(())
+}
+
+fn when_free<T>(readers: Option<&crate::Readers>, work: impl FnOnce() -> T) -> io::Result<T> {
+    match readers {
+        Some(readers) => readers
+            .while_free(work)
+            .ok_or_else(|| io::ErrorKind::WouldBlock.into()),
+        None => Ok(work()),
+    }
 }
 
 impl Store {
@@ -400,7 +456,7 @@ impl Store {
         index::finish(dir)?;
         takeover::finish(dir)?;
         split::finish(dir)?;
-        takeover::remove(&dir.join("split-inputs.tmp"))?;
+        remove_dir(&dir.join("split-inputs.tmp"))?;
         let segments = segments_in(&dir.join("parts"))?;
         let mut store = Store {
             archive_sites: BTreeSet::new(),
@@ -1410,10 +1466,7 @@ impl Store {
             sync_dir(&self.dir)?;
             finish_retirement(&self.dir)
         };
-        let result = match &self.publications {
-            Some(readers) => readers.while_free(work).ok_or(io::ErrorKind::WouldBlock)?,
-            None => work(),
-        };
+        let result = when_free(self.publications.as_deref(), work)?;
         self.broken |= result.is_err();
         result?;
         self.segments.remove(&segment);
@@ -1779,4 +1832,51 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_check
         assert_eq!(store.keep_rows(&segment, capture).unwrap().input_bytes, 0);
     }
     assert_eq!(store.records(&segment).unwrap().len(), captures.len() + 1);
+}
+
+#[cfg(test)]
+#[test]
+fn retirement_interrupted_after_any_metadata_removal_finishes_on_reopen() -> io::Result<()> {
+    let names = ["manifest", "written", "takeover", "receipts"];
+    for stuck in names {
+        let dir = crate::test_peer::folder()?;
+        let site = "example.com";
+        let segment = Segment::from_key(site);
+        let mut store = Store::open(dir.path())?;
+        store.record_response(
+            &segment,
+            CaptureRecord::new("https://example.com/", 1, "crawl"),
+            None,
+            None,
+        )?;
+        store.seal()?;
+        let files = store.sealed_chunks(site)?;
+        let [file] = files[..] else {
+            panic!("expected one sealed file");
+        };
+        let root = dir.path();
+        let paths = [
+            crate::writer::manifest(root, file.id),
+            crate::writer::written(root, file.id),
+            crate::writer::takeover(root, file.id),
+            crate::writer::receipts(root, file.id),
+        ];
+        let location = crate::writer::segment_files(root, site)?.remove(0).location;
+        let blocked = &paths[names.iter().position(|n| *n == stuck).unwrap()];
+        remove_file(blocked)?;
+        fs::create_dir(blocked)?;
+        fs::write(blocked.join("entry"), b"")?;
+        assert!(store.let_go(site, &files).is_err(), "{stuck}");
+        drop(store);
+        assert!(location.exists(), "{stuck}");
+        fs::remove_dir_all(blocked)?;
+        fs::write(blocked, b"")?;
+        let store = Store::open(root)?;
+        for path in paths.iter().chain([&location]) {
+            assert!(!path.exists(), "{stuck}: {} survived", path.display());
+        }
+        assert!(store.sealed_chunks(site)?.is_empty());
+        assert!(!root.join("retiring").exists());
+    }
+    Ok(())
 }
