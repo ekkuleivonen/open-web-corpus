@@ -109,23 +109,26 @@ impl Replication {
             .await?;
         let space = self.reserve(old.end + owc_store::fingerprint::INPUT_BYTES)?;
         ensure!(space.fits_capture(&self.settings));
-        blocking(move || {
+        Ok(blocking(move || {
             let _permit = permit;
             let _space = space;
-            loop {
-                store.readers().wait_until_free();
+            let taken = free_space(&store, &used, || {
                 let board = view.borrow();
                 let ranks = holders(&board, &name);
-                ensure!(ranks.contains(&own) && ranks.contains(&peer));
-                let result = store.with_store(|s| -> Result<_> {
+                if !ranks.contains(&own) || !ranks.contains(&peer) {
+                    return Err(io::Error::other("archive holders changed"));
+                }
+                store.with_store(|s| {
                     let current = s.open_chunk(&name).filter(|f| f.id == file.id).or(s
                         .sealed_chunks(&name)?
                         .into_iter()
                         .find(|f| f.id == file.id));
                     if current == Some(file) && s.open_chunk(&name) != current {
-                        return Ok(Some(Ok(0)));
+                        return Ok(Some(0));
                     }
-                    ensure!(current == Some(old));
+                    if current != Some(old) {
+                        return Err(io::Error::other("archive changed before takeover"));
+                    }
                     if s.written_here(&name, file.id)? {
                         if s.confirmed_past(file, &ranks)? {
                             return Ok(None);
@@ -133,24 +136,14 @@ impl Replication {
                     } else if !downstream(&ranks, peer, own) {
                         return Ok(None);
                     }
-                    Ok(Some(s.take_seal(&name, file)))
-                })?;
-                match result {
-                    None => return Ok(false),
-                    Some(Err(e)) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    Some(result) => {
-                        let freed = result?;
-                        used.update(
-                            super::super::Ordering::Relaxed,
-                            super::super::Ordering::Relaxed,
-                            |n| n.saturating_sub(freed),
-                        );
-                        announcements.committed(&name, false);
-                        return Ok::<_, anyhow::Error>(true);
-                    }
-                }
+                    s.take_seal(&name, file).map(Some)
+                })
+            })?;
+            if taken.is_some() {
+                announcements.committed(&name, false);
             }
+            Ok::<_, io::Error>(taken.is_some())
         })
-        .await?
+        .await??)
     }
 }

@@ -16,30 +16,6 @@ struct Change {
     extra: Option<Commit>,
 }
 
-pub(super) fn remove(path: &Path) -> io::Result<()> {
-    if path.try_exists()? {
-        if path.is_dir() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
-        }
-        sync_dir(path.parent().unwrap())?;
-    }
-    Ok(())
-}
-
-pub(super) fn install(source: &Path, target: &Path) -> io::Result<()> {
-    if source.try_exists()? {
-        make_dirs(target.parent().unwrap())?;
-        fs::rename(source, target)?;
-        sync_dir(target.parent().unwrap())?;
-        sync_dir(source.parent().unwrap())?;
-    } else if !target.try_exists()? {
-        return Err(corrupt("missing staged takeover file".into()));
-    }
-    Ok(())
-}
-
 pub(super) fn location(root: &Path, site: &str, file: Commit) -> PathBuf {
     segment_dir(root, site).join(format!(
         "{}-{}",
@@ -67,41 +43,39 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
             extra,
         } = minicbor::decode(&crate::parsed::checked(&marker)?).map_err(io::Error::other)?;
         for file in extra.into_iter().chain(prefix) {
-            install(
-                &sealed(&stage, file.id, file.hash.into()),
-                &sealed(root, file.id, file.hash.into()),
-            )?;
-            install(&manifest(&stage, file.id), &manifest(root, file.id))?;
-            install(&location(&stage, &site, file), &location(root, &site, file))?;
+            install_archive(&stage, root, &site, file)?;
         }
-        let segment = Segment::from_key(&site).dir();
-        let target = root.join("parts").join(&segment);
-        if stage.join("offsets").try_exists()? {
-            remove(&root.join("index/parsed").join(segment))?;
-            remove(&target)?;
-            install(&stage.join("offsets"), &target)?;
-        }
-        remove(&location(root, &site, old))?;
+        install_rows(
+            root,
+            &Segment::from_key(&site).dir(),
+            &stage.join("offsets"),
+        )?;
+        remove_file(&location(root, &site, old))?;
         if prefix.is_none() {
-            remove(&manifest(root, old.id))?;
+            remove_file(&manifest(root, old.id))?;
         }
         if extra.is_none_or(|f| f.hash != old.hash) {
-            remove(&sealed(root, old.id, old.hash.into()))?;
+            remove_file(&sealed(root, old.id, old.hash.into()))?;
         }
-        remove(&writer::written(root, old.id))?;
-        remove(&writer::receipts(root, old.id))?;
+        remove_file(&writer::written(root, old.id))?;
+        remove_file(&writer::receipts(root, old.id))?;
         if let Some(file) = prefix {
             mark(root, file.id, &file.hash)?;
         } else {
-            remove(&writer::takeover(root, old.id))?;
+            remove_file(&writer::takeover(root, old.id))?;
         }
-        remove(&marker)?;
+        remove_file(&marker)?;
     }
-    remove(&stage)
+    remove_dir(&stage)
 }
 
-fn stage_file(root: &Path, site: &str, id: u64, bytes: &[u8]) -> io::Result<Commit> {
-    let hash = blake3::hash(bytes);
+fn stage_file(
+    root: &Path,
+    site: &str,
+    id: u64,
+    bytes: &[u8],
+    hash: blake3::Hash,
+) -> io::Result<Commit> {
     let file = Commit {
         id,
         end: bytes.len() as u64,
@@ -134,18 +108,21 @@ impl Change {
     fn other_copies(
         &self,
         root: &Path,
-        end: u64,
+        removed: &[u8],
     ) -> io::Result<BTreeMap<[u8; 32], (Location, u64)>> {
         let mut copies = BTreeMap::new();
         if self.extra.is_some() {
             return Ok(copies);
         }
         let mut wanted = HashSet::new();
-        let (path, _) = writer::resolve(root, self.old.id)?;
-        crate::scan_warc(&path, end, Bodies::None, |row, _| {
-            wanted.insert(row.capture_id);
-            Ok(true)
-        })?;
+        let mut input = io::Cursor::new(removed);
+        while input.position() < removed.len() as u64 {
+            if let Entry::Capture(row) =
+                read_entry(&mut input, None, Bodies::None, removed.len() as u64)?
+            {
+                wanted.insert(row.capture_id);
+            }
+        }
         for file in writer::segment_files(root, &self.site)? {
             if wanted.is_empty() {
                 break;
@@ -173,7 +150,7 @@ impl Change {
         Ok(copies)
     }
 
-    fn offsets(&self, root: &Path, stage: &Path) -> io::Result<()> {
+    fn offsets(&self, root: &Path, stage: &Path, removed: &[u8]) -> io::Result<()> {
         let segment = Segment::from_key(&self.site);
         let dir = root.join("parts").join(segment.dir());
         let out = stage.join("offsets");
@@ -181,7 +158,7 @@ impl Change {
         let head =
             Checkpoint::read(&dir)?.ok_or_else(|| corrupt("missing site checkpoint".into()))?;
         let end = self.prefix.map_or(0, |f| f.end);
-        let copies = self.other_copies(root, end)?;
+        let copies = self.other_copies(root, removed)?;
         let mut inputs = Builder::default();
         let mut next = 1;
         let mut last = None;
@@ -310,11 +287,7 @@ impl Store {
 
     pub fn take_seal(&mut self, site: &str, file: ArchiveChunk) -> io::Result<u64> {
         let readers = self.publications.clone();
-        let mut work = || self.replace_archive(site, file);
-        match readers {
-            Some(readers) => readers.while_free(work).ok_or(io::ErrorKind::WouldBlock)?,
-            None => work(),
-        }
+        when_free(readers.as_deref(), || self.replace_archive(site, file))?
     }
 
     fn replace_archive(&mut self, site: &str, file: ArchiveChunk) -> io::Result<u64> {
@@ -342,9 +315,14 @@ impl Store {
         let (_, mut input) = writer::resolve(&self.dir, file.id)?;
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes)?;
-        if old.end != bytes.len() as u64
-            || blake3::hash(&bytes).as_bytes() != &old.hash
-            || blake3::hash(&bytes[..file.end as usize]).as_bytes() != &file.hash
+        if old.end != bytes.len() as u64 {
+            return Err(corrupt("wrong takeover prefix".into()));
+        }
+        let (before, after) = bytes.split_at(file.end as usize);
+        let mut hash = blake3::Hasher::new();
+        let before_hash = hash.update(before).finalize();
+        if hash.update(after).finalize().as_bytes() != &old.hash
+            || before_hash.as_bytes() != &file.hash
         {
             return Err(corrupt("wrong takeover prefix".into()));
         }
@@ -355,16 +333,15 @@ impl Store {
             return Ok(0);
         }
         let stage = self.dir.join("takeover.tmp");
-        remove(&stage)?;
-        let (before, after) = bytes.split_at(file.end as usize);
+        remove_dir(&stage)?;
         let prefix = if before.is_empty() {
             None
         } else {
-            Some(stage_file(&stage, site, file.id, before)?)
+            Some(stage_file(&stage, site, file.id, before, before_hash)?)
         };
         let extra = if keep {
             let id = self.free_archive_id(file.id)?;
-            Some(stage_file(&stage, site, id, after)?)
+            Some(stage_file(&stage, site, id, after, blake3::hash(after))?)
         } else {
             None
         };
@@ -378,7 +355,7 @@ impl Store {
             prefix,
             extra,
         };
-        change.offsets(&self.dir, &stage)?;
+        change.offsets(&self.dir, &stage, after)?;
         let plan = stage.join("plan");
         crate::parsed::write(&plan, &change)?;
         if open.is_some() {

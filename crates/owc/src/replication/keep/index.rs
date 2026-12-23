@@ -29,7 +29,7 @@ impl Replication {
         let announcements = self.keep.announcements.clone();
         owc_store::RowsPolicy {
             index_site: Box::new(move |site| peer.keep.indexers(site).contains(&own)),
-            published: Box::new(move |site| announcements.cleanup(site)),
+            published: Box::new(move |site| announcements.cleanup.push(site)),
             ..Default::default()
         }
     }
@@ -42,13 +42,6 @@ impl Replication {
     }
 }
 
-impl Announcements {
-    pub(super) fn cleanup(&self, site: &str) {
-        self.cleanup.lock().unwrap().insert(site.into());
-        self.clean.notify_one();
-    }
-}
-
 impl Keep {
     pub(super) fn forwarded(&self, site: &str, count: u32, id: EndpointId, files: &[ArchiveChunk]) {
         let mut segments = self.segments.lock().unwrap();
@@ -56,14 +49,12 @@ impl Keep {
         for file in files {
             segment.forwarded.insert((count, file.hash), id);
         }
-        self.announcements.cleanup(site);
+        self.announcements.cleanup.push(site);
     }
 
     pub(super) async fn cleanup_indexes(&self, peer: &Replication) {
         loop {
-            self.announcements.clean.notified().await;
-            let sites = std::mem::take(&mut *self.announcements.cleanup.lock().unwrap());
-            for site in sites {
+            for site in self.announcements.cleanup.next().await {
                 if let Err(e) = self.cleanup_index(peer, site).await {
                     eprintln!("owc: retiring index inputs: {e:#}");
                 }
@@ -89,12 +80,11 @@ impl Keep {
             .unwrap_or_default();
         let announcements = self.announcements.clone();
         let removed = blocking(move || {
-            loop {
-                writer.readers().wait_until_free();
+            let freed = free_space(&writer, &used, || {
                 let board = view.borrow();
                 let archives = holders(&board, &site);
                 if archives.is_empty() {
-                    return Ok::<_, io::Error>(None);
+                    return Ok(None);
                 }
                 let indexes = board.indexes(&site);
                 let archive = archives.contains(&own);
@@ -133,19 +123,13 @@ impl Keep {
                     }
                     Ok(0)
                 });
-                match result {
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    result => {
-                        let bytes = result?;
-                        used.update(
-                            super::super::Ordering::Relaxed,
-                            super::super::Ordering::Relaxed,
-                            |n| n.saturating_sub(bytes),
-                        );
-                        return Ok((bytes > 0).then_some((site, forwarded)));
-                    }
-                }
-            }
+                result.map(Some)
+            })?;
+            Ok::<_, io::Error>(
+                freed
+                    .is_some_and(|bytes| bytes > 0)
+                    .then_some((site, forwarded)),
+            )
         })
         .await??;
         if let Some((site, confirmed)) = removed
@@ -187,7 +171,7 @@ impl Keep {
         let archives = self.archivers(site);
         let indexes = self.indexers(site);
         if !live {
-            self.announcements.cleanup(site);
+            self.announcements.cleanup.push(site);
         }
         let taking_over =
             failed.is_none() && self.announcements.start_index.lock().unwrap().remove(site);
@@ -238,7 +222,7 @@ impl Keep {
         let own = peer.endpoint.id();
         let archives = self.archivers(site);
         let indexes = self.indexers(site);
-        self.announcements.cleanup(site);
+        self.announcements.cleanup.push(site);
         self.announcements.index.push(site, live, None);
         if self.feeds_index(peer, site, &archives) {
             for id in indexes {
