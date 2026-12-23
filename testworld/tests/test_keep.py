@@ -473,7 +473,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         while True:
             entries = json.loads(self.world.owc(displaced, 'logs', '--json', '--limit', '100'))['entries']
             if any(e['fields'].get('site') == site and e['fields'].get('holder') == replacement
-                   and e['fields']['what'] == 'keeping site until holder confirms' for e in entries):
+                   and e['fields'].get('message') == 'keeping site until holder confirms' for e in entries):
                 break
             self.assertLess(time.monotonic(), deadline, entries)
             time.sleep(0.5)

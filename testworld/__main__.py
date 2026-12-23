@@ -63,8 +63,14 @@ def requests():
 
 def events():
     for line in the_world().must_be_up().events():
-        rest = " ".join(f"{key}={value}" for key, value in line.items() if key not in ("time", "on", "what"))
-        print(f"{line['time']} {line['on']:<10} {line['what']} {rest}".rstrip())
+        rest = " ".join(
+            f"{key}={value}"
+            for key, value in line.items()
+            if key not in ("timestamp", "on", "level", "message", "target")
+        )
+        print(
+            f"{line.get('timestamp', '')} {line['on']:<10} {line.get('level', ''):<5} {line.get('message', '')} {rest}".rstrip()
+        )
     print("in a test: self.world.events()", file=sys.stderr)
 
 

@@ -13,7 +13,7 @@ class Events(WorldTest):
         asked = self.world.requests()
         deadline = time.monotonic() + 5
         while True:
-            fetches = [line for line in self.world.events() if line["what"] == "fetch"]
+            fetches = [line for line in self.world.events() if line.get("message") == "fetch"]
             if len(fetches) >= len(asked) or time.monotonic() > deadline:
                 break
             time.sleep(0.2)

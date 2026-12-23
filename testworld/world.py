@@ -30,7 +30,7 @@ CARRIER = "carrier-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
 PEER_LOG = "/tmp/owc-peer.log"
-EVENTS = 'cd "$HOME/.local/share/owc/peer" 2>/dev/null && cat logs.older.jsonl logs.jsonl 2>/dev/null; true'
+EVENTS = 'cd "$HOME/.local/share/owc/peer/logs" 2>/dev/null && for f in logs.*.jsonl; do [ -f "$f" ] && cat "$f"; done; true'
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
 READY = {"test": ["CMD", "test", "-f", "/tmp/ready"], "interval": "1s", "retries": 30}
@@ -672,7 +672,10 @@ class World:
         return lines
 
     def events(self):
-        return sorted((line for peer in self.peers for line in self.events_on(peer)), key=lambda line: line["time"])
+        return sorted(
+            (line for peer in self.peers for line in self.events_on(peer)),
+            key=lambda line: line.get("timestamp", ""),
+        )
 
     def logs(self, peer):
         self.known(peer)
@@ -712,7 +715,7 @@ class World:
         for peer in self.peers:
             with contextlib.suppress(CommandFailed):
                 lines.extend(self.events_on(peer))
-        lines.sort(key=lambda line: line["time"])
+        lines.sort(key=lambda line: line.get("timestamp", ""))
         (self.folder / "events.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
         for peer in self.peers:
             with contextlib.suppress(CommandFailed):
