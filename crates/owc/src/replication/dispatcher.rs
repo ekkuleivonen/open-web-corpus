@@ -331,7 +331,17 @@ impl Replication {
             updates,
             done,
         } = submission;
+        let crawl = name.clone();
         let result = self.save_and_collect(request, name, began, updates).await;
+        match &result {
+            Ok(report) => tracing::info!(
+                %crawl,
+                captured = report.captured,
+                ending = ?report.ending,
+                "crawl ended"
+            ),
+            Err(error) => tracing::warn!(%crawl, error = format!("{error:#}"), "crawl stopped"),
+        }
         let _ = done.send(result);
     }
 
@@ -355,6 +365,13 @@ impl Replication {
             "crawl already exists"
         );
         let state = self.save_dispatch(&self.new_dispatch(saved)).await?;
+        tracing::info!(
+            %site,
+            crawl = %name,
+            pattern = %request.pattern,
+            limit = request.limit,
+            "crawl saved"
+        );
         let _ = updates.try_send(Update::Saved {
             name: format!("{site}/{name}"),
             copies: 1,
@@ -408,6 +425,7 @@ impl Replication {
         let Some((state, _running)) = self.resume_dispatch(site, name).await? else {
             return Ok(());
         };
+        tracing::info!(%site, crawl = %name, "crawl resumed");
         self.dispatch_job(site, state.footprint()?.0).await?;
         if self.local_dispatch(site, name).await?.as_ref() != Some(&state) {
             return Ok(());

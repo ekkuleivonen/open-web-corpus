@@ -390,7 +390,9 @@ impl Replication {
         }
         let local = match self.load_segments(site).await {
             Ok(Stored::Valid(record)) if !ranks.contains(&own) => {
-                let _ = self.hand_over_segments(site, &ranks, record).await;
+                if let Err(error) = self.hand_over_segments(site, &ranks, record).await {
+                    tracing::warn!(%site, error = format!("{error:#}"), "segment hand-over failed");
+                }
                 return;
             }
             Ok(Stored::Valid(record)) => record,
@@ -427,7 +429,9 @@ impl Replication {
         {
             return;
         }
-        let _ = self.raise_segment_count(site, local.count).await;
+        if let Err(error) = self.raise_segment_count(site, local.count).await {
+            tracing::warn!(%site, error = format!("{error:#}"), "raising the segment count failed");
+        }
     }
 
     pub(super) async fn reconcile_segments(&self, only: Option<EndpointId>) {

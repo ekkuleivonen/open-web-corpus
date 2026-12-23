@@ -40,7 +40,11 @@ impl Keep {
         loop {
             for site in self.announcements.split.next().await {
                 if let Err(error) = peer.split_segment(&site).await {
-                    eprintln!("owc: keeping {site} until split confirmed: {error:#}");
+                    tracing::warn!(
+                        %site,
+                        error = format!("{error:#}"),
+                        "keeping site until split confirmed"
+                    );
                 }
             }
         }

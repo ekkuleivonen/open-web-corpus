@@ -381,7 +381,7 @@ impl Replication {
         let counter = match self.next_counter() {
             Ok(counter) => counter,
             Err(error) => {
-                eprintln!("owc: cannot save peer report counter: {error}");
+                tracing::warn!(%error, "cannot save peer report counter");
                 self.peer_reports.lock().unwrap().revised = true;
                 return;
             }

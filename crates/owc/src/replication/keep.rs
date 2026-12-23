@@ -632,7 +632,7 @@ impl Keep {
             })
             .await
             {
-                eprintln!("owc: confirming captures: {e}");
+                tracing::warn!(error = %e, "confirming captures failed");
                 return;
             }
         }
