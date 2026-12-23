@@ -1,8 +1,9 @@
-use crate::connection::Target;
+use crate::connection::{Connections, Target};
 use crate::{bundled_owc, ssh::remote_command};
 use owc_control::resolve_data_dir;
 
 use std::{path::Path, process::Stdio, time::Duration};
+use tauri::State;
 use tokio::{io::AsyncReadExt, process::Command, time::timeout};
 
 const MAX_BYTES: u64 = 34 << 20;
@@ -15,7 +16,14 @@ pub async fn local_peer(data: &Path) -> Result<Option<Peer>, String> {
 }
 
 pub async fn find(target: &Target) -> Result<Option<Peer>, String> {
-    discover(target.ssh.clone(), target.data.clone()).await
+    compatible_peer(
+        &read(
+            target.ssh.as_deref(),
+            target.data.as_deref(),
+            &["status", "--json"],
+        )
+        .await?,
+    )
 }
 
 pub(crate) fn remote_owc(data: Option<&str>, args: &[&str]) -> Result<String, String> {
@@ -95,7 +103,15 @@ async fn output(mut command: Command) -> Result<Vec<u8>, String> {
 }
 
 #[tauri::command]
-pub async fn discover(ssh: Option<String>, data: Option<String>) -> Result<Option<Peer>, String> {
+pub async fn discover(
+    state: State<'_, Connections>,
+    ssh: Option<String>,
+    data: Option<String>,
+) -> Result<Option<Peer>, String> {
+    if ssh.is_none() {
+        let folder = state.resolve_local_data(data.as_deref())?;
+        return local_peer(&folder).await;
+    }
     compatible_peer(&read(ssh.as_deref(), data.as_deref(), &["status", "--json"]).await?)
 }
 

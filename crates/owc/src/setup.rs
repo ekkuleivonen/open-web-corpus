@@ -13,7 +13,7 @@ use owc::display::{
 use owc::format::start_command_hint;
 use owc::network::{Joined, Membership, Network, Protection};
 use owc_control::remote::{self, Computer, PeerState, Remote};
-use owc_control::{Contribution, MAX_INVITATION, peer_dir};
+use owc_control::{Contribution, MAX_INVITATION, check_socket_path, peer_dir};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
@@ -618,6 +618,9 @@ impl Start {
             }
         } else if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
             self.limits.disk_bytes = Some(rec);
+        }
+        if !self.no_start {
+            check_socket_path(&folder).map_err(|e| e.to_string())?;
         }
         if let Some(found) = &existing {
             replace::delete(data, found).await?;

@@ -568,6 +568,19 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
     assert!(!sock.exists());
 
     let deep = dir.path().join("a".repeat(MAX_SOCKET_PATH_BYTES + 10));
+    let refused = run_cli(&[
+        "--data",
+        deep.to_str().unwrap(),
+        "network",
+        "create",
+        "--yes",
+    ])
+    .await;
+    assert!(!refused.status.success());
+    let refused_err = String::from_utf8_lossy(&refused.stderr);
+    assert!(refused_err.contains("--data"), "{refused_err}");
+    assert!(!refused_err.contains("peer created"), "{refused_err}");
+    assert!(!owc_control::peer_dir(&deep).exists());
     create_stopped(deep.to_str().unwrap()).await;
     let failed = run_cli(&["--data", deep.to_str().unwrap(), "peer", "start"]).await;
     assert!(!failed.status.success());

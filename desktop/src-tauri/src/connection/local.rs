@@ -1,4 +1,6 @@
 use std::{
+    collections::HashSet,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -75,6 +77,39 @@ fn slug_for_name(name: &str) -> String {
     }
 }
 
+fn max_slug_bytes(root: &Path, limit: usize) -> Option<usize> {
+    let probe = owc_control::socket_path(&owc_control::peer_dir(&root.join("x")));
+    let overhead = probe.as_os_str().as_bytes().len().checked_sub(1)?;
+    limit
+        .checked_sub(overhead)
+        .map(|room| room.min(48))
+        .filter(|&room| room > 0)
+}
+
+fn bounded_slug(base: &str, index: u32, max_len: usize) -> Option<String> {
+    if max_len == 0 {
+        return None;
+    }
+    if index == 1 {
+        let prefix = base[..base.len().min(max_len)].trim_end_matches('-');
+        return Some(if prefix.is_empty() {
+            "n".into()
+        } else {
+            prefix.into()
+        });
+    }
+    let suffix = format!("-{index}");
+    if max_len > suffix.len() {
+        let room = max_len - suffix.len();
+        let prefix = base[..base.len().min(room)].trim_end_matches('-');
+        if !prefix.is_empty() {
+            return Some(format!("{prefix}{suffix}"));
+        }
+    }
+    let fallback = index.to_string();
+    (fallback.len() <= max_len).then_some(fallback)
+}
+
 #[tauri::command]
 pub async fn choose_setup_file(app: AppHandle, recovery: bool) -> Result<Option<PathBuf>, String> {
     let (chosen, choice) = oneshot::channel();
@@ -123,14 +158,28 @@ impl Connections {
 
     fn allocate_managed_dir(&self, preferred: &str) -> Result<(String, PathBuf), String> {
         let root = self.managed_peers_dir();
+        let max_len = max_slug_bytes(&root, owc_control::MAX_SOCKET_PATH_BYTES).ok_or_else(|| {
+            format!(
+                "Cannot create a separate local peer in {}: the path is too long for a control socket.",
+                root.display()
+            )
+        })?;
+        let saved: HashSet<String> = self
+            .snapshot()
+            .saved
+            .into_iter()
+            .filter(|c| c.target.ssh.is_none())
+            .filter_map(|c| c.target.data)
+            .collect();
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let base = slug_for_name(preferred);
         for index in 1..=1000u32 {
-            let slug = if index == 1 {
-                base.clone()
-            } else {
-                format!("{base}-{index}")
+            let Some(slug) = bounded_slug(&base, index, max_len) else {
+                break;
             };
+            if saved.contains(&slug) {
+                continue;
+            }
             let dir = root.join(&slug);
             if !dir.exists() {
                 return Ok((slug, dir));
@@ -146,7 +195,10 @@ impl Connections {
         confirmation: Option<Confirmation>,
     ) -> Result<String, String> {
         if input.separate && confirmation.is_none() {
-            let temp = tempfile::tempdir().map_err(|_| LOST)?;
+            let temp = tempfile::Builder::new()
+                .prefix("owc-")
+                .tempdir_in("/tmp")
+                .map_err(|_| LOST)?;
             return self
                 .setup_in(generation, &temp.path().join("fresh"), input, None)
                 .await;
@@ -983,5 +1035,64 @@ mod tests {
             .arg(&second_dir)
             .args(["peer", "stop"])
             .output();
+    }
+
+    #[test]
+    fn managed_peers_live_under_local_data_and_fit_macos_socket_limit() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let config_dir = root
+            .path()
+            .join("Library/Application Support/org.openwebcorpus.desktop");
+        let local_data = root.path().join(".local/share/owc");
+        let state =
+            Connections::load(config_dir.join("computers.json"), local_data.clone()).unwrap();
+        assert_eq!(state.managed_peers_dir(), local_data.join("peers"));
+
+        let legacy = config_dir.join("peers/existing-net");
+        std::fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(
+            state.resolve_local_data(Some("existing-net")).unwrap(),
+            legacy
+        );
+        let saved_target = Target {
+            ssh: None,
+            data: Some("existing-net".into()),
+        };
+        state
+            .replace(
+                Some(saved_target.clone()),
+                Some(Connection {
+                    target: saved_target,
+                    peer_id: "legacy-peer".into(),
+                }),
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        let (slug, dir) = state.allocate_managed_dir("Existing Net").unwrap();
+        assert_eq!(slug, "existing-net-2");
+        assert_eq!(dir, local_data.join("peers/existing-net-2"));
+
+        let macos_peers = Path::new("/Users/yurikaando/.local/share/owc/peers");
+        let macos_limit = 103;
+        let max_len = max_slug_bytes(macos_peers, macos_limit).unwrap();
+        let long_base =
+            slug_for_name("European Public Broadcasting Historical Research Archive 2026");
+        for index in [1, 2, 100] {
+            let candidate = bounded_slug(&long_base, index, max_len).unwrap();
+            let sock =
+                owc_control::socket_path(&owc_control::peer_dir(&macos_peers.join(&candidate)));
+            assert!(
+                sock.as_os_str().as_bytes().len() <= macos_limit,
+                "{}: {} bytes",
+                sock.display(),
+                sock.as_os_str().as_bytes().len()
+            );
+            assert!(super::super::is_managed_slug(&candidate));
+        }
+
+        let too_long_root = Path::new("/Users/").join("a".repeat(80)).join("peers");
+        assert_eq!(max_slug_bytes(&too_long_root, macos_limit), None);
     }
 }

@@ -402,17 +402,30 @@ impl Connections {
         self.local_data.clone()
     }
 
-    pub(crate) fn managed_peers_dir(&self) -> PathBuf {
+    fn legacy_managed_peers_dir(&self) -> PathBuf {
         self.path
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."))
             .join("peers")
     }
 
+    pub(crate) fn managed_peers_dir(&self) -> PathBuf {
+        self.local_data.join("peers")
+    }
+
     pub(crate) fn resolve_local_data(&self, data: Option<&str>) -> Result<PathBuf, String> {
         match data {
             None => Ok(self.local_data.clone()),
-            Some(slug) if is_managed_slug(slug) => Ok(self.managed_peers_dir().join(slug)),
+            Some(slug) if is_managed_slug(slug) => {
+                let preferred = self.managed_peers_dir().join(slug);
+                if !preferred.exists() {
+                    let legacy = self.legacy_managed_peers_dir().join(slug);
+                    if legacy != preferred && legacy.exists() {
+                        return Ok(legacy);
+                    }
+                }
+                Ok(preferred)
+            }
             Some(_) => Err("Use the local data folder.".into()),
         }
     }

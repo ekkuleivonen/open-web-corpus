@@ -33,5 +33,6 @@ pub use protocol::{
 pub use client::{Client, ClientError, StartedCrawl};
 #[cfg(unix)]
 pub use transport::{
-    ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, SOCKET_NAME, prepare_run_dir, socket_path,
+    ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, SOCKET_NAME, check_socket_path,
+    prepare_run_dir, socket_path,
 };
