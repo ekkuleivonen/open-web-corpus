@@ -235,7 +235,8 @@ test("activity charts scale independently but share one selected interval and on
   ]);
   assert.match(html, /aria-label="Captures: 0 to 10"/);
   assert.match(html, /aria-label="Fetching peers: 0 to 2"/);
-  assert.equal(html.match(/<polyline /g).length, 2);
+  assert.deepEqual(html.match(/data-lit="\d+"/g), ['data-lit="5"', 'data-lit="2"', 'data-lit="1"', 'data-lit="2"']);
+  assert.doesNotMatch(html, /owc-matrix-cell/);
   assert.equal(html.match(/type="range"/g).length, 1);
   assert.match(html, /aria-valuetext="[^"]+3 captures · 2 fetching peers"/);
   assert.match(html, /2 peers · 13 captures/);
@@ -244,7 +245,7 @@ test("activity charts scale independently but share one selected interval and on
   assert.match(other, /alice.*<td>2<\/td><td>2<\/td>/);
   assert.doesNotMatch(other, /Yours|fleet|Helsinki/i);
   const single = chart([[1000, 1000, 0, "vps", "mine", 1, 0]]);
-  assert.doesNotMatch(single, /type="range"|polyline/);
+  assert.doesNotMatch(single, /type="range"|data-lit/);
   assert.match(single, /1 capture · 1 fetching peer/);
 });
 
@@ -450,7 +451,10 @@ test("choosing an interval updates both readings and keeps the selected fetchers
     slider.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
   assert.match(slider.getAttribute("aria-valuetext"), /180 captures · 1 fetching peer/);
-  assert.deepEqual([...document.querySelectorAll("circle")].map((c) => c.getAttribute("cx")), ["25%", "25%"]);
+  assert.deepEqual([...document.querySelectorAll("[data-lit]")].map((c) => c.getAttribute("class").includes("info")), [true, false, true, false]);
+  await act(async () => root.render(createElement(CrawlActivity, { data, fleet: "one", live: true })));
+  const pulsing = [...document.querySelectorAll("[class*='owc-matrix-cell']")];
+  assert.deepEqual(pulsing.map((tile) => tile.parentNode.previousElementSibling !== null && tile.parentNode.nextElementSibling === null), [true, true]);
   await act(async () => document.querySelector('[title="Hide captures"]').click());
   assert.deepEqual([...document.querySelectorAll('[role="img"]')].map((c) => c.getAttribute("aria-label")), ["Fetching peers: 0 to 1"]);
   assert.equal(slider.value, "0");

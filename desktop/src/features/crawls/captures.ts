@@ -54,7 +54,7 @@ ORDER BY observed_at DESC, capture_id
 LIMIT ${preview ? previewSize : 1000}`;
 }
 
-const intervals = 80;
+const intervals = 40;
 const maxGroups = 8192;
 
 export function activitySql(crawl: Window) {

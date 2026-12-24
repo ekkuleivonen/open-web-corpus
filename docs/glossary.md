@@ -124,6 +124,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Research** — An independent scope of work in the desktop app combining **Browse**, **SQL** and **Agent** views while keeping each view’s state intact as you switch between them. Manage researches and peer/network screens (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**) from the auto-hiding left sidebar.
 
+**Tile** — A small square the desktop app uses to draw amounts and progress. In a chart, each tile, row or column of tiles stands for a stated amount or share, and an amount above zero always lights at least one. On the world map, each country has one or more tiles, shaded by its value. A tile pulses only while work is unfinished.
+
 **Log level** — How serious a log entry is: `error`, `warn`, `info`, `debug` or `trace`, from most to least serious. `owc logs --level` and the level picker on **Logs** show entries at the chosen level and above.
 
 **Start Page** — The initial **Browse** search screen of a new **Research** in the desktop app.

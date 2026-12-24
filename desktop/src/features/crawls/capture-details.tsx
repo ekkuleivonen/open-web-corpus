@@ -81,7 +81,7 @@ export function CaptureDetails({ scope, crawl, fleet, children }: { scope: Scope
             {data.buckets.length ? "Indexed captures by fetch time." : "No indexed captures in this result."} {groups.data?.coverage}
           </p>
           {crawl.saved !== null && data.total.captures !== crawl.saved && <p className="text-xs text-warning-foreground">Capture coverage differs from saved progress. These results may be incomplete.</p>}
-          {data.buckets.length > 0 && <CrawlActivity data={data} fleet={fleet} />}
+          {data.buckets.length > 0 && <CrawlActivity data={data} fleet={fleet} live={crawl.status === "StillCollecting"} />}
         </>}
       </InspectorSection>
       {children}
