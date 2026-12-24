@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import type { ReactNode } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -32,18 +33,20 @@ export function Problem({ error }: { error: unknown }) {
 export function Shell({
   title,
   description,
+  className,
   close,
   children,
 }: {
   title: string;
   description?: string;
+  className?: string;
   close: () => void;
   children?: ReactNode;
 }) {
   return (
     <Dialog open onOpenChange={(open) => !open && close()}>
       <DialogContent
-        className="max-h-[85vh] overflow-y-auto outline-none sm:max-w-md"
+        className={cn("max-h-[85vh] overflow-y-auto outline-none sm:max-w-md", className)}
         aria-describedby={undefined}
         onOpenAutoFocus={(event) => {
           event.preventDefault();

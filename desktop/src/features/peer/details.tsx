@@ -6,15 +6,15 @@ import type { PeerDetails } from "@/lib/control";
 export function RecentLogs({ logs }: { logs: PeerDetails["logs"] }) {
   return (
     <InspectorSection title="Recent logs · newest first">
-      {logs == null ? (
-        <p>Could not read logs.</p>
-      ) : !logs.length ? (
-        <p>No recent entries.</p>
-      ) : (
-        logs.map((line, i) => <Entry key={line + i} line={line} />)
-      )}
+      <LogEntries logs={logs} />
     </InspectorSection>
   );
+}
+
+export function LogEntries({ logs }: { logs: PeerDetails["logs"] }) {
+  if (logs == null) return <p>Could not read logs.</p>;
+  if (!logs.length) return <p>No recent entries.</p>;
+  return logs.map((line, i) => <Entry key={line + i} line={line} />);
 }
 
 function Entry({ line }: { line: string }) {
@@ -26,7 +26,7 @@ function Entry({ line }: { line: string }) {
     label = "Unreadable log entry";
   }
   return (
-    <details className="text-xs break-all select-text">
+    <details className="text-xs wrap-anywhere select-text">
       <summary>{label}</summary>
       <pre className="mt-1 whitespace-pre-wrap">{line}</pre>
     </details>

@@ -11,7 +11,7 @@ import { changes, Editor } from "@/features/network/contribution";
 import { replacingPeer, useChangeConnection } from "@/features/network/queries";
 import { DeletePeer } from "@/features/network/setup";
 import { BrowserStatusSection } from "@/features/peer/browser-status";
-import { RecentLogs } from "@/features/peer/details";
+import { LogEntries } from "@/features/peer/details";
 import { fleetKey, request } from "@/features/peer/fleet";
 import { RunPeerAction } from "@/features/peer/peer-action";
 import { control, type Member, type NetworkStatus, type Operation, type PeerDetails } from "@/lib/control";
@@ -68,7 +68,7 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
     );
   const note = summary(computer);
   return (
-    <Shell title={computer.name} close={close}>
+    <Shell title={computer.name} className="flex flex-col sm:max-w-xl" close={close}>
       <dl className="divide-y text-[13px]">
         <Row label="OWC">
           <span className="inline-flex items-center gap-1.5">
@@ -92,7 +92,16 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
       )}
       {computer.problem && computer.state !== "offline" && <Problem error={computer.problem} />}
       <Problem error={save.error ?? repair.error} />
-      {page === "logs" && details && <RecentLogs logs={details.logs} />}
+      {page === "logs" && details && (
+        <div
+          role="region"
+          aria-label="Logs"
+          tabIndex={0}
+          className="min-h-32 space-y-2 overflow-y-auto overscroll-contain rounded-md border p-3 text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <LogEntries logs={details.logs} />
+        </div>
+      )}
       {repair.isPending && <Working>{repair.variables === "update" ? "Updating it…" : "Restarting it…"}</Working>}
       <DialogFooter>
         <Button variant="ghost" className="text-destructive-foreground sm:mr-auto" onClick={() => open("remove")}>
