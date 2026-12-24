@@ -402,8 +402,10 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   const askAgentBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.includes("Ask Agent"));
   await act(async () => askAgentBtn.click());
   assert.equal(openedAgent.length, 1);
+  assert.equal(openedAgent[0].contexts[0].kind, "view");
+  assert.equal(openedAgent[0].contexts[0].name, "ok_pages");
   assert.equal(openedAgent[0].contexts[0].label, "views.ok_pages");
-  assert.match(openedAgent[0].contexts[0].summary, /Registrable site name/);
+  assert.match(openedAgent[0].contexts[0].description, /Registrable site name/);
 
   const deleteBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.trim() === "Delete");
   await act(async () => deleteBtn.click());

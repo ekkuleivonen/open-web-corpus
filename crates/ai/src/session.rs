@@ -183,8 +183,12 @@ fn resolve_tool_call(
     raw_input: Option<serde_json::Value>,
 ) -> (Option<String>, Option<serde_json::Value>) {
     if let Some((mcp_name, unwrapped)) = unwrap_mcp_input(policy, meta, raw_input.as_ref()) {
-        let resolved_name = policy.resolve_tool_name(name, meta).unwrap_or(mcp_name);
-        return (Some(resolved_name), unwrapped.or(raw_input));
+        if let Some(claimed_name) = policy.resolve_tool_name(name, meta)
+            && claimed_name != mcp_name
+        {
+            return (None, unwrapped.or(raw_input));
+        }
+        return (Some(mcp_name), unwrapped.or(raw_input));
     }
     (policy.resolve_tool_name(name, meta), raw_input)
 }

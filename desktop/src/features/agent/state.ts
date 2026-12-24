@@ -28,7 +28,16 @@ export type SqlContextChip = {
   error?: string | null;
 };
 
-export type AgentContextChip = BrowseContextChip | SqlContextChip;
+export type ViewContextChip = {
+  id: string;
+  kind: "view";
+  label: string;
+  name: string;
+  sql: string;
+  description?: string | null;
+};
+
+export type AgentContextChip = BrowseContextChip | SqlContextChip | ViewContextChip;
 
 export type AgentToolStatus = "running" | "done" | "cancelled" | "error";
 
@@ -370,6 +379,22 @@ export function buildSqlContextChip(input: {
   };
 }
 
+export function buildViewContextChip(input: {
+  name: string;
+  sql: string;
+  description?: string | null;
+}): ViewContextChip {
+  const cleanName = input.name.trim().replace(/^views\./, "");
+  return {
+    id: `view:${cleanName}`,
+    kind: "view",
+    label: `views.${cleanName}`,
+    name: cleanName,
+    sql: input.sql.trim(),
+    description: input.description ?? null,
+  };
+}
+
 export function toPromptContexts(contexts: readonly AgentContextChip[]): AgentPromptContext[] {
   return contexts.map((chip) => {
     if (chip.kind === "browse") {
@@ -381,6 +406,14 @@ export function toPromptContexts(contexts: readonly AgentContextChip[]): AgentPr
         captureId: chip.captureId ?? null,
         observedAt: chip.observedAt ?? null,
         row: chip.row ? { table: chip.row.table, fields: { ...chip.row.fields } } : null,
+      };
+    }
+    if (chip.kind === "view") {
+      return {
+        kind: "view",
+        name: chip.name,
+        sql: chip.sql,
+        description: chip.description ?? null,
       };
     }
     return {

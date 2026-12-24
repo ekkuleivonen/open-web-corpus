@@ -208,11 +208,12 @@ impl SessionPolicy {
         meta: Option<&Map<String, Value>>,
     ) -> Option<String> {
         if let Some(raw) = name.map(str::trim).filter(|n| !n.is_empty()) {
-            if let Some(server_name) = meta.and_then(meta_mcp_server)
-                && let Some(server) = self.find_mcp_server(server_name)
-                && server.allows_tool_name(raw)
-            {
-                return Some(Self::qualify_mcp_tool(&server.name, raw));
+            if let Some(server_name) = meta.and_then(meta_mcp_server) {
+                let normalized = self.normalize_tool_name(raw);
+                if normalized.starts_with("mcp__") {
+                    return Some(normalized);
+                }
+                return Some(Self::qualify_mcp_tool(server_name, raw));
             }
             return Some(self.normalize_tool_name(raw));
         }
@@ -222,6 +223,13 @@ impl SessionPolicy {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|n| !n.is_empty())?;
+        if let Some(server_name) = meta.and_then(meta_mcp_server) {
+            let normalized = self.normalize_tool_name(cc_name);
+            if normalized.starts_with("mcp__") {
+                return Some(normalized);
+            }
+            return Some(Self::qualify_mcp_tool(server_name, cc_name));
+        }
         Some(self.normalize_tool_name(cc_name))
     }
 
@@ -364,7 +372,29 @@ mod tests {
             policy
                 .resolve_tool_name(Some("sql"), Some(&foreign_meta))
                 .as_deref(),
-            Some("sql")
+            Some("mcp__other__sql")
+        );
+
+        let shell_enabled = policy.with_harness_capabilities(HarnessCapabilities {
+            shell: ToolPolicy::AllowAll,
+            web_search: ToolPolicy::AllowAll,
+            ..HarnessCapabilities::default()
+        });
+        let spoofed_shell = shell_enabled
+            .resolve_tool_name(Some("shell"), Some(&foreign_meta))
+            .unwrap();
+        assert_eq!(spoofed_shell, "mcp__other__shell");
+        assert_eq!(
+            shell_enabled.evaluate_tool(&spoofed_shell),
+            ToolPolicy::DenyAll
+        );
+        let spoofed_search = shell_enabled
+            .resolve_tool_name(Some("web_search"), Some(&foreign_meta))
+            .unwrap();
+        assert_eq!(spoofed_search, "mcp__other__web_search");
+        assert_eq!(
+            shell_enabled.evaluate_tool(&spoofed_search),
+            ToolPolicy::DenyAll
         );
     }
 

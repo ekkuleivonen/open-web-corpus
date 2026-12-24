@@ -130,10 +130,23 @@ fn format_tools_section(policy: &SessionPolicy) -> String {
         let enabled = server.enabled_tools();
         if !enabled.is_empty() {
             let formatted: Vec<String> = enabled.iter().map(|t| format!("`{t}`")).collect();
+            if server.default_policy == ToolPolicy::DenyAll {
+                lines.push(format!(
+                    "- MCP server `{}`: {}",
+                    server.name,
+                    formatted.join(", ")
+                ));
+            } else {
+                lines.push(format!(
+                    "- MCP server `{}`: {} (and additional server tools)",
+                    server.name,
+                    formatted.join(", ")
+                ));
+            }
+        } else if server.default_policy != ToolPolicy::DenyAll {
             lines.push(format!(
-                "- MCP server `{}`: {}",
-                server.name,
-                formatted.join(", ")
+                "- MCP server `{}`: all server tools enabled by default policy",
+                server.name
             ));
         }
     }
@@ -143,11 +156,28 @@ fn format_tools_section(policy: &SessionPolicy) -> String {
                 .to_owned(),
         );
     }
-    if owc_tool_enabled(policy, "save_view") || owc_tool_enabled(policy, "delete_view") {
-        lines.push(
-            "- Fleet view mutations: use `save_view` and `delete_view` (when approved) to create, update or remove `views.<name>`."
-                .to_owned(),
-        );
+    let save_view_enabled = owc_tool_enabled(policy, "save_view");
+    let delete_view_enabled = owc_tool_enabled(policy, "delete_view");
+    match (save_view_enabled, delete_view_enabled) {
+        (true, true) => {
+            lines.push(
+                "- Fleet view mutations: use `save_view` and `delete_view` (when approved) to create, update or remove `views.<name>`."
+                    .to_owned(),
+            );
+        }
+        (true, false) => {
+            lines.push(
+                "- Fleet view mutations: use `save_view` (when approved) to create or update `views.<name>`."
+                    .to_owned(),
+            );
+        }
+        (false, true) => {
+            lines.push(
+                "- Fleet view mutations: use `delete_view` (when approved) to remove `views.<name>`."
+                    .to_owned(),
+            );
+        }
+        (false, false) => {}
     }
     let caps = policy.harness_capabilities;
     let mut enabled_caps = Vec::new();
@@ -377,6 +407,22 @@ mod tests {
         assert!(!inline.contains("Outputs island"));
         assert!(!inline.contains("- `crawl`:"));
         assert!(!inline.contains("Prefer `visualize`"));
+
+        let asymmetric = SessionPolicy::new(vec![
+            McpServerSpec::new("owc", PathBuf::from("/bin/owc"), vec!["mcp".into()])
+                .with_tool_policy("sql", ToolPolicy::AllowAll)
+                .with_tool_policy("save_view", ToolPolicy::AskUser)
+                .with_tool_policy("delete_view", ToolPolicy::DenyAll),
+            McpServerSpec::new("open", PathBuf::from("/bin/open"), vec![])
+                .with_default_policy(ToolPolicy::AskUser),
+        ]);
+        let asym_text = compose_instructions(&PromptSpec::chat(&asymmetric));
+        let asym_tools = &asym_text[asym_text.find("Enabled tools and capabilities:").unwrap()..];
+        assert!(asym_tools.contains("use `save_view` (when approved)"));
+        assert!(!asym_tools.contains("`delete_view`"));
+        assert!(
+            asym_tools.contains("MCP server `open`: all server tools enabled by default policy")
+        );
     }
 
     #[test]

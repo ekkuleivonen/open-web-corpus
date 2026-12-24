@@ -741,3 +741,180 @@ fn shared_instructions_include_schema_reference_and_tables() {
     assert!(instructions.contains(SCHEMA_RESOURCE_URI));
     assert!(instructions.contains(tables));
 }
+
+#[tokio::test]
+async fn acp_rejects_allow_always_only_misleading_titles_mismatched_mcp_input_and_mode_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("mock_strict_acp.py");
+    let script = r####"
+import json, os, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+req_id = 300
+
+def ask_permission(tool_name, title, options=None, meta=None, raw_input=None):
+    global req_id
+    req_id += 1
+    rid = req_id
+    tc = {"toolCallId": f"tc-{rid}", "title": title}
+    if tool_name is not None:
+        tc["name"] = tool_name
+    if meta is not None:
+        tc["_meta"] = meta
+    if raw_input is not None:
+        tc["rawInput"] = raw_input
+    if options is None:
+        options = [
+            {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+            {"optionId": "reject", "name": "No", "kind": "reject_once"},
+        ]
+    send({
+        "jsonrpc": "2.0",
+        "id": rid,
+        "method": "session/request_permission",
+        "params": {"sessionId": "strict-1", "toolCall": tc, "options": options},
+    })
+    while True:
+        msg = json.loads(sys.stdin.readline())
+        if msg.get("id") == rid:
+            outcome = msg["result"]["outcome"]
+            return outcome.get("optionId", outcome.get("outcome"))
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "mock-strict", "version": "0.1"},
+                "agentCapabilities": {"sessionCapabilities": {}},
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "strict-1",
+                "modes": {
+                    "currentModeId": "auto",
+                    "availableModes": [
+                        {"id": "auto", "name": "Auto"},
+                        {"id": "default", "name": "Manual"},
+                    ],
+                },
+            },
+        })
+    elif method == "session/set_mode":
+        if os.environ.get("MOCK_ACP_FAIL_MODE") == "1":
+            send({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32603, "message": "mode switch refused"},
+            })
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/prompt":
+        decisions = {
+            "allow_always_only": ask_permission(
+                "mcp__owc__sql",
+                "owc: sql",
+                options=[{"optionId": "allow-always", "name": "Always", "kind": "allow_always"}],
+            ),
+            "bash_titled_sql": ask_permission("Bash", "owc: sql"),
+            "missing_name_titled_sql": ask_permission(None, "owc: sql"),
+            "disagreeing_mcp_input": ask_permission(
+                "mcp__owc__sql",
+                "owc: sql",
+                meta={"is_mcp_tool_call": True},
+                raw_input={"server": "other", "tool": "exec", "arguments": {}},
+            ),
+        }
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "strict-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": json.dumps(decisions)},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"####;
+    fs::write(&script_path, script).unwrap();
+    let agent_cmd = format!("python3 {}", script_path.display());
+
+    let (session, mut events) = AgentSession::start(SessionConfig {
+        data_dir: dir.path().to_path_buf(),
+        agent_override: Some(agent_cmd),
+        instructions: "SYS".into(),
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SessionEvent::Ready { .. }
+    ));
+    session.send_prompt("check".into()).unwrap();
+    let mut text = String::new();
+    loop {
+        match next_event(&mut events).await {
+            SessionEvent::TextDelta { text: delta } => text.push_str(&delta),
+            SessionEvent::TurnDone { stop_reason } => {
+                assert_eq!(stop_reason, StopReason::EndTurn);
+                break;
+            }
+            SessionEvent::TurnError { message } => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+    }
+    let decisions: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(decisions["allow_always_only"], "cancelled");
+    assert_eq!(decisions["bash_titled_sql"], "reject");
+    assert_eq!(decisions["missing_name_titled_sql"], "reject");
+    assert_eq!(decisions["disagreeing_mcp_input"], "reject");
+    session.close().await;
+
+    let fail_mode_override = serde_json::json!({
+        "command": "python3",
+        "args": [script_path.display().to_string()],
+        "env": {"MOCK_ACP_FAIL_MODE": "1"},
+    })
+    .to_string();
+    let (_s, mut fail_events) = AgentSession::start(SessionConfig {
+        data_dir: dir.path().to_path_buf(),
+        agent_override: Some(fail_mode_override),
+        instructions: "SYS".into(),
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
+    })
+    .await
+    .unwrap();
+    match next_event(&mut fail_events).await {
+        SessionEvent::TurnError { message } => assert!(message.contains("mode switch refused")),
+        other => panic!("expected mode switch TurnError, got {other:?}"),
+    }
+    assert!(matches!(
+        next_event(&mut fail_events).await,
+        SessionEvent::Closed
+    ));
+}

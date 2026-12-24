@@ -496,6 +496,7 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     buildBrowseContextChip,
     buildRowContextChip,
     buildSqlContextChip,
+    buildViewContextChip,
     toPromptContexts,
     startAgentTurn,
     applyAgentEvent,
@@ -529,12 +530,18 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     summary: "2 rows · 1/1 indexers answered",
   });
 
+  const viewChip = buildViewContextChip({
+    name: "views.ok_pages",
+    sql: "SELECT url FROM pages WHERE status = 200",
+    description: "Latest HTTP 200 pages",
+  });
+
   const handoff = createAgentTab("tab-b", { contexts: [pageChip] });
   assert.equal(isBlankAgentStartPage(handoff), false);
   assert.equal(agentTabTitle(handoff), "Agent · A Light in the Attic");
 
-  const structured = toPromptContexts([pageChip, rowChip, sqlChip]);
-  assert.equal(structured.length, 3);
+  const structured = toPromptContexts([pageChip, rowChip, sqlChip, viewChip]);
+  assert.equal(structured.length, 4);
   assert.equal(structured[0].kind, "browse");
   assert.equal(structured[0].url, "https://books.example/catalogue/book-1");
   assert.equal(structured[0].captureId, "cap-9");
@@ -543,6 +550,9 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
   assert.deepEqual(structured[1].row.fields, { node_index: "7", name: "p", text: "£51.77" });
   assert.equal(structured[2].kind, "sql");
   assert.equal(structured[2].summary, "2 rows · 1/1 indexers answered");
+  assert.equal(structured[3].kind, "view");
+  assert.equal(structured[3].name, "ok_pages");
+  assert.equal(structured[3].description, "Latest HTTP 200 pages");
 
   let tab = startAgentTurn(
     handoff,
