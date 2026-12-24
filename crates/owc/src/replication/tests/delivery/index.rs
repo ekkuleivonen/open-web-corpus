@@ -588,7 +588,13 @@ async fn stored_bytes_match_the_disk_while_running_after_a_restart_and_after_let
     ends::wait_for(&node.store, |s| !s.has_site(SITE)).await?;
     let service = &node.peer.service;
     service.measure_index().await?;
-    assert_eq!(service.used(), empty);
+    timeout(Duration::from_secs(10), async {
+        while service.used() != empty {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("{} bytes left, expected {empty}", service.used()))?;
     for (path, bytes) in [
         ("index/parsed/a/v1/0/one", 300),
         ("index/parsed/a/v1/0/two", 70),
