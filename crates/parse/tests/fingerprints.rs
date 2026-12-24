@@ -157,100 +157,30 @@ fn tables_of(saved: &Saved) -> Vec<(&'static str, String)> {
         .collect()
 }
 
-fn dependencies_in_manifest(manifest: &str) -> BTreeSet<String> {
-    let mut built_with = false;
-    let mut names = BTreeSet::new();
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            built_with = line.ends_with("dependencies]") && !line.ends_with("dev-dependencies]");
-        } else if built_with && let Some((name, _)) = line.split_once('=') {
-            names.insert(name.trim().to_owned());
-        }
-    }
-    names.remove("");
-    names
-}
-
-struct Package {
-    name: String,
-    version: String,
-    dependencies: Vec<String>,
-}
-
-fn packages_in_lock(lock: &str) -> Vec<Package> {
-    let quoted = |line: &str| {
-        line.trim()
-            .trim_end_matches(',')
-            .trim_matches('"')
-            .to_owned()
-    };
-    let mut packages = Vec::new();
-    let mut in_dependencies = false;
-    for line in lock.lines() {
-        let line = line.trim();
-        if line == "[[package]]" {
-            packages.push(Package {
-                name: String::new(),
-                version: String::new(),
-                dependencies: Vec::new(),
-            });
-            in_dependencies = false;
-        } else if let Some(package) = packages.last_mut() {
-            if in_dependencies {
-                if line == "]" {
-                    in_dependencies = false;
-                } else {
-                    package.dependencies.push(quoted(line));
-                }
-            } else if let Some(name) = line.strip_prefix("name = ") {
-                package.name = quoted(name);
-            } else if let Some(version) = line.strip_prefix("version = ") {
-                package.version = quoted(version);
-            } else if line == "dependencies = [" {
-                in_dependencies = true;
-            }
-        }
-    }
-    packages
-}
-
 fn libraries() -> Vec<String> {
-    let root = crate_directory().join("../..");
-    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
-    let manifest = std::fs::read_to_string(crate_directory().join("Cargo.toml")).unwrap();
-    let packages = packages_in_lock(&lock);
-    let find = |dependency: &str| {
-        let mut words = dependency.split(' ');
-        let name = words.next().unwrap();
-        let version = words.next();
-        let mut matching = packages.iter().filter(|package| {
-            package.name == name && version.is_none_or(|version| package.version == version)
-        });
-        let found = matching.next().unwrap();
-        assert!(matching.next().is_none(), "{dependency}");
-        found
-    };
-    let parse = find("owc-parse");
-    let wanted = dependencies_in_manifest(&manifest);
-    let mut waiting: Vec<&Package> = parse
-        .dependencies
-        .iter()
-        .filter(|dependency| wanted.contains(dependency.split(' ').next().unwrap()))
-        .map(|dependency| find(dependency))
+    let output = Command::new(env!("CARGO"))
+        .args(["tree", "--locked", "--package", "owc-parse"])
+        .args(["--edges", "normal,build", "--target", "all"])
+        .args(["--prefix", "none", "--format", "{p}"])
+        .current_dir(crate_directory())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let libraries: BTreeSet<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split(' ');
+            let name = words.next().filter(|name| *name != "owc-parse")?;
+            let version = words.next()?.strip_prefix('v')?;
+            Some(format!("{name} {version}"))
+        })
         .collect();
-    assert_eq!(waiting.len(), wanted.len(), "{wanted:?}");
-    let mut seen = BTreeSet::new();
-    while let Some(package) = waiting.pop() {
-        if seen.insert(format!("{} {}", package.name, package.version)) {
-            waiting.extend(
-                package
-                    .dependencies
-                    .iter()
-                    .map(|dependency| find(dependency)),
-            );
-        }
-    }
-    seen.into_iter().collect()
+    libraries.into_iter().collect()
 }
 
 fn toolchain() -> String {
