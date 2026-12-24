@@ -31,6 +31,30 @@ pub struct Usage {
     pub stored_bytes: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
+#[cbor(index_only)]
+#[serde(rename_all = "lowercase")]
+pub enum Connection {
+    #[n(0)]
+    Direct,
+    #[n(1)]
+    Mixed,
+    #[n(2)]
+    Relayed,
+}
+
+impl Connection {
+    pub const ALL: [Self; 3] = [Self::Direct, Self::Mixed, Self::Relayed];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::Mixed => "mixed",
+            Self::Relayed => "relayed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
 pub struct PeerReport {
     #[n(0)]
@@ -48,6 +72,8 @@ pub struct PeerReport {
     pub software_version: Option<String>,
     #[n(6)]
     pub renders_pages: bool,
+    #[n(7)]
+    pub connection: Option<Connection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]

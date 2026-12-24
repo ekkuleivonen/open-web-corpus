@@ -159,6 +159,9 @@ pub struct StatusInfo {
     pub solo: Option<bool>,
     #[n(18)]
     pub solo_import: Option<SoloImportStatus>,
+    #[n(19)]
+    #[cbor(default)]
+    pub connections: std::collections::BTreeMap<String, crate::reports::Connection>,
 }
 
 impl StatusInfo {

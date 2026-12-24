@@ -454,6 +454,7 @@ mod tests {
             neighbours: Default::default(),
             solo: None,
             solo_import: None,
+            connections: Default::default(),
         })
     }
 

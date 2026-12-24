@@ -22,6 +22,7 @@ use super::{PROBE_TIMEOUT, ProbeError, probe_status};
 
 const TTY_BOARD_LIMIT: usize = 25;
 const COMPACT_PEER_LIMIT: usize = 20;
+const NOT_KNOWN_YET: &str = "not known yet";
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -139,6 +140,7 @@ pub fn board(
                     "bytesStored": report.usage.stored_bytes,
                     "softwareVersion": report.software_version,
                     "rendersPages": report.renders_pages,
+                    "connection": report.connection,
                 })
             })
             .collect();
@@ -223,7 +225,15 @@ fn render_board(
             .load_style(presets::NOTHING)
             .set_content_arrangement(ContentArrangement::Disabled);
         table.set_header([
-            "Peer", "CPU", "Memory", "Storage", "Stored", "Version", "Browser", "Posted",
+            "Peer",
+            "Cores",
+            "Memory",
+            "Storage",
+            "Stored",
+            "Version",
+            "Browser",
+            "Connection",
+            "Posted",
         ]);
 
         for report in shown {
@@ -235,10 +245,14 @@ fn render_board(
             } else {
                 id.to_owned()
             };
-            let cpu = report
-                .contribution
-                .cpu_millicores
-                .map_or_else(|| "—".into(), format_cpu_millicores);
+            let cores = report.contribution.cpu_millicores.map_or_else(
+                || "—".into(),
+                |cpu| {
+                    format_cpu_millicores(cpu)
+                        .replace(" cores", "")
+                        .replace(" core", "")
+                },
+            );
             let memory = report
                 .contribution
                 .memory_bytes
@@ -254,23 +268,27 @@ fn render_board(
                 .map(|v| v.escape_default().to_string())
                 .unwrap_or_else(|| "—".into());
             let browser = if report.renders_pages { "yes" } else { "no" };
+            let connection = report
+                .connection
+                .map_or("—", |connection| connection.as_str());
             let posted = format_relative_age(report.published, now);
             table.add_row([
                 peer_cell,
-                cpu,
+                cores,
                 memory,
                 storage,
                 stored,
                 version,
                 browser.to_owned(),
+                connection.to_owned(),
                 posted,
             ]);
         }
 
         for (index, column) in table.column_iter_mut().enumerate() {
-            let right = if index == 7 { 0 } else { 1 };
+            let right = if index == 8 { 0 } else { 1 };
             column.set_padding((0, right));
-            if matches!(index, 1 | 2 | 3 | 4 | 7) {
+            if matches!(index, 1 | 2 | 3 | 4 | 8) {
                 column.set_cell_alignment(CellAlignment::Right);
             }
         }
@@ -365,6 +383,11 @@ fn render_board(
         let styled = theme.muted(&text);
         (text, styled)
     };
+
+    if sorted.iter().any(|report| report.connection.is_none()) {
+        let note = format!("Connection —: {NOT_KNOWN_YET}");
+        sections.push(theme.muted(note));
+    }
 
     let mut legend_plain = Vec::new();
     let mut legend_styled = Vec::new();
@@ -584,11 +607,11 @@ fn describe_status(
 
     if info.neighbours.is_empty() {
         peers_lines.push(format!(
-            "  Direct neighbours: {}",
+            "  Neighbours: {}",
             theme.muted("no neighbours yet (looking for other peers)")
         ));
     } else {
-        peers_lines.push(format!("  Direct neighbours ({}):", info.neighbours.len()));
+        peers_lines.push(format!("  Neighbours ({}):", info.neighbours.len()));
         let limit = if full {
             info.neighbours.len()
         } else {
@@ -608,8 +631,12 @@ fn describe_status(
                 || theme.muted("no peer report yet"),
                 format_contribution_inline,
             );
+            let connection = info
+                .connections
+                .get(id)
+                .map_or(NOT_KNOWN_YET, |connection| connection.as_str());
             peers_lines.push(format!(
-                "    {}  {fleet_tag}  {summary}",
+                "    {}  {fleet_tag}  {connection:13}  {summary}",
                 display_id(id, full)
             ));
         }
@@ -825,6 +852,7 @@ pub async fn status(
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "boardPeers": status.as_ref().map(|s| s.board_peers),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
+        "connections": status.as_ref().map(|s| &s.connections),
     });
     Ok(StatusOutput::Running(result.to_string()))
 }
@@ -1123,7 +1151,7 @@ pub fn view_detail(view: &ViewInfo, json_output: bool, theme: &Theme) -> String 
 mod tests {
     use std::collections::BTreeMap;
 
-    use owc_control::reports::{NetworkView, PeerReport, Usage};
+    use owc_control::reports::{Connection, NetworkView, PeerReport, Usage};
     use owc_control::{BrowserCheck, Contribution, StatusInfo};
 
     use super::{
@@ -1157,6 +1185,7 @@ mod tests {
         let mut fleet_ids = BTreeMap::new();
         fleet_ids.insert(peer_id.clone(), fleet_id.clone());
         let mut neighbours = BTreeMap::new();
+        let mut connections = BTreeMap::new();
         for i in 1..peer_count {
             let id = hex_id(100 + i);
             let fleet = if i <= own_fleet_extra {
@@ -1174,6 +1203,10 @@ mod tests {
                         100 << 30,
                     )),
                 );
+                if i != 2 {
+                    let relayed = i % 3 == 0;
+                    connections.insert(hex_id(100 + i), Connection::ALL[usize::from(relayed) * 2]);
+                }
             }
         }
         StatusInfo {
@@ -1202,6 +1235,7 @@ mod tests {
             }),
             solo: Some(false),
             solo_import: None,
+            connections,
         }
     }
 
@@ -1240,6 +1274,7 @@ mod tests {
                 },
                 software_version: Some("0.1.19".into()),
                 renders_pages: renders,
+                connection: Connection::ALL.get(i % 4).copied(),
             });
         }
         NetworkView {
@@ -1293,6 +1328,13 @@ mod tests {
         assert!(four.contains("(your fleet)"), "{four}");
         assert!(four.contains("(other fleet)"), "{four}");
         assert!(four.contains("0.5 cores"), "{four}");
+        for (id, connection) in [(101, "direct"), (102, "not known yet"), (103, "relayed")] {
+            let id = &hex_id(id)[..12];
+            let line = four
+                .lines()
+                .find(|l| l.contains(id) && l.contains("fleet)  "));
+            assert!(line.unwrap().contains(connection), "{four}");
+        }
 
         let many_info = sample_status(120, 1, 3);
         let many_compact = describe_status(&many_info, None, false, &plain);
@@ -1343,8 +1385,13 @@ mod tests {
         );
 
         let four = render_board(&sample_board(4, 1), false, false, true, 80, now, &plain);
-        assert!(four.contains("0.5 cores"), "{four}");
-        assert!(four.contains("16 cores"), "{four}");
+        assert!(four.contains("Cores"), "{four}");
+        assert!(four.contains(" 0.5 "), "{four}");
+        for connection in ["direct", "mixed", "relayed", "—"] {
+            assert!(four.contains(&format!(" {connection} ")), "{four}");
+        }
+        assert!(four.contains("Connection —: not known yet"), "{four}");
+        assert!(!two.contains("not known yet"), "{two}");
         assert!(four.contains("512 MiB"), "{four}");
         assert!(four.contains("1.2 TiB"), "{four}");
         for line in four.lines() {

@@ -156,7 +156,7 @@ async fn round(peers: &mut [Peer], at: u64, publish: bool) {
             .neighbours
             .lock()
             .unwrap()
-            .direct_ids()
+            .ids()
             .collect::<Vec<_>>();
         ids.into_iter().map(|id| p.service().compare_board(id))
     }))
@@ -182,7 +182,7 @@ async fn run(n: usize, on: bool) -> Result<()> {
                 .neighbours
                 .lock()
                 .unwrap()
-                .direct_ids()
+                .ids()
                 .next()
                 .is_some()
     };

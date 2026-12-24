@@ -72,7 +72,7 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
             .neighbours
             .lock()
             .unwrap()
-            .direct(&server.id())
+            .contains(&server.id())
     );
     let profile = Profile {
         name: "Helsinki".into(),
