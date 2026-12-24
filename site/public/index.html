@@ -599,10 +599,10 @@ ORDER BY published</pre>
     <div class="way">
       <h2>Write the query yourself</h2>
       <p>The corpus is fully deterministic. No AI reads, sorts or sums up your pages. The same saved pages and the same query give the same rows, every time.</p>
-      <pre class="shell" tabindex="0" aria-label="The same query run twice"><b>$</b> owc sql --format csv "SELECT … FROM …" | sha256sum
-<i>caeaf60ff89b…</i>
-<b>$</b> owc sql --format csv "SELECT … FROM …" | sha256sum
-<i>caeaf60ff89b…</i></pre>
+      <pre class="shell" tabindex="0" aria-label="Running the query in a terminal"><b>$</b> owc sql "SELECT … FROM …"
+2015-10-08  9.99   <i>https://deadline.com/…</i>
+<i>…</i>
+2026-05-10  19.99  <i>https://www.cnbc.com/…</i></pre>
       <p class="more"><a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">See the tables and example queries ↗</a></p>
     </div>
     <div class="way">
