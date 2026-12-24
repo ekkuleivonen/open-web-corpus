@@ -27,6 +27,7 @@ fn status(peer: &str) -> Response {
         neighbours: Default::default(),
         solo: None,
         solo_import: None,
+        connections: Default::default(),
     })
 }
 

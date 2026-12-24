@@ -138,6 +138,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             neighbours: Default::default(),
             solo: None,
             solo_import: None,
+            connections: Default::default(),
         })
     );
 

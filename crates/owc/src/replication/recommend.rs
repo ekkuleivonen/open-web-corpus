@@ -38,7 +38,7 @@ impl Suggestion {
         let id = self.addr.id;
         let ttl = Duration::from_millis(self.remaining_ms.into());
         if id == own
-            || peers.direct(&id)
+            || peers.contains(&id)
             || ttl > LIFETIME
             || sent + ttl <= Instant::now()
             || serde_json::to_vec(&self.addr).unwrap().len() > MAX_ADDRESS
@@ -186,7 +186,7 @@ mod tests {
             advance(Duration::from_millis(200)).await;
             hint(&mut next).remember(&mut last, own, Instant::now());
             assert_eq!(last.recommended[&id].expires, next.recommended[&id].expires);
-            assert!(!last.direct(&id));
+            assert!(!last.contains(&id));
         }
         last.connected(id);
         hint(&mut next).remember(&mut last, own, Instant::now());

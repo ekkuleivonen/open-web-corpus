@@ -48,7 +48,7 @@ impl EndpointHooks for Only {
 }
 
 #[tokio::test]
-async fn status_lists_only_direct_neighbours_even_when_the_board_has_all_three_reports() {
+async fn status_lists_only_neighbours_even_when_the_board_has_all_three_reports() {
     timeout(Duration::from_secs(20), async {
         let dir = tempfile::tempdir().unwrap();
         let leaf_dir = tempfile::tempdir().unwrap();
@@ -109,6 +109,48 @@ async fn status_lists_only_direct_neighbours_even_when_the_board_has_all_three_r
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn neighbours_are_direct_or_relayed_by_the_addresses_that_work() {
+    use iroh::{RelayMode, tls::CaTlsConfig};
+    use owc_control::reports::Connection;
+
+    let (relays, _, _relay) = iroh::test_utils::run_relay_server().await.unwrap();
+    let builder = || {
+        Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Custom(relays.clone()))
+            .ca_tls_config(CaTlsConfig::insecure_skip_verify())
+    };
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let start = async |dir: &tempfile::TempDir, network, builder| {
+        let peer = Discovery::with_builder(dir.path(), network, builder)
+            .await
+            .unwrap();
+        peer.router.endpoint().online().await;
+        peer
+    };
+    let hub = start(&dirs[0], Network::new(None).unwrap(), builder()).await;
+    let join = || Network::join(&hub.invite()).unwrap().network;
+    let open = start(&dirs[1], join(), builder()).await;
+    let hidden = start(&dirs[2], join(), builder().clear_ip_transports()).await;
+    let id = |peer: &Discovery| peer.router.endpoint().id().to_string();
+    let expected = BTreeMap::from([
+        (id(&open), Connection::Direct),
+        (id(&hidden), Connection::Relayed),
+    ]);
+    assert!(hub.connections().await.is_empty());
+    let check = timeout(Duration::from_secs(30), async {
+        while hub.connections().await != expected {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    tokio::select! {
+        result = hub.exchange(dirs[0].path()) => panic!("hub exited: {result:?}"),
+        result = open.exchange(dirs[1].path()) => panic!("open peer exited: {result:?}"),
+        result = hidden.exchange(dirs[2].path()) => panic!("hidden peer exited: {result:?}"),
+        result = check => result.unwrap(),
+    }
 }
 
 #[derive(Debug)]

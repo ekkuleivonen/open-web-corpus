@@ -67,7 +67,7 @@ enum Command {
         #[arg(long, help = "Show all peers without truncating for the terminal")]
         all: bool,
     },
-    /// Show this peer, its contribution and its direct neighbours.
+    /// Show this peer, its contribution and its neighbours.
     Status {
         #[arg(long, help = "Print JSON instead")]
         json: bool,

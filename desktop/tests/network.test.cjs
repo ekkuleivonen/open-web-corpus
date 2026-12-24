@@ -8,9 +8,9 @@ const world = require("../src/features/network/world.json");
 const results = loader({ "./world.json": world })("@/features/network/reports");
 const GiB = 2 ** 30;
 
-function report(id, fleet, country, cores, cpuUsed) {
+function report(id, fleet, country, cores, cpuUsed, connection = null) {
   return {
-    peer_id: id, fleet_id: fleet, published: 100_000,
+    peer_id: id, fleet_id: fleet, published: 100_000, connection,
     contribution: { ip_country: country, cpu_millicores: cores * 1000, memory_bytes: 2 * GiB, disk_bytes: null },
     usage: {
       cpu: { elapsed_ms: 60_000, cpu_ms: 60_000 * cpuUsed, contributed_millicore_ms: 60_000 * cores * 1000 },
@@ -20,8 +20,8 @@ function report(id, fleet, country, cores, cpuUsed) {
 }
 
 const reports = [
-  report("a", "one", "FI", 1, 1),
-  report("b", "one", "FI", 3, 1),
+  report("a", "one", "FI", 1, 1, "direct"),
+  report("b", "one", "FI", 3, 1, "relayed"),
   report("c", "two", "DE", 12, 2),
   report("d", "three", null, 0, 0),
 ];
@@ -93,6 +93,8 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   await render();
   assert.equal([...document.querySelectorAll("button")].filter((b) => b.textContent === "Invite someone").length, 1);
   assert.match(text(), /4 peers from 3 fleets reported on the board.*Catching up.*Known IP countries2.*3 of 4 peers reported an IP country/);
+  const connections = [...document.querySelectorAll("tr")].map((row) => row.children[4]?.textContent);
+  assert.deepEqual(connections.slice(-5), ["Connection", "direct", "relayed", "Not known yet", "Not known yet"]);
   assert.match(details(), /CPU16 cores2 cores4 of 4/);
   assert.match(details(), /4 cores used on average · 16 cores contributed · 25%/);
   assert.match(details(), /It takes 1 peer.*75%/);

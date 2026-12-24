@@ -768,7 +768,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         if checked {
             return;
         }
-        let info = discovery.status(active_crawls.lock().unwrap().len() as u32);
+        let mut info = discovery.status(active_crawls.lock().unwrap().len() as u32);
+        info.connections = discovery.connections().await;
         if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
             return;
         }
