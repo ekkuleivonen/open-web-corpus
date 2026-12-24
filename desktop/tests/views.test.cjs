@@ -95,6 +95,8 @@ test("SqlCode renders syntax-highlighted tokens for keywords, strings, numbers a
   assert.match(html, /class="sql-tok-string">&#x27;acme\.example&#x27;<\/span>/);
   assert.match(html, /class="sql-tok-number">200<\/span>/);
   assert.match(html, /class="sql-tok-comment">-- active<\/span>/);
+  const columns = renderToStaticMarkup(createElement(SqlCode, { sql: "SELECT name, path, text FROM dom" }));
+  assert.match(columns, /sql-tok-name">name<.*sql-tok-name">path<.*sql-tok-name">text</);
 });
 
 test("parseRestrictDeleteError matches only exact backend RESTRICT error prefix", () => {

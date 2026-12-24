@@ -277,7 +277,7 @@ export function CorpusTelemetry({
               title="Open Network"
               className="inline-flex cursor-default items-center gap-1.5 font-sans text-[11.5px] tracking-normal text-muted-foreground transition-colors hover:text-foreground"
             >
-              <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1.5px] bg-success opacity-85" />
+              <span aria-hidden="true" className="relative top-[0.5px] inline-block size-1.5 shrink-0 rounded-[1.5px] bg-success opacity-85" />
               <span>{corpus.network}</span>
             </button>
           )}

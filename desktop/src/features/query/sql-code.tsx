@@ -1,5 +1,5 @@
 import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
-import { PostgreSQL, sql, type SQLNamespace } from "@codemirror/lang-sql";
+import { PostgreSQL, sql, SQLDialect, type SQLNamespace } from "@codemirror/lang-sql";
 import { bracketMatching, indentOnInput } from "@codemirror/language";
 import { EditorView, keymap } from "@codemirror/view";
 import { highlightTree, tagHighlighter, tags } from "@lezer/highlight";
@@ -12,6 +12,21 @@ import type { TableInfo, ViewInfo } from "@/lib/control";
 
 const NO_TABLES: TableInfo[] = [];
 const NO_VIEWS: ViewInfo[] = [];
+
+const COLUMN_WORDS = new Set(["attributes", "depth", "name", "namespace", "path", "query", "text", "value"]);
+
+function withoutColumns(words = ""): string {
+  return words
+    .split(" ")
+    .filter((word) => !COLUMN_WORDS.has(word))
+    .join(" ");
+}
+
+const corpusDialect = SQLDialect.define({
+  ...PostgreSQL.spec,
+  keywords: withoutColumns(PostgreSQL.spec.keywords),
+  types: withoutColumns(PostgreSQL.spec.types),
+});
 
 const sqlTagHighlighter = tagHighlighter([
   { tag: [tags.keyword, tags.operatorKeyword, tags.modifier], class: "sql-tok-keyword" },
@@ -35,7 +50,7 @@ export type SqlTokenSegment = {
 
 export function highlightSqlSegments(source: string): SqlTokenSegment[] {
   if (!source) return [];
-  const tree = PostgreSQL.language.parser.parse(source);
+  const tree = corpusDialect.language.parser.parse(source);
   const segments: SqlTokenSegment[] = [];
   let cursor = 0;
 
@@ -91,7 +106,7 @@ export function buildSqlSchema(tables: TableInfo[], views: ViewInfo[] = NO_VIEWS
 export function createSqlExtensions(tables: TableInfo[], views: ViewInfo[] = NO_VIEWS) {
   const schema = buildSqlSchema(tables, views);
   return [
-    sql({ dialect: PostgreSQL, schema, upperCaseKeywords: true }),
+    sql({ dialect: corpusDialect, schema, upperCaseKeywords: true }),
     sqlHighlighting,
     indentOnInput(),
     bracketMatching(),
@@ -100,7 +115,7 @@ export function createSqlExtensions(tables: TableInfo[], views: ViewInfo[] = NO_
       icons: false,
       override: undefined,
     }),
-    PostgreSQL.language.data.of({
+    corpusDialect.language.data.of({
       autocomplete: [
         ...SQL_FUNCTIONS.map((item) => ({
           label: item.name,
