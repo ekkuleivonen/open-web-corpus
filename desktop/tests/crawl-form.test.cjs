@@ -32,14 +32,22 @@ async function dialog(t, initial) {
   const sent = [], opened = [];
   const reply = Promise.withResolvers();
   const check = Promise.withResolvers();
+  const slow = Promise.withResolvers();
   let status = { generation: 3, peer: { networkId: "books" } };
   const control = {
     checkPattern: async (pattern) => pattern === `*${host}` ? check.promise : null,
     patternStart: async (pattern) => pattern === host ? "https://books.toscrape.com/" : null,
-    crawlChoices: async () => [
-      { kind: "page", pattern: "books.toscrape.com/catalogue/page-2.html" },
-      { kind: "host", name: "books.toscrape.com", pattern: host },
-    ],
+    crawlChoices: async (from) => {
+      if (from === "quotes.toscrape.com") await slow.promise;
+      if (from === "quotes.") throw reason;
+      return from.startsWith("quotes") ? [
+        { kind: "page", pattern: "quotes.toscrape.com/" },
+        { kind: "host", name: "quotes.toscrape.com", pattern: "quotes.toscrape.com/*" },
+      ] : [
+        { kind: "page", pattern: "books.toscrape.com/catalogue/page-2.html" },
+        { kind: "host", name: "books.toscrape.com", pattern: host },
+      ];
+    },
     watchCrawl: async (scope, key) => {
       sent.push({ scope, key });
       return {};
@@ -78,7 +86,7 @@ async function dialog(t, initial) {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, value);
     input.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
-  return { check, reply, sent, opened, render, button, click, type, session };
+  return { check, slow, reply, sent, opened, render, button, click, type, session };
 }
 
 test("a crawl key is watched from the New crawl dialog and shown in the crawl list", async (t) => {
@@ -137,6 +145,31 @@ test("the selected pattern, starting address and limit go to the connected peer 
   await act(async () => ui.reply.resolve());
   assert.deepEqual(ui.opened, ["/crawls"]);
   assert.ok(document.querySelector("form") === null);
+});
+
+for (const [title, initial] of [
+  ["in a new crawl", undefined],
+  ["in a repeated crawl", { pattern: host, from: start, limit: null }],
+]) test(`typing an address keeps the choices in place and what was picked ${title}`, async (t) => {
+  const ui = await dialog(t, initial);
+  const picked = () => document.querySelectorAll('input[type="radio"]')[1];
+  if (!initial) {
+    await ui.type("start", start);
+    await act(async () => picked().click());
+  }
+  const before = picked();
+  assert.ok(before.checked);
+  await ui.type("start", "quotes.");
+  assert.ok(picked() === before && before.checked);
+  assert.ok(document.querySelector('[role="alert"]') === null);
+  assert.ok(ui.button("Request crawl").disabled);
+  await ui.type("start", "quotes.toscrape.com");
+  assert.ok(picked() === before && before.checked);
+  assert.ok(ui.button("Request crawl").disabled);
+  await act(async () => ui.slow.resolve());
+  assert.ok(picked() === before && before.checked);
+  await ui.click("Request crawl");
+  assert.deepEqual(ui.sent[0].request, { pattern: "quotes.toscrape.com/*", from: "quotes.toscrape.com", limit: null });
 });
 
 test("a stopped peer leaves its refusal and the draft in the dialog, but changing connections clears both", async (t) => {

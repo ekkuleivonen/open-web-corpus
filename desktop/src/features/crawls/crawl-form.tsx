@@ -1,9 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { control, type CrawlChoice, type NewCrawl } from "@/lib/control";
+
+const PAUSE_MS = 600;
 
 type Props = {
   initial: NewCrawl;
@@ -13,15 +15,15 @@ type Props = {
   error: unknown;
 };
 
-function Collect({ choices, pattern, choose }: { choices: CrawlChoice[]; pattern: string; choose: (pattern: string) => void }) {
+function Collect({ choices, selected, choose }: { choices: CrawlChoice[]; selected?: CrawlChoice; choose: (kind: CrawlChoice["kind"]) => void }) {
   return (
     <fieldset className="min-w-0 space-y-1.5">
       <legend className="text-xs font-medium">Collect</legend>
       <div className="divide-y overflow-hidden rounded-[var(--control-radius)] border">
         {choices.map((choice) => (
-          <label key={choice.pattern} className="flex items-start gap-2.5 px-3 py-2 text-[13px] has-checked:bg-accent">
+          <label key={choice.kind} className="flex items-start gap-2.5 px-3 py-2 text-[13px] has-checked:bg-accent">
             <input type="radio" name="collect" className="mt-0.5 size-3.5 shrink-0 accent-foreground"
-              checked={pattern === choice.pattern} onChange={() => choose(choice.pattern)} />
+              checked={choice.kind === selected?.kind} onChange={() => choose(choice.kind)} />
             <span className="wrap-anywhere">
               {choice.kind === "page" ? "Only this page" : (
                 <>{choice.kind === "folder" ? "Pages under" : "All of"} <code>{choice.name}</code></>
@@ -39,7 +41,9 @@ function Collect({ choices, pattern, choose }: { choices: CrawlChoice[]; pattern
 
 export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
   const [typed, setStart] = useState(initial.from);
-  const [choice, choose] = useState(initial.pattern);
+  const [kind, choose] = useState<CrawlChoice["kind"] | null>(null);
+  const [shown, show] = useState<CrawlChoice[]>();
+  const [paused, pause] = useState("");
   const [edited, edit] = useState<string | null>(null);
   const [limit, setLimit] = useState(initial.limit?.toString() ?? "");
   const opening = useQuery({
@@ -58,11 +62,18 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
     networkMode: "always",
     gcTime: 0,
   });
-  const settled = from ? choices.isFetched : !opening.isFetching;
-  const kept = !!initial.pattern && choice === initial.pattern && edited === null && settled
-    && !choices.data?.some((c) => c.pattern === initial.pattern);
+  const latest = from ? choices.data ?? shown : undefined;
+  if (latest !== shown) show(latest);
+  useEffect(() => {
+    const timer = window.setTimeout(() => pause(from), PAUSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [from]);
+  const invalid = choices.isError && paused === from;
+  const offered = latest?.find((c) => c.pattern === initial.pattern);
+  const settled = from ? !!latest || choices.isError : !opening.isFetching;
+  const kept = !!initial.pattern && kind === null && edited === null && settled && !offered;
   const editing = edited !== null || kept;
-  const selected = choices.data?.find((c) => c.pattern === choice) ?? choices.data?.[0];
+  const selected = (kind ? latest?.find((c) => c.kind === kind) : offered) ?? latest?.[0];
   const pattern = edited?.trim() ?? (kept ? initial.pattern : selected?.pattern) ?? "";
   const check = useQuery({
     queryKey: ["check-pattern", pattern],
@@ -70,11 +81,12 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
     enabled: !!pattern,
     networkMode: "always",
     gcTime: 0,
+    placeholderData: keepPreviousData,
   });
   const problem = check.data;
   const parsedLimit = limit ? Number(limit) : null;
   const limitInvalid = parsedLimit !== null && (parsedLimit < 1 || parsedLimit > 1_000_000);
-  const ready = !pending && !limitInvalid && !!pattern && check.isSuccess && !problem && (from ? choices.isSuccess : editing);
+  const ready = !pending && !limitInvalid && !!pattern && check.isSuccess && !check.isPlaceholderData && !problem && (from ? choices.isSuccess : editing);
 
   return (
     <form onSubmit={(event) => {
@@ -86,7 +98,7 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
           <Label htmlFor="crawl-start" className="text-xs">
             Start at {editing && <span className="font-normal text-muted-foreground">(optional)</span>}
           </Label>
-          <Input id="crawl-start" autoFocus={!editing} value={start} required={!editing} aria-invalid={choices.isError}
+          <Input id="crawl-start" autoFocus={!editing} value={start} required={!editing} aria-invalid={invalid}
             onChange={(event) => {
               const next = event.target.value;
               if (!editing && next.includes("*")) {
@@ -94,17 +106,18 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
                 edit(next.trim());
                 return;
               }
+              if (!editing && !kind && selected) choose(selected.kind);
               setStart(next);
             }} placeholder="books.toscrape.com" className="font-mono text-xs" />
-          {choices.isError && <p role="alert" className="text-xs text-destructive-foreground">{String(choices.error)}</p>}
+          {invalid && <p role="alert" className="text-xs text-destructive-foreground">{String(choices.error)}</p>}
         </div>
-        {!editing && choices.data && <Collect choices={choices.data} pattern={pattern} choose={choose} />}
+        {!editing && latest && <Collect choices={latest} selected={selected} choose={choose} />}
         <div className="space-y-1.5">
           <div className="grid grid-cols-[minmax(0,1fr)_7rem] items-end gap-3">
             <div className="space-y-1.5">
               <div className="flex h-4 items-center justify-between">
                 <Label htmlFor="crawl-pattern" className="text-xs">Pattern</Label>
-                {editing && <Button type="button" variant="link" size="xs" onClick={() => { edit(null); choose(""); }}>Use choices</Button>}
+                {editing && <Button type="button" variant="link" size="xs" onClick={() => { edit(null); choose("page"); }}>Use choices</Button>}
               </div>
               {editing ? (
                 <Input id="crawl-pattern" autoFocus required value={edited ?? initial.pattern} onChange={(event) => edit(event.target.value)}
@@ -172,7 +185,7 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
           </p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="ghost" size="sm" onClick={cancel}>Cancel</Button>
-            <Button type="submit" size="sm" disabled={!ready} aria-describedby={error ? "crawl-refusal" : undefined}>
+            <Button type="submit" size="sm" className="transition-all disabled:delay-150" disabled={!ready} aria-describedby={error ? "crawl-refusal" : undefined}>
               {pending ? "Requesting…" : "Request crawl"}
             </Button>
           </div>

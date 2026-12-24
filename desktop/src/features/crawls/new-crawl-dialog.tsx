@@ -11,6 +11,8 @@ import { CrawlForm } from "./crawl-form";
 import { useRequestCrawl } from "./queries";
 import { WatchCrawl } from "./watch-crawl";
 
+const pinned = "top-[8vh] max-h-[84vh] translate-y-0";
+
 export function NewCrawlDialog() {
   const draft = useStore(newCrawlSheet);
   return draft && <RequestDialog {...draft} />;
@@ -40,7 +42,7 @@ function RequestDialog({ initial, scope }: { initial: NewCrawl; scope: Scope }) 
   if (watching) {
     return (
       <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
-        <DialogContent>
+        <DialogContent className={pinned}>
           <DialogHeader>
             <DialogTitle>Watch a crawl</DialogTitle>
             <DialogDescription>Adds a crawl someone else started to your list.</DialogDescription>
@@ -57,7 +59,7 @@ function RequestDialog({ initial, scope }: { initial: NewCrawl; scope: Scope }) 
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !request.isPending) close(); }}>
-      <DialogContent showCloseButton={!request.isPending}>
+      <DialogContent className={pinned} showCloseButton={!request.isPending}>
         <DialogHeader>
           <DialogTitle>New crawl request</DialogTitle>
           <DialogDescription>
