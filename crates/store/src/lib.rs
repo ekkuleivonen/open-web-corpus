@@ -17,7 +17,10 @@ pub mod segment;
 mod snapshot;
 mod store;
 mod streams;
+mod text;
+mod words;
 pub use streams::{RowsFile, RowsFormat, RowsPolicy};
+pub use text::{TextBuilder, build_missing_text};
 mod writer;
 pub use writer::ArchivePolicy;
 

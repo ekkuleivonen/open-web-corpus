@@ -116,7 +116,7 @@ pub fn visible_text(dom: &Dom) -> String {
     spaced(&text)
 }
 
-fn spaced(text: &str) -> String {
+pub(crate) fn spaced(text: &str) -> String {
     let mut spaced = String::with_capacity(text.len());
     for word in text.split_whitespace() {
         if !spaced.is_empty() {

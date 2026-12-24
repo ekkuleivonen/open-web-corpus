@@ -16,7 +16,7 @@ use owc_control::{
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_query::QueryLimits;
-use owc_store::{Readers, RowsBuilder, RowsPolicy};
+use owc_store::{Readers, RowsBuilder, RowsPolicy, TextBuilder};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -196,6 +196,9 @@ where
             tracing::warn!(%error, "building rows failed");
         });
     store.tell_when_changed(rows_builder.waker());
+    let text_builder = TextBuilder::start(data.clone(), Arc::clone(&readers), |error| {
+        tracing::warn!(%error, "building the text index failed");
+    });
     let (deadline, mut due) = watch::channel(None);
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
@@ -407,7 +410,7 @@ where
     .await;
     conn_tasks.shutdown().await;
 
-    let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
+    let _ = tokio::task::spawn_blocking(move || drop((text_builder, rows_builder))).await;
     let remove_result = listener.remove();
     log_stopped(&peer_id, started, fatal_error.as_deref());
     drop(crawl_store);

@@ -233,6 +233,10 @@ impl Store {
                     .segment_dir(&segment)
                     .join(format!("parsed-v{}", owc_parse::PARSER_VERSION)),
             )
-        })?
+        })??;
+        if let Some(readers) = &self.publications {
+            readers.published();
+        }
+        Ok(())
     }
 }

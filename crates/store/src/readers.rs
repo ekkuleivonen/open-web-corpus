@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
@@ -132,6 +133,17 @@ impl Readers {
                 }
                 state = self.resumed.wait(state).unwrap_or_else(|e| e.into_inner());
             }
+        }
+    }
+
+    pub(crate) fn publication(&self) -> u64 {
+        self.state().publication
+    }
+
+    pub(crate) fn wait_for_publication(&self, before: u64, stop: &AtomicBool) {
+        let mut state = self.state();
+        while state.publication == before && !stop.load(Ordering::Relaxed) {
+            state = self.resumed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
     }
 

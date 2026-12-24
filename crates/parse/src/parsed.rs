@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use url::Url;
 
+use crate::visible::{spaced, title, visible_text};
 use crate::{
     CsvRow, Dom, Format, JsonRow, LinkRow, characters, csv, dom, json, links, script_json,
 };
@@ -149,6 +150,39 @@ pub fn parse_links(
         Ok(result) => result,
         Err(_) => Some(Err(ParseError::Crashed)),
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageText {
+    pub title: Option<String>,
+    pub text: String,
+}
+
+pub fn page_text(
+    document: &[u8],
+    format: Format,
+    content_type: Option<&str>,
+    limits: ParseLimits,
+    stop: &AtomicBool,
+) -> Option<PageText> {
+    let read = catch_unwind(AssertUnwindSafe(|| match format {
+        Format::Html | Format::Xml => {
+            let tree = parse_tree(document, format, content_type, &limits, Some(stop))?;
+            Some(tree.ok().map(|dom| PageText {
+                title: title(&dom),
+                text: visible_text(&dom),
+            }))
+        }
+        _ => Some(None),
+    }));
+    let read = match read {
+        Ok(read) => read?,
+        Err(_) => None,
+    };
+    Some(read.unwrap_or_else(|| PageText {
+        title: None,
+        text: spaced(&characters(document, format, content_type).text),
+    }))
 }
 
 fn parse_inner(
