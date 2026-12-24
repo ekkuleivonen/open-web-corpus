@@ -18,7 +18,7 @@ If the board names no holder or no holder answers, the question fails. The askin
 
 Use the same read-only SQL over OWC tables and views whether the captures are here or on another peer.
 
-Holders can select and compute columns, filter (including timestamps, `IN` lists up to 1,024 items, and pure expressions), join tables on `capture_id` (including extra join conditions such as DOM subtree ranges), compute partial `GROUP BY` / `DISTINCT` / `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` summaries, narrow `row_number() OVER (PARTITION BY url …) = 1` candidates (used by `pages`), and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, an `IN` list up to 1,024 items, and an ordered selection up to 16 sort keys and 100,000 candidates.
+Holders can select and compute columns, filter (including timestamps, `IN` lists up to 1,024 items, and pure expressions), join tables on `capture_id` (including extra join conditions such as DOM subtree ranges), match [CSS selectors](#pick-elements-with-css), compute partial `GROUP BY` / `DISTINCT` / `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` summaries, narrow `row_number() OVER (PARTITION BY url …) = 1` candidates (used by `pages`), and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, an `IN` list up to 1,024 items, and an ordered selection up to 16 sort keys and 100,000 candidates.
 
 If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a non-pushable condition can transfer whole columns, even for rows that don’t match. No archive chunks are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
 
@@ -280,6 +280,39 @@ JOIN links l
  AND l.node_index BETWEEN nav.node_index AND nav.subtree_end_index
 WHERE nav.capture_id = '…' AND nav.name = 'nav';
 ```
+
+### Pick elements with `css`
+
+`css` tests a node against a [CSS selector](glossary.md). It is true or false, so it goes wherever a condition does:
+
+```sql
+SELECT p.url, d.text
+FROM dom d
+JOIN pages p USING (capture_id)
+WHERE p.site = 'example.com' AND css('article h2');
+```
+
+With more than one `dom` in the question, name the node each selector tests. Every product beside its price, on pages that put both in one `.product`:
+
+```sql
+SELECT product.capture_id, name.text AS name, price.text AS price
+FROM dom product
+JOIN dom name
+  ON name.capture_id = product.capture_id
+ AND name.node_index BETWEEN product.node_index AND product.subtree_end_index
+JOIN dom price
+  ON price.capture_id = product.capture_id
+ AND price.node_index BETWEEN product.node_index AND product.subtree_end_index
+WHERE css(product.node_index, '.product')
+  AND css(name.node_index, '.product h3')
+  AND css(price.node_index, '.product .price');
+```
+
+- It works on any row with a `capture_id` and a `node_index`, so `SELECT target_url FROM links WHERE css('nav a')` gives the links inside `<nav>`. If the rows have only one of the two, the question is an error.
+- The selector can be any text, such as a column with one selector for each site. It is `NULL` when the selector or the node is.
+- It knows the page as it was saved. Attributes, siblings, `:has()`, `:not()`, `:is()`, `:nth-child()` and `:empty` work. States and generated parts that need a live browser, such as `:hover` and `::before`, are errors, and so are namespace prefixes. A selector never matches what sits in a `<template>`.
+- For a plain element name, `d.name = 'h2'` is faster: `css` reads every node of the pages it tests, because a match can depend on the nodes around it. Limit the question to the sites or captures you need.
+- A selector read from collected data, such as a value in `dom`, is matched on the asking peer, which receives every `dom` row in question. Selectors written in the question, including a `VALUES` list, are matched by the indexers.
 
 ### `json`
 

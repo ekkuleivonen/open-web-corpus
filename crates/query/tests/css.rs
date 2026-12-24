@@ -553,7 +553,6 @@ async fn every_shape_of_question_agrees_with_plain_sql_alone_and_split_between_i
     });
     let mut wrong = Vec::new();
     for (sql, plain) in SHAPES {
-        let started = Instant::now();
         let plain = plain.map_or_else(|| without_css(sql), str::to_owned);
         assert!(*sql != plain || sql.contains("views.headings"), "{sql}");
         let expected = alone(&indexers, &plain, &plain_views).await.unwrap();
@@ -572,7 +571,6 @@ async fn every_shape_of_question_agrees_with_plain_sql_alone_and_split_between_i
                 Err(error) => wrong.push(format!("{how}: {error}: {sql}")),
             }
         }
-        println!("{:?} {sql}", started.elapsed());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -605,6 +603,10 @@ async fn a_question_css_cannot_answer_says_why() {
         (
             "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
             "'a:hover': saved pages have no such state",
+        ),
+        (
+            "SELECT 1 FROM dom d WHERE css(d.node_index, '.x' || CAST(floor(random() * 1000000) AS bigint))",
+            "give css selectors that stay the same",
         ),
         (
             "SELECT 1 FROM (SELECT name, count(*) FROM dom GROUP BY name) WHERE css('h2')",
