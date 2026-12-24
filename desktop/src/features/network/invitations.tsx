@@ -10,14 +10,14 @@ import { copyText } from "@/lib/native";
 export function Invitations({
   status,
   newFleet = false,
-  showBackup = true,
+  adding = false,
 }: {
   status: NetworkStatus;
   newFleet?: boolean;
-  showBackup?: boolean;
+  adding?: boolean;
 }) {
   const { ssh } = status;
-  const [dialog, show] = useState<"add" | "ssh" | null>(null);
+  const [dialog, show] = useState<"add" | "ssh" | null>(adding ? "add" : null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -195,7 +195,7 @@ export function Invitations({
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        {!ssh && showBackup && (
+        {!ssh && (
           <Button disabled={busy} variant="outline" onClick={() => void act("backup")}>
             <KeyRound />
             Save fleet secret…

@@ -9,7 +9,7 @@ import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
 import { count, networkLabel } from "@/lib/text";
-import { lastActionError, openSoloOnboarding } from "@/app/session";
+import { lastActionError } from "@/app/session";
 
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
@@ -82,15 +82,15 @@ export function StatusBar() {
           {isSolo ? (
             <span className="flex min-w-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-              {isLocalSolo ? (
+              {isLocalSolo && research ? (
                 <button
                   type="button"
-                  onClick={() => openSoloOnboarding("welcome")}
+                  onClick={() => research.openOperational("network")}
                   className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
                 >
                   <UserPlus className="size-3 text-info-foreground" />
                   <span className="font-sans font-medium tracking-normal text-info-foreground">
-                    Start or join a network
+                    Join a network
                   </span>
                 </button>
               ) : (

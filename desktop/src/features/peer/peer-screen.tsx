@@ -1,11 +1,13 @@
 import { useIsMutating, useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
+import { Copy, Laptop } from "lucide-react";
 import { type ReactNode, useContext, useState } from "react";
 import { EmptyState, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
 import { Timestamp } from "@/components/timestamp";
+import { useOptionalResearch } from "@/app/research";
 import { Invitations } from "@/features/network/invitations";
+import { Heading, RemoteSolo, SetupColumn, SetupFlow } from "@/features/network/setup";
 import { useBrowserSandbox } from "@/features/peer/browser-sandbox";
 import {
   control,
@@ -27,6 +29,12 @@ import { networkLabel } from "@/lib/text";
 export function PeerScreen() {
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
+  if (status.data.peer.solo && status.data.ssh)
+    return (
+      <Screen title="My fleet">
+        <RemoteSolo ssh={status.data.ssh} />
+      </Screen>
+    );
   const ids = members(status.data.peer);
   if (!ids.length) return <EmptyState>The connected peer isn’t a current member of this fleet.</EmptyState>;
   return <Fleet status={status.data} peer={status.data.peer} ids={ids} now={status.dataUpdatedAt} />;
@@ -44,6 +52,8 @@ function Fleet({
   now: number;
 }) {
   const known = useKnownPeers(useQueryClient());
+  const research = useOptionalResearch();
+  const [adding, add] = useState(false);
   const [picked, select] = useState(peer.peerId);
   const peerId = ids.includes(picked) ? picked : peer.peerId;
   const member = { generation: status.generation, networkId: peer.networkId, fleetId: peer.fleetId, peerId };
@@ -56,10 +66,49 @@ function Fleet({
     networkMode: "always",
   });
   const here = status.ssh ? local.data?.peerId : peer.peerId;
+  if (adding)
+    return (
+      <Screen title="My fleet">
+        <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
+          <SetupColumn>
+            <SetupFlow
+              page="create"
+              generation={status.generation}
+              initialName="My network"
+              addComputer
+              leave={() => add(false)}
+            >
+              <Heading>Add another computer</Heading>
+              <p className="text-muted-foreground">
+                This starts a network for your computers. Everything you’ve captured here stays.
+              </p>
+              <p className="text-muted-foreground">
+                Have an invitation?{" "}
+                <Button
+                  variant="link"
+                  className="h-auto p-0"
+                  onClick={() => research?.openOperational("network")}
+                >
+                  Join that network
+                </Button>{" "}
+                first, then add your computers.
+              </p>
+            </SetupFlow>
+          </SetupColumn>
+        </div>
+      </Screen>
+    );
   return (
-    <Screen title="My fleet" subtitle={networkLabel(status.network, peer.networkId)}>
+    <Screen title="My fleet" subtitle={peer.solo ? undefined : networkLabel(status.network, peer.networkId)}>
       <div className="shrink-0 border-b px-3 py-2">
-        <Invitations status={status} />
+        {peer.solo ? (
+          <Button variant="outline" onClick={() => add(true)}>
+            <Laptop />
+            Add another computer
+          </Button>
+        ) : (
+          <Invitations status={status} />
+        )}
       </div>
       <div className="flex min-h-0 flex-1 text-[13px]">
         <nav aria-label="Peers in my fleet" className="w-[clamp(10.5rem,20vw,14rem)] shrink-0 space-y-1 overflow-y-auto p-2">

@@ -1,5 +1,6 @@
 import { ChevronsUpDown, Plus, Unplug } from "lucide-react";
-import { openSoloOnboarding, setupIntent } from "@/app/session";
+import { useOptionalResearch } from "@/app/research";
+import { setupIntent } from "@/app/session";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,6 +16,7 @@ export function NetworkSwitcher() {
   const choices = useChoices().data;
   const status = useStatus().data;
   const change = useChangeConnection();
+  const research = useOptionalResearch();
   const selected = choices?.selected;
   if (!selected) return null;
   const isSolo = Boolean(status?.peer?.solo);
@@ -34,11 +36,11 @@ export function NetworkSwitcher() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="end" className="max-w-sm min-w-52">
-        {isLocalSolo && (
+        {isLocalSolo && research && (
           <>
-            <DropdownMenuItem onSelect={() => openSoloOnboarding("welcome")}>
+            <DropdownMenuItem onSelect={() => research.openOperational("network")}>
               <Plus />
-              Start or join a network…
+              Join a network…
             </DropdownMenuItem>
             <DropdownMenuSeparator />
           </>

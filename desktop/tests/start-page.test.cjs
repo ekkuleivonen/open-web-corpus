@@ -213,26 +213,6 @@ test("finish distinguishes a new fleet from a private invitation and connectivit
   assert.match(promoted, /Network created.*Invite someone.*Save fleet secret/);
 });
 
-test("solo onboarding shows start-or-join choices while keeping workspace mounted", () => {
-  const { Setup } = loader({
-    "@/features/network/queries": { useChangeConnection: () => ({ reset() {}, isPending: false }) },
-    "@/lib/control": {},
-    "@tanstack/react-router": { useNavigate: () => () => {} },
-  })("@/features/network/setup");
-  const html = renderToStaticMarkup(
-    React.createElement(Setup, {
-      solo: true,
-      saved: 1,
-      generation: 1,
-      cancel: () => {},
-      connect: () => {},
-      remote: () => {},
-      finish: () => {},
-    }),
-  ).replace(/<[^>]*>/g, " ");
-  assert.match(html, /Back to workspace.*Start or join a network.*Start your own network.*Join a network/);
-});
-
 test("SSH solo peer does not offer local onboarding and status bar shows skipped solo views", () => {
   const statusBarMod = loader({
     "@tanstack/react-router": { Link: ({ children }) => React.createElement("a", null, children) },
@@ -269,6 +249,6 @@ test("SSH solo peer does not offer local onboarding and status bar shows skipped
   })("@/app/status-bar");
   const html = renderToStaticMarkup(React.createElement(statusBarMod.StatusBar)).replace(/<[^>]*>/g, " ");
   assert.match(html, /Not in a network/);
-  assert.doesNotMatch(html, /Start or join a network|Solo mode/);
+  assert.doesNotMatch(html, /Join a network|Solo mode/);
   assert.match(html, /Moving your captures \(2\/5\).*Skipped views: shared_view/);
 });
