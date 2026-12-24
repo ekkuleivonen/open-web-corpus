@@ -860,6 +860,7 @@ impl Keep {
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().ids().collect();
                     for id in current.difference(&connected) {
                         self.unanswered.lock().unwrap().remove(id);
+                        peer.silent_archivers.lock().unwrap().remove(id);
                         self.dispatch_changed.notify_one();
                         work.push(self.reconcile(peer,Some(*id)));
                     }
