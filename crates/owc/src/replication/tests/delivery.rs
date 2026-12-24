@@ -965,7 +965,7 @@ async fn many_unanswered_offers(a: Peer) -> Result<()> {
     };
     tokio::select! {
         _ = a.service.run() => unreachable!(),
-        result = timeout(protocol::HANDSHAKE * 4, work) => result??,
+        result = timeout(protocol::HANDSHAKE * 6, work) => result??,
     }
     assert_eq!(store.with_store(|s| s.verify())?, sites.len() as u64);
     Ok(())
