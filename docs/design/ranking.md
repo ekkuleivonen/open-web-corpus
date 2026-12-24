@@ -387,7 +387,7 @@ After the fewest, the algorithm keeps adding holders the same way while the hold
 - Where every peer is always on, every segment has the first three holders in each ranking.
 - Where peers keep different hours, a few segments get a fourth, fifth or sixth holder. In a simulated network of mixed hours, three holders could be reached for 94% of the week. Three to six could be reached for 99%, using 13% more storage.
 - Where few peers can be counted on, segments get more copies, spread over less reliable peers. In a simulated network with no always-on peers, three holders could be reached for 68% of the week and three to six for 89%, using nearly twice the storage.
-- A peer in a fleet already chosen is passed over. Peers of one owner tend to stop together.
+- The second archiver comes from another fleet, as section 15 sets out. The hours choose among the peers that rule leaves.
 - With fewer peers than the fewest, the algorithm takes what there is. One peer on the board does both jobs.
 
 ### What this costs
@@ -850,6 +850,26 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 - **Index 1 follows Archive 1 for the same segment.** If Archive 1 fails, Index 1 tries the next archiver. Index 1 passes the open chunk to Index 2, Index 2 to Index 3 and so on. Each builds all the tables, including `dom`, and answers SQL. An indexer that is not also an archiver drops the chunk after publication and downstream confirmation, retaining signed inputs, compressed document text and the chunk hash. A holder in both rankings keeps the archive.
 - **This build takes up to three holders** in each of Archive, Index and Dispatch. A lone peer confirms locally. Three to six holders chosen with an eye on usual hours, as in section 6, is a later aim.
 - **An indexer that was away** knows which chunks it has parsed by their hashes. It tries earlier indexers first, then archivers in rank order, for sealed chunks it missed. If all the tables of a segment are lost, questions about it wait for them to be rebuilt. The archive still holds the captures.
+
+### A second copy in another fleet
+
+**Decided 24 December 2026.** Peers in one fleet tend to stop together. After first place in the Archive and Dispatch rankings, the best-ranked peer from another fleet moves up to second. The others keep their order.
+
+- With one fleet on the board, the order does not change.
+- A peer with no weight for the job is not moved up.
+- Index does not follow the rule, because its tables can be rebuilt from the archive. Fetchers keep nothing.
+- `owc crawl status` says when every copy of a capture is in one fleet.
+
+Simulated with 5,000 sites and three archivers each:
+
+| Network | Every copy in one fleet, before and after | Copies that move | Most loaded archiver, against its share of storage |
+|---|---:|---:|---:|
+| One fleet of 3 | 100% and 100% | 0% | 1.0 times |
+| A fleet of 3 and 2 other peers, all equal | 9.9% and 0% | 3.3% | 1.1 times |
+| A fleet of 3 with 1,000 GiB each and a laptop with 100 GiB | 94.9% and 0% | 31.6% | 10.3 times |
+| The same fleet and 2 such laptops | 90.7% and 0% | 30.2% | 5.4 times |
+
+A small peer in the only other fleet fills early. It never keeps more than it offers, and it protects as much as it has room for. Putting all three copies in different fleets was simulated too. It asked about twice as much of each laptop in the last network.
 
 ### Checking the result
 
