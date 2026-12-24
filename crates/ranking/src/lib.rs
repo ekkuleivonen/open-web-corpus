@@ -30,13 +30,17 @@ pub fn split_segment_key(key: &str) -> Option<(&str, u32)> {
     Some((site, suffix.parse().ok()?))
 }
 
-pub fn segment_of_address(address: &str, count: u32) -> u32 {
-    if count <= 1 {
-        return 0;
-    }
+pub fn place_of_address(address: &str) -> u64 {
     let hash = blake3::hash(address.as_bytes());
-    let number = u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap());
-    (number % u64::from(count)) as u32
+    u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
+}
+
+pub fn segment_of_place(place: u64, count: u32) -> u32 {
+    (place % u64::from(count.max(1))) as u32
+}
+
+pub fn segment_of_address(address: &str, count: u32) -> u32 {
+    segment_of_place(place_of_address(address), count)
 }
 
 const FRACTION_BITS: u32 = 32;

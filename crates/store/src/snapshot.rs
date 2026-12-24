@@ -34,6 +34,7 @@ impl DocumentsOf {
 #[derive(Clone, Debug)]
 pub struct SegmentFiles {
     pub segment: Segment,
+    pub segments_of_site: u32,
     pub archives: Vec<DocumentsOf>,
     pub ranges: Vec<Vec<RowsFile>>,
     pub parsed_bytes: u64,
@@ -215,6 +216,7 @@ fn files(
     }
     Ok(SegmentFiles {
         segment,
+        segments_of_site: 1,
         archives,
         ranges,
         parsed_bytes,

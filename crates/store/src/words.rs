@@ -122,7 +122,6 @@ impl Tokenizer for Words {
     }
 }
 
-#[cfg(test)]
 pub(crate) fn asked(text: &str) -> Vec<(usize, String)> {
     let mut tokens: Vec<Token> = Vec::new();
     Words

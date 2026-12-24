@@ -18,12 +18,12 @@ use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
 use datafusion::prelude::{SessionContext, col, lit};
 use datafusion_distributed::{DistributedConfig, DistributedExt};
-use owc_store::{ReaderGuard, SegmentFiles};
+use owc_store::{ReaderGuard, SegmentFiles, WordCounts};
 use tokio::time::Instant;
 use url::Url;
 
 use super::{
-    Answer, QueryLimits, context_over, empty_tables, only_questions, over_segments, session,
+    Answer, QueryLimits, context_over, empty_tables, only_questions, over_segments, search, session,
 };
 pub use datafusion_distributed::{Worker, grpc::BoxCloneSyncChannel};
 pub use fragment::Fragment;
@@ -398,7 +398,8 @@ fn scans_collection(plan: &LogicalPlan) -> bool {
         plan.apply_with_subqueries(|n| {
             if let LogicalPlan::TableScan(scan) = n {
                 let name = scan.table_name.table();
-                if tables.iter().any(|(n, _)| *n == name)
+                if name == search::NAME
+                    || tables.iter().any(|(n, _)| *n == name)
                     || super::VIEWS.iter().any(|(n, _)| *n == name)
                 {
                     return Ok(Stop);
@@ -565,6 +566,23 @@ impl Question {
         } else {
             restriction(plan)
         }
+    }
+
+    pub fn searches(&self) -> Vec<String> {
+        search::texts(&self.plan).into_iter().collect()
+    }
+
+    pub fn with_word_counts(
+        mut self,
+        searches: &[String],
+        counts: &[WordCounts],
+    ) -> Result<Self, String> {
+        self.plan = search::with_counts(self.plan, |text| {
+            let at = searches.iter().position(|search| search == text)?;
+            counts.get(at).cloned()
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(self)
     }
 
     pub fn needs_rows(&self) -> bool {

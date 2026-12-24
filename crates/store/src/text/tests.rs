@@ -40,7 +40,7 @@ fn write(
 
 fn build(dir: &Path) {
     build_missing_rows(dir, &running()).unwrap();
-    build_missing_text(dir, &running()).unwrap();
+    build_missing_text(dir, &Readers::new(), &running()).unwrap();
 }
 
 fn found(text: &TextIndex, words: &str) -> BTreeSet<String> {
@@ -163,7 +163,7 @@ fn text_never_gets_ahead_of_the_tables_and_carries_on_where_it_stopped() {
     let dir = crate::test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     capture(&mut store, "a", 1, |_| ());
-    build_missing_text(dir.path(), &running()).unwrap();
+    build_missing_text(dir.path(), &Readers::new(), &running()).unwrap();
     assert_eq!(pages(dir.path(), "words"), urls(&[]));
     build(dir.path());
     capture(&mut store, "b", 1, |_| ());
@@ -219,7 +219,7 @@ fn pages_follow_a_split_and_leave_with_their_tables() {
     assert_eq!(pages(dir.path(), "words"), urls(&staying));
 
     store.discard_tables(SITE).unwrap();
-    build_missing_text(dir.path(), &running()).unwrap();
+    build_missing_text(dir.path(), &Readers::new(), &running()).unwrap();
     assert_eq!(pages(dir.path(), "words"), urls(&[]));
 }
 
@@ -244,7 +244,7 @@ fn a_damaged_index_is_reported_and_rebuilt() {
         capture(&mut store, "b", at, |_| ());
         build_missing_rows(dir.path(), &running()).unwrap();
         assert!(
-            build_missing_text(dir.path(), &running()).is_err(),
+            build_missing_text(dir.path(), &Readers::new(), &running()).is_err(),
             "{ends}"
         );
         assert!(!TextIndex::is_damaged(dir.path()), "{ends}");

@@ -26,6 +26,7 @@ use crate::chunk::{ChunkName, index_chunks_in};
 use crate::parsed::Index;
 use crate::readers::Readers;
 use crate::rows_folder::{damage, readable, stopped};
+use crate::search::TextView;
 use crate::segment::Segment;
 use crate::store::{Stored, segments_on_disk};
 use crate::words::Words;
@@ -37,20 +38,21 @@ const MAX_BATCH_BYTES: usize = 16 << 20;
 const WORDS: &str = "words";
 
 const PROGRESS: u64 = 0;
-const PAGE: u64 = 1;
+pub(crate) const PAGE: u64 = 1;
 const MOVED: u64 = 2;
 
 #[derive(Clone, Copy)]
-struct Fields {
+pub(crate) struct Fields {
     kind: Field,
     segment: Field,
     key: Field,
-    order: Field,
-    observed_at: Field,
-    capture_id: Field,
-    url: Field,
-    title: Field,
-    text: Field,
+    place: Field,
+    pub observed_at: Field,
+    pub capture_id: Field,
+    pub url: Field,
+    pub title: Field,
+    pub visible: Field,
+    pub text: Field,
     progress: Field,
 }
 
@@ -65,18 +67,19 @@ fn schema() -> (Schema, Fields) {
         kind: schema.add_u64_field("kind", INDEXED | FAST),
         segment: schema.add_text_field("segment", STRING | FAST),
         key: schema.add_bytes_field("key", BytesOptions::default().set_indexed()),
-        order: schema.add_u64_field("order", FAST),
+        place: schema.add_u64_field("place", FAST),
         observed_at: schema.add_i64_field("observed_at", STORED),
         capture_id: schema.add_bytes_field("capture_id", STORED),
         url: schema.add_text_field("url", STORED),
-        title: schema.add_text_field("title", words.clone() | STORED),
+        title: schema.add_text_field("title", STORED),
+        visible: schema.add_text_field("visible", STORED),
         text: schema.add_text_field("text", words),
         progress: schema.add_bytes_field("progress", STORED),
     };
     (schema.build(), fields)
 }
 
-fn failed(error: TantivyError) -> io::Error {
+pub(crate) fn failed(error: TantivyError) -> io::Error {
     let kind = match &error {
         TantivyError::DataCorruption(_)
         | TantivyError::IncompatibleIndex(_)
@@ -84,6 +87,10 @@ fn failed(error: TantivyError) -> io::Error {
         | TantivyError::OpenReadError(
             OpenReadError::FileDoesNotExist(_) | OpenReadError::IncompatibleIndex(_),
         ) => io::ErrorKind::InvalidData,
+        TantivyError::IoError(error)
+        | TantivyError::OpenReadError(OpenReadError::IoError {
+            io_error: error, ..
+        }) if error.raw_os_error().is_none() => io::ErrorKind::InvalidData,
         _ => io::ErrorKind::Other,
     };
     io::Error::new(kind, format!("text index: {error}"))
@@ -96,11 +103,6 @@ fn key(kind: &str, segment: &str, address: &str) -> [u8; 32] {
         hash.update(part.as_bytes());
     }
     *hash.finalize().as_bytes()
-}
-
-fn order(address: &str) -> u64 {
-    let hash = blake3::hash(address.as_bytes());
-    u64::from_be_bytes(*hash.as_bytes().first_chunk().unwrap())
 }
 
 struct TextIndex {
@@ -260,14 +262,32 @@ fn starts_with(chunks: &[crate::IndexChunk], tables: &Tables, progress: &[ChunkN
 impl Builder {
     fn new(dir: PathBuf, readers: Arc<Readers>, limits: ParseLimits) -> io::Result<Self> {
         let (text, progress) = TextIndex::open(&dir)?;
-        Ok(Self {
+        let builder = Self {
             dir,
             readers,
             limits,
             text,
             progress,
             cursors: HashMap::new(),
-        })
+        };
+        builder.publish();
+        Ok(builder)
+    }
+
+    fn publish(&self) {
+        let processed = self
+            .progress
+            .iter()
+            .map(|(segment, chunks)| {
+                let count = chunks.iter().map(|chunk| chunk.last + 1 - chunk.first);
+                (segment.clone(), count.sum())
+            })
+            .collect();
+        self.readers.publish_text(Ok(TextView::new(
+            self.text.reader.searcher(),
+            self.text.fields,
+            processed,
+        )));
     }
 
     fn pass(&mut self, stop: &AtomicBool, report: &mut dyn FnMut(io::Error)) -> io::Result<bool> {
@@ -412,6 +432,7 @@ impl Builder {
         }
         self.progress.extend(batch.progress);
         self.cursors.extend(batch.cursors);
+        self.publish();
         Ok(())
     }
 
@@ -434,13 +455,16 @@ impl Builder {
                 Some(text) => {
                     let url = &row.record.url;
                     page.add_u64(fields.kind, PAGE);
-                    page.add_u64(fields.order, order(url));
+                    page.add_u64(fields.place, owc_ranking::place_of_address(url));
                     page.add_text(fields.url, url);
                     if let Some(title) = &text.title {
                         page.add_text(fields.title, title);
                         page.add_text(fields.text, title);
                     }
-                    page.add_text(fields.text, &text.text);
+                    if !text.text.is_empty() {
+                        page.add_text(fields.visible, &text.text);
+                        page.add_text(fields.text, &text.text);
+                    }
                     page.add_text(fields.text, url);
                 }
                 None => page.add_u64(fields.kind, MOVED),
@@ -560,11 +584,10 @@ fn read_texts(
         .collect()
 }
 
-pub fn build_missing_text(dir: &Path, stop: &AtomicBool) -> io::Result<()> {
-    let readers = Readers::new();
+pub fn build_missing_text(dir: &Path, readers: &Arc<Readers>, stop: &AtomicBool) -> io::Result<()> {
     let mut builder = None;
     let mut failed = None;
-    while keep_up(&mut builder, dir, &readers, stop, &mut |error| {
+    while keep_up(&mut builder, dir, readers, stop, &mut |error| {
         failed.get_or_insert(error);
     })? {}
     failed.map_or(Ok(()), Err)
@@ -623,15 +646,20 @@ fn keep_up(
         }
         builder.as_mut().unwrap().pass(stop, report)
     };
-    let error = match catch_unwind(AssertUnwindSafe(work)) {
-        Ok(Err(error)) if !stop.load(Ordering::Relaxed) => error,
-        Ok(result) => return result,
-        Err(_) => damage("the text index could not be read".into()),
+    let error = if readers.take_text_suspicion() {
+        damage("a search could not read the text index".into())
+    } else {
+        match catch_unwind(AssertUnwindSafe(work)) {
+            Ok(Err(error)) if !stop.load(Ordering::Relaxed) => error,
+            Ok(result) => return result,
+            Err(_) => damage("the text index could not be read".into()),
+        }
     };
     *builder = None;
     if !TextIndex::is_damaged(dir) {
         return Err(error);
     }
+    readers.publish_text(Err("the text index was damaged and is being rebuilt".into()));
     report(error);
     fs::remove_dir_all(TextIndex::folder(dir))?;
     Ok(true)

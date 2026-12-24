@@ -13,6 +13,7 @@ mod parsed;
 mod readers;
 pub mod record;
 mod rows_folder;
+mod search;
 pub mod segment;
 mod snapshot;
 mod store;
@@ -40,6 +41,7 @@ pub use rows_folder::{
     build_missing_rows_with, documents_schema, first_header, parquet_metadata, read_rows_batches,
     read_rows_batches_in_groups, readable,
 };
+pub use search::{FoundPage, Match, Search, SearchedPages, Snippets, WordCounts};
 pub use segment::Segment;
 pub use snapshot::{
     DocumentsOf, ReadView, SegmentFiles, published_segment, snapshot, snapshot_segment,

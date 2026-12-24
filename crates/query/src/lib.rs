@@ -5,7 +5,10 @@ mod join_policy;
 mod pruning;
 pub mod resources;
 mod rows;
+mod search;
 pub mod views;
+
+pub use search::count_words;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,7 +16,7 @@ use std::time::Duration;
 
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch};
 use datafusion::arrow::compute::cast;
-use datafusion::arrow::datatypes::{DataType, Float64Type, Int64Type, UInt64Type};
+use datafusion::arrow::datatypes::{DataType, Float64Type, Int64Type, Schema, UInt64Type};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
 use datafusion::catalog::TableProvider;
@@ -163,21 +166,22 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
         .into_iter()
         .chain(VIEWS.iter().map(|(name, _)| *name))
     {
-        let schema = context
+        let table = context
             .table(name)
             .await
-            .map_err(|error| error.to_string())?
-            .schema()
-            .as_arrow()
-            .clone();
-        let columns = schema
-            .fields()
-            .iter()
-            .map(|field| (field.name().clone(), type_name(field.data_type())))
-            .collect();
-        tables.push((name.to_owned(), columns));
+            .map_err(|error| error.to_string())?;
+        tables.push((name.to_owned(), columns_of(table.schema().as_arrow())));
     }
+    tables.push((search::NAME.to_owned(), columns_of(&search::schema())));
     Ok(tables)
+}
+
+fn columns_of(schema: &Schema) -> Vec<(String, String)> {
+    schema
+        .fields()
+        .iter()
+        .map(|field| (field.name().clone(), type_name(field.data_type())))
+        .collect()
 }
 
 fn type_name(data_type: &DataType) -> String {
@@ -219,6 +223,13 @@ async fn over_segments(
     }
     let mut rows = Vec::new();
     let mut documents: Vec<(Segment, DocumentsOf)> = Vec::new();
+    let source = search::Source {
+        segments: segments
+            .iter()
+            .map(|files| (files.segment.clone(), files.segments_of_site))
+            .collect(),
+        guard: Arc::clone(guard),
+    };
     for files in segments {
         rows.extend(files.ranges.into_iter().flatten());
         for of in files.archives {
@@ -247,6 +258,10 @@ async fn over_segments(
         Some(ctx) => session_with_runtime(limits, ctx.runtime_env()),
         None => session(limits)?,
     };
+    context.register_udtf(
+        search::NAME,
+        Arc::new(search::SearchFunction(Some(Arc::new(source)))),
+    );
     let (context, resolved) = context_over(context, base, fleet_views, query_sql).await?;
     Ok((context, resolved, pending))
 }
@@ -311,6 +326,9 @@ async fn context_over(
     fleet_views: &[views::FleetView],
     query_sql: Option<&str>,
 ) -> Result<(SessionContext, Vec<views::ResolvedView>), String> {
+    if context.table_function(search::NAME).is_err() {
+        context.register_udtf(search::NAME, Arc::new(search::SearchFunction(None)));
+    }
     for (name, table) in base {
         context
             .register_table(name, table)

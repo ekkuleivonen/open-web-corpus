@@ -64,7 +64,7 @@ fn pushable(filter: &Expr) -> bool {
             .all(|column| column.name != "text")
 }
 
-fn unqualified(filter: &Expr) -> Result<Expr> {
+pub(crate) fn unqualified(filter: &Expr) -> Result<Expr> {
     filter
         .clone()
         .transform(|expr| {

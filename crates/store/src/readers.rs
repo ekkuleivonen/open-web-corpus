@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+use crate::search::TextView;
+
 #[derive(Debug, Default)]
 struct State {
     last: u64,
@@ -14,6 +16,8 @@ struct State {
     paused: bool,
     build_error: Option<String>,
     publication: u64,
+    text: Option<Result<TextView, String>>,
+    text_suspect: bool,
 }
 
 impl State {
@@ -145,6 +149,26 @@ impl Readers {
         while state.publication == before && !stop.load(Ordering::Relaxed) {
             state = self.resumed.wait(state).unwrap_or_else(|e| e.into_inner());
         }
+    }
+
+    pub(crate) fn text(&self) -> Result<TextView, String> {
+        self.state()
+            .text
+            .clone()
+            .unwrap_or_else(|| Err("the text index is not open yet".into()))
+    }
+
+    pub(crate) fn publish_text(&self, text: Result<TextView, String>) {
+        self.state().text = Some(text);
+    }
+
+    pub(crate) fn suspect_text(&self) {
+        self.state().text_suspect = true;
+        self.published();
+    }
+
+    pub(crate) fn take_text_suspicion(&self) -> bool {
+        std::mem::take(&mut self.state().text_suspect)
     }
 
     pub(crate) fn builder_stopped(&self) {

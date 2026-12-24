@@ -5,7 +5,7 @@ use datafusion::common::{Result, ScalarValue, TableReference, plan_err};
 use datafusion::datasource::provider_as_source;
 use datafusion::logical_expr::{Distinct, Expr, JoinType, LogicalPlan, Operator, SubqueryAlias};
 use datafusion::prelude::SessionContext;
-use datafusion_proto::logical_plan::{AsLogicalPlan, DefaultLogicalExtensionCodec};
+use datafusion_proto::logical_plan::AsLogicalPlan;
 use datafusion_proto::protobuf::{
     LogicalExprNode, LogicalPlanNode, logical_expr_node::ExprType,
     logical_plan_node::LogicalPlanType,
@@ -13,7 +13,7 @@ use datafusion_proto::protobuf::{
 use prost::Message;
 use serde::{Deserialize, Serialize};
 
-use crate::empty_tables;
+use crate::{empty_tables, search};
 
 const MAX_FRAGMENT_BYTES: usize = 64 << 10;
 const MAX_PLAN_DEPTH: usize = 16;
@@ -76,6 +76,19 @@ fn check_proto(
                     .is_none_or(|p| p.columns.len() <= table.schema().fields().len())
             {
                 tables.insert(name.table().to_owned());
+                return Ok(());
+            }
+            return plan_err!("unrecognised remote SQL table");
+        }
+        Some(CustomScan(s)) if s.filters.is_empty() && s.skip.is_none() => {
+            *scans += 1;
+            if *scans > MAX_SCANS {
+                return plan_err!("too many remote SQL scans");
+            }
+            if let Some(name) = &s.table_name
+                && let Ok(name) = TableReference::try_from(name.clone())
+                && name == TableReference::bare(search::NAME)
+            {
                 return Ok(());
             }
             return plan_err!("unrecognised remote SQL table");
@@ -315,8 +328,7 @@ impl Fragment {
     pub(super) fn new(plan: &LogicalPlan, kind: Kind) -> Result<Self> {
         let stripped = strip_view_aliases(plan)?;
         verify_expressions(&stripped)?;
-        let proto =
-            LogicalPlanNode::try_from_logical_plan(&stripped, &DefaultLogicalExtensionCodec {})?;
+        let proto = LogicalPlanNode::try_from_logical_plan(&stripped, &search::SearchCodec)?;
         let mut tables = BTreeSet::new();
         let mut scans = 0;
         check_proto(&proto, 0, &mut tables, &mut scans)?;
@@ -353,18 +365,20 @@ impl Fragment {
         let mut tables = BTreeSet::new();
         let mut scans = 0;
         check_proto(&proto, 0, &mut tables, &mut scans)?;
-        let plan =
-            proto.try_into_logical_plan(&context.task_ctx(), &DefaultLogicalExtensionCodec {})?;
+        let plan = proto.try_into_logical_plan(&context.task_ctx(), &search::SearchCodec)?;
         let mut sources = BTreeMap::new();
         for table in &tables {
             let provider = context.table_provider(table.as_str()).await?;
             sources.insert(table.clone(), provider_as_source(provider));
         }
         let mut used = BTreeSet::new();
-        let plan = plan
+        let plan = search::bind(plan, context)?
             .transform_up(|node| {
                 if let LogicalPlan::TableScan(mut scan) = node {
                     let name = scan.table_name.table().to_owned();
+                    if name == search::NAME {
+                        return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+                    }
                     let Some(source) = sources.get(&name) else {
                         return plan_err!("unassigned SQL table");
                     };
@@ -409,14 +423,14 @@ fn preserves_column(expr: &Expr, name: &str) -> bool {
     }
 }
 
+fn holds_captures(table: &str) -> bool {
+    table == search::NAME || empty_tables().iter().any(|(name, _)| *name == table)
+}
+
 fn alignment(plan: &LogicalPlan) -> Option<Alignment> {
     match plan {
         LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
-            let name = s.table_name.table();
-            empty_tables()
-                .iter()
-                .any(|(n, _)| *n == name)
-                .then_some(Alignment::Capture)
+            holds_captures(s.table_name.table()).then_some(Alignment::Capture)
         }
         LogicalPlan::Join(j)
             if matches!(
@@ -496,8 +510,7 @@ fn joins_on_capture_id(j: &datafusion::logical_expr::Join) -> bool {
 pub(super) fn same_site_with_views(plan: &LogicalPlan, views: &[LogicalPlan]) -> bool {
     match plan {
         LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
-            let name = s.table_name.table();
-            empty_tables().iter().any(|(n, _)| *n == name)
+            holds_captures(s.table_name.table())
         }
         LogicalPlan::Join(j)
             if matches!(
