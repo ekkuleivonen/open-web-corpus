@@ -10,6 +10,17 @@ pub(super) use store::{Store, inventory};
 pub(super) use transfer::SNAPSHOT;
 use url::Url;
 
+#[derive(Debug)]
+pub(super) struct RankingChanged;
+
+impl std::fmt::Display for RankingChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dispatcher ranking changed")
+    }
+}
+
+impl std::error::Error for RankingChanged {}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Pending {
     pub linked: Url,
@@ -399,10 +410,7 @@ impl Replication {
             ensure!(old.is_none_or(|old| state.supersedes(&old, &ranks)));
             state = self.store_dispatch(state, guard, &ranks).await?;
         } else {
-            ensure!(
-                self.keep.dispatchers(site) == ranks,
-                "dispatcher ranking changed"
-            );
+            ensure!(self.keep.dispatchers(site) == ranks, RankingChanged);
         }
         Ok(state.end.is_none().then_some((state, running)))
     }

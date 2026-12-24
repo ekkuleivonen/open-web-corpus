@@ -1,6 +1,6 @@
 use super::{
     Replication, Request,
-    dispatch::{Crawl as DispatchState, Pending},
+    dispatch::{Crawl as DispatchState, Pending, RankingChanged},
     protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -554,23 +554,32 @@ impl Replication {
                 if save {
                     checkpoint(dispatch)?;
                 }
-                let ranks = self.keep.dispatchers(&name);
-                let ranks = if ranks.first() == Some(&self.endpoint.id()) {
-                    ranks
-                } else if let Ok((ranks, _)) =
-                    self.dispatch_job(&name, dispatch.footprint()?.0).await
-                {
-                    ranks
-                } else {
-                    if !save {
-                        checkpoint(dispatch)?;
+                loop {
+                    let ranks = self.keep.dispatchers(&name);
+                    let leads = ranks.first() == Some(&self.endpoint.id())
+                        || self
+                            .dispatch_job(&name, dispatch.footprint()?.0)
+                            .await
+                            .is_ok();
+                    let saved = if !leads {
+                        if !save {
+                            checkpoint(dispatch)?;
+                        }
+                        self.hand_back_dispatch(dispatch, &ranks).await
+                    } else if save {
+                        self.commit_dispatch(dispatch, &ranks).await
+                    } else {
+                        break;
+                    };
+                    match saved {
+                        Err(error) if error.is::<RankingChanged>() => continue,
+                        saved => *dispatch = saved?,
                     }
-                    self.hand_back_dispatch(dispatch, &ranks).await?;
-                    return Ok(None);
-                };
-                if save {
-                    *dispatch = self.commit_dispatch(dispatch, &ranks).await?;
+                    if !leads {
+                        return Ok(None);
+                    }
                     dirty = false;
+                    break;
                 }
                 flush = Instant::now() + Duration::from_millis(50);
             }
@@ -612,7 +621,7 @@ impl Replication {
                 biased;
                 _ = tokio::time::sleep_until(flush), if state.is_some() => continue,
                 _ = board.changed(), if state.is_some() => {
-                    if self.keep.dispatchers(&name).is_empty() {
+                    if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
                         flush = Instant::now();
                     }
                     continue;

@@ -583,6 +583,56 @@ async fn the_last_dispatcher_saves_the_live_frontier_before_reporting_a_pause() 
 }
 
 #[tokio::test]
+async fn a_page_fetched_just_before_the_ranking_changes_is_not_fetched_again() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    let alone = offers(&[peer.id()]);
+    let (silent, boards) = loop {
+        let silent = SecretKey::generate().public();
+        let boards = [
+            offers(&[peer.id(), silent]),
+            offers(&[peer.id(), silent, SecretKey::generate().public()]),
+        ];
+        if boards.iter().all(|board| {
+            peer.service.keep.refresh(board.clone());
+            peer.service.keep.dispatchers(SITE)[0] == silent
+        }) {
+            break (silent, boards);
+        }
+    };
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    peer.service.keep.refresh(alone.clone());
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&peer, &server)?;
+    let request = request(&server)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = peer.service.register(&request, tx);
+        tokio::pin!(run);
+        let name =
+            tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=saved_name(&mut rx,SITE)=>r?};
+        let change = async {
+            for board in boards.iter().cycle().take(9) {
+                peer.service.keep.refresh(board.clone());
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            peer.service.keep.refresh(alone);
+        };
+        let (report, ()) = tokio::join!(&mut run, change);
+        assert_eq!(report?.captured, request.limit);
+        wait(&peer, SITE, &name, request.limit, true).await?;
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = peer.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(40), work) => result?,
+    }
+}
+
+#[tokio::test]
 async fn a_paused_crawl_resumes_from_the_saved_frontier_when_dispatchers_return() -> Result<()> {
     let world = World::new().await?;
     let ranks = world.keep().dispatchers(SITE);
