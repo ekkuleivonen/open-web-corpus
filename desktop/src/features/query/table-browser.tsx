@@ -127,6 +127,26 @@ export function TableBrowser({
   );
 }
 
+function ColumnList({ columns, onInsert }: { columns: TableInfo["columns"]; onInsert: (text: string) => void }) {
+  return (
+    <ul className="py-1">
+      {columns.map((column) => (
+        <li key={column.name}>
+          <button
+            type="button"
+            onClick={() => onInsert(column.name)}
+            title="Click to insert at the cursor"
+            className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-foreground/5"
+          >
+            <span className="truncate font-mono">{column.name}</span>
+            <span className="ml-auto shrink-0 text-muted-foreground">{column.type}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 type TableEntryProps = {
   table: TableInfo;
   expanded: boolean;
@@ -168,21 +188,7 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
           {TABLE_HINTS[table.name] && (
             <p className="px-1 pt-0.5 pb-1 text-[11px] text-muted-foreground">{TABLE_HINTS[table.name]}</p>
           )}
-          <ul className="py-1">
-            {table.columns.map((column) => (
-              <li key={column.name}>
-                <button
-                  type="button"
-                  onClick={() => onInsert(column.name)}
-                  title="Click to insert at the cursor"
-                  className="flex w-full gap-2 rounded px-1 py-0.5 text-left text-[11px] hover:bg-foreground/5"
-                >
-                  <span className="truncate font-mono">{column.name}</span>
-                  <span className="ml-auto shrink-0 text-muted-foreground">{column.type}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <ColumnList columns={table.columns} onInsert={onInsert} />
         </div>
       )}
     </div>
@@ -229,6 +235,7 @@ function FunctionEntry({
               </li>
             ))}
           </ul>
+          {item.columns && <ColumnList columns={item.columns} onInsert={onInsert} />}
         </div>
       )}
     </div>

@@ -13,7 +13,7 @@ import type { TableInfo, ViewInfo } from "@/lib/control";
 const NO_TABLES: TableInfo[] = [];
 const NO_VIEWS: ViewInfo[] = [];
 
-const COLUMN_WORDS = new Set(["attributes", "depth", "name", "namespace", "path", "query", "text", "value"]);
+const COLUMN_WORDS = new Set(["attributes", "depth", "name", "namespace", "path", "query", "search", "text", "value"]);
 
 function withoutColumns(words = ""): string {
   return words

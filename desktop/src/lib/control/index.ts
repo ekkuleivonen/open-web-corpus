@@ -136,8 +136,11 @@ async function tables(): Promise<TableInfo[]> {
 }
 
 async function functions(): Promise<string[]> {
-  const known = await sql("SELECT DISTINCT routine_name FROM information_schema.routines");
-  return columnOf(known, "routine_name");
+  const [known, search] = await Promise.all([
+    sql("SELECT DISTINCT routine_name FROM information_schema.routines"),
+    sql("SELECT url FROM search('a') LIMIT 0").then(() => ["search"], () => []),
+  ]);
+  return [...columnOf(known, "routine_name"), ...search];
 }
 
 async function fleet<T>(command: string, member: Member, args: Record<string, unknown>): Promise<T> {

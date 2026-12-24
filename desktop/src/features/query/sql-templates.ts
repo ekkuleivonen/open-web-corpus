@@ -8,6 +8,11 @@ export function buildStarterQueries(site?: string | null) {
   const targetSite = site || "example.com";
   return [
     {
+      title: "Search by words",
+      detail: "Best matches first, with the text around them",
+      sql: "SELECT url, title, score, snippet\nFROM search('privacy')\nORDER BY score DESC\nLIMIT 20",
+    },
+    {
       title: "Hosts by page count",
       detail: "Indexed pages and last observation per host",
       sql: "SELECT site, host, pages, captures, last_observed_at\nFROM hosts\nORDER BY pages DESC\nLIMIT 20",

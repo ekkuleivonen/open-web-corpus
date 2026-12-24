@@ -1,5 +1,5 @@
-import { Download } from "lucide-react";
-import { type ReactNode, useMemo } from "react";
+import { Download, SquareTerminal } from "lucide-react";
+import { useMemo } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
@@ -7,8 +7,10 @@ import { Button } from "@/components/ui/button";
 import type { OmniboxReply } from "@/lib/control";
 import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
+import { quote } from "@/lib/sql";
 import { count } from "@/lib/text";
 import { displayTitle, formatCoverage } from "./history";
+import { markPhrases, onlySites, searchedPhrases, searchedText } from "@/features/browse/search-words";
 
 export type ResultsListProps = {
   reply: OmniboxReply;
@@ -16,51 +18,23 @@ export type ResultsListProps = {
   onOpenUrl: (url: string) => void;
 };
 
-const FILTER_PREFIX = /^(?:site|page|pattern):/i;
-const BOOLEAN_OPERATOR = /^(?:AND|OR|NOT)$/i;
-
-function extractSearchTerms(query: string | undefined): string[] {
-  if (!query) return [];
-  const rawTokens = query.match(/"[^"]+"|\S+/g) ?? [];
-  const terms: string[] = [];
-  for (const raw of rawTokens) {
-    if (FILTER_PREFIX.test(raw)) continue;
-    const unquoted = raw.replace(/^"+|"+$/g, "").trim();
-    if (!unquoted || FILTER_PREFIX.test(unquoted) || BOOLEAN_OPERATOR.test(unquoted)) continue;
-    const parts = unquoted.split(/\s+/).filter((part) => part.length >= 2 && !FILTER_PREFIX.test(part));
-    for (const part of parts) {
-      const lower = part.toLowerCase();
-      if (!terms.includes(lower)) terms.push(lower);
-    }
-  }
-  return terms.sort((a, b) => b.length - a.length);
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function renderSnippet(snippet: string, terms: string[]): ReactNode {
-  if (terms.length === 0) return snippet;
-  const matcher = new RegExp(`(${terms.map(escapeRegExp).join("|")})`, "gi");
-  const parts = snippet.split(matcher);
-  if (parts.length <= 1) return snippet;
-  return parts.map((part, index) =>
-    index % 2 === 1 ? (
-      <mark key={index} className="rounded-xs bg-warning/25 px-0.5 font-medium text-foreground">
-        {part}
-      </mark>
-    ) : (
-      part
-    ),
-  );
-}
+const MOST_RESULTS = 50;
 
 export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
   const research = useOptionalResearch();
   const coverage = formatCoverage(reply);
-  const siteCount = new Set(reply.results.map((hit) => hit.site)).size;
-  const searchTerms = useMemo(() => extractSearchTerms(query), [query]);
+  const sites = [...new Set(reply.results.map((hit) => hit.site))];
+  const phrases = useMemo(() => searchedPhrases(query), [query]);
+  const capped = reply.results.length >= MOST_RESULTS;
+  const shown = capped ? (phrases.length > 0 ? "Best " : "First ") : "";
+
+  const openSql = (newResearch: boolean) => {
+    const where = /(?:^|\s)site:/i.test(query ?? "") ? `\nWHERE site IN (${sites.map(quote).join(", ")})` : "";
+    research?.openSql(
+      `SELECT url, title, score, snippet\nFROM search(${quote(searchedText(query))})${where}\nORDER BY score DESC\nLIMIT ${MOST_RESULTS}`,
+      { run: true, newResearch },
+    );
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-auto">
@@ -69,7 +43,7 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
         className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b bg-panel px-4 py-2 text-xs"
       >
         <span className="font-medium text-foreground">
-          {count(reply.results.length, "page")} across {count(siteCount, "site")}
+          {shown}{count(reply.results.length, "page")} across {count(sites.length, "site")}
         </span>
         <div className="flex items-center gap-2">
           {reply.results.length > 0 && (
@@ -98,6 +72,12 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
               Export CSV
             </Button>
           )}
+          {research && phrases.length > 0 && reply.results.length > 0 && onlySites(query) && (
+            <Button type="button" size="xs" variant="outline" onClick={(event) => openSql(event.metaKey || event.ctrlKey)}>
+              <SquareTerminal />
+              Open in SQL
+            </Button>
+          )}
           <CoverageStamp metrics={coverage.metrics} />
         </div>
       </div>
@@ -105,6 +85,7 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
       {reply.results.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
           <p className="text-sm font-medium text-foreground">No matching pages.</p>
+          {phrases.length > 0 && <p className="text-xs text-muted-foreground">Search matches whole words. Try fewer, or other forms.</p>}
           <p className={`text-xs ${coverage.uncertain ? "text-warning-foreground" : "text-muted-foreground"}`}>
             {coverage.text}
           </p>
@@ -126,7 +107,7 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
               >
                 <div className="flex min-w-0 max-w-3xl flex-1 flex-col gap-1">
                   <span className="text-sm font-semibold text-foreground wrap-anywhere">
-                    {displayTitle(hit.title, hit.url)}
+                    {markPhrases(displayTitle(hit.title, hit.url), phrases)}
                   </span>
                   <span className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
                     <span className="font-mono text-[11px] wrap-anywhere">{hit.url}</span>
@@ -140,7 +121,7 @@ export function ResultsList({ reply, query, onOpenUrl }: ResultsListProps) {
                   </span>
                   {hit.snippet && (
                     <p className="line-clamp-2 text-[13px] leading-relaxed text-foreground/80 wrap-anywhere">
-                      {renderSnippet(hit.snippet, searchTerms)}
+                      {markPhrases(hit.snippet, phrases)}
                     </p>
                   )}
                 </div>
