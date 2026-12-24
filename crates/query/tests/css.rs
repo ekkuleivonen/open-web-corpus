@@ -25,13 +25,17 @@ struct Indexer {
 }
 
 fn indexer(site: &str, compacted: bool, pages: &[(&str, &[u8])]) -> Indexer {
+    indexer_of("html", site, compacted, pages)
+}
+
+fn indexer_of(format: &str, site: &str, compacted: bool, pages: &[(&str, &[u8])]) -> Indexer {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let segment = Segment::from_key(site);
     for (at, (url, body)) in pages.iter().enumerate() {
         let mut record = CaptureRecord::new(url, 1_780_000_000_000_000_000 + at as i64, "css");
         record.http_status = Some(200);
-        record.format = Some("html".into());
+        record.format = Some(format.into());
         store
             .record_response(&segment, record, Some(body), Some(body))
             .unwrap();
@@ -136,7 +140,7 @@ const PAGE: &str = "<!doctype html><title>t</title><body class='a b' ID=top>
 <ul><li>1<li class=on>2<li><a href='https://example.org/'>3</a></ul>
 <p></p><p> </p><p><!-- empty --></p>
 <input TYPE=Text>
-<svg><linearGradient id=g /></svg>
+<svg><linearGradient id=g /><use xlink:href='#g' /></svg><b xlink:href=x></b>
 <template><h2 id=hidden>four</h2></template>
 <div><p><em>deep</em></p></div>";
 
@@ -184,8 +188,93 @@ async fn a_selector_picks_what_a_browser_would() {
         ("#hidden", 0),
         ("template *", 0),
         ("nav", 0),
+        ("use[*|href]", 1),
+        ("use[href]", 0),
+        ("[xlink\\:href]", 1),
+        ("P", 4),
     ] {
         assert_eq!(matched(&page, selector).await, expected, "{selector}");
+    }
+}
+
+#[tokio::test]
+async fn xml_names_keep_their_case() {
+    let page = b"<html xmlns='http://www.w3.org/1999/xhtml' xmlns:x='urn:x'><body><p/><P/><i x:lang='a'/></body></html>";
+    let pages: [(&str, &[u8]); 1] = [("https://example.com/", page)];
+    let one = [indexer_of("xml", "example.com", false, &pages)];
+    for (selector, expected) in [
+        ("p", 1),
+        ("P", 1),
+        ("body > *", 3),
+        ("[*|lang]", 1),
+        ("[lang]", 0),
+    ] {
+        assert_eq!(matched(&one[0], selector).await, expected, "{selector}");
+        let computed = format!(
+            "SELECT count(*) FROM dom CROSS JOIN (SELECT DISTINCT '{selector}' || left(site, 0) AS sel FROM captures) WHERE css(sel)"
+        );
+        let expected = vec![vec![Value::Integer(expected as i64)]];
+        assert_eq!(
+            alone(&one, &computed, &[]).await.unwrap(),
+            expected,
+            "{selector}"
+        );
+        assert_eq!(
+            split(&one, &computed, &[]).await.unwrap(),
+            expected,
+            "{selector}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn matching_a_page_counts_against_the_memory_of_the_question() {
+    let page = "<li>x</li>".repeat(30_000);
+    let one = indexer(
+        "example.com",
+        true,
+        &[("https://example.com/", page.as_bytes())],
+    );
+    let limits = QueryLimits {
+        memory: 1 << 20,
+        ..QueryLimits::of_this_machine().unwrap()
+    };
+    for (sql, small_enough) in [
+        ("SELECT count(*) FROM dom WHERE name = 'li'", true),
+        ("SELECT count(*) FROM dom WHERE css('li:last-child')", false),
+    ] {
+        let deadline = Instant::now() + limits.time;
+        let guard = Readers::new().enter();
+        let answer =
+            ask_snapshot_with_views(one.files.clone(), sql, limits, deadline, guard, &[]).await;
+        let answer = match answer {
+            Ok(answer) => rows(answer).await,
+            Err(error) => Err(error),
+        };
+        match answer {
+            Ok(_) => assert!(small_enough, "{sql}"),
+            Err(error) => assert!(
+                !small_enough && error.contains("of memory"),
+                "{sql}: {error}"
+            ),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_selector_written_in_the_question_is_checked_before_any_indexer_is_asked() {
+    let limits = QueryLimits::of_this_machine().unwrap();
+    for sql in [
+        "SELECT 1 FROM dom WHERE css('a:hover')",
+        "SELECT 1 FROM dom WHERE css('a:' || 'hover')",
+        "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
+        "SELECT 1 FROM links WHERE css('a:hover')",
+    ] {
+        let error = question_with_views(sql, limits, &[]).await.err();
+        assert!(
+            error.is_some_and(|error| error.contains("'a:hover'")),
+            "{sql}"
+        );
     }
 }
 
@@ -217,6 +306,12 @@ async fn small_pages_are_matched_around_a_large_one_that_is_only_partly_read() {
     assert_eq!(matched(&one[0], "li:last-child").await, 3);
 }
 
+const PRICED: &[(&str, &str)] = &[
+    ("21Y2CTO1WW", "¥139,920"),
+    ("FMVWL1A155", "¥135,300"),
+    ("M3607GA-AI7321GR", "¥199,800"),
+];
+
 #[tokio::test]
 async fn laptops_are_read_beside_their_prices() {
     let page = saved_responses::saved_responses()
@@ -235,11 +330,12 @@ async fn laptops_are_read_beside_their_prices() {
     let laptops = split(&shop, sql, &[]).await.unwrap();
     assert_eq!(laptops, alone(&shop, sql, &[]).await.unwrap());
     assert_eq!(laptops.len(), 40);
-    for laptop in laptops {
-        let [Value::Text(name), Value::Text(price)] = &laptop[..] else {
-            panic!("{laptop:?}")
-        };
-        assert!(!name.is_empty() && price.starts_with('¥'), "{laptop:?}");
+    for (name, price) in PRICED {
+        let found = laptops.iter().any(|laptop| {
+            matches!(&laptop[..], [Value::Text(laptop), Value::Text(paid)]
+                if laptop.contains(name) && paid == price)
+        });
+        assert!(found, "{name} at {price}");
     }
 }
 
@@ -513,6 +609,120 @@ const SHAPES: &[(&str, Option<&str>)] = &[
             "SELECT count(*) AS n FROM dom WHERE kind = 'element' AND name IN ('h2', 'title') GROUP BY name",
         ),
     ),
+    (
+        "SELECT css(d.node_index, 'h2') AS hit, count(*) FROM (SELECT CAST(NULL AS varchar) AS capture_id, node_index FROM dom) d GROUP BY hit",
+        Some("SELECT CAST(NULL AS boolean) AS hit, count(*) FROM dom GROUP BY hit"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, node_index + 1 AS node_index FROM dom WHERE name = 'h2') d WHERE css('h2')",
+        Some(
+            "SELECT count(*) FROM dom d JOIN dom n ON n.capture_id = d.capture_id AND n.node_index = d.node_index + 1 WHERE d.name = 'h2' AND n.kind = 'element' AND n.name = 'h2'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, parent_index AS node_index FROM dom WHERE name = 'li') d WHERE css('ul')",
+        Some(
+            "SELECT count(*) FROM dom d JOIN dom n ON n.capture_id = d.capture_id AND n.node_index = d.parent_index WHERE d.name = 'li' AND n.kind = 'element' AND n.name = 'ul'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT a.capture_id, b.node_index FROM (SELECT capture_id FROM captures ORDER BY capture_id LIMIT 1) a CROSS JOIN dom b) d WHERE css(d.node_index, 'h2')",
+        Some(
+            "SELECT count(*) FROM dom b JOIN dom n ON n.capture_id = (SELECT min(capture_id) FROM captures) AND n.node_index = b.node_index WHERE n.kind = 'element' AND n.name = 'h2'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id AS c, node_index AS n FROM dom) d WHERE css(d.n, 'h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE css('h2') AND css('h' || '2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE css('h2') AND css(CASE WHEN name IN ('h2', 'a') THEN name ELSE 'p' END)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE (css(d.node_index, 'h2') OR css(d.node_index, 'a')) AND NOT css(d.node_index, CASE WHEN d.name IN ('h2', 'a') THEN lower(d.name) ELSE 'p' END)",
+        Some("SELECT count(*) FROM dom WHERE 1 = 0"),
+    ),
+    (
+        "SELECT count(*) FROM links l JOIN dom d USING (capture_id) WHERE css(d.node_index, 'title') AND css(l.node_index, 'a') AND css(l.node_index, lower('A'))",
+        Some(
+            "SELECT count(*) FROM links l JOIN dom d ON d.capture_id = l.capture_id JOIN dom x ON x.capture_id = l.capture_id AND x.node_index = l.node_index WHERE d.kind = 'element' AND d.name = 'title' AND x.name = 'a'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE kind = 'element' AND css(CASE WHEN css('h2') THEN name ELSE 'h1' END)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name IN ('h1', 'h2')"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE d.name = 'h2' AND EXISTS (SELECT 1 FROM dom x WHERE x.capture_id = d.capture_id AND css(x.node_index, CASE WHEN d.name = x.name THEN 'h2' ELSE 'zzz' END))",
+        Some("SELECT count(*) FROM dom WHERE name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE d.name = 'h2' AND EXISTS (SELECT 1 FROM dom x WHERE x.capture_id = d.capture_id AND x.name = 'title' AND css(x.node_index, replace(x.name, d.name, '') || ''))",
+        Some(
+            "SELECT count(*) FROM dom d WHERE d.name = 'h2' AND EXISTS (SELECT 1 FROM dom x WHERE x.capture_id = d.capture_id AND x.kind = 'element' AND x.name = 'title')",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN LATERAL (SELECT s.sel FROM (VALUES ('h2'), ('title')) s(sel) WHERE css(d.node_index, s.sel)) t",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name IN ('h2', 'title')"),
+    ),
+    (
+        "SELECT s.sel, t.n FROM (VALUES ('h2'), ('zzz')) s(sel) CROSS JOIN LATERAL (SELECT count(*) AS n FROM dom d WHERE css(d.node_index, s.sel)) t",
+        Some(
+            "SELECT s.sel, t.n FROM (VALUES ('h2'), ('zzz')) s(sel) CROSS JOIN LATERAL (SELECT count(*) AS n FROM dom d WHERE d.kind = 'element' AND d.name = s.sel) t",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, node_index, false AS __css_1, true AS __css_2 FROM dom) d WHERE css('h2') AND NOT __css_1",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE css(d.node_index, 'h2') AND repeat(d.name, 2) = 'h2h2'",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE css(d.node_index, 'h2') AND d.name LIKE lower(d.name)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT repeat(d.name, 2) AS twice, css(d.node_index, 'h2') AS hit FROM dom d WHERE d.kind = 'element'",
+        Some("SELECT repeat(name, 2) AS twice, name = 'h2' AS hit FROM dom WHERE kind = 'element'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d JOIN (VALUES (true)) v(yes) ON css(d.node_index, 'h2') = v.yes",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT DISTINCT d.capture_id, sum(CASE WHEN css(d.node_index, 'h2') THEN 1 ELSE 0 END) OVER (PARTITION BY d.capture_id) AS n FROM dom d",
+        Some(
+            "SELECT DISTINCT capture_id, sum(CASE WHEN kind = 'element' AND name = 'h2' THEN 1 ELSE 0 END) OVER (PARTITION BY capture_id) AS n FROM dom",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, node_index FROM dom WHERE css('h2') INTERSECT SELECT capture_id, node_index FROM dom) d WHERE css('h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT css('h2') AS hit FROM (SELECT capture_id, node_index FROM dom WHERE css('h2') ORDER BY capture_id, node_index LIMIT 3)",
+        Some("SELECT true AS hit FROM (VALUES (1), (2), (3))"),
+    ),
+    (
+        "SELECT v.capture_id, css('html') AS hit FROM (SELECT max(capture_id) AS capture_id, min(1) + 1 AS node_index FROM captures) v",
+        Some("SELECT max(capture_id) AS capture_id, true AS hit FROM captures"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT node_index FROM dom) d WHERE css('h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN (VALUES ('h2', true), ('zzz', false)) s(sel, ok) WHERE CASE WHEN s.ok THEN css(d.node_index, s.sel) ELSE css(d.node_index, s.sel) IS NULL END",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -594,6 +804,14 @@ async fn a_question_css_cannot_answer_says_why() {
         ("SELECT 1 FROM dom WHERE css('')", "is empty"),
         ("SELECT 1 FROM dom WHERE css('h2[')", "not valid CSS"),
         ("SELECT 1 FROM dom WHERE css('svg|a')", "namespace prefix"),
+        (
+            "SELECT 1 FROM dom WHERE css(':not(:is(a:hover))')",
+            "saved pages have no such state",
+        ),
+        (
+            "SELECT 1 FROM dom WHERE css(':is(h2, h2:hover)')",
+            "saved pages have no such state",
+        ),
         ("SELECT 1 FROM dom WHERE css()", "css"),
         (
             "SELECT 1 FROM dom n JOIN dom p USING (capture_id) WHERE css('h2')",

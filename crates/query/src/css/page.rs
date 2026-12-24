@@ -1,4 +1,5 @@
 use std::fmt;
+use std::mem::size_of;
 
 use cssparser::ToCss;
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, Int64Array, MapArray, StringArray};
@@ -101,6 +102,10 @@ impl Parser<'_> for Rules {
     fn parse_has(&self) -> bool {
         true
     }
+
+    fn allow_forgiving_selectors(&self) -> bool {
+        false
+    }
 }
 
 pub(crate) type Selector = SelectorList<Saved>;
@@ -140,22 +145,33 @@ struct Node {
     has_text: bool,
 }
 
-#[derive(Default)]
 pub(crate) struct Page {
+    xml: bool,
     elements: Vec<Node>,
     open: Vec<(i64, Option<usize>)>,
     skip_to: i64,
+    text_bytes: usize,
 }
 
+const CHECK_EVERY: usize = 1024;
+
 impl Page {
+    pub fn new(xml: bool) -> Page {
+        Page {
+            xml,
+            elements: Vec::new(),
+            open: Vec::new(),
+            skip_to: -1,
+            text_bytes: 0,
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.elements.capacity() * size_of::<Node>() + self.text_bytes
+    }
+
     pub fn add(&mut self, rows: &NodeRows, row: usize) {
         let index = rows.node_index.value(row);
-        if index == 0 {
-            *self = Page {
-                skip_to: -1,
-                ..Page::default()
-            };
-        }
         if index <= self.skip_to {
             return;
         }
@@ -178,11 +194,18 @@ impl Page {
                     parent.first_child.get_or_insert(element);
                     parent.last_child = Some(element);
                 }
+                let attributes = rows.attributes_of(row);
+                let (name, namespace) = (present(&rows.name, row), present(&rows.namespace, row));
+                self.text_bytes += name.len() + namespace.len();
+                self.text_bytes += attributes.capacity() * size_of::<(String, String)>();
+                for (name, value) in &attributes {
+                    self.text_bytes += name.len() + value.len();
+                }
                 self.elements.push(Node {
                     index,
-                    name: Text::from(present(&rows.name, row)),
-                    namespace: Text::from(present(&rows.namespace, row)),
-                    attributes: rows.attributes_of(row),
+                    name: Text::from(name),
+                    namespace: Text::from(namespace),
+                    attributes,
                     parent,
                     previous,
                     ..Node::default()
@@ -198,7 +221,7 @@ impl Page {
         }
     }
 
-    pub fn matches(&self, selector: &Selector) -> impl Iterator<Item = i64> {
+    pub fn matches(&self, selector: &Selector, stop: &dyn Fn() -> bool) -> Vec<i64> {
         let mut caches = SelectorCaches::default();
         let mut context = MatchingContext::new(
             MatchingMode::Normal,
@@ -210,16 +233,16 @@ impl Page {
         );
         let mut found = Vec::new();
         for (at, node) in self.elements.iter().enumerate() {
+            if at.is_multiple_of(CHECK_EVERY) && stop() {
+                break;
+            }
             let element = At { page: self, at };
-            if selector
-                .slice()
-                .iter()
-                .any(|one| matches_selector(one, 0, None, element, &mut context))
-            {
+            let mut any = selector.slice().iter();
+            if any.any(|one| matches_selector(one, 0, None, element, &mut context)) {
                 found.push(node.index);
             }
         }
-        found.into_iter()
+        found
     }
 }
 
@@ -316,6 +339,23 @@ impl<'a> At<'a> {
         })
     }
 
+    fn local_in_a_namespace(&self, name: &'a str) -> Option<&'a str> {
+        let (prefix, local) = name.split_once(':')?;
+        let foreign = self.node().namespace.0 != XHTML;
+        let has_one = self.page.xml
+            || foreign
+                && match prefix {
+                    "xlink" => [
+                        "actuate", "arcrole", "href", "role", "show", "title", "type",
+                    ]
+                    .contains(&local),
+                    "xml" => ["lang", "space"].contains(&local),
+                    "xmlns" => local == "xlink",
+                    _ => false,
+                };
+        has_one.then_some(local)
+    }
+
     fn attribute(&self, name: &str) -> Option<&'a str> {
         let attributes = &self.node().attributes;
         attributes
@@ -367,7 +407,7 @@ impl Element for At<'_> {
     }
 
     fn is_html_element_in_html_document(&self) -> bool {
-        self.node().namespace.0 == XHTML
+        !self.page.xml && self.node().namespace.0 == XHTML
     }
 
     fn has_local_name(&self, name: &Text) -> bool {
@@ -385,12 +425,18 @@ impl Element for At<'_> {
 
     fn attr_matches(
         &self,
-        _namespace: &NamespaceConstraint<&Text>,
+        namespace: &NamespaceConstraint<&Text>,
         name: &Text,
         operation: &AttrSelectorOperation<&Text>,
     ) -> bool {
-        self.attribute(&name.0)
-            .is_some_and(|value| operation.eval_str(value))
+        let any = matches!(namespace, NamespaceConstraint::Any);
+        self.node().attributes.iter().any(|(known, value)| {
+            let same = match self.local_in_a_namespace(known) {
+                Some(local) => any && local == name.0,
+                None => *known == name.0,
+            };
+            same && operation.eval_str(value)
+        })
     }
 
     fn match_non_ts_pseudo_class(

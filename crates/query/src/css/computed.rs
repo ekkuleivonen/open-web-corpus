@@ -1,133 +1,260 @@
+use std::collections::BTreeSet;
+use std::hash::{Hash, Hasher};
+use std::mem::size_of;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
     Array, ArrayRef, AsArray, BooleanArray, ListArray, ListBuilder, StringBuilder,
 };
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef};
-use datafusion::common::{DataFusionError, Result, ScalarValue};
+use datafusion::common::tree_node::{Transformed, TreeNode};
+use datafusion::common::{Column, DataFusionError, Result, plan_err};
+use datafusion::execution::memory_pool::{MemoryConsumer, MemoryPool, MemoryReservation};
 use datafusion::functions_aggregate::expr_fn::array_agg;
 use datafusion::logical_expr::expr::WindowFunction;
 use datafusion::logical_expr::function::{PartitionEvaluatorArgs, WindowUDFFieldArgs};
 use datafusion::logical_expr::{
-    ColumnarValue, Distinct, Expr, LogicalPlan, LogicalPlanBuilder, PartitionEvaluator,
-    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, TableSource, Volatility, WindowFrame,
-    WindowUDF, WindowUDFImpl, cast, lit,
+    ColumnarValue, Distinct, Expr, JoinType, LogicalPlan, LogicalPlanBuilder, PartitionEvaluator,
+    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, Volatility, WindowFrame, WindowUDF,
+    WindowUDFImpl, cast, lit,
 };
 use datafusion::prelude::col;
 
 use super::page::{NodeRows, Page, selector};
-use super::{has_columns, keeps_rows, matched_nodes, sides, text};
+use super::target::below;
+use super::{CssRule, Names, Site, inputs, text};
 
 const MOST_KNOWN: usize = 64;
 
-pub(super) struct Computed {
-    pub every: Every,
-    pub matched: LogicalPlan,
+pub(super) struct Sources<'a> {
+    near: &'a [LogicalPlan],
+    far: Vec<&'a [LogicalPlan]>,
 }
 
-pub(super) enum Every {
-    Known(Expr),
-    Asked(LogicalPlan),
-}
-
-pub(super) fn computed(
-    dom: &Arc<dyn TableSource>,
-    sources: &[LogicalPlan],
-    expr: &Expr,
-    name: &str,
-) -> Result<Computed> {
-    let known = sources
-        .iter()
-        .find_map(|source| possible(source, expr))
-        .filter(|known| !known.is_empty());
-    let Some(known) = known else {
-        return asked(dom, sources, expr, name);
-    };
-    let mut parts = known.iter().enumerate().map(|(at, known)| {
-        LogicalPlanBuilder::from(matched_nodes(dom, known, &format!("{name}_{at}"))?)
-            .project([
-                col("__css_capture"),
-                col("__css_node"),
-                lit(known.as_str()).alias("__css_selector"),
-            ])?
-            .build()
-    });
-    let mut matched = LogicalPlanBuilder::from(parts.next().transpose()?.unwrap_or_default());
-    for part in parts {
-        matched = matched.union(part?)?;
+impl<'a> Sources<'a> {
+    pub fn new(site: &'a Site, here: &'a [LogicalPlan], outer: &'a [Vec<LogicalPlan>]) -> Self {
+        let mut far: Vec<&[LogicalPlan]> = outer.iter().rev().map(Vec::as_slice).collect();
+        match &site.inside {
+            Some(near) => {
+                far.insert(0, here);
+                Sources { near, far }
+            }
+            None => Sources { near: here, far },
+        }
     }
-    let every: Vec<_> = known.into_iter().map(ScalarValue::from).collect();
-    let every = ScalarValue::List(ScalarValue::new_list_nullable(&every, &DataType::Utf8));
-    Ok(Computed {
-        every: Every::Known(lit(every)),
-        matched: matched.alias(name)?.build()?,
+
+    fn of(&self, reference: &Expr) -> Option<(&'a LogicalPlan, usize)> {
+        let at = |plans: &'a [LogicalPlan], column: &Column| {
+            plans
+                .iter()
+                .find_map(|plan| Some((plan, plan.schema().maybe_index_of_column(column)?)))
+        };
+        match reference {
+            Expr::Column(column) => at(self.near, column),
+            Expr::OuterReferenceColumn(_, column) => {
+                self.far.iter().find_map(|plans| at(plans, column))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn possible(&self, expr: &Expr) -> Option<Vec<String>> {
+        few(match expr {
+            Expr::Literal(value, _) if value.is_null() => Vec::new(),
+            Expr::Alias(alias) => self.possible(&alias.expr)?,
+            Expr::Case(case) => case
+                .when_then_expr
+                .iter()
+                .map(|(_, then)| then)
+                .chain(&case.else_expr)
+                .map(|expr| self.possible(expr))
+                .collect::<Option<Vec<_>>>()?
+                .concat(),
+            Expr::Column(_) | Expr::OuterReferenceColumn(..) => {
+                let (plan, at) = self.of(expr)?;
+                values(plan, at)?
+            }
+            Expr::Cast(cast) if text(expr).is_none() => self.possible(&cast.expr)?,
+            expr => vec![text(expr)?.to_owned()],
+        })
+    }
+
+    fn references(&self, selector: &Expr) -> Result<Vec<(Expr, &'a LogicalPlan, Column)>> {
+        let mut references: Vec<(Expr, &LogicalPlan, Column)> = Vec::new();
+        super::each(selector, &mut |expr| {
+            let reference = matches!(expr, Expr::Column(_) | Expr::OuterReferenceColumn(..));
+            if reference && !references.iter().any(|(known, ..)| known == expr) {
+                let Some((plan, at)) = self.of(expr) else {
+                    return plan_err!("css cannot find where its selector comes from: {selector}");
+                };
+                let column = Column::from(plan.schema().qualified_field(at));
+                references.push((expr.clone(), plan, column));
+            }
+            Ok(())
+        })?;
+        Ok(references)
+    }
+
+    pub fn stay_the_same(&self, selector: &Expr) -> bool {
+        !selector.is_volatile()
+            && self.references(selector).is_ok_and(|references| {
+                references.iter().all(|(_, plan, _)| {
+                    !plan
+                        .exists(|plan| {
+                            Ok(
+                                matches!(plan, LogicalPlan::Limit(_) | LogicalPlan::Window(_))
+                                    || plan.expressions().iter().any(Expr::is_volatile),
+                            )
+                        })
+                        .unwrap_or(true)
+                })
+            })
+    }
+
+    pub fn every(&self, selector: &Expr, names: &mut Names) -> Result<LogicalPlan> {
+        let references = self.references(selector)?;
+        let mut plans: Vec<&LogicalPlan> = Vec::new();
+        for (_, plan, _) in &references {
+            if !plans.iter().any(|known| std::ptr::eq(*known, *plan)) {
+                plans.push(plan);
+            }
+        }
+        let mut renamed = Vec::new();
+        let mut all = LogicalPlanBuilder::empty(true);
+        for plan in plans {
+            let mut read = Vec::new();
+            for (reference, _, column) in references
+                .iter()
+                .filter(|(_, of, _)| std::ptr::eq(*of, plan))
+            {
+                let name = names.next();
+                read.push(Expr::Column(column.clone()).alias(name.as_str()));
+                renamed.push((reference.clone(), Expr::Column(Column::from_name(name))));
+            }
+            let read = LogicalPlanBuilder::from(closed(plan.clone())?)
+                .project(read)?
+                .distinct()?;
+            all = all.cross_join(read.build()?)?;
+        }
+        let selector = selector.clone().transform_down(|expr| {
+            Ok(
+                match renamed.iter().find(|(reference, _)| *reference == expr) {
+                    Some((_, column)) => Transformed::yes(column.clone()),
+                    None => Transformed::no(expr),
+                },
+            )
+        })?;
+        let name = names.of("selector");
+        all.project([cast(selector.data, DataType::Utf8).alias(name.as_str())])?
+            .filter(col(name.as_str()).is_not_null())?
+            .distinct()?
+            .aggregate(
+                Vec::<Expr>::new(),
+                [array_agg(col(name.as_str())).alias(names.of("every"))],
+            )?
+            .build()
+    }
+}
+
+fn closed(plan: LogicalPlan) -> Result<LogicalPlan> {
+    let mut plan = plan;
+    while let LogicalPlan::Filter(filter) = &plan
+        && plan.contains_outer_reference()
+    {
+        plan = filter.input.as_ref().clone();
+    }
+    if matches!(plan, LogicalPlan::Subquery(_)) {
+        return Ok(plan);
+    }
+    if plan.contains_outer_reference() {
+        return plan_err!("css cannot take a selector from rows that depend on an outer question");
+    }
+    Ok(plan
+        .map_children(|child| closed(child).map(Transformed::yes))?
+        .data)
+}
+
+fn values(plan: &LogicalPlan, at: usize) -> Option<Vec<String>> {
+    let within = inputs(plan);
+    let sources = Sources {
+        near: &within,
+        far: Vec::new(),
+    };
+    few(match plan {
+        LogicalPlan::Values(values) => {
+            let rows = values.values.iter().map(|row| sources.possible(&row[at]));
+            rows.collect::<Option<Vec<_>>>()?.concat()
+        }
+        LogicalPlan::Projection(projection) => sources.possible(projection.expr.get(at)?)?,
+        LogicalPlan::Distinct(Distinct::All(input)) => values(input, at)?,
+        plan => {
+            let (input, at) = below(plan, at)?;
+            values(plan.inputs()[input], at)?
+        }
     })
 }
 
-fn asked(
-    dom: &Arc<dyn TableSource>,
-    sources: &[LogicalPlan],
-    expr: &Expr,
+fn few(mut known: Vec<String>) -> Option<Vec<String>> {
+    known.sort_unstable();
+    known.dedup();
+    (known.len() <= MOST_KNOWN).then_some(known)
+}
+
+pub(super) fn pairs(
+    rule: &CssRule,
+    every: LogicalPlan,
+    names: &Names,
     name: &str,
-) -> Result<Computed> {
-    let source = match sources.iter().find(|source| has_columns(source, expr)) {
-        Some(source) => source.clone(),
-        None => {
-            let mut all = LogicalPlanBuilder::empty(true);
-            for source in sources {
-                all = all.cross_join(source.clone())?;
-            }
-            all.build()?
-        }
-    };
-    let selector = cast(expr.clone(), DataType::Utf8);
-    let every = LogicalPlanBuilder::from(source)
-        .filter(selector.clone().is_not_null())?
-        .project([selector.alias("__css_selector")])?
-        .distinct()?
-        .aggregate(
-            Vec::<Expr>::new(),
-            [array_agg(col("__css_selector")).alias("__css_every")],
+) -> Result<LogicalPlan> {
+    let formats = LogicalPlanBuilder::scan("captures", Arc::clone(&rule.captures), None)?
+        .project([
+            col("captures.capture_id").alias(names.of("capture")),
+            col("captures.format").eq(lit("xml")).alias(names.of("xml")),
+        ])?
+        .build()?;
+    let dom = LogicalPlanBuilder::scan("dom", Arc::clone(&rule.dom), None)?
+        .join(
+            formats,
+            JoinType::Inner,
+            (vec!["dom.capture_id".to_owned()], vec![names.of("capture")]),
+            None,
         )?
         .build()?;
     let mut arguments: Vec<Expr> = NodeRows::COLUMNS
         .iter()
         .map(|name| col(format!("dom.{name}")))
         .collect();
-    arguments.push(col("__css_every"));
+    arguments.extend([col(names.of("every")), col(names.of("xml"))]);
     let mut page = WindowFunction::new(
         Arc::new(WindowUDF::from(MatchPage {
             signature: Signature::variadic_any(Volatility::Immutable),
+            memory: Arc::clone(&rule.memory),
         })),
         arguments,
     );
     page.params.partition_by = vec![col("dom.capture_id")];
     page.params.order_by = vec![col("dom.node_index").sort(true, false)];
     page.params.window_frame = WindowFrame::new(Some(true));
-    let dom = LogicalPlanBuilder::scan("dom", Arc::clone(dom), None)?.build()?;
-    let matched = LogicalPlanBuilder::from(every.clone())
+    let selector = names.of("selector");
+    LogicalPlanBuilder::from(every)
         .cross_join(dom)?
-        .window([Expr::from(page).alias("__css_selector")])?
+        .window([Expr::from(page).alias(selector.as_str())])?
         .project([
-            col("dom.capture_id").alias("__css_capture"),
-            col("dom.node_index").alias("__css_node"),
-            col("__css_selector"),
+            col("dom.capture_id").alias(names.of("capture")),
+            col("dom.node_index").alias(names.of("node")),
+            col(selector.as_str()),
         ])?
-        .filter(col("__css_selector").is_not_null())?
-        .unnest_column("__css_selector")?
+        .filter(col(selector.as_str()).is_not_null())?
+        .unnest_column(selector.as_str())?
         .alias(name)?
-        .build()?;
-    Ok(Computed {
-        every: Every::Asked(every),
-        matched,
-    })
+        .build()
 }
 
-pub(super) fn selectors_by_node(matched: LogicalPlan, name: &str) -> Result<LogicalPlan> {
-    LogicalPlanBuilder::from(matched)
+pub(super) fn lists(pairs: LogicalPlan, names: &Names, name: &str) -> Result<LogicalPlan> {
+    LogicalPlanBuilder::from(pairs)
         .aggregate(
-            [col("__css_capture"), col("__css_node")],
-            [array_agg(col("__css_selector")).alias("__css_selectors")],
+            [col(names.of("capture")), col(names.of("node"))],
+            [array_agg(col(names.of("selector"))).alias(names.of("selectors"))],
         )?
         .alias(name)?
         .build()
@@ -140,55 +267,39 @@ pub(super) fn among(every: Expr, selectors: Expr, wanted: Expr) -> Expr {
     .call(vec![every, selectors, cast(wanted, DataType::Utf8)])
 }
 
-fn possible(plan: &LogicalPlan, expr: &Expr) -> Option<Vec<String>> {
-    let known = match expr {
-        Expr::Literal(value, _) if value.is_null() => Vec::new(),
-        Expr::Alias(alias) => possible(plan, &alias.expr)?,
-        Expr::Case(case) => case
-            .when_then_expr
-            .iter()
-            .map(|(_, then)| then)
-            .chain(&case.else_expr)
-            .map(|expr| possible(plan, expr))
-            .collect::<Option<Vec<_>>>()?
-            .concat(),
-        Expr::Column(column) => at(plan, plan.schema().maybe_index_of_column(column)?)?,
-        Expr::Cast(cast) if text(expr).is_none() => possible(plan, &cast.expr)?,
-        expr => vec![text(expr)?.to_owned()],
-    };
-    few(known)
+pub(super) fn checked(wanted: Expr) -> Expr {
+    ScalarUDF::from(Checked {
+        signature: Signature::any(1, Volatility::Immutable),
+    })
+    .call(vec![cast(wanted, DataType::Utf8)])
 }
 
-fn at(plan: &LogicalPlan, column: usize) -> Option<Vec<String>> {
-    let known = match plan {
-        LogicalPlan::Values(values) => values
-            .values
-            .iter()
-            .map(|row| possible(plan, &row[column]))
-            .collect::<Option<Vec<_>>>()?
-            .concat(),
-        LogicalPlan::Projection(projection) => {
-            possible(&projection.input, projection.expr.get(column)?)?
-        }
-        LogicalPlan::Distinct(Distinct::All(input)) => at(input, column)?,
-        LogicalPlan::Join(join) => {
-            let left = join.left.schema().fields().len();
-            match sides(join) {
-                [0, 1] if column >= left => at(&join.right, column - left)?,
-                [1] => at(&join.right, column)?,
-                _ => at(&join.left, column)?,
-            }
-        }
-        plan if keeps_rows(plan) => at(plan.inputs().first()?, column)?,
-        _ => return None,
-    };
-    few(known)
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Checked {
+    signature: Signature,
 }
 
-fn few(mut known: Vec<String>) -> Option<Vec<String>> {
-    known.sort_unstable();
-    known.dedup();
-    (known.len() <= MOST_KNOWN && known.iter().all(|text| selector(text).is_ok())).then_some(known)
+impl ScalarUDFImpl for Checked {
+    fn name(&self) -> &str {
+        "__css_checked"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arguments: &[DataType]) -> Result<DataType> {
+        Ok(DataType::Utf8)
+    }
+
+    fn invoke_with_args(&self, arguments: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let wanted = arguments.args[0].to_array(arguments.number_rows)?;
+        let selectors: BTreeSet<&str> = wanted.as_string::<i32>().iter().flatten().collect();
+        for wanted in selectors {
+            selector(wanted).map_err(DataFusionError::Execution)?;
+        }
+        Ok(ColumnarValue::Array(wanted))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Hash)]
@@ -220,23 +331,49 @@ impl ScalarUDFImpl for Among {
                 && (offsets[row] as usize..offsets[row + 1] as usize)
                     .any(|at| texts.is_valid(at) && texts.value(at) == wanted.value(row))
         };
-        let answers: BooleanArray = (0..wanted.len())
-            .map(|row| match wanted.is_valid(row) {
-                false => Ok(None),
-                true if has(every, row) => Ok(Some(has(selectors, row))),
-                true => Err(DataFusionError::Execution(format!(
-                    "the selector '{}' given to css was not there when its pages were read; give css selectors that stay the same while the question runs",
-                    wanted.value(row)
-                ))),
-            })
-            .collect::<Result<_>>()?;
+        let mut usable: BTreeSet<&str> = BTreeSet::new();
+        let mut answers = Vec::with_capacity(wanted.len());
+        for row in 0..wanted.len() {
+            if wanted.is_null(row) {
+                answers.push(None);
+                continue;
+            }
+            let text = wanted.value(row);
+            if !has(every, row) {
+                return Err(DataFusionError::Execution(format!(
+                    "the selector '{text}' given to css was not there when its pages were read; give css selectors that stay the same while the question runs"
+                )));
+            }
+            let matches = has(selectors, row);
+            if !matches && !usable.contains(text) {
+                selector(text).map_err(DataFusionError::Execution)?;
+                usable.insert(text);
+            }
+            answers.push(Some(matches));
+        }
+        let answers = BooleanArray::from(answers);
         Ok(ColumnarValue::Array(Arc::new(answers)))
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(Debug)]
 struct MatchPage {
     signature: Signature,
+    memory: Arc<dyn MemoryPool>,
+}
+
+impl PartialEq for MatchPage {
+    fn eq(&self, other: &Self) -> bool {
+        self.signature == other.signature
+    }
+}
+
+impl Eq for MatchPage {}
+
+impl Hash for MatchPage {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.signature.hash(state);
+    }
 }
 
 impl WindowUDFImpl for MatchPage {
@@ -252,7 +389,9 @@ impl WindowUDFImpl for MatchPage {
         &self,
         _arguments: PartitionEvaluatorArgs,
     ) -> Result<Box<dyn PartitionEvaluator>> {
-        Ok(Box::new(MatchRows))
+        Ok(Box::new(MatchRows {
+            memory: MemoryConsumer::new("css").register(&self.memory),
+        }))
     }
 
     fn field(&self, arguments: WindowUDFFieldArgs) -> Result<FieldRef> {
@@ -263,29 +402,44 @@ impl WindowUDFImpl for MatchPage {
 }
 
 #[derive(Debug)]
-struct MatchRows;
+struct MatchRows {
+    memory: MemoryReservation,
+}
 
 impl PartitionEvaluator for MatchRows {
     fn evaluate_all(&mut self, columns: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
         let malformed = || DataFusionError::Execution("dom rows are malformed".to_owned());
         let nodes = NodeRows::new(columns).ok_or_else(malformed)?;
-        let every = columns
-            .get(NodeRows::COLUMNS.len())
-            .and_then(|every| every.as_list_opt::<i32>())
-            .ok_or_else(malformed)?;
-        let mut found = vec![Vec::new(); rows];
+        let after = columns.get(NodeRows::COLUMNS.len()..).unwrap_or_default();
+        let [every, xml, ..] = after else {
+            return Err(malformed());
+        };
+        let every = every.as_list_opt::<i32>().ok_or_else(malformed)?;
+        let xml = xml.as_boolean_opt().ok_or_else(malformed)?;
+        let mut page = Page::new(xml.is_valid(0) && xml.value(0));
+        let mut selectors = Vec::new();
         if every.is_valid(0) {
-            let mut page = Page::default();
+            let every = every.value(0);
+            for text in every.as_string::<i32>().iter().flatten() {
+                if let Ok(selector) = selector(text) {
+                    selectors.push((text.to_owned(), selector));
+                }
+            }
             for row in 0..rows {
                 page.add(&nodes, row);
             }
-            let every = every.value(0);
-            for text in every.as_string::<i32>().iter().flatten() {
-                let selector = selector(text).map_err(DataFusionError::Execution)?;
-                for node_index in page.matches(&selector) {
-                    let row = nodes.node_index.values().binary_search(&node_index);
-                    found[row.map_err(|_| malformed())?].push(text.to_owned());
-                }
+        }
+        let mut found: Vec<Vec<u32>> = vec![Vec::new(); rows];
+        let mut bytes = page.bytes() + rows * size_of::<Vec<u32>>();
+        self.memory.try_resize(bytes)?;
+        for (at, (text, selector)) in selectors.iter().enumerate() {
+            let matched = page.matches(selector, &|| false);
+            bytes += matched.len() * (text.len() + 4 * size_of::<u32>());
+            self.memory.try_resize(bytes)?;
+            for node_index in matched {
+                let row = nodes.node_index.values().binary_search(&node_index);
+                let at = u32::try_from(at).map_err(|_| malformed())?;
+                found[row.map_err(|_| malformed())?].push(at);
             }
         }
         let mut lists = ListBuilder::new(StringBuilder::new());
@@ -293,9 +447,10 @@ impl PartitionEvaluator for MatchRows {
             if found.is_empty() {
                 lists.append_null();
             } else {
-                lists.append_value(found.into_iter().map(Some));
+                lists.append_value(found.iter().map(|&at| Some(&selectors[at as usize].0)));
             }
         }
+        self.memory.free();
         Ok(Arc::new(lists.finish()))
     }
 }

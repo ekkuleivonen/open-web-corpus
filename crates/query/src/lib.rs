@@ -238,7 +238,11 @@ async fn over_segments(
         ("documents", documents_table(documents, guard)),
         (
             "dom",
-            Arc::new(DomTable::new(files_for(RowsTable::Dom), guard)),
+            Arc::new(DomTable::new(
+                files_for(RowsTable::Dom),
+                files_for(RowsTable::Captures),
+                guard,
+            )),
         ),
     ];
     for table in ROWS_TABLES {
@@ -322,11 +326,13 @@ async fn context_over(
         context.register_udf(function.clone());
     }
     context.register_udf(css::function());
-    let dom = context
-        .table_provider("dom")
-        .await
-        .map_err(|error| error.to_string())?;
-    context.add_analyzer_rule(Arc::new(css::CssRule::new(dom)));
+    let corpus = async |name: &str| {
+        let table = context.table_provider(name).await;
+        table.map_err(|error| error.to_string())
+    };
+    let (dom, captures) = (corpus("dom").await?, corpus("captures").await?);
+    let memory = Arc::clone(&context.runtime_env().memory_pool);
+    context.add_analyzer_rule(Arc::new(css::CssRule::new(dom, captures, memory)));
     for (name, sql) in VIEWS {
         let frame = context
             .sql(sql)
