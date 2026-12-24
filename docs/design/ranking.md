@@ -550,7 +550,7 @@ Text search is for later. However it is done, it needs its own index. Where that
 - **A holder that lacks a sealed chunk fetches it** and checks it against its hash.
 - **Periodic checks of sealed chunks are not built.** The plan is for a holder to re-read its sealed chunks from time to time, check each against its hash and fetch any damaged chunk again.
 - **An indexer can answer straight after restarting.** It reports how many of the captures it has received are in its tables. Comparing chunks helps it catch up, not decide whether to answer.
-- **A displaced archiver seals its open chunk** and offers the segment to every current archiver in ranking order. A displaced follower seals its copy without claiming takeover. The peer lets go only when all current archivers have confirmed every sealed chunk by hash.
+- **A displaced archiver seals its open chunk** and offers the segment to every current archiver in ranking order. A displaced follower seals its copy without claiming takeover. The peer lets go only when all current archivers have confirmed every sealed chunk by hash. It repeats an offer that failed until then.
 
 ### When the writer stops
 

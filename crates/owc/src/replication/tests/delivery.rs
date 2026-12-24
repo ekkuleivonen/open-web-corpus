@@ -616,7 +616,7 @@ async fn the_slow_round_repairs_a_missed_seal_without_a_neighbour_change() -> Re
 }
 
 #[tokio::test]
-async fn the_slow_round_skips_a_displaced_peer() -> Result<()> {
+async fn a_displaced_peer_repeats_a_missed_offer_without_a_neighbour_change() -> Result<()> {
     missed_seal(false).await
 }
 
@@ -651,28 +651,15 @@ async fn missed_seal(held: bool) -> Result<()> {
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(10)).await;
         tokio::time::resume();
-        if held {
-            timeout(Duration::from_secs(5), async {
-                while !target.with_store(|s| s.has_site("example.com")) {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await?;
-            assert_eq!(source.with_store(|s| s.verify())?, 1);
-            assert_eq!(target.with_store(|s| s.verify())?, 1);
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert_eq!(source.with_store(|s| s.verify())?, 1);
-        assert_eq!(target.with_store(|s| s.verify())?, 0);
-        connect(service, holder.id());
-        service.changed.notify_one();
-        timeout(Duration::from_secs(10), async {
-            while source.with_store(|s| s.has_site("example.com")) {
+        timeout(Duration::from_secs(5), async {
+            while !target.with_store(|s| s.has_site("example.com"))
+                || source.with_store(|s| s.has_site("example.com")) != held
+            {
                 tokio::task::yield_now().await;
             }
         })
         .await?;
+        assert_eq!(source.with_store(|s| s.verify())?, u64::from(held));
         assert_eq!(target.with_store(|s| s.verify())?, 1);
         Ok(())
     };
@@ -893,6 +880,92 @@ async fn a_sealed_offer_can_arrive_before_the_replacement_holders_board() -> Res
     })
     .await?;
     assert_eq!(replacement.with_store(|s| s.verify())?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_peer_offers_again_after_the_new_holder_refused() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let a = with_board(a, &[b.id()], &net, &lookup).await?;
+    let elsewhere = SecretKey::generate().public();
+    let b = with_board(b, &[elsewhere], &net, &lookup).await?;
+    let source = a.attach()?;
+    let replacement = b.attach()?;
+    let capture = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let work = async {
+        while b.service.keep.offers.load(Ordering::Relaxed) == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        b.service.keep.refresh(offers(&[b.id()]));
+        while source.with_store(|s| s.has_site("example.com")) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(replacement.with_store(|s| s.verify())?, 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn an_unreachable_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let a = Peer::new(&net, &lookup).await;
+    many_unanswered_offers(with_board(a, &[silent], &net, &lookup).await?).await
+}
+
+#[tokio::test]
+async fn a_connected_but_silent_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let b = Peer::new(&net, &lookup).await;
+    let a = with_board(Peer::new(&net, &lookup).await, &[b.id()], &net, &lookup).await?;
+    let _conn = a.service.requests.pool.get_or_connect(b.id()).await?;
+    let slots = &b.service.requests.streams;
+    let _held = slots.acquire_many(slots.available_permits() as u32).await?;
+    many_unanswered_offers(a).await
+}
+
+async fn many_unanswered_offers(a: Peer) -> Result<()> {
+    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(a.dir.path())?);
+    let store = a.attach()?;
+    let sites: Vec<_> = (0..40).map(|i| format!("site-{i}.test")).collect();
+    for site in &sites {
+        let capture = prepare_capture(&store, &format!("http://{site}/"), 1);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+    }
+    store.with_store(|s| s.seal())?;
+    let work = async {
+        loop {
+            let entries = owc_logs::recent(a.dir.path(), 250, tracing::Level::TRACE)?;
+            if sites.iter().all(|site| {
+                entries.iter().any(|entry| {
+                    entry.line.contains("keeping site until holder confirms")
+                        && entry.line.contains(&format!("\"{site}\""))
+                })
+            }) {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE * 6, work) => result??,
+    }
+    assert_eq!(store.with_store(|s| s.verify())?, sites.len() as u64);
     Ok(())
 }
 
@@ -1290,7 +1363,8 @@ async fn a_clock_step_backwards_reuses_the_newest_date() -> Result<()> {
         .keep
         .clock("status.test")
         .store(observed, std::sync::atomic::Ordering::Relaxed);
-    tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true)=>{r?;}}
+    let lending = Default::default();
+    tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true,&lending)=>{r?;}}
     let pages = store.with_store(|s| s.captures(&Segment::from_key("status.test")))?;
     assert_eq!(pages[1].record.observed_at, observed);
     Ok(())

@@ -11,6 +11,17 @@ pub(super) use store::{Store, inventory};
 pub(super) use transfer::SNAPSHOT;
 use url::Url;
 
+#[derive(Debug)]
+pub(super) struct RankingChanged;
+
+impl std::fmt::Display for RankingChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("dispatcher ranking changed")
+    }
+}
+
+impl std::error::Error for RankingChanged {}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Pending {
     pub linked: Url,
@@ -94,7 +105,7 @@ impl Checkpoint {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Crawl {
-    author: EndpointId,
+    pub author: EndpointId,
     signature: Option<Signature>,
     revision: u64,
     #[serde(rename = "want")]
@@ -442,15 +453,23 @@ impl Replication {
         let Some(mut state) = self.dispatch_status(site, name).await? else {
             return Ok(None);
         };
-        if ranks.len() == 1 && state.author != self.endpoint.id() && state.end.is_none() {
-            let mut view = self.keep.board_view();
-            if tokio::time::timeout(
-                super::protocol::HANDSHAKE,
-                view.wait_for(|board| board.dispatchers(site) != ranks),
-            )
-            .await
-            .is_ok()
-            {
+        if state.end.is_none() && state.author != self.endpoint.id() {
+            let author_is_collecting = async {
+                !ranks.contains(&state.author)
+                    && self.dispatch_running(state.author, site, name).await
+            };
+            let board_changed = async {
+                let mut view = self.keep.board_view();
+                ranks.len() == 1
+                    && tokio::time::timeout(
+                        super::protocol::HANDSHAKE,
+                        view.wait_for(|board| board.dispatchers(site) != ranks),
+                    )
+                    .await
+                    .is_ok()
+            };
+            let (collecting, changed) = tokio::join!(author_is_collecting, board_changed);
+            if collecting || changed {
                 return Ok(None);
             }
         }
@@ -460,10 +479,7 @@ impl Replication {
             ensure!(old.is_none_or(|old| state.supersedes(&old, &ranks)));
             state = self.store_dispatch(state, guard, &ranks).await?;
         } else {
-            ensure!(
-                self.keep.dispatchers(site) == ranks,
-                "dispatcher ranking changed"
-            );
+            ensure!(self.keep.dispatchers(site) == ranks, RankingChanged);
         }
         Ok(state.end.is_none().then_some((state, running)))
     }
