@@ -45,6 +45,7 @@ const GIB: u64 = 1 << 30;
 const TABLE_BYTES_PER_CORE: u64 = 64 * GIB;
 const TABLE_BYTES_PER_MEMORY_BYTE: u64 = 32;
 const MEMORY_PER_CORE: u64 = 2 * GIB;
+const ARCHIVE_SHARE: u64 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -91,7 +92,8 @@ impl<I> Offer<I> {
                 let memory = self
                     .memory_bytes
                     .saturating_mul(TABLE_BYTES_PER_MEMORY_BYTE);
-                cpu.min(u128::from(memory.min(self.storage))) as u64
+                let storage = self.storage - self.storage / ARCHIVE_SHARE;
+                cpu.min(u128::from(memory.min(storage))) as u64
             }
             Job::Dispatch | Job::Fetch => {
                 if self.memory_bytes == 0 || self.cpu_millicores == 0 {
@@ -305,7 +307,8 @@ mod tests {
         let server = offer("server", 4096, 32, 64);
         let weights = |peer: &Offer<_>| JOBS.map(|job| peer.weight(job));
         assert_eq!(weights(&disk), [8128 * GIB, 64 * GIB, 1000, 1000]);
-        assert_eq!(weights(&laptop), [1, 128 * GIB, 16000, 16000]);
+        let fifth = 128 * GIB / 5;
+        assert_eq!(weights(&laptop), [fifth, 128 * GIB - fifth, 16000, 16000]);
         assert_eq!(weights(&server), [2048 * GIB, 2048 * GIB, 32000, 32000]);
         let limited = offer("limited", 1024, 32, 1);
         assert_eq!(weights(&limited), [992 * GIB, 32 * GIB, 500, 500]);

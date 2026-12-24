@@ -651,7 +651,7 @@ A long time is safe because of the rule above. The slow clock applies only while
 
 - **An invitation carries three things:** where the board is, one peer to contact, and the network’s settings.
 - **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. The same error stops a running peer. If the computer cannot measure a positive share of each resource, the peer refuses to start.
-- **Index weight is capped by the CPU and memory offered.** It counts up to 64 GiB per core and 32 GiB per GiB of memory. Archive counts the rest, with a minimum weight of one for any positive storage offer.
+- **Index weight is capped by the CPU and memory offered.** It counts up to 64 GiB per core and 32 GiB per GiB of memory, and never more than four fifths of the storage offered. Archive counts the rest, so at least a fifth, with a minimum weight of one for any positive storage offer. The tables took 4.2 times the space of the archive on 125 saved pages (section 6), about four parts to one.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer posts its report on startup.** Each peer includes the newcomer in its rankings when the report reaches its board. Matching a neighbour’s board does not prove that everyone agrees.
 - **It fetches from day one.** Fetching needs no history, so a newcomer is useful straight away.
@@ -795,7 +795,7 @@ The desktop app is built with Tauri, which has an updater that installs signed r
 | Fetch / Fetcher | CPU and memory offered, among peers that render pages | Nothing |
 | Dispatch / Dispatcher | CPU and memory offered, among peers that render pages | Crawls, checkpoints and end notes |
 | Archive / Archiver | Storage left after counting tables, with a minimum weight of one for positive offers | Captures in chunks |
-| Index / Indexer | Storage offered, capped by what the CPU and memory offered can serve | All tables, including `dom` |
+| Index / Indexer | Up to four fifths of the storage offered, capped by what the CPU and memory offered can serve | All tables, including `dom` |
 
 ```
  Fetchers ── captures ─────────────▶ Archive 1 ──▶ Archive 2 ──▶ Archive 3

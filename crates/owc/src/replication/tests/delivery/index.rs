@@ -537,6 +537,78 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     node.doctor(true, true).await
 }
 
+#[tokio::test]
+async fn stored_bytes_match_the_disk_while_running_after_a_restart_and_after_letting_go()
+-> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&network, &lookup).await;
+    let empty = peer.service.used();
+    let board = offers(&[peer.id()]);
+    let node = Node::new(peer, &board)?;
+    let capture = prepare_capture(&node.store, TERMS, 1);
+    node.peer.service.deliver_capture(&capture).await?;
+    node.seal()?;
+    ready(&node.peer.service, 1).await?;
+    let Node {
+        task,
+        _rows: rows,
+        store,
+        peer,
+    } = node;
+    drop((task, rows, store));
+
+    let service = &peer.service;
+    let archive = service.used();
+    Limits {
+        disk_bytes: Some(archive + 1),
+        ..Default::default()
+    }
+    .save(peer.dir.path())?;
+    assert!(service.admits(1));
+    tokio::time::pause();
+    tokio::select! {
+        _ = service.keep_measuring_index() => unreachable!(),
+        measured = timeout(INDEX_MEASURED_EVERY * 2, async {
+            while service.used() == archive {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }) => measured?,
+    }
+    tokio::time::resume();
+    assert!(!service.admits(1));
+    let running = service.used();
+
+    let peer = peer.restart(&network, &lookup).await;
+    assert_eq!(peer.service.used(), running);
+    let next = Peer::new(&network, &lookup).await;
+    let board = offers(&[next.id()]);
+    let _next = Node::new(next, &board)?;
+    let node = Node::new(peer, &board)?;
+    ends::wait_for(&node.store, |s| !s.has_site(SITE)).await?;
+    let service = &node.peer.service;
+    service.measure_index().await?;
+    timeout(Duration::from_secs(10), async {
+        while service.used() != empty {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("{} bytes left, expected {empty}", service.used()))?;
+    for (path, bytes) in [
+        ("index/parsed/a/v1/0/one", 300),
+        ("index/parsed/a/v1/0/two", 70),
+        ("parts/b/three", 5),
+    ] {
+        let path = node.peer.dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, vec![0; bytes])?;
+    }
+    service.measure_index().await?;
+    assert_eq!(service.used(), empty + 375);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_retried_capture_on_overlapping_holders_is_indexed_once() -> Result<()> {
     let network = Network::new(None).unwrap();

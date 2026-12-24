@@ -294,18 +294,6 @@ impl Streams {
         archive: u64,
         source: RowsFormat,
     ) -> io::Result<u64> {
-        self.append_checked(folder, table, batch, archive, source, |_| Ok(()))
-    }
-
-    pub fn append_checked(
-        &mut self,
-        folder: &Path,
-        table: RowsTable,
-        batch: &RecordBatch,
-        archive: u64,
-        source: RowsFormat,
-        reserve: impl FnOnce(u64) -> io::Result<()>,
-    ) -> io::Result<u64> {
         let options = IpcWriteOptions::default()
             .try_with_compression(Some(CompressionType::ZSTD))
             .map_err(io::Error::other)?;
@@ -338,7 +326,6 @@ impl Streams {
         };
         writer.write(batch).map_err(io::Error::other)?;
         let added = writer.get_ref().len() as u64;
-        reserve(added)?;
         out.write_all(writer.get_ref())?;
         file.pending = Some(out);
         file.bytes += added;
