@@ -154,7 +154,7 @@ impl Queue<BTreeMap<(String, Option<EndpointId>), bool>> {
     }
 }
 
-fn account(used: &AtomicU64, (before, after): (u64, u64)) {
+pub(super) fn account(used: &AtomicU64, (before, after): (u64, u64)) {
     used.update(super::Ordering::Relaxed, super::Ordering::Relaxed, |v| {
         v.saturating_sub(before).saturating_add(after)
     });

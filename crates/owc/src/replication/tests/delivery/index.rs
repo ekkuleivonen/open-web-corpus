@@ -537,6 +537,54 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     node.doctor(true, true).await
 }
 
+#[tokio::test]
+async fn tables_count_as_stored_while_running_and_after_a_restart() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&network, &lookup).await;
+    let board = offers(&[peer.id()]);
+    let node = Node::new(peer, &board)?;
+    let capture = prepare_capture(&node.store, TERMS, 1);
+    node.peer.service.deliver_capture(&capture).await?;
+    node.seal()?;
+    ready(&node.peer.service, 1).await?;
+    let Node {
+        task,
+        _rows: rows,
+        store,
+        peer,
+    } = node;
+    drop((task, rows, store));
+
+    let service = &peer.service;
+    let without_tables = service.used();
+    Limits {
+        disk_bytes: Some(without_tables + 1),
+        ..Default::default()
+    }
+    .save(peer.dir.path())?;
+    assert!(service.admits(1));
+    tokio::time::pause();
+    tokio::select! {
+        _ = service.count_tables() => unreachable!(),
+        counted = timeout(TABLES_COUNTED_EVERY * 2, async {
+            while service.used() == without_tables {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }) => counted?,
+    }
+    tokio::time::resume();
+    let tables = service.used() - without_tables;
+    assert!(!service.admits(1));
+
+    let peer = peer.restart(&network, &lookup).await;
+    let restarted = peer.service.used();
+    std::fs::remove_dir_all(peer.dir.path().join("index/parsed"))?;
+    peer.service.measure_tables().await?;
+    assert_eq!(peer.service.used(), restarted - tables);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_retried_capture_on_overlapping_holders_is_indexed_once() -> Result<()> {
     let network = Network::new(None).unwrap();
