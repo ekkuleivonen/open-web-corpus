@@ -6,7 +6,7 @@ use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeS
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::tree_builder::TreeBuilderOpts;
 use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_document};
-use owc_parse::{Format, characters};
+use owc_parse::{Format, characters, hides_text, is_hidden_style};
 use reqwest::header::HeaderMap;
 use url::Url;
 
@@ -376,21 +376,6 @@ fn is_event_handler_attr(name: &LocalName) -> bool {
     name.len() > 2 && name.as_bytes()[..2].eq_ignore_ascii_case(b"on")
 }
 
-fn skips_text_tag(local: &str) -> bool {
-    matches!(
-        local,
-        "script"
-            | "style"
-            | "noscript"
-            | "template"
-            | "title"
-            | "iframe"
-            | "svg"
-            | "noframes"
-            | "noembed"
-    )
-}
-
 impl Sink {
     fn text_into(&self, parent: usize, text: &str) {
         let mut tree = self.tree.borrow_mut();
@@ -471,7 +456,7 @@ impl TreeSink for Sink {
             if attr_name == "hidden" {
                 hidden_attr = true;
             }
-            if attr_name == "style" && is_hidden_inline_style(attr_value) {
+            if attr_name == "style" && is_hidden_style(attr_value) {
                 hidden_style = true;
             }
             if local == "iframe" && attr_name == "src" && iframe_src.is_none() {
@@ -482,7 +467,7 @@ impl TreeSink for Sink {
             }
         }
 
-        let skips_text = hidden_attr || hidden_style || skips_text_tag(&local);
+        let skips_text = hidden_attr || hidden_style || hides_text(&local);
         let mut tree = self.tree.borrow_mut();
         let contents = flags
             .template
@@ -567,7 +552,7 @@ impl TreeSink for Sink {
             }
             if str::eq_ignore_ascii_case(&attr.name.local, "hidden")
                 || (str::eq_ignore_ascii_case(&attr.name.local, "style")
-                    && is_hidden_inline_style(&attr.value))
+                    && is_hidden_style(&attr.value))
             {
                 *skips_text = true;
             }
@@ -598,22 +583,6 @@ impl TreeSink for Sink {
     fn allow_declarative_shadow_roots(&self, _intended_parent: &usize) -> bool {
         false
     }
-}
-
-fn is_hidden_inline_style(style: &str) -> bool {
-    for decl in style.split(';') {
-        let Some((prop, raw_val)) = decl.split_once(':') else {
-            continue;
-        };
-        let prop = prop.trim();
-        let val = raw_val.split('!').next().unwrap_or("").trim();
-        if (prop.eq_ignore_ascii_case("display") && val.eq_ignore_ascii_case("none"))
-            || (prop.eq_ignore_ascii_case("visibility") && val.eq_ignore_ascii_case("hidden"))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn resolve_iframe_src(base_url: &Url, raw: &str) -> Option<String> {

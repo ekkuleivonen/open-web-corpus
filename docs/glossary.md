@@ -114,6 +114,12 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 
+**Search** — Finding pages by the words and phrases in their current capture, best matches first. SQL calls it as `search('…')`. **Query** uses it for plain text. Distinct from `LIKE`, which compares characters in every capture.
+
+**Text index** — One index on each indexer of the words in the current capture of every page it holds, across all its segments. It answers **search**, and can be rebuilt from the same inputs as the tables.
+
+**Visible text** — The text a reader of a page would see, without its title, scripts, styles or hidden elements. The **text index** holds its words, and snippets are cut from it.
+
 **SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or the desktop **SQL** view.
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.

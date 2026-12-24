@@ -9,6 +9,7 @@ pub mod links;
 pub mod normal;
 mod parsed;
 mod script_json;
+mod visible;
 
 pub use characters::{Characters, characters};
 pub use csv::CsvRow;
@@ -20,3 +21,4 @@ pub use normal::normal_form;
 pub use parsed::{
     ParseError, ParseLimits, Rows, parse, parse_links, parse_until, parse_with_limits,
 };
+pub use visible::{hides_text, is_hidden_style, title, visible_text};
