@@ -1335,44 +1335,39 @@ impl Replication {
                 } else {
                     archive
                 });
-                let (sealed_here, kept) =
-                    holder.with_store(|s| -> Result<(bool, Option<u64>)> {
-                        ensure!(s.compacted_count(&name)? == count);
-                        s.select_storage(&name, archive)?;
-                        if holds(s, &name, archive, file.hash)? {
-                            return Ok((false, None));
-                        }
-                        let mut sealed_here = false;
-                        if start == 0 {
-                            if !s.following(&name) && s.open_chunk(&name).is_some() {
-                                s.seal_site(&name)?;
-                                sealed_here = true;
-                                if holds(s, &name, archive, file.hash)? {
-                                    return Ok((true, None));
-                                }
-                            }
-                            if !takeover {
-                                return Ok((
-                                    sealed_here,
-                                    Some(s.receive_sealed(&name, file, &bytes)?),
-                                ));
-                            }
-                        }
-                        let inputs = if bytes.is_empty() {
-                            0
-                        } else {
-                            s.follow(&name, file, start, &bytes)?
-                        };
-                        if takeover {
-                            ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
+                let (sealed_here, kept) = holder.with_store(|s| -> Result<(bool, bool)> {
+                    ensure!(s.compacted_count(&name)? == count);
+                    s.select_storage(&name, archive)?;
+                    if holds(s, &name, archive, file.hash)? {
+                        return Ok((false, false));
+                    }
+                    let mut sealed_here = false;
+                    if start == 0 {
+                        if !s.following(&name) && s.open_chunk(&name).is_some() {
                             s.seal_site(&name)?;
-                        } else {
-                            s.seal_followed(&name, file)?;
+                            sealed_here = true;
+                            if holds(s, &name, archive, file.hash)? {
+                                return Ok((true, false));
+                            }
                         }
-                        Ok((sealed_here, Some(inputs)))
-                    })?;
-                if let Some(inputs) = kept {
-                    reservation.commit(length + inputs);
+                        if !takeover {
+                            s.receive_sealed(&name, file, &bytes)?;
+                            return Ok((sealed_here, true));
+                        }
+                    }
+                    if !bytes.is_empty() {
+                        s.follow(&name, file, start, &bytes)?;
+                    }
+                    if takeover {
+                        ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
+                        s.seal_site(&name)?;
+                    } else {
+                        s.seal_followed(&name, file)?;
+                    }
+                    Ok((sealed_here, true))
+                })?;
+                if kept {
+                    reservation.commit(length);
                     announcements.committed(&name, false);
                 } else if sealed_here {
                     announcements.committed(&name, false);

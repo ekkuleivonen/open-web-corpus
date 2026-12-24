@@ -538,10 +538,12 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
 }
 
 #[tokio::test]
-async fn tables_count_as_stored_while_running_and_after_a_restart() -> Result<()> {
+async fn stored_bytes_match_the_disk_while_running_after_a_restart_and_after_letting_go()
+-> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let peer = Peer::new(&network, &lookup).await;
+    let empty = peer.service.used();
     let board = offers(&[peer.id()]);
     let node = Node::new(peer, &board)?;
     let capture = prepare_capture(&node.store, TERMS, 1);
@@ -557,38 +559,47 @@ async fn tables_count_as_stored_while_running_and_after_a_restart() -> Result<()
     drop((task, rows, store));
 
     let service = &peer.service;
-    let without_tables = service.used();
+    let archive = service.used();
     Limits {
-        disk_bytes: Some(without_tables + 1),
+        disk_bytes: Some(archive + 1),
         ..Default::default()
     }
     .save(peer.dir.path())?;
     assert!(service.admits(1));
     tokio::time::pause();
     tokio::select! {
-        _ = service.count_tables() => unreachable!(),
-        counted = timeout(TABLES_COUNTED_EVERY * 2, async {
-            while service.used() == without_tables {
+        _ = service.keep_measuring_index() => unreachable!(),
+        measured = timeout(INDEX_MEASURED_EVERY * 2, async {
+            while service.used() == archive {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
-        }) => counted?,
+        }) => measured?,
     }
     tokio::time::resume();
-    let tables = service.used() - without_tables;
     assert!(!service.admits(1));
+    let running = service.used();
 
     let peer = peer.restart(&network, &lookup).await;
-    let restarted = peer.service.used();
-    std::fs::remove_dir_all(peer.dir.path().join("index/parsed"))?;
-    peer.service.measure_tables().await?;
-    assert_eq!(peer.service.used(), restarted - tables);
-    for (path, bytes) in [("a/v1/0/one", 300), ("a/v1/0/two", 70), ("b/three", 5)] {
-        let path = peer.dir.path().join("index/parsed").join(path);
+    assert_eq!(peer.service.used(), running);
+    let next = Peer::new(&network, &lookup).await;
+    let board = offers(&[next.id()]);
+    let _next = Node::new(next, &board)?;
+    let node = Node::new(peer, &board)?;
+    ends::wait_for(&node.store, |s| !s.has_site(SITE)).await?;
+    let service = &node.peer.service;
+    service.measure_index().await?;
+    assert_eq!(service.used(), empty);
+    for (path, bytes) in [
+        ("index/parsed/a/v1/0/one", 300),
+        ("index/parsed/a/v1/0/two", 70),
+        ("parts/b/three", 5),
+    ] {
+        let path = node.peer.dir.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap())?;
         std::fs::write(path, vec![0; bytes])?;
     }
-    peer.service.measure_tables().await?;
-    assert_eq!(peer.service.used(), restarted - tables + 375);
+    service.measure_index().await?;
+    assert_eq!(service.used(), empty + 375);
     Ok(())
 }
 

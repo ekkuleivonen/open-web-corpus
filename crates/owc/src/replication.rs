@@ -46,7 +46,7 @@ pub(crate) use protocol::ALPN;
 use protocol::{Reply, Request, Session};
 
 const LIVE_BYTES: usize = 128 << 20;
-const TABLES_COUNTED_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+const INDEX_MEASURED_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 struct SealedChunk {
@@ -92,7 +92,7 @@ pub(crate) struct Replication {
     checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
-    tables: AtomicU64,
+    index_bytes: AtomicU64,
     uploaded: AtomicU64,
     pub open: AtomicU64,
     pub changed: Notify,
@@ -160,8 +160,8 @@ impl Replication {
             fleet_crawls::FleetCrawls::open(dir, fleets.own.binding.fleet_id)?;
         let (fleet_views, views_size) =
             fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
-        let tables = disk::tables(dir)?;
-        let used = tables
+        let index_bytes = disk::index_bytes(dir)?;
+        let used = index_bytes
             + crawls_size
             + views_size
             + disk::stored(dir, network.network_id())?
@@ -211,7 +211,7 @@ impl Replication {
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             used: Arc::new(AtomicU64::new(used)),
-            tables: AtomicU64::new(tables),
+            index_bytes: AtomicU64::new(index_bytes),
             uploaded: AtomicU64::default(),
             open: AtomicU64::default(),
             changed: Notify::new(),
@@ -265,23 +265,23 @@ impl Replication {
             self.run_dispatch(),
             self.share_crawls(),
             self.share_views(),
-            self.count_tables()
+            self.keep_measuring_index()
         );
     }
 
-    async fn count_tables(&self) {
+    async fn keep_measuring_index(&self) {
         loop {
-            tokio::time::sleep(TABLES_COUNTED_EVERY).await;
-            if let Err(error) = self.measure_tables().await {
-                tracing::warn!(error = format!("{error:#}"), "measuring tables failed");
+            tokio::time::sleep(INDEX_MEASURED_EVERY).await;
+            if let Err(error) = self.measure_index().await {
+                tracing::warn!(error = format!("{error:#}"), "measuring the index failed");
             }
         }
     }
 
-    async fn measure_tables(&self) -> Result<()> {
+    async fn measure_index(&self) -> Result<()> {
         let dir = self.dir.clone();
-        let now = protocol::blocking(move || disk::tables(&dir)).await??;
-        let before = self.tables.swap(now, Ordering::Relaxed);
+        let now = protocol::blocking(move || disk::index_bytes(&dir)).await??;
+        let before = self.index_bytes.swap(now, Ordering::Relaxed);
         keep::account(&self.used, (before, now));
         Ok(())
     }

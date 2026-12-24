@@ -141,8 +141,7 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<SealedChunk>> {
 }
 
 pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
-    let mut total =
-        owc_store::index_input_bytes(dir)? + super::dispatch::inventory(dir, true, network)?.0;
+    let mut total = super::dispatch::inventory(dir, true, network)?.0;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
@@ -158,9 +157,9 @@ pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
     Ok(total)
 }
 
-pub(super) fn tables(dir: &Path) -> io::Result<u64> {
+pub(super) fn index_bytes(dir: &Path) -> io::Result<u64> {
     let mut total = 0;
-    let mut folders = vec![dir.join("index/parsed")];
+    let mut folders = vec![dir.join("index/parsed"), dir.join("parts")];
     while let Some(folder) = folders.pop() {
         let Some(entries) = existing(fs::read_dir(folder))? else {
             continue;

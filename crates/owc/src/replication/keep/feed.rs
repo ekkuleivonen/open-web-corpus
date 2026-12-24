@@ -851,22 +851,21 @@ impl Replication {
                 {
                     s.select_storage(&name, archive)?;
                     if holds(s, &name, archive, file.hash)? {
-                        return Ok::<_, anyhow::Error>(None);
+                        return Ok::<_, anyhow::Error>(false);
                     }
                 }
-                let mut inputs = 0;
                 if !bytes.is_empty() {
                     s.select_storage(&name, archive)?;
-                    inputs = s.follow(&name, file, offset, &bytes)?;
+                    s.follow(&name, file, offset, &bytes)?;
                 }
                 ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
                 if sealed {
                     s.seal_followed(&name, file)?;
                 }
-                Ok::<_, anyhow::Error>(Some(inputs))
+                Ok(true)
             })?;
-            if let Some(inputs) = kept {
-                space.commit(length + inputs);
+            if kept {
+                space.commit(length);
                 announcements.committed(&name, !sealed);
             }
             Ok::<_, anyhow::Error>(())
