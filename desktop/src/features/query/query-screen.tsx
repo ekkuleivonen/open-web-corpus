@@ -1,4 +1,4 @@
-import { AlignLeft, BookOpen, History, Layers, Play, Square, TextPen } from "lucide-react";
+import { AlignLeft, BookOpen, History, Layers, Play, Square, TextPen, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { DEFAULT_SQL, type SqlState } from "@/app/research-state";
@@ -77,6 +77,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
   const sql = activeSqlState ? activeSqlState.sql : (draft?.sql ?? DEFAULT_SQL);
   const sqlHistory = activeSqlState?.history ?? [];
   const run = activeSqlState ? activeSqlState.run : sharedRun;
+  const editingView = activeSqlState?.view;
   const isPrefilled = sql.trim() !== "" && (Boolean(activeSqlState?.prefilled) || sql !== DEFAULT_SQL);
 
   const setSql = (next: string) => {
@@ -142,7 +143,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
     if (!research || !activeResearchId || !sqlFix.fix) return;
     const next = applySqlFix(sql, sqlFix.fix.target, fixed);
     if (next === null) return;
-    research.restoreSqlHistory(activeResearchId, next);
+    research.restoreSqlHistory(activeResearchId, next, activeSqlState?.view);
     editor.current?.focus();
   };
 
@@ -172,7 +173,25 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div role="toolbar" aria-label="SQL toolbar" className="flex h-10 shrink-0 items-center gap-3 border-b px-4">
-        <p className="min-w-0 truncate text-xs text-muted-foreground">Read-only SQL on saved pages</p>
+        {editingView && research && activeResearchId ? (
+          <p className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+            <span className="truncate">
+              Editing <span className="font-mono text-foreground">views.{editingView}</span>
+            </span>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label={`Stop editing views.${editingView}`}
+              title="Stop editing this view"
+              onClick={() => research.setSqlView(activeResearchId)}
+            >
+              <X />
+            </Button>
+          </p>
+        ) : (
+          <p className="min-w-0 truncate text-xs text-muted-foreground">Read-only SQL on saved pages</p>
+        )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {sqlHistory.length > 0 && (
             <DropdownMenu>
@@ -226,7 +245,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
               onClick={() => setSaveDialogOpen(true)}
             >
               <Layers />
-              Save as view
+              {editingView ? "Save view" : "Save as view"}
             </Button>
           )}
         </div>
@@ -357,10 +376,13 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
 
       {viewScope && saveDialogOpen && (
         <SaveViewDialog
-          open={saveDialogOpen}
           scope={viewScope}
-          initialSql={sql}
+          sql={sql}
+          editing={editingView}
           onClose={() => setSaveDialogOpen(false)}
+          onSaved={(name) => {
+            if (research && activeResearchId) research.setSqlView(activeResearchId, name);
+          }}
         />
       )}
     </div>

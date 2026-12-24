@@ -474,6 +474,23 @@ test("auto-hiding sidebar reveals on left-edge hover, pins via localStorage, and
   assert.ok(document.querySelector('aside[aria-label="Researches and navigation"]') === null);
 });
 
+test("the SQL view stops editing a saved view when other SQL is opened or restored, but not when a fix is applied", () => {
+  const rs = loader({})("@/app/research-state");
+  const reduce = (state, action) => rs.researchReducer(state, { id: "r1", ...action });
+  const first = rs.createResearch("r1");
+  const start = { researches: [first], activeResearchId: "r1", operationalView: null };
+  const view = (state) => rs.activeResearch(state).sql.view;
+  const sql = "select   site from pages";
+  const editing = reduce(start, { type: "open-sql-in-research", sql, view: "prices" });
+
+  assert.equal(view(editing), "prices");
+  assert.equal(rs.activeResearch(editing).sql.sql, sql);
+  assert.equal(view(reduce(editing, { type: "sql-set-text", sql: "SELECT 1" })), "prices");
+  assert.equal(view(reduce(editing, { type: "restore-sql-history", sql: "SELECT 2", view: "prices" })), "prices");
+  assert.equal(view(reduce(editing, { type: "restore-sql-history", sql: "SELECT 2" })), undefined);
+  assert.equal(view(reduce(editing, { type: "open-sql-in-research", sql: "SELECT 3" })), undefined);
+});
+
 test("right-clicking a research renames it, an empty name brings back the automatic one, and Escape changes nothing", async (t) => {
   const ui = await mountWorkspace(t);
   await ui.keydown({ key: "\\", ctrlKey: true });

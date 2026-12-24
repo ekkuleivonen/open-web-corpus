@@ -99,6 +99,7 @@ export type SqlState = {
   history: string[];
   run: SqlRun;
   prefilled: boolean;
+  view?: string;
 };
 
 export type Research = {
@@ -135,8 +136,9 @@ export type ResearchAction =
   | { type: "close-research"; id: string; replacementId: string }
   | { type: "open-operational"; view: OperationalView }
   | { type: "close-operational" }
-  | { type: "open-sql-in-research"; id: string; sql: string }
-  | { type: "restore-sql-history"; id: string; sql: string }
+  | { type: "open-sql-in-research"; id: string; sql: string; view?: string }
+  | { type: "restore-sql-history"; id: string; sql: string; view?: string }
+  | { type: "sql-set-view"; id: string; view?: string }
   | { type: "open-agent-in-research"; id: string; contexts?: AgentContextChip[]; draft?: string }
   | { type: "browse-set-draft"; id: string; draft: string }
   | { type: "browse-start-submit"; id: string; input: string }
@@ -530,7 +532,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       return { ...next, operationalView: null };
     }
     case "open-sql-in-research": {
-      const formatted = formatSql(action.sql);
+      const formatted = action.view ? action.sql : formatSql(action.sql);
       const next = updateResearch(state, action.id, (item) => {
         const shouldSavePrev = hasCustomSql(item.sql) && item.sql.sql.trim() !== formatted.trim();
         const history = shouldSavePrev
@@ -546,6 +548,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
             history,
             run: sqlChanged || item.sql.run.status === "running" ? { status: "idle" } : item.sql.run,
             prefilled: formatted !== DEFAULT_SQL,
+            view: action.view,
           },
         };
       });
@@ -570,6 +573,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
             history,
             run: { status: "idle" },
             prefilled: restored.trim() !== DEFAULT_SQL.trim(),
+            view: action.view,
           },
         };
       });
@@ -747,6 +751,9 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
           },
         };
       });
+    }
+    case "sql-set-view": {
+      return updateResearch(state, action.id, (item) => ({ ...item, sql: { ...item.sql, view: action.view } }));
     }
     case "sql-set-text": {
       return updateResearch(state, action.id, (item) =>

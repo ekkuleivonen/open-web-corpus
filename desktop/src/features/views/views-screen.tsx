@@ -11,10 +11,11 @@ import { Input } from "@/components/ui/input";
 import { AssistantMarkdown } from "@/features/agent/markdown";
 import { useStatus } from "@/features/peer/queries";
 import { SqlCode } from "@/features/query/sql-code";
-import { useDeleteView, useViews } from "@/features/views/queries";
-import { ViewForm } from "@/features/views/view-form";
+import { ColumnNote } from "@/features/views/column-note";
+import { useDeleteView, useSaveView, useViews } from "@/features/views/queries";
 import {
   buildViewAgentContext,
+  columnNotes,
   parseRestrictDeleteError,
   stripViewSchema,
   summaryLine,
@@ -26,8 +27,6 @@ import { formatDataType } from "@/lib/sql";
 import { useStore } from "@/lib/store";
 import { count } from "@/lib/text";
 import { cn } from "cn";
-
-type DetailMode = "explore" | "create" | "edit";
 
 type DeleteConfirmation = {
   name: string;
@@ -48,12 +47,12 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
   const openQuery = useOpenQuery("/views", scope);
   const viewsQuery = useViews(scope);
   const deleteView = useDeleteView(scope);
+  const saveView = useSaveView(scope);
   const requestedView = useStore(selectedViewName);
 
   const views = [...(viewsQuery.data ?? [])].sort((a, b) => a.name.localeCompare(b.name));
   const [filter, setFilter] = useState("");
   const [selectedName, setSelectedName] = useState<string | null>(null);
-  const [mode, setMode] = useState<DetailMode>("explore");
   const [copiedSql, setCopiedSql] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmation | null>(null);
@@ -61,7 +60,6 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
   useEffect(() => {
     if (!requestedView) return;
     setSelectedName(stripViewSchema(requestedView));
-    setMode("explore");
     setDeleteError(null);
     setDeleteConfirm(null);
     selectedViewName.set(null);
@@ -91,22 +89,30 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
 
   function selectView(name: string) {
     setSelectedName(stripViewSchema(name));
-    setMode("explore");
     setDeleteError(null);
     setDeleteConfirm(null);
   }
 
   function startCreate() {
-    setMode("create");
-    setDeleteError(null);
-    setDeleteConfirm(null);
+    if (research) research.setSqlView(research.openSql());
+    else openQuery("");
   }
 
-  function startEdit() {
-    if (!selectedView) return;
-    setMode("edit");
-    setDeleteError(null);
-    setDeleteConfirm(null);
+  function startEdit(view: ViewInfo) {
+    if (research) research.openSql(view.sql, { view: view.name });
+    else openQuery(view.sql);
+  }
+
+  function saveNote(view: ViewInfo, column: string, note: string) {
+    const { [column]: _, ...others } = columnNotes(view.columns);
+    saveView.mutate({
+      name: view.name,
+      sql: view.sql,
+      description: view.description,
+      column_descriptions: note ? { ...others, [column]: note } : others,
+      dry_run: false,
+      create_only: false,
+    });
   }
 
   function promptDelete(view: ViewInfo) {
@@ -125,7 +131,6 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
       await deleteView.mutateAsync({ name: confirmation.name, cascade: confirmation.cascade });
       setDeleteConfirm(null);
       setSelectedName(null);
-      setMode("explore");
     } catch (caught: unknown) {
       const message = caught instanceof Error ? caught.message : String(caught);
       if (!confirmation.cascade) {
@@ -142,6 +147,22 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
       setDeleteConfirm(null);
       setDeleteError(message);
     }
+  }
+
+  if (viewsQuery.isSuccess && views.length === 0) {
+    return (
+      <Screen title="Views">
+        <EmptyState>
+          <div className="space-y-3">
+            <p>Save SQL as a view to use it again.</p>
+            <Button size="sm" variant="outline" onClick={startCreate}>
+              <Plus />
+              New view
+            </Button>
+          </div>
+        </EmptyState>
+      </Screen>
+    );
   }
 
   return (
@@ -184,12 +205,12 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
               <p className="px-3 py-4 text-xs text-muted-foreground">Loading views…</p>
             ) : filteredViews.length === 0 ? (
               <p className="px-3 py-4 text-xs text-muted-foreground">
-                {views.length === 0 ? "No views yet." : "No views match."}
+                No views match.
               </p>
             ) : (
               <ul>
                 {filteredViews.map((view) => {
-                  const isSelected = mode !== "create" && selectedView?.name === view.name;
+                  const isSelected = selectedView?.name === view.name;
                   const summary = summaryLine(view.description);
                   return (
                     <li key={view.name}>
@@ -233,52 +254,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
         </aside>
 
         <section className="flex min-w-0 flex-1 flex-col overflow-auto">
-          {mode === "create" ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="border-b px-6 py-3.5">
-                <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">New view</h2>
-              </div>
-              <div className="w-full max-w-3xl px-6 py-5">
-                <ViewForm
-                  key="create-view"
-                  scope={scope}
-                  mode="create"
-                  onSaved={(saved) => {
-                    setSelectedName(saved.name);
-                    setMode("explore");
-                  }}
-                  onCancel={() => setMode("explore")}
-                />
-              </div>
-            </div>
-          ) : mode === "edit" && selectedView ? (
-            <div className="flex min-h-0 flex-1 flex-col">
-              <div className="border-b px-6 py-3.5">
-                <h2 className="type-telemetry text-[14px] font-semibold text-foreground">
-                  Edit views.{selectedView.name}
-                </h2>
-              </div>
-              <div className="w-full max-w-3xl px-6 py-5">
-                <ViewForm
-                  key={`edit-${selectedView.name}`}
-                  scope={scope}
-                  mode="edit"
-                  initialName={selectedView.name}
-                  initialSql={selectedView.sql}
-                  initialDescription={selectedView.description}
-                  initialColumns={selectedView.columns}
-                  initialUses={selectedView.uses}
-                  initialUsedBy={selectedView.used_by}
-                  initialError={selectedView.error}
-                  onSaved={(saved) => {
-                    setSelectedName(saved.name);
-                    setMode("explore");
-                  }}
-                  onCancel={() => setMode("explore")}
-                />
-              </div>
-            </div>
-          ) : selectedView ? (
+          {selectedView ? (
             <div className="flex min-h-0 flex-1 flex-col">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b px-6 py-3.5">
                 <div className="flex min-w-0 items-baseline gap-2.5">
@@ -294,6 +270,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
+                    variant="outline"
                     size="xs"
                     onClick={() => openQuery(viewPreviewSql(selectedView.name))}
                   >
@@ -315,7 +292,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                       Ask Agent
                     </Button>
                   )}
-                  <Button type="button" variant="outline" size="xs" onClick={startEdit}>
+                  <Button type="button" variant="outline" size="xs" onClick={() => startEdit(selectedView)}>
                     <Pencil />
                     Edit
                   </Button>
@@ -430,7 +407,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                         <tr className="font-mono text-[10px] tracking-[0.07em] uppercase text-muted-foreground">
                           <th className="pb-1.5 pr-4 text-left font-medium">Column</th>
                           <th className="pb-1.5 pr-4 text-left font-medium">Type</th>
-                          <th className="pb-1.5 text-left font-medium">Description</th>
+                          <th className="pb-1.5 text-left font-medium">Note</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -444,7 +421,11 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                               {formatDataType(column.data_type)}
                             </td>
                             <td className="py-1.5 text-foreground/85">
-                              {column.description || <span className="text-muted-foreground">—</span>}
+                              <ColumnNote
+                                key={`${selectedView.name}.${column.name}`}
+                                column={column}
+                                save={selectedView.error ? undefined : (note) => saveNote(selectedView, column.name, note)}
+                              />
                             </td>
                           </tr>
                         ))}
@@ -452,6 +433,11 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                     </table>
                   ) : (
                     <p className="text-xs text-muted-foreground">No inferred columns available.</p>
+                  )}
+                  {saveView.isError && (
+                    <p role="alert" className="text-xs text-destructive-foreground wrap-anywhere select-text">
+                      Could not save the note: {String(saveView.error)}
+                    </p>
                   )}
                 </section>
 
@@ -524,17 +510,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
               </div>
             </div>
           ) : (
-            <EmptyState>
-              <div className="space-y-3">
-                <p>{viewsQuery.isPending ? "Loading views…" : "No views yet."}</p>
-                {!viewsQuery.isPending && (
-                  <Button size="xs" variant="outline" onClick={startCreate}>
-                    <Plus />
-                    New view
-                  </Button>
-                )}
-              </div>
-            </EmptyState>
+            <EmptyState>{viewsQuery.isPending ? "Loading views…" : "No view to show."}</EmptyState>
           )}
         </section>
       </div>

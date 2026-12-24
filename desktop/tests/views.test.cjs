@@ -460,331 +460,156 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   await flush();
 
   assert.deepEqual(deleteCalls.at(-1), { name: "ok_pages", cascade: true });
-  assert.match(document.body.textContent, /No views yet\./);
+  assert.equal(document.querySelector("aside"), null);
 });
 
-test("ViewsWorkspace create flow enforces create_only overwrite guard, validates via dry_run, and saves", async (t) => {
-  const dom = setupDom(t);
-  const scope = { generation: 2, networkId: "net-2" };
-  let viewsState = [
-    {
-      name: "existing_view",
-      sql: "SELECT site FROM pages",
-      description: "Already exists",
-      updated_at: 1700000000000,
-      author: "peer-local",
-      columns: [{ name: "site", data_type: "Utf8", description: null }],
-      uses: [],
-      used_by: [],
-      error: null,
-    },
-  ];
-  const saveCalls = [];
+const savedView = {
+  name: "prices",
+  sql: "SELECT site, price FROM pages",
+  description: "Prices by site",
+  updated_at: 1700000000000,
+  author: "peer-1",
+  columns: [
+    { name: "site", data_type: "Utf8", description: "Shop" },
+    { name: "price", data_type: "Float64", description: "In pounds" },
+  ],
+  uses: [],
+  used_by: [],
+  error: null,
+};
 
-  const controlMock = {
-    listViews: async () => [...viewsState],
-    saveView: async (_scope, request) => {
-      saveCalls.push(request);
-      if (request.sql.includes("INVALID")) {
-        throw new Error("syntax error near INVALID");
-      }
-      const view = {
-        name: request.name,
-        sql: request.sql,
-        description: request.description,
-        updated_at: 1700000005000,
-        author: "peer-local",
-        columns: [
-          {
-            name: "site",
-            data_type: "Utf8",
-            description: request.column_descriptions.site ?? null,
-          },
-          {
-            name: "page_count",
-            data_type: "Int64",
-            description: request.column_descriptions.page_count ?? null,
-          },
-        ],
-        uses: [],
-        used_by: [],
-        error: null,
-      };
-      if (!request.dry_run) {
-        viewsState = [...viewsState.filter((entry) => entry.name !== view.name), view];
-      }
-      return view;
-    },
-    deleteView: async () => [],
-  };
-
-  const load = loader({
-    "./resizable": loader({})("@/components/layout/resizable"),
-    "@/lib/control": { control: controlMock },
-    "@/lib/native": { copyText: () => {}, isMac: false, shortcut: (k) => `Ctrl+${k}` },
-    "@/features/peer/queries": {
-      useStatus: () => ({ isSuccess: true, data: { generation: 2, peer: { networkId: "net-2", fleetId: "fleet-2" } } }),
-    },
-    "@/features/query/queries": { useTables: () => ({ data: [] }) },
-    "@/app/research": { useOptionalResearch: () => null },
-    "@tanstack/react-router": { useNavigate: () => () => {} },
-  });
-
-  const { ViewsWorkspace } = load("@/features/views/views-screen");
-  await dom.render(createElement(ViewsWorkspace, { scope }));
-
-  const newViewBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.includes("New view"));
-  await act(async () => newViewBtn.click());
-
-  const nameInput = document.querySelector('[aria-label="View name"]');
-  const descInput = document.querySelector('[aria-label="Description (Markdown)"]');
-  const sqlInput = document.querySelector('[aria-label="SQL definition"]');
-
-  assert.doesNotMatch(document.body.textContent, /Lowercase letters, digits and underscores/);
-  assert.doesNotMatch(document.body.textContent, /Plain SQL view/);
-
-  await act(async () => {
-    setFieldValue(nameInput, "existing_view");
-    setFieldValue(sqlInput, "SELECT site, count(*) AS page_count FROM pages GROUP BY site");
-  });
-
-  assert.match(document.body.textContent, /views\.existing_view already exists/);
-  const replaceSubmit = document.querySelector('button[type="submit"]');
-  assert.equal(replaceSubmit.disabled, true);
-
-  const replaceCheckbox = document.querySelector('input[type="checkbox"]');
-  assert.ok(replaceCheckbox !== null);
-  await act(async () => replaceCheckbox.click());
-  assert.equal(replaceSubmit.disabled, false);
-
-  await act(async () => {
-    setFieldValue(nameInput, "site_totals");
-    setFieldValue(descInput, "Counts pages per site.");
-    setFieldValue(sqlInput, "SELECT INVALID FROM pages");
-  });
-
-  const validateBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.includes("Validate"));
-  await act(async () => validateBtn.click());
-  await flush();
-
-  assert.equal(saveCalls.length, 1);
-  assert.equal(saveCalls[0].dry_run, true);
-  assert.match(document.body.textContent, /syntax error near INVALID/);
-  assert.equal(dom.globalMutationErrors.length, 0);
-
-  await act(async () => {
-    setFieldValue(sqlInput, "SELECT site, count(*) AS page_count FROM pages GROUP BY site");
-  });
-  await act(async () => validateBtn.click());
-  await flush();
-
-  assert.equal(saveCalls.length, 2);
-  assert.equal(saveCalls[1].dry_run, true);
-  assert.deepEqual(saveCalls[1].column_descriptions, {});
-  assert.match(document.body.textContent, /SQL is valid\. 2 columns inferred/);
-
-  const siteDescInput = document.querySelector('[aria-label="Description for site"]');
-  const countDescInput = document.querySelector('[aria-label="Description for page_count"]');
-  assert.ok(siteDescInput);
-  assert.ok(countDescInput);
-
-  await act(async () => {
-    setFieldValue(siteDescInput, "Site domain");
-    setFieldValue(countDescInput, "Total captured pages");
-  });
-
-  const form = document.querySelector("form");
-  await act(async () => {
-    form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-  });
-  await flush();
-
-  assert.equal(saveCalls.length, 3);
-  assert.equal(saveCalls[2].dry_run, false);
-  assert.equal(saveCalls[2].create_only, true);
-  assert.deepEqual(saveCalls[2].column_descriptions, {
-    site: "Site domain",
-    page_count: "Total captured pages",
-  });
-  assert.match(document.body.textContent, /views\.site_totals/);
-  assert.match(document.body.textContent, /Total captured pages/);
-});
-
-test("ViewsWorkspace edit flow preserves matching column descriptions when repairing a broken view and drops stale columns", async (t) => {
-  const dom = setupDom(t);
-  const scope = { generation: 4, networkId: "net-4" };
-  let viewsState = [
-    {
-      name: "broken_pages",
-      sql: "SELECT site, obsolete_col FROM pages",
-      description: "Needs repair",
-      updated_at: 1700000000000,
-      author: "peer-local",
-      columns: [
-        { name: "site", data_type: "Utf8", description: "Registrable site host" },
-        { name: "obsolete_col", data_type: "Utf8", description: "Removed column" },
-      ],
-      uses: [],
-      used_by: [],
-      error: "column obsolete_col not found",
-    },
-  ];
-  const saveCalls = [];
-
-  const controlMock = {
-    listViews: async () => [...viewsState],
-    saveView: async (_scope, request) => {
-      saveCalls.push(request);
-      const view = {
-        name: request.name,
-        sql: request.sql,
-        description: request.description,
-        updated_at: 1700000020000,
-        author: "peer-local",
-        columns: [
-          { name: "site", data_type: "Utf8", description: request.column_descriptions.site ?? null },
-          { name: "url", data_type: "Utf8", description: request.column_descriptions.url ?? null },
-        ],
-        uses: [],
-        used_by: [],
-        error: null,
-      };
-      if (!request.dry_run) viewsState = [view];
-      return view;
-    },
-    deleteView: async () => [],
-  };
-
-  const load = loader({
-    "./resizable": loader({})("@/components/layout/resizable"),
-    "@/lib/control": { control: controlMock },
-    "@/lib/native": { copyText: () => {}, isMac: false, shortcut: (k) => `Ctrl+${k}` },
-    "@/features/peer/queries": {
-      useStatus: () => ({ isSuccess: true, data: { generation: 4, peer: { networkId: "net-4", fleetId: "fleet-4" } } }),
-    },
-    "@/features/query/queries": { useTables: () => ({ data: [] }) },
-    "@/app/research": { useOptionalResearch: () => null },
-    "@tanstack/react-router": { useNavigate: () => () => {} },
-  });
-
-  const { ViewsWorkspace } = load("@/features/views/views-screen");
-  await dom.render(createElement(ViewsWorkspace, { scope }));
-
-  const editBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.trim() === "Edit");
-  await act(async () => editBtn.click());
-
-  const sqlInput = document.querySelector('[aria-label="SQL definition"]');
-  await act(async () => {
-    setFieldValue(sqlInput, "SELECT site, url FROM pages");
-  });
-
-  const validateBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.includes("Validate"));
-  await act(async () => validateBtn.click());
-  await flush();
-
-  assert.equal(saveCalls[0].dry_run, true);
-  assert.deepEqual(saveCalls[0].column_descriptions, {});
-  assert.equal(document.querySelector('[aria-label="Description for site"]').value, "Registrable site host");
-  assert.ok(document.querySelector('[aria-label="Description for obsolete_col"]') === null);
-
-  const form = document.querySelector("form");
-  await act(async () => {
-    form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
-  });
-  await flush();
-
-  assert.equal(saveCalls[1].dry_run, false);
-  assert.equal(saveCalls[1].create_only, false);
-  assert.deepEqual(saveCalls[1].column_descriptions, { site: "Registrable site host" });
-});
-
-test("SaveViewDialog prefills SQL from SQL bench, handles create_only conflict, and saves view", async (t) => {
+async function saveDialog(t, { views = [], save, ...props }) {
   const dom = setupDom(t);
   const scope = { generation: 3, networkId: "net-3" };
   const requests = [];
-  const savedViews = [];
+  const saved = [];
   let closed = false;
-
-  const controlMock = {
-    listViews: async () => [],
-    saveView: async (_scope, request) => {
-      requests.push(request);
-      if (!request.dry_run && request.create_only) {
-        throw new Error("views.top_urls already exists");
-      }
-      return {
-        name: request.name,
-        sql: request.sql,
-        description: request.description,
-        updated_at: 1700000010000,
-        author: "peer-local",
-        columns: [{ name: "url", data_type: "Utf8", description: request.column_descriptions.url ?? null }],
-        uses: [],
-        used_by: [],
-        error: null,
-      };
+  const box = ({ children }) => createElement("div", null, children);
+  const { SaveViewDialog } = loader({
+    "@/lib/control": {
+      control: {
+        listViews: async () => views,
+        saveView: async (_scope, request) => {
+          requests.push(request);
+          return save(request);
+        },
+      },
+    },
+    "@/components/ui/dialog": { Dialog: box, DialogContent: box, DialogHeader: box, DialogTitle: box, DialogFooter: box },
+  })("@/features/views/save-view-dialog");
+  await dom.render(createElement(SaveViewDialog, {
+    scope,
+    onClose: () => { closed = true; },
+    onSaved: (name) => saved.push(name),
+    ...props,
+  }));
+  return {
+    requests,
+    saved,
+    closed: () => closed,
+    name: async (value) => act(async () => setFieldValue(document.querySelector("#view-name"), value)),
+    submit: async () => {
+      await act(async () => {
+        document.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+      });
+      await flush();
     },
   };
+}
 
-  const { SaveViewDialog } = loader({
-    "@/lib/control": { control: controlMock },
-    "@/features/query/queries": { useTables: () => ({ data: [] }) },
-    "@/components/ui/dialog": {
-      Dialog: ({ open, children }) => (open ? createElement("div", { role: "dialog" }, children) : null),
-      DialogContent: ({ children }) => createElement("div", null, children),
-      DialogHeader: ({ children }) => createElement("header", null, children),
-      DialogTitle: ({ children }) => createElement("h2", null, children),
-      DialogDescription: ({ children }) => createElement("p", null, children),
+test("a new view never replaces one with the same name until that is confirmed", async (t) => {
+  const ui = await saveDialog(t, {
+    sql: "SELECT url FROM pages",
+    save: (request) => {
+      if (request.create_only) throw new Error("views.top_urls already exists");
+      return { ...savedView, name: request.name };
     },
-  })("@/features/views/save-view-dialog");
-
-  await dom.render(
-    createElement(SaveViewDialog, {
-      open: true,
-      scope,
-      initialSql: "SELECT url FROM pages LIMIT 10",
-      onClose: () => {
-        closed = true;
-      },
-      onSaved: (view) => savedViews.push(view),
-    }),
-  );
-
-  assert.doesNotMatch(document.body.textContent, /Plain SQL view/);
-  assert.equal(document.querySelector('[aria-label="SQL definition"]').value, "SELECT url FROM pages LIMIT 10");
-  await act(async () => {
-    setFieldValue(document.querySelector('[aria-label="View name"]'), "top_urls");
-    setFieldValue(document.querySelector('[aria-label="Description (Markdown)"]'), "Top ten URLs.");
   });
+  await ui.name("top_urls");
+  await ui.submit();
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.requests[0].create_only, true);
+  assert.equal(ui.closed(), false);
+  assert.ok(document.querySelector('[role="alert"]'));
 
-  const validateBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.includes("Validate"));
-  await act(async () => validateBtn.click());
-  await flush();
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].dry_run, true);
+  await ui.submit();
+  assert.equal(ui.requests[1].create_only, false);
+  assert.deepEqual(ui.saved, ["top_urls"]);
+  assert.equal(ui.closed(), true);
+});
 
-  const form = document.querySelector("form");
-  await act(async () => {
-    form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+test("saving an edited view keeps its description and the notes on columns it still has", async (t) => {
+  const ui = await saveDialog(t, {
+    views: [savedView],
+    editing: "prices",
+    sql: "SELECT site, currency FROM pages",
+    save: (request) => ({ ...savedView, sql: request.sql, columns: [{ name: "site" }, { name: "currency" }] }),
   });
-  await flush();
-
-  assert.equal(requests.length, 2);
-  assert.equal(requests[1].create_only, true);
-  assert.equal(closed, false);
-  assert.match(document.body.textContent, /views\.top_urls already exists/);
-
-  const replaceCheckbox = document.querySelector('input[type="checkbox"]');
-  await act(async () => replaceCheckbox.click());
-  await act(async () => {
-    form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  await ui.submit();
+  const { dry_run, create_only, description, column_descriptions, sql } = ui.requests.at(-1);
+  assert.deepEqual({ dry_run, create_only, description, column_descriptions, sql }, {
+    dry_run: false,
+    create_only: false,
+    description: "Prices by site",
+    column_descriptions: { site: "Shop" },
+    sql: "SELECT site, currency FROM pages",
   });
-  await flush();
+  assert.deepEqual(ui.saved, ["prices"]);
+});
 
-  assert.equal(requests.length, 3);
-  assert.equal(requests[2].dry_run, false);
-  assert.equal(requests[2].create_only, false);
-  assert.equal(requests[2].name, "top_urls");
-  assert.equal(savedViews.length, 1);
-  assert.equal(closed, true);
+test("SQL the peer refuses is not saved, and a changed name makes a new view", async (t) => {
+  let valid = false;
+  const ui = await saveDialog(t, {
+    views: [savedView],
+    editing: "prices",
+    sql: "SELECT nope FROM pages",
+    save: (request) => {
+      if (!valid) throw new Error("No field named nope");
+      return { ...savedView, name: request.name };
+    },
+  });
+  await ui.submit();
+  assert.ok(ui.requests.every((request) => request.dry_run));
+  assert.match(document.querySelector('[role="alert"]').textContent, /No field named nope/);
+  assert.equal(ui.closed(), false);
+
+  valid = true;
+  await ui.name("prices_2");
+  await ui.submit();
+  assert.equal(ui.requests.at(-1).create_only, true);
+  assert.deepEqual(ui.requests.at(-1).column_descriptions, {});
+});
+
+test("Edit opens a view's SQL for editing, and a column note is saved without touching anything else", async (t) => {
+  const dom = setupDom(t);
+  const scope = { generation: 1, networkId: "net-1" };
+  const opened = [];
+  const requests = [];
+  const { ViewsWorkspace } = loader({
+    "./resizable": loader({})("@/components/layout/resizable"),
+    "@/lib/control": { control: { listViews: async () => [savedView], saveView: async (_scope, request) => { requests.push(request); return savedView; } } },
+    "@/lib/native": { copyText: () => {}, isMac: false, shortcut: (key) => key },
+    "@/features/peer/queries": { useStatus: () => ({ isSuccess: false }) },
+    "@/app/research": { useOptionalResearch: () => ({ scope, openSql: (sql, options) => opened.push([sql, options]) }) },
+    "@tanstack/react-router": { useNavigate: () => () => {} },
+  })("@/features/views/views-screen");
+  await dom.render(createElement(ViewsWorkspace, { scope }));
+
+  const edit = [...document.querySelectorAll("button")].find((button) => button.textContent.trim() === "Edit");
+  await act(async () => edit.click());
+  assert.deepEqual(opened, [[savedView.sql, { view: "prices" }]]);
+
+  await act(async () => document.querySelector('[aria-label="Edit note on price"]').click());
+  const note = document.querySelector('[aria-label="Note on price"]');
+  await act(async () => setFieldValue(note, "In euros"));
+  await act(async () => note.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+  await flush();
+  assert.deepEqual(requests, [{
+    name: "prices",
+    sql: savedView.sql,
+    description: savedView.description,
+    column_descriptions: { site: "Shop", price: "In euros" },
+    dry_run: false,
+    create_only: false,
+  }]);
 });

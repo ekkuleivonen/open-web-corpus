@@ -84,7 +84,8 @@ export type ResearchContextValue = {
   openOperational: (view: OperationalView) => void;
   closeOperational: () => void;
   openBrowse: (initialInput?: string, options?: { autoFetch?: boolean; newResearch?: boolean }) => string;
-  openSql: (sql?: string, options?: { run?: boolean; newResearch?: boolean }) => string;
+  openSql: (sql?: string, options?: { run?: boolean; newResearch?: boolean; view?: string }) => string;
+  setSqlView: (researchId: string, view?: string) => void;
   openAgent: (options?: {
     contexts?: AgentContextChip[];
     draft?: string;
@@ -101,7 +102,7 @@ export type ResearchContextValue = {
   cancelBrowse: (researchId?: string) => void;
   fillBrowseStarter: (researchId: string, chip: string) => void;
   setSqlText: (researchId: string, sql: string) => void;
-  restoreSqlHistory: (researchId: string, sql: string) => void;
+  restoreSqlHistory: (researchId: string, sql: string, view?: string) => void;
   runSql: (researchId: string, sqlOverride?: string) => void;
   cancelSql: (researchId: string) => void;
   setAgentDraft: (researchId: string, draft: string) => void;
@@ -627,7 +628,11 @@ export function ResearchProvider({
     return target.id;
   }
 
-  function openSql(sql?: string, options?: { run?: boolean; newResearch?: boolean }): string {
+  function setSqlView(researchId: string, view?: string) {
+    dispatch({ type: "sql-set-view", id: researchId, view });
+  }
+
+  function openSql(sql?: string, options?: { run?: boolean; newResearch?: boolean; view?: string }): string {
     if (options?.newResearch) {
       const id = newResearch({ view: "sql", initialSql: sql });
       if (options.run && sql && sql.trim()) {
@@ -637,11 +642,11 @@ export function ResearchProvider({
     }
     const target = activeResearch(stateRef.current);
     if (sql !== undefined) {
-      const formatted = formatSql(sql);
+      const formatted = options?.view ? sql : formatSql(sql);
       if (options?.run || target.sql.sql !== formatted || target.sql.run.status === "running") {
         abortSql(target.id);
       }
-      dispatch({ type: "open-sql-in-research", id: target.id, sql });
+      dispatch({ type: "open-sql-in-research", id: target.id, sql, view: options?.view });
       if (options?.run && sql.trim()) {
         runSql(target.id, formatted);
       }
@@ -753,13 +758,13 @@ export function ResearchProvider({
     dispatch({ type: "sql-set-text", id: researchId, sql });
   }
 
-  function restoreSqlHistory(researchId: string, sql: string) {
+  function restoreSqlHistory(researchId: string, sql: string, view?: string) {
     const found = stateRef.current.researches.find((item) => item.id === researchId);
     if (!found) return;
     if (found.sql.sql.trim() !== sql.trim() || found.sql.run.status === "running") {
       abortSql(researchId);
     }
-    dispatch({ type: "restore-sql-history", id: researchId, sql });
+    dispatch({ type: "restore-sql-history", id: researchId, sql, view });
   }
 
   function runSql(researchId: string, sqlOverride?: string) {
@@ -1247,6 +1252,7 @@ export function ResearchProvider({
     fillBrowseStarter,
     setSqlText,
     restoreSqlHistory,
+    setSqlView,
     runSql,
     cancelSql,
     setAgentDraft,
