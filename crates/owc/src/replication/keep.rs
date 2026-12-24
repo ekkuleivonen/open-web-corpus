@@ -247,6 +247,13 @@ impl Keep {
         self.view.borrow().dispatchers(site)
     }
 
+    pub(super) fn fleet(&self, id: EndpointId) -> Option<String> {
+        let id = id.to_string();
+        let view = self.view.borrow();
+        let offer = view.board.iter().find(|offer| offer.id == id)?;
+        Some(offer.fleet.clone())
+    }
+
     pub(super) fn fetch_ranking(&self, key: &[u8]) -> Vec<EndpointId> {
         ranking_for(&self.view.borrow().board, Job::Fetch, key)
             .into_iter()

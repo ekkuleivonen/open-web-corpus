@@ -138,6 +138,7 @@ fn crawl_status_to_json(status: &CrawlStatus) -> serde_json::Value {
             "crawl_copies": status.crawl_copies,
             "end_note_copies": status.end_note_copies,
             "archive_copies": status.archive_copies,
+            "archive_fleets": status.archive_fleets,
             "dispatch_answered": status.dispatch_answered,
             "dispatch_expected": status.dispatchers,
             "archive_answered": status.archive_answered,

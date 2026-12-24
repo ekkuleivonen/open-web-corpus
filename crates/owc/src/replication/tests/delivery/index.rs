@@ -924,6 +924,19 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
     i.service.follow(SITE, a.id(), false).await?;
     let status = a.service.crawl_status("example.com/news").await?;
     assert_eq!((status.captures, status.archive_copies), (2, 2));
+    assert_eq!(status.archive_fleets, 2);
     assert!(status.text.contains("captures on 2 of 2 archivers;"));
+    let mut one_fleet = offers(&[a.id(), i.id()]);
+    for offer in &mut one_fleet {
+        offer.fleet = "mine".into();
+    }
+    a.service.keep.refresh(one_fleet);
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.archive_copies, status.archive_fleets), (2, 1));
+    assert!(
+        status
+            .text
+            .contains("captures on 2 of 2 archivers, some with every copy in one fleet;")
+    );
     Ok(())
 }

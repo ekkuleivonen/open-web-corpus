@@ -18,7 +18,7 @@ const fleetCrawl = {
 const progress = {
   state: "Finished", partial: false, captures: 12, ready_captures: 9, awaiting_indexing: 3, over_limit: 2,
   ended: "1798000060123456789", updated: "1798000060123456789", archive_answered: 2, archivers: 2,
-  archive_copies: 1, indexers: 1, index_answered: 1, crawl_copies: 2, end_note_copies: 1,
+  archive_copies: 1, archive_fleets: 1, indexers: 1, index_answered: 1, crawl_copies: 2, end_note_copies: 1,
   dispatchers: 2, dispatch_answered: 2, holders: [{ peer_id: "vps", job: "Both", ready: 9, archived: 12 }],
 };
 const crawl = summary(fleetCrawl, progress);
@@ -303,6 +303,7 @@ test("a lifecycle survives missing replies without claiming zero captures, index
   assert.match(show({ ...progress, crawl_copies: 1 }), /Crawl copies1 of 2 · Not durable yet/);
   assert.match(show({ ...progress, archivers: 3 }), /Archive copies1 of 3 · Not durable yet/);
   assert.match(show(none), /Archive copiesUnknown/);
+  assert.match(show({ ...progress, archive_copies: 2, archive_fleets: 2 }), /Fleets with a copy2/);
   assert.doesNotMatch(show({ ...progress, end_note_copies: 2, archive_copies: 2 }), /Not durable yet/);
   assert.doesNotMatch(show(progress, null), /Starter logs/);
   const unknown = { ...none, state: "Unknown", pattern: null, began: null };

@@ -200,6 +200,7 @@ export type CrawlStatus = Crawl & {
   dispatchers: number;
   dispatch_answered: number;
   archive_copies: number;
+  archive_fleets: number;
   archivers: number;
   archive_answered: number;
   indexers: number;
