@@ -25,7 +25,7 @@ class RankedWorld(WorldTest):
         ids = {}
         for peer in self.world.peers:
             container = self.world.container(peer)
-            self.world.replace_file(peer, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30}))
+            self.world.replace_file(peer, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 1 << 30}))
             ids[peer] = json.loads(run('docker', 'exec', container, 'cat', f'{self.root}/network.json'))['peer']
         return ids
 
