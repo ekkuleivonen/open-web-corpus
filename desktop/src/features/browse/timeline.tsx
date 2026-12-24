@@ -40,37 +40,34 @@ function TimelineElapsed({ since }: { since: number }) {
   );
 }
 
-const utcSameYear = new Intl.DateTimeFormat("en-GB", {
+const sameYear = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
   hour: "2-digit",
   minute: "2-digit",
-  timeZone: "UTC",
 });
 
-const utcWithYear = new Intl.DateTimeFormat("en-GB", {
+const withYear = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
   year: "numeric",
   hour: "2-digit",
   minute: "2-digit",
-  timeZone: "UTC",
 });
 
-const utcFull = new Intl.DateTimeFormat("en-GB", {
+const full = new Intl.DateTimeFormat("en-GB", {
   day: "numeric",
   month: "short",
   year: "numeric",
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
-  timeZone: "UTC",
   timeZoneName: "short",
 });
 
-function captureYearUtc(value: string): number | null {
+function captureYear(value: string): number | null {
   const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? new Date(parsed).getUTCFullYear() : null;
+  return Number.isFinite(parsed) ? new Date(parsed).getFullYear() : null;
 }
 
 export function formatTimelineTimestamp(value: string, includeYear: boolean): { text: string; title: string } {
@@ -79,8 +76,8 @@ export function formatTimelineTimestamp(value: string, includeYear: boolean): { 
     return { text: value, title: value };
   }
   return {
-    text: (includeYear ? utcWithYear : utcSameYear).format(parsed),
-    title: utcFull.format(parsed),
+    text: (includeYear ? withYear : sameYear).format(parsed),
+    title: full.format(parsed),
   };
 }
 
@@ -352,7 +349,7 @@ export function TimelineRail({
     onFetchComplete,
     fetchOptions,
   );
-  const newestYear = captures.length > 0 ? captureYearUtc(captures[0].observedAt) : null;
+  const newestYear = captures.length > 0 ? captureYear(captures[0].observedAt) : null;
   const hasInterveningBanner = Boolean(
     fetchState.timedOut || fetchState.error || (indexingUncertain && coverage),
   );
@@ -374,7 +371,7 @@ export function TimelineRail({
         label="Resize timeline"
       />
       <div className="px-3.5 pt-3.5 pb-1.5">
-        <h2 className="type-label">Timeline · UTC</h2>
+        <h2 className="type-label">Timeline</h2>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-auto px-2 pb-3">
         <button
@@ -506,7 +503,7 @@ export function TimelineRail({
               {captures.map((capture, index) => {
                 const selected = capture.id === selectedCaptureId;
                 const summary = captureSummaryLabel(capture, defaultCaptureId);
-                const year = captureYearUtc(capture.observedAt);
+                const year = captureYear(capture.observedAt);
                 const showYear = year !== null && newestYear !== null && year !== newestYear;
                 const formatted = formatTimelineTimestamp(capture.observedAt, showYear);
                 const isFirst = index === 0;

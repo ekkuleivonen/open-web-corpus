@@ -37,8 +37,6 @@ function screen(target, data, error, saved = []) {
         restoreSqlHistory: () => {},
         runSql: () => {},
         cancelSql: () => {},
-        clearSql: () => {},
-        toggleSqlInspector: () => {},
       }),
     },
     "./research-header": { ResearchHeader: () => null },

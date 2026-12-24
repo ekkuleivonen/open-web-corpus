@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Compass,
   Globe,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -54,7 +55,7 @@ import {
   buildSqlContextChip,
   collectOutputs,
   hasPendingApproval,
-  loadLastHarnessId,
+  chooseHarness,
 } from "@/features/agent/state";
 import { useTimelineFollow } from "@/features/agent/use-timeline-follow";
 import { ViewApprovalCard } from "@/features/agent/view-approval-card";
@@ -67,6 +68,9 @@ import {
   buildTimelineEntries,
   findFoldGroupForItem,
 } from "@/features/agent/work-log";
+import { useViews } from "@/features/views/queries";
+import { buildViewAgentContext } from "@/features/views/view-helpers";
+import type { ViewInfo } from "@/lib/control";
 import { count } from "@/lib/text";
 
 const PAGE_CONTEXT_STARTERS = [
@@ -157,18 +161,30 @@ function matchesContextQuery(chip: AgentContextChip, query: string): boolean {
   return chip.sql.toLowerCase().includes(q);
 }
 
-function removeMentionToken(value: string, match: MentionMatch): { text: string; caret: number } {
+function replaceMentionToken(
+  value: string,
+  match: MentionMatch,
+  replacement: string,
+): { text: string; caret: number } {
   const before = value.slice(0, match.start);
   const after = value.slice(match.end);
+  if (replacement) {
+    const space = /^\s/.test(after) ? "" : " ";
+    return {
+      text: `${before}${replacement}${space}${after}`,
+      caret: before.length + replacement.length + 1,
+    };
+  }
   if (before.endsWith(" ") && after.startsWith(" ")) {
     return { text: `${before}${after.slice(1)}`, caret: before.length };
   }
   return { text: `${before}${after}`, caret: before.length };
 }
 
-function openResearchContextChoices(
+function buildContextChoices(
   researches: readonly Research[],
   currentResearchId: string,
+  views: readonly ViewInfo[],
   attached: readonly AgentContextChip[],
 ): AgentContextChip[] {
   const attachedIds = new Set(attached.map((chip) => chip.id));
@@ -208,6 +224,11 @@ function openResearchContextChoices(
         choices.push(chip);
       }
     }
+  }
+
+  for (const view of views) {
+    const chip = buildViewAgentContext(view);
+    if (!attachedIds.has(chip.id)) choices.push(chip);
   }
 
   return choices;
@@ -296,6 +317,13 @@ function NoHarnessCard({
   );
 }
 
+const CONTEXT_ICONS = { browse: Globe, sql: SquareTerminal, view: Layers } as const;
+
+function ContextIcon({ kind, className }: { kind: AgentContextChip["kind"]; className?: string }) {
+  const Icon = CONTEXT_ICONS[kind];
+  return <Icon className={className} aria-hidden="true" />;
+}
+
 function ContextChipPill({
   chip,
   onRemove,
@@ -305,11 +333,7 @@ function ContextChipPill({
 }) {
   return (
     <span className="inline-flex max-w-64 items-center gap-1.5 rounded-full border bg-panel px-2.5 py-0.5 text-[11px] text-foreground">
-      {chip.kind === "browse" ? (
-        <Globe className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-      ) : (
-        <SquareTerminal className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-      )}
+      <ContextIcon kind={chip.kind} className="size-3 shrink-0 text-muted-foreground" />
       <span className="truncate" title={chip.kind === "browse" ? chip.url : chip.sql}>
         {chip.label}
       </span>
@@ -392,15 +416,10 @@ export function AgentScreen({
 
   const harnesses = harnessesQuery.data ?? [];
   const availableHarnesses = useMemo(() => harnesses.filter((item) => item.available), [harnesses]);
-  const rememberedHarnessId = useMemo(
-    () => (tab.harnessId === null ? loadLastHarnessId() : null),
-    [tab.harnessId, availableHarnesses],
+  const selectedHarness = useMemo(
+    () => chooseHarness(harnesses, tab.harnessId),
+    [harnesses, tab.harnessId],
   );
-  const selectedHarness =
-    availableHarnesses.find((item) => item.id === tab.harnessId) ??
-    (rememberedHarnessId ? availableHarnesses.find((item) => item.id === rememberedHarnessId) : undefined) ??
-    availableHarnesses[0] ??
-    null;
   const noHarnessAvailable = !harnessesQuery.isPending && availableHarnesses.length === 0;
 
   useEffect(() => {
@@ -423,9 +442,10 @@ export function AgentScreen({
   const outputs = useMemo(() => collectOutputs(tab.items), [tab.items]);
   const hasOutputs = outputs.crawls.length + outputs.visuals.length + outputs.sqls.length > 0;
   const timelineEntries = useMemo(() => buildTimelineEntries(tab.items, busy), [tab.items, busy]);
+  const views = useViews(active ? scope : null).data;
   const contextChoices = useMemo(
-    () => openResearchContextChoices(researches, currentId, tab.contexts),
-    [researches, currentId, tab.contexts],
+    () => buildContextChoices(researches, currentId, views ?? [], tab.contexts),
+    [researches, currentId, views, tab.contexts],
   );
 
   const latestTurnInfo = useMemo(() => {
@@ -584,7 +604,11 @@ export function AgentScreen({
   function handleSelectMention(chip: AgentContextChip) {
     if (!mentionMatch) return;
     addAgentContext(currentId, chip);
-    const { text, caret } = removeMentionToken(tab.draft, mentionMatch);
+    const { text, caret } = replaceMentionToken(
+      tab.draft,
+      mentionMatch,
+      chip.kind === "view" ? chip.label : "",
+    );
     setAgentDraft(currentId, text);
     setMentionCursor(caret);
     setMentionDismissedAt(null);
@@ -1140,11 +1164,7 @@ export function AgentScreen({
                             selected ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
                           }`}
                         >
-                          {chip.kind === "browse" ? (
-                            <Globe className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          ) : (
-                            <SquareTerminal className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          )}
+                          <ContextIcon kind={chip.kind} className="size-3.5 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate font-medium">{chip.label}</span>
                           <span className="shrink-0 text-[11px] text-muted-foreground">
                             {chip.kind === "browse" ? "Browse" : chip.kind === "view" ? "View" : "SQL"}
@@ -1153,7 +1173,7 @@ export function AgentScreen({
                       );
                     })
                   ) : (
-                    <div className="px-2 py-1.5 text-muted-foreground">No matching Browse or SQL context</div>
+                    <div className="px-2 py-1.5 text-muted-foreground">No matching context</div>
                   )}
                 </div>
               )}
@@ -1177,7 +1197,9 @@ export function AgentScreen({
                 placeholder={
                   busy
                     ? "Queue a follow-up message (Enter to queue, @ to attach context)…"
-                    : "Ask a follow-up, build a visualisation, or type @ to attach context…"
+                    : tab.items.length > 0
+                      ? "Ask a follow-up, or type @ to attach context…"
+                      : "Ask about your saved pages, or type @ to attach context…"
                 }
                 value={tab.draft}
                 onChange={(event) => {
@@ -1212,12 +1234,12 @@ export function AgentScreen({
                       {contextChoices.length > 0 ? (
                         contextChoices.map((chip) => (
                           <DropdownMenuItem key={chip.id} onSelect={() => addAgentContext(currentId, chip)}>
-                            {chip.kind === "browse" ? <Globe /> : <SquareTerminal />}
+                            <ContextIcon kind={chip.kind} />
                             <span className="truncate">{chip.label}</span>
                           </DropdownMenuItem>
                         ))
                       ) : (
-                        <DropdownMenuItem disabled>No Browse or SQL context available</DropdownMenuItem>
+                        <DropdownMenuItem disabled>No context available</DropdownMenuItem>
                       )}
                     </DropdownMenuContent>
                   </DropdownMenu>

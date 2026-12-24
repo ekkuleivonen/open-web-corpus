@@ -13,6 +13,11 @@ export function buildStarterQueries(site?: string | null) {
       sql: "SELECT site, host, pages, captures, last_observed_at\nFROM hosts\nORDER BY pages DESC\nLIMIT 20",
     },
     {
+      title: "Search by words",
+      detail: "Best matches first, with the text around them",
+      sql: "SELECT url, title, score, snippet\nFROM search('privacy')\nORDER BY score DESC\nLIMIT 20",
+    },
+    {
       title: "Latest captures",
       detail: "Newest captures and their flags",
       sql: "SELECT url, http_status, observed_at, flags\nFROM captures\nORDER BY observed_at DESC\nLIMIT 50",

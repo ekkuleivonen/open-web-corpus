@@ -12,7 +12,7 @@ import { Invitations, InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
 import { control, type NetworkStatus, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { copyText } from "@/lib/native";
-import { amount, count, formatNumber } from "@/lib/text";
+import { amount, count, formatNumber, networkLabel } from "@/lib/text";
 import {
   byPlace, display, distribution, median, names, placeName, readings, resources, unknown, usage,
   type Metric, type Resource,
@@ -64,17 +64,17 @@ function Network({
     : null;
   const isSolo = Boolean(query.data && !query.data.neighbours && filteredReports && filteredReports.length <= 1);
   return (
-    <Screen title="Network" subtitle={name} actions={<>
+    <Screen title="Network" subtitle={networkLabel(name, scope.networkId)} actions={<>
       <Button
         type="button"
         size="xs"
         variant="ghost"
         title={`Copy network ID (${scope.networkId})`}
         onClick={() => copyText(scope.networkId)}
-        className="font-mono text-muted-foreground hover:text-foreground"
+        className="text-muted-foreground hover:text-foreground"
       >
-        {scope.networkId.slice(0, 12)}
         <Copy className="size-3" />
+        Copy network ID
       </Button>
       {!isSolo && <InviteSomeone />}
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
@@ -152,7 +152,7 @@ function Overview({ view, fleetId, status }: { view: NetworkView; fleetId: strin
     <>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold">
-          {reports.length ? `${statement(reports)} reported on the board` : "No peer reports yet"}
+          {reports.length ? statement(reports) : "No peer reports yet"}
         </h2>
         <p className={note} role="status">
           {!view.neighbours && "Looking for other peers. "}
@@ -230,7 +230,7 @@ function Overview({ view, fleetId, status }: { view: NetworkView; fleetId: strin
             <GrowNetworkCard status={status} />
             <details className="space-y-3 rounded-lg border px-4 py-3">
               <summary className="cursor-default text-xs font-medium text-muted-foreground hover:text-foreground">
-                This computer’s board report
+                This computer’s report
               </summary>
               <div className="space-y-3 pt-2">{boardBody}</div>
             </details>
@@ -361,14 +361,14 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
   return (
     <details className="border-t pt-3 pb-5">
       <summary className={`${heading} cursor-default`}>
-        Peers on the board ({query ? `${visible.length} of ${reports.length}` : reports.length})
+        Peers ({query ? `${visible.length} of ${reports.length}` : reports.length})
       </summary>
       <div className="mt-3 space-y-2.5">
         {(reports.length > 5 || filter !== "") && (
           <div className="flex items-center gap-2">
             <Input
               type="search"
-              aria-label="Filter peers on the board"
+              aria-label="Filter peers"
               placeholder="Filter by peer ID, fleet, country, version or connection…"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}

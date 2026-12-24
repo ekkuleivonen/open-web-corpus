@@ -27,7 +27,15 @@ Workflow preferences:
 - Limit SQL queries by `site` (for example `WHERE site = 'wikipedia.org'`) whenever asking about specific sites so the query stays narrow.";
 
 const VISUALIZE_PREFERENCE: &str = "\
-- Prefer `visualize` over long markdown tables for charts (Vega-Lite JSON without `data.values` or `url`), country maps (ISO-2 `country_column`, numeric `value_column`), or clickable evidence tables.";
+- Prefer `visualize` over long markdown tables for charts (Vega-Lite JSON without `data.values` or `url`), country maps (ISO-2 `country_column`, numeric `value_column`), or clickable evidence tables. Give each chart one measure and leave out colours: OWC styles charts itself, and draws a simple bar chart in tiles. For a second measure, call `visualize` again. Charts show times in the user's own time zone, so never label a time axis UTC.";
+
+const SQL_FIX_TASK: &str = "\
+Task context (SQL fix):
+- The user is writing SQL in an editor. Correct the attached SQL so that it answers the question it was written to answer. Change as little as possible and keep its style. Comments in the SQL may say what the user wants.
+- Run your corrected SQL with `sql` before you reply, using a small `max_rows`. Propose only SQL that ran, copied exactly.
+- After your last tool call, reply with one short, plain sentence on what was wrong, then one fenced `sql` block holding the complete replacement for the attached SQL. The editor reads the block from this final reply.
+- If the SQL is already right, the pages it needs are not captured or indexed, or the peer cannot be reached, say so in one short, plain sentence without capture counts, and leave out the fenced block.
+- There is no follow-up conversation, so do not ask questions or offer further help.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptPreferences {
@@ -38,7 +46,7 @@ pub struct PromptPreferences {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TaskProfile {
     Chat { crawl_watch: bool },
-    InlineSql,
+    SqlFix,
     Custom { name: String, instructions: String },
 }
 
@@ -60,11 +68,14 @@ impl<'a> PromptSpec<'a> {
         }
     }
 
-    pub fn inline_sql(policy: &'a SessionPolicy) -> Self {
+    pub fn sql_fix(policy: &'a SessionPolicy) -> Self {
         Self {
-            task: TaskProfile::InlineSql,
+            task: TaskProfile::SqlFix,
             policy,
-            preferences: PromptPreferences::default(),
+            preferences: PromptPreferences {
+                custom: None,
+                replace_defaults: true,
+            },
             views: None,
         }
     }
@@ -214,10 +225,7 @@ fn format_task_section(task: &TaskProfile, policy: &SessionPolicy) -> Option<Str
                 None
             }
         }
-        TaskProfile::InlineSql => Some(
-            "Task context (Inline SQL):\n- Help the user fix, refine or explain their read-only SQL query over the OWC schema and fleet views.\n- Verify candidate queries with `sql` when possible before suggesting them, and keep explanations concise."
-                .to_owned(),
-        ),
+        TaskProfile::SqlFix => Some(SQL_FIX_TASK.to_owned()),
         TaskProfile::Custom { name, instructions } => {
             let trimmed = instructions.trim();
             if trimmed.is_empty() {
@@ -393,20 +401,18 @@ mod tests {
         assert!(chat.contains("Outputs island"));
         assert!(chat.contains("`crawl`"));
 
-        let sql_only = SessionPolicy::new(vec![
-            McpServerSpec::new("owc", PathBuf::from("/bin/owc"), vec!["mcp".into()])
-                .with_tool_policy("sql", ToolPolicy::AllowAll),
-        ])
-        .with_harness_capabilities(HarnessCapabilities {
-            web_search: ToolPolicy::AllowAll,
-            ..HarnessCapabilities::default()
-        });
-        let inline = compose_instructions(&PromptSpec::inline_sql(&sql_only));
-        assert!(inline.contains("Task context (Inline SQL):"));
+        let sql_only = SessionPolicy::sql_fix(PathBuf::from("/bin/owc"), vec!["mcp".into()])
+            .with_harness_capabilities(HarnessCapabilities {
+                web_search: ToolPolicy::AllowAll,
+                ..HarnessCapabilities::default()
+            });
+        let inline = compose_instructions(&PromptSpec::sql_fix(&sql_only));
+        assert!(inline.contains("Task context (SQL fix):"));
         assert!(inline.contains("Enabled harness capabilities: web search."));
         assert!(!inline.contains("Outputs island"));
         assert!(!inline.contains("- `crawl`:"));
         assert!(!inline.contains("Prefer `visualize`"));
+        assert!(!inline.contains("before proposing crawls"));
 
         let asymmetric = SessionPolicy::new(vec![
             McpServerSpec::new("owc", PathBuf::from("/bin/owc"), vec!["mcp".into()])

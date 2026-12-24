@@ -5,7 +5,7 @@ import { RefreshCw } from "lucide-react"
 import { Slot } from "radix-ui"
 
 const buttonVariants = cva(
-  "relative inline-flex shrink-0 cursor-default items-center justify-center gap-2 rounded-[var(--control-radius)] border text-[13px] font-medium whitespace-nowrap outline-none transition-[background-color,border-color,color,scale] active:scale-[0.98] focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "relative inline-flex shrink-0 cursor-default items-center justify-center gap-2 rounded-[var(--control-radius)] border text-[13px] font-medium whitespace-nowrap outline-none transition-[background-color,border-color,color,scale] active:scale-[0.98] focus-visible:ring-1 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:-mx-0.5 [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_kbd]:border-0 [&_kbd]:bg-transparent [&_kbd]:px-0 [&_kbd]:opacity-60",
   {
     variants: {
       variant: {

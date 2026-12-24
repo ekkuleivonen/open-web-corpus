@@ -133,7 +133,11 @@ export function drawTiles(view: View, container: Element, measure: Measure, ink:
   }
   group.after(layer);
   for (const part of covered) part.setAttribute("style", "opacity:0;pointer-events:none");
-  return `Each ${upright ? "row" : "column"} of tiles = ${amount >= 1 ? formatNumber(amount) : amount} (${measure.title})`;
+  const line = upright ? "row" : "column";
+  const linesPerUnit = 1 / amount;
+  return whole && amount < 1 && Number.isInteger(linesPerUnit)
+    ? `${linesPerUnit} ${line}s of tiles = 1 (${measure.title})`
+    : `Each ${line} of tiles = ${amount >= 1 ? formatNumber(amount) : amount} (${measure.title})`;
 }
 
 export async function fitCounts(view: View, spec: Record<string, unknown>, measure: Measure) {

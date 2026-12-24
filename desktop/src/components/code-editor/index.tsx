@@ -8,7 +8,7 @@ import { editorTheme } from "@/components/code-editor/theme";
 export type CodeEditorHandle = {
   insert: (text: string) => void;
   focus: () => void;
-  getSelection: () => string;
+  getSelection: () => { text: string; from: number } | null;
 };
 
 type CodeEditorProps = {
@@ -81,9 +81,9 @@ export function CodeEditor({
       focus: () => view.current?.focus(),
       getSelection: () => {
         const editor = view.current;
-        if (!editor) return "";
+        if (!editor) return null;
         const { from, to } = editor.state.selection.main;
-        return from === to ? "" : editor.state.sliceDoc(from, to);
+        return from === to ? null : { text: editor.state.sliceDoc(from, to), from };
       },
     }),
     [],

@@ -479,13 +479,15 @@ test("Timeline rail renders dot kinds without fleet or peer IDs, skips flagged d
   const aside = document.querySelector('aside[aria-label="Capture timeline"]');
   assert.ok(aside);
   assert.doesNotMatch(aside.textContent, /peer-should-stay-hidden|fleet-should-stay-hidden|peer-secret-999|fleet-secret-777/);
-  assert.match(aside.textContent, /Timeline · UTC/);
+  assert.match(aside.textContent, /Timeline/);
   assert.match(aside.textContent, /429 · Blocked/);
   assert.match(aside.textContent, /Latest/);
   assert.match(aside.textContent, /Same/);
   const latestTime = aside.querySelector("li time");
   assert.ok(latestTime);
-  assert.doesNotMatch(latestTime.textContent, /2026|UTC/);
+  assert.doesNotMatch(latestTime.textContent, /2026|UTC|GMT/);
+  const captured = new Date(latestTime.getAttribute("datetime"));
+  assert.match(latestTime.textContent, new RegExp(`${String(captured.getHours()).padStart(2, "0")}:${String(captured.getMinutes()).padStart(2, "0")}$`));
 
   const dots = [...aside.querySelectorAll("[data-timeline-dot]")].map((el) => el.getAttribute("data-timeline-dot"));
   assert.equal(dots[0], "flagged");

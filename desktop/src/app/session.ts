@@ -6,6 +6,7 @@ import { formatSql } from "@/lib/sql";
 import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
+export const watchedCrawl = createStore<string | null>(null);
 export const selectedViewName = createStore<string | null>(null);
 export type SetupIntent = "auto" | "welcome" | "join" | "picker" | "remote";
 export const setupIntent = createStore<SetupIntent>("auto");

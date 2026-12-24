@@ -10,7 +10,7 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { cn } from "cn";
 import { useResearch } from "@/app/research";
 import {
@@ -24,9 +24,10 @@ import { openNewCrawl } from "@/app/session";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { hasPendingApproval, hasWatchedCrawl } from "@/features/agent/state";
 import { useStatus } from "@/features/peer/queries";
-import { shortcut } from "@/lib/native";
+import { shortcut, showContextMenu } from "@/lib/native";
 
 const HOVER_CLOSE_DELAY_MS = 220;
 
@@ -89,6 +90,36 @@ function ResearchStatusIndicator({ research, isActive }: { research: Research; i
   return null;
 }
 
+function RenameField({ title, finish }: { title: string; finish: (name: string | null) => void }) {
+  const [name, setName] = useState(title);
+  const finished = useRef(false);
+
+  function end(next: string | null) {
+    if (finished.current) return;
+    finished.current = true;
+    finish(next);
+  }
+
+  return (
+    <Input
+      aria-label="Research name"
+      autoFocus
+      maxLength={80}
+      value={name}
+      placeholder="Automatic name"
+      onFocus={(event) => event.target.select()}
+      onChange={(event) => setName(event.target.value)}
+      onBlur={() => end(name === title ? null : name)}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") end(name === title ? null : name);
+        if (event.key === "Escape") end(null);
+      }}
+      className="h-6 min-w-0 flex-1 px-1.5 text-xs"
+    />
+  );
+}
+
 export function ResearchSidebar() {
   const {
     scope,
@@ -102,8 +133,11 @@ export function ResearchSidebar() {
     selectResearch,
     newResearch,
     closeResearch,
+    renameResearch,
     openOperational,
   } = useResearch();
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const holdOpenRef = useRef(false);
   const status = useStatus();
   const activeCrawls = status.data?.peer?.activeCrawls ?? 0;
   const isSolo = Boolean(status.data?.peer?.solo);
@@ -119,7 +153,7 @@ export function ResearchSidebar() {
   }
 
   function scheduleClose() {
-    if (sidebarPinned) return;
+    if (sidebarPinned || holdOpenRef.current || renaming !== null) return;
     cancelClose();
     closeTimerRef.current = window.setTimeout(() => {
       closeTimerRef.current = null;
@@ -140,6 +174,25 @@ export function ResearchSidebar() {
       openedByHoverRef.current = false;
     }
   }, [sidebarOpen, sidebarPinned, activeResearchId]);
+
+  async function openMenu(id: string) {
+    cancelClose();
+    holdOpenRef.current = true;
+    try {
+      await showContextMenu([
+        { label: "Rename", action: () => setRenaming(id) },
+        { label: "Close", action: () => closeResearch(id) },
+      ]);
+    } finally {
+      holdOpenRef.current = false;
+    }
+  }
+
+  function finishRename(id: string, name: string | null) {
+    if (name !== null) renameResearch(id, name);
+    setRenaming(null);
+    window.setTimeout(() => document.getElementById(researchElementId(id))?.focus());
+  }
 
   function handleEdgeEnter() {
     cancelClose();
@@ -197,6 +250,11 @@ export function ResearchSidebar() {
                 <div
                   key={item.id}
                   role="listitem"
+                  onContextMenu={(event) => {
+                    if (renaming === item.id) return;
+                    event.preventDefault();
+                    void openMenu(item.id);
+                  }}
                   className={cn(
                     "group flex items-start gap-1 rounded-[var(--control-radius)] px-1 py-1 transition-colors",
                     isActive
@@ -204,32 +262,36 @@ export function ResearchSidebar() {
                       : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
                   )}
                 >
-                  <button
-                    type="button"
-                    id={researchElementId(item.id)}
-                    aria-current={isActive ? "page" : undefined}
-                    onClick={() => selectResearch(item.id)}
-                    onAuxClick={(event) => {
-                      if (event.button === 1) {
-                        event.preventDefault();
-                        closeResearch(item.id);
-                      }
-                    }}
-                    className="min-w-0 flex-1 cursor-default rounded-sm px-1 py-0.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                  >
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        title={title}
-                        className={cn("min-w-0 flex-1 truncate text-xs", isActive ? "font-semibold" : "font-medium")}
-                      >
-                        {title}
-                      </span>
-                      <ResearchStatusIndicator research={item} isActive={isActive} />
-                    </div>
-                    <p className="type-telemetry mt-0.5 truncate text-[10px] text-muted-foreground">
-                      {subtitle}
-                    </p>
-                  </button>
+                  {renaming === item.id ? (
+                    <RenameField title={title} finish={(name) => finishRename(item.id, name)} />
+                  ) : (
+                    <button
+                      type="button"
+                      id={researchElementId(item.id)}
+                      aria-current={isActive ? "page" : undefined}
+                      onClick={() => selectResearch(item.id)}
+                      onAuxClick={(event) => {
+                        if (event.button === 1) {
+                          event.preventDefault();
+                          closeResearch(item.id);
+                        }
+                      }}
+                      className="min-w-0 flex-1 cursor-default rounded-sm px-1 py-0.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          title={title}
+                          className={cn("min-w-0 flex-1 truncate text-xs", isActive ? "font-semibold" : "font-medium")}
+                        >
+                          {title}
+                        </span>
+                        <ResearchStatusIndicator research={item} isActive={isActive} />
+                      </div>
+                      <p className="type-telemetry mt-0.5 truncate text-[10px] text-muted-foreground">
+                        {subtitle}
+                      </p>
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label={`Close ${title}`}

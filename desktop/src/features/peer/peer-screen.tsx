@@ -22,6 +22,7 @@ import { type AfterSSH, fleetKey, inspection, inspectionState, members, request,
 import { RunPeerAction } from "./peer-action";
 import { useStatus } from "./queries";
 import { RemoteControls } from "./remote";
+import { networkLabel } from "@/lib/text";
 
 export function PeerScreen() {
   const status = useStatus();
@@ -56,8 +57,8 @@ function Fleet({
   });
   const here = status.ssh ? local.data?.peerId : peer.peerId;
   return (
-    <Screen title="My fleet" subtitle={status.network}>
-      <div className="shrink-0 border-b px-4 py-2">
+    <Screen title="My fleet" subtitle={networkLabel(status.network, peer.networkId)}>
+      <div className="shrink-0 border-b px-3 py-2">
         <Invitations status={status} />
       </div>
       <div className="flex min-h-0 flex-1 text-[13px]">
@@ -72,9 +73,9 @@ function Fleet({
                 onClick={() => select(id)}
                 className="block w-full space-y-1 rounded-md p-2 text-left hover:bg-accent aria-current:bg-selected"
               >
-                <PeerLabel id={id} profile={cached?.data?.profile} />
+                <PeerLabel id={id} local={id === here} profile={cached?.data?.profile} />
                 <span className="block pl-6 text-[11px] text-muted-foreground">
-                  {id === here && <span className="block">This computer</span>}
+                  {id === here && cached?.data?.profile.name && <span className="block">This computer</span>}
                   {id === peer.peerId ? (
                     "Connected peer"
                   ) : cached?.error ? (
@@ -143,13 +144,13 @@ function Selected({ member, query, now, network, connected, local, browser }: Pr
     <aside className="min-w-0 flex-1 overflow-auto border-l bg-panel" aria-label="Selected peer">
       <InspectorSection>
         <div className="flex flex-wrap items-center justify-between gap-1">
-          <PeerLabel profile={info?.profile} id={member.peerId} />
+          <PeerLabel profile={info?.profile} local={local} id={member.peerId} />
           {info && <Rename profile={info.profile} save={ready ? edit.mutate : undefined} />}
         </div>
         <div className="flex flex-wrap items-center gap-y-1 divide-x text-xs text-muted-foreground [&>span]:px-2 [&>span:first-child]:pl-0">
           {info && <span>OWC {info.version}</span>}
           {connected && <span>Connected peer</span>}
-          {local && <span>This computer</span>}
+          {local && info?.profile.name && <span>This computer</span>}
           <Button
             size="xs"
             variant="ghost"
@@ -215,7 +216,7 @@ function Selected({ member, query, now, network, connected, local, browser }: Pr
         )}
       </InspectorSection>
       {connected && browser && <BrowserStatusSection browser={browser} generation={member.generation} />}
-      {info && <Details network={network} info={info} save={ready ? edit.mutate : undefined} />}
+      {info && <Details network={networkLabel(network, member.networkId)} info={info} save={ready ? edit.mutate : undefined} />}
     </aside>
   );
 }

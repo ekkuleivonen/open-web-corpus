@@ -210,6 +210,29 @@ test("buildVegaLiteSpec rejects url keys, strips inline data, injects SQL rows, 
   assert.equal(detectUrlColumn(["title", "target"], [["Hi", "javascript:alert(1)"]]), null);
 });
 
+test("side-by-side charts are split so simple bars become tiles, and fixed colours give way to the app's own", () => {
+  const { visualSpec } = loadVisualModules();
+  const { barMeasure } = loader({})("@/features/agent/chart-tiles");
+  const bars = { mark: { type: "bar", color: "#4c78a8", height: 20 }, encoding: { y: { field: "site" }, x: { field: "pages", type: "quantitative" }, color: { value: "blue" } } };
+  const range = { mark: "bar", encoding: { y: { field: "site", axis: null }, x: { field: "newest", type: "quantitative" }, x2: { field: "oldest" }, color: { field: "site" } } };
+  const parts = visualSpec.chartParts({ transform: [{ filter: "datum.pages > 0" }], title: "Both", hconcat: [bars, { vconcat: [range] }] });
+
+  assert.equal(parts.length, 2);
+  assert.deepEqual(parts[0].mark, { type: "bar", height: 20 });
+  assert.equal("color" in parts[0].encoding, false);
+  assert.ok(barMeasure(parts[0]));
+  assert.deepEqual(parts[1].encoding.color, { field: "site" });
+  assert.deepEqual(parts[1].encoding.y, { field: "site" });
+  assert.ok(parts.every((part) => part.transform.length === 1 && !("title" in part)));
+
+  const [layered] = visualSpec.chartParts({ layer: [{ mark: { type: "rule", color: "teal" } }, { mark: { type: "text", color: "white" } }] });
+  assert.deepEqual(layered.layer, [{ mark: { type: "rule" } }, { mark: { type: "text", color: "white" } }]);
+
+  const linked = { hconcat: [{ ...bars, params: [{ name: "pick", select: "point" }] }, range] };
+  assert.equal(visualSpec.chartParts(linked).length, 1);
+  assert.equal(visualSpec.chartParts(linked)[0].hconcat.length, 2);
+});
+
 test("WorldMap gives every mapped country its own tiles, selects the smallest and tells zero from missing readings", async (t) => {
   const { render } = setupDom(t);
   const { worldMap } = loadVisualModules();

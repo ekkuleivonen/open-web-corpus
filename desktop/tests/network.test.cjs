@@ -92,7 +92,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   });
   await render();
   assert.equal([...document.querySelectorAll("button")].filter((b) => b.textContent === "Invite someone").length, 1);
-  assert.match(text(), /4 peers from 3 fleets reported on the board.*Catching up.*Known IP countries2.*3 of 4 peers reported an IP country/);
+  assert.match(text(), /4 peers from 3 fleets.*Catching up.*Known IP countries2.*3 of 4 peers reported an IP country/);
   const connections = [...document.querySelectorAll("tr")].map((row) => row.children[4]?.textContent);
   assert.deepEqual(connections.slice(-5), ["Connection", "direct", "relayed", "Not known yet", "Not known yet"]);
   assert.match(details(), /CPU16 cores2 cores4 of 4/);
@@ -120,7 +120,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   answer = { connected_peer: "p0", neighbours: true, reports: Array.from({ length: 101 }, (_, i) =>
     report(`p${i}`, `f${i % 29}`, i < 80 ? "FI" : null, 1, 0)) };
   await click("Refresh");
-  assert.match(text(), /101 peers from 29 fleets reported.*80 of 101 peers reported an IP country/);
+  assert.match(text(), /101 peers from 29 fleets.*80 of 101 peers reported an IP country/);
   await select(1, "Europe");
   assert.match(details(), /80 peers from 29 fleets/);
   assert.deepEqual(calls, [scope, scope]);
@@ -131,7 +131,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   answer = { connected_peer: "d", neighbours: false, reports: [{ ...reports[3], usage: { cpu: null, memory: null, stored_bytes: 0 } }] };
   await render();
   await act(async () => release({ connected_peer: "a", reports }));
-  assert.match(text(), /1 peer from 1 fleet reported.*Looking for other peers.*No known IP countries.*Utilisation unknown.*Not measured yet/);
+  assert.match(text(), /1 peer from 1 fleet.*Looking for other peers.*No known IP countries.*Utilisation unknown.*Not measured yet/);
   assert.doesNotMatch(text(), /Finland · 1|16 cores|4 peers from 3 fleets/);
   assert.deepEqual(calls.at(-1), scope);
   assert.equal(calls.length, 4);

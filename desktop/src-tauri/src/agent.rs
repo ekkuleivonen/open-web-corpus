@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use owc_ai::{
     AgentSession, ContextItem, HarnessInfo, PromptSpec, PromptTurn, SessionConfig, SessionEvent,
-    SessionPolicy, ToolPolicy, compose_instructions, detect_harnesses,
+    SessionPolicy, SqlFixRequest, ToolPolicy, compose_instructions, detect_harnesses,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -375,6 +375,64 @@ pub async fn agent_start_session(
             },
         )
         .await
+}
+
+#[tauri::command]
+pub async fn agent_start_sql_fix(
+    app: AppHandle,
+    connections: State<'_, Connections>,
+    agents: State<'_, AgentSessions>,
+    tab_id: String,
+    generation: u64,
+    network_id: String,
+    harness_override: Option<String>,
+) -> Result<String, String> {
+    let session = connections.session(generation)?;
+    session.verify_network(&network_id).await?;
+    let views = session
+        .call(false, Some(&network_id), |client| client.list_views())
+        .await
+        .ok();
+    let proxy = ControlProxy::start(session.clone(), network_id)?;
+    let policy = SessionPolicy::sql_fix(
+        crate::bundled_owc()?,
+        vec![
+            "mcp".to_owned(),
+            "--read-only".to_owned(),
+            "--socket".to_owned(),
+            proxy.socket_path().display().to_string(),
+        ],
+    );
+    let mut prompt_spec = PromptSpec::sql_fix(&policy);
+    if let Some(ref views) = views {
+        prompt_spec = prompt_spec.with_views(views);
+    }
+    let config = SessionConfig {
+        data_dir: session.local_data_dir(),
+        agent_override: harness_override,
+        instructions: compose_instructions(&prompt_spec),
+        policy,
+    };
+    agents
+        .start_with_emitter(
+            tab_id,
+            proxy,
+            session.closed_watcher(),
+            config,
+            move |envelope| {
+                let _ = app.emit(AGENT_EVENT, envelope);
+            },
+        )
+        .await
+}
+
+#[tauri::command]
+pub fn agent_send_sql_fix(
+    agents: State<'_, AgentSessions>,
+    session_id: String,
+    request: SqlFixRequest,
+) -> Result<(), String> {
+    agents.prompt(&session_id, request.into_turn()?)
 }
 
 #[tauri::command]
@@ -981,6 +1039,80 @@ while True:
         );
 
         drop(closed_tx);
+    }
+
+    #[tokio::test]
+    async fn sql_fix_refuses_changes_without_asking_and_closes_mid_turn() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let script_path = dir.path().join("mock_sql_fix_acp.py");
+        write_mock_acp_script(&script_path);
+        let (_closed_tx, closed_rx) = watch::channel(false);
+        let proxy = ControlProxy::start_with_connector(closed_rx.clone(), || async {
+            Err("unused".to_owned())
+        })
+        .unwrap();
+        let socket_path = proxy.socket_path().to_path_buf();
+        let policy = SessionPolicy::sql_fix(PathBuf::from("/bin/true"), vec!["mcp".to_owned()]);
+        assert_eq!(policy.evaluate_tool("mcp__owc__sql"), ToolPolicy::AllowAll);
+        for tool in [
+            "mcp__owc__crawl",
+            "mcp__owc__save_view",
+            "mcp__owc__delete_view",
+            "Bash",
+            "Write",
+        ] {
+            assert_eq!(policy.evaluate_tool(tool), ToolPolicy::DenyAll, "{tool}");
+        }
+
+        let agents = AgentSessions::default();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session_id = agents
+            .start_with_emitter(
+                "sql-fix-1".to_owned(),
+                proxy,
+                closed_rx,
+                SessionConfig {
+                    data_dir: dir.path().to_path_buf(),
+                    agent_override: Some(format!("python3 {}", script_path.display())),
+                    instructions: "SQL_FIX_RULES".to_owned(),
+                    policy,
+                },
+                move |envelope| {
+                    let _ = tx.send(envelope);
+                },
+            )
+            .await
+            .unwrap();
+
+        agents
+            .prompt(&session_id, PromptTurn::text("fix this"))
+            .unwrap();
+        let mut reply = String::new();
+        loop {
+            match next_envelope(&mut rx).await.event {
+                SessionEvent::PermissionRequest { tool_name, .. } => {
+                    panic!("a SQL fix asked to use {tool_name}")
+                }
+                SessionEvent::TextDelta { text } => reply.push_str(&text),
+                SessionEvent::TurnDone { .. } => break,
+                SessionEvent::TurnError { message } => panic!("unexpected turn error: {message}"),
+                _ => {}
+            }
+        }
+        let report: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(report["crawl"], "reject");
+
+        agents
+            .prompt(&session_id, PromptTurn::text("WAIT_FOR_CANCEL"))
+            .unwrap();
+        agents.close_session(&session_id).await.unwrap();
+        loop {
+            if matches!(next_envelope(&mut rx).await.event, SessionEvent::Closed) {
+                break;
+            }
+        }
+        assert!(!socket_path.exists());
+        assert!(agents.inner.lock().unwrap().sessions.is_empty());
     }
 
     #[tokio::test]

@@ -210,10 +210,11 @@ test("local crawl times keep exact capture precision and distinguish intervals a
   const at = new Date(2026, 11, 15, 14, 34, 12, 123);
   const value = at.toISOString().replace(".123Z", ".123456789Z");
   const time = (props) => renderToStaticMarkup(createElement(timeDisplay.Timestamp, { value, ...props }));
-  assert.match(time(), />15 Dec 2026, 14:34:12\s[^<]+<\/time>/);
+  assert.match(time(), />15 Dec 2026, 14:34:12<\/time>/);
   assert.match(time({ short: true }), /title="15 Dec 2026, 14:34:12.123456789 /);
-  assert.match(time({ short: true }), />15 Dec, 14:34\s[^<]+<\/time>/);
-  assert.match(time({ exact: true, short: true }), />14:34:12\.123456789\s[^<]+<\/time>/);
+  assert.match(time({ short: true }), />15 Dec, 14:34<\/time>/);
+  assert.match(time({ exact: true, short: true }), /title="[^"]+\.123456789 [^"]+"[^>]*>14:34:12<\/time>/);
+  assert.match(time({ exact: true }), />15 Dec 2026, 14:34:12\.123456789\s[^<]+<\/time>/);
   assert.match(time({ now: at.getTime() + 1000 }), />just now</);
   assert.match(timeDisplay.intervalLabel(at.getTime(), 1).text, /14:34:12\.123.*14:34:12\.124/);
   const midnight = new Date(2026, 11, 16).getTime();
@@ -356,7 +357,8 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
     },
     sql: async (sql) => { calls.push(sql); return { rows: [], coverage: "" }; },
   };
-  const session = { openNewCrawl: (scope, initial) => { repeat = { scope, initial }; }, useOpenQuery: (origin, scope) => (sql) => { draft = { origin, scope, sql }; } };
+  const { createStore } = loader({})("@/lib/store");
+  const session = { watchedCrawl: createStore(null), openNewCrawl: (scope, initial) => { repeat = { scope, initial }; }, useOpenQuery: (origin, scope) => (sql) => { draft = { origin, scope, sql }; } };
   const queries = load("queries", { "@/lib/control": { control }, "@/features/peer/queries": {}, "./history": history, "./captures": captures });
   const captureDetails = load("capture-details", {
     "@/components/layout/screen": layout, "@/app/session": session, "./queries": queries, "./captures": captures, "./activity": {},
@@ -369,8 +371,10 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
     "./layout/resizable": { ResizeHandle: () => null }, "./column-widths": { useColumnWidths: () => ({ widths: {} }) },
     "./queries": queries, "./details": details, "./display": display, "./history": history,
   });
+  const { WatchCrawl } = load("watch-crawl", { "./queries": queries, "./history": history });
   const click = (text) => act(async () => [...document.querySelectorAll("button")].find((el) => el.textContent === text).click());
-  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(CrawlView, null, createElement(CrawlsScreen)))));
+  await act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(CrawlView, null, createElement(CrawlsScreen)),
+    createElement(WatchCrawl, { scope: { generation: 3, networkId: "test" }, back() {}, watched: session.watchedCrawl.set }))));
   const grid = document.querySelector('[role="grid"]');
   assert.match(grid.textContent, /newsFinished.*offlineProgress unavailable.*slowChecking/);
   await act(async () => grid.parentNode.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
@@ -395,7 +399,6 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   await type("example.org/other");
   await click("Watch crawl");
   assert.deepEqual(calls.slice(2), [[{ generation: 3, networkId: "test" }, "example.org/other"]]);
-  assert.match(document.querySelector("form").textContent, /Watching example.org\/other.*Progress unknown/);
   assert.match(document.querySelector('[aria-selected="true"]').textContent, /example.org\/other/);
   assert.match(document.querySelector("aside").textContent, /Progress unknown.*pattern and start time/);
 });

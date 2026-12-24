@@ -135,6 +135,14 @@ async function tables(): Promise<TableInfo[]> {
   );
 }
 
+async function functions(): Promise<string[]> {
+  const [known, search] = await Promise.all([
+    sql("SELECT DISTINCT routine_name FROM information_schema.routines"),
+    sql("SELECT url FROM search('a') LIMIT 0").then(() => ["search"], () => []),
+  ]);
+  return [...columnOf(known, "routine_name"), ...search];
+}
+
 async function fleet<T>(command: string, member: Member, args: Record<string, unknown>): Promise<T> {
   if (member.generation !== generation) throw new Error("The connection changed.");
   return workspace<T>(command, { member, ...args });
@@ -180,6 +188,7 @@ export const control = {
   discover: (ssh: string | null, data: string | null = null) => invoke<PeerEntry | null>("discover", { ssh, data }),
   forgetConnection: (connection: Connection) => choices("forget_connection", { generation, connection }),
   saveConnection: (connection: Connection, previous: Connection | null) => choices("save_connection", { generation, connection, previous }),
+  functions,
   tables,
   sql,
   query,
