@@ -7,8 +7,7 @@ use owc_ai::{
     ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, OVERRIDE_HARNESS_ID,
     SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent, StopReason, ToolCallStatus, ToolKindDecision,
     ToolPolicy, ai_instructions, classify_tool, detect_harnesses, extract_output_text,
-    format_acp_error, format_harness_error, mcp_instructions, normalize_owc_tool_name,
-    schema_tables,
+    format_acp_error, format_harness_error, normalize_owc_tool_name, schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -704,6 +703,6 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
 fn shared_instructions_include_schema_reference_and_tables() {
     let tables = schema_tables();
     assert!(tables.starts_with("## Reading the tables"));
-    assert!(mcp_instructions().contains(SCHEMA_RESOURCE_URI));
+    assert!(ai_instructions().contains(SCHEMA_RESOURCE_URI));
     assert!(ai_instructions().contains(tables));
 }
