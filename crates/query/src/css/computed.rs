@@ -104,8 +104,9 @@ fn asked(
     page.params.partition_by = vec![col("dom.capture_id")];
     page.params.order_by = vec![col("dom.node_index").sort(true, false)];
     page.params.window_frame = WindowFrame::new(Some(true));
-    let matched = LogicalPlanBuilder::scan("dom", Arc::clone(dom), None)?
-        .cross_join(every.clone())?
+    let dom = LogicalPlanBuilder::scan("dom", Arc::clone(dom), None)?.build()?;
+    let matched = LogicalPlanBuilder::from(every.clone())
+        .cross_join(dom)?
         .window([Expr::from(page).alias("__css_selector")])?
         .project([
             col("dom.capture_id").alias("__css_capture"),
@@ -213,12 +214,11 @@ impl ScalarUDFImpl for Among {
         let (every, selectors) = (columns[0].as_list(), columns[1].as_list());
         let wanted = columns[2].as_string::<i32>();
         let has = |lists: &ListArray, row: usize| {
+            let offsets = lists.value_offsets();
+            let texts = lists.values().as_string::<i32>();
             lists.is_valid(row)
-                && lists
-                    .value(row)
-                    .as_string::<i32>()
-                    .iter()
-                    .any(|one| one == Some(wanted.value(row)))
+                && (offsets[row] as usize..offsets[row + 1] as usize)
+                    .any(|at| texts.is_valid(at) && texts.value(at) == wanted.value(row))
         };
         let answers: BooleanArray = (0..wanted.len())
             .map(|row| match wanted.is_valid(row) {

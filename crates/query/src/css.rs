@@ -254,9 +254,7 @@ impl CssRule {
                 Every::Asked(every) => {
                     let name = format!("{name}_every");
                     let every = LogicalPlanBuilder::from(every).alias(name.as_str())?;
-                    *input = LogicalPlanBuilder::from(input.clone())
-                        .cross_join(every.build()?)?
-                        .build()?;
+                    *input = every.cross_join(input.clone())?.build()?;
                     Expr::Column(Column::new(Some(name), "__css_every"))
                 }
             };
