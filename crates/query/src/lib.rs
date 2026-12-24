@@ -1,3 +1,4 @@
+mod css;
 pub mod distributed;
 mod dom;
 mod hosts;
@@ -269,6 +270,7 @@ fn session_with_runtime(
         .with_runtime_env(runtime)
         .with_default_features()
         .with_physical_optimizer_rules(rules)
+        .with_analyzer_rule(Arc::new(css::CssRule))
         .build();
     SessionContext::new_with_state(state)
 }
@@ -320,6 +322,7 @@ async fn context_over(
     for function in &functions {
         context.register_udf(function.clone());
     }
+    context.register_udf(css::function());
     for (name, sql) in VIEWS {
         let frame = context
             .sql(sql)

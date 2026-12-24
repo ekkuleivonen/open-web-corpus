@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{
-    Array, AsArray, BooleanArray, RecordBatch, RecordBatchOptions, StringBuilder, UInt32Array,
+    Array, AsArray, BooleanArray, BooleanBufferBuilder, RecordBatch, RecordBatchOptions,
+    StringArray, StringBuilder, UInt32Array,
 };
+use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::arrow::compute::{filter_record_batch, take_record_batch};
-use datafusion::arrow::datatypes::{Int64Type, SchemaRef};
+use datafusion::arrow::datatypes::{DataType, Field, Int64Type, Schema, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Column, DFSchema, Statistics};
@@ -26,6 +28,7 @@ use futures::stream::BoxStream;
 use owc_store::{ReaderGuard, RowsFile, RowsTable, read_rows_batches_in_groups};
 use tokio::sync::mpsc::Sender;
 
+use crate::css::{NodeRows, Selector};
 use crate::pruning::{build_pruning_predicate, plan_file_groups, statistics_of};
 
 const MAX_OPEN_CHUNKS: usize = 4;
@@ -41,6 +44,7 @@ pub fn schema() -> SchemaRef {
 #[derive(Debug)]
 pub struct DomTable {
     schema: SchemaRef,
+    selectors: Vec<Selector>,
     files: Vec<RowsFile>,
     guard: Arc<ReaderGuard>,
 }
@@ -49,8 +53,22 @@ impl DomTable {
     pub fn new(files: Vec<RowsFile>, guard: &Arc<ReaderGuard>) -> DomTable {
         DomTable {
             schema: schema(),
+            selectors: Vec::new(),
             files,
             guard: Arc::clone(guard),
+        }
+    }
+
+    pub(crate) fn with_selector(&self, name: &str, selector: Selector) -> DomTable {
+        let mut fields = self.schema.fields().to_vec();
+        fields.push(Arc::new(Field::new(name, DataType::Boolean, false)));
+        let mut selectors = self.selectors.clone();
+        selectors.push(selector);
+        DomTable {
+            schema: Arc::new(Schema::new(fields)),
+            selectors,
+            files: self.files.clone(),
+            guard: Arc::clone(&self.guard),
         }
     }
 }
@@ -129,6 +147,15 @@ impl TableProvider for DomTable {
                 read.insert(index(name)?);
             }
         }
+        let stored = schema();
+        let selectors: Vec<Selector> = read
+            .range(stored.fields().len()..)
+            .map(|at| self.selectors[at - stored.fields().len()].clone())
+            .collect();
+        let whole_pages = slices || !selectors.is_empty();
+        if !selectors.is_empty() {
+            read.insert(index("node_index")?);
+        }
         let read: Vec<usize> = read.into_iter().collect();
         let read_schema = Arc::new(self.schema.project(&read)?);
         let known = DFSchema::try_from(Arc::clone(&read_schema))?;
@@ -147,7 +174,7 @@ impl TableProvider for DomTable {
         let pruning_filters: Vec<Expr> = filters
             .iter()
             .filter(|filter| {
-                !slices
+                !whole_pages
                     || filter
                         .column_refs()
                         .iter()
@@ -155,13 +182,13 @@ impl TableProvider for DomTable {
             })
             .filter_map(|filter| unqualified(filter).ok())
             .collect();
-        let pruning_predicate = build_pruning_predicate(&self.schema, &pruning_filters, state);
+        let pruning_predicate = build_pruning_predicate(&stored, &pruning_filters, state);
         let mut planned = Vec::new();
         let mut total_rows = 0usize;
         let mut total_bytes = 0usize;
         let mut exact_rows = filters.is_empty();
         for file in &self.files {
-            if let Some(info) = plan_file_groups(file, &self.schema, pruning_predicate.as_ref())? {
+            if let Some(info) = plan_file_groups(file, &stored, pruning_predicate.as_ref())? {
                 if !info.exact_rows {
                     exact_rows = false;
                 }
@@ -181,7 +208,11 @@ impl TableProvider for DomTable {
             partitions,
             guard: Arc::clone(&self.guard),
             text_at: read_schema.index_of("text").ok(),
-            stored: read,
+            stored: read
+                .into_iter()
+                .filter(|&at| at < stored.fields().len())
+                .collect(),
+            selectors,
             read: read_schema,
             output: Arc::clone(&output),
             positions,
@@ -207,6 +238,7 @@ struct Scan {
     partitions: Vec<Vec<(RowsFile, Option<Vec<usize>>)>>,
     guard: Arc<ReaderGuard>,
     stored: Vec<usize>,
+    selectors: Vec<Selector>,
     read: SchemaRef,
     output: SchemaRef,
     positions: Vec<usize>,
@@ -372,6 +404,67 @@ impl Page {
     }
 }
 
+struct Matched<'a> {
+    selectors: &'a [Selector],
+    rows: Vec<BooleanBufferBuilder>,
+    page: Option<(String, usize, crate::css::Page)>,
+}
+
+impl Matched<'_> {
+    fn new(selectors: &[Selector]) -> Matched<'_> {
+        Matched {
+            selectors,
+            rows: selectors
+                .iter()
+                .map(|_| BooleanBufferBuilder::new(0))
+                .collect(),
+            page: None,
+        }
+    }
+
+    fn read(&mut self, captures: &StringArray, nodes: &NodeRows) {
+        let before = self.rows.first().map_or(0, BooleanBufferBuilder::len);
+        for rows in &mut self.rows {
+            rows.append_n(captures.len(), false);
+        }
+        for row in 0..captures.len() {
+            let capture_id = captures.value(row);
+            if nodes.node_index.value(row) == 0 {
+                self.end_page();
+                self.page = Some((capture_id.to_owned(), before + row, Default::default()));
+            }
+            let whole = |(page, first, _): &(String, usize, _)| {
+                page == capture_id && first + nodes.node_index.value(row) as usize == before + row
+            };
+            if !self.page.as_ref().is_some_and(whole) {
+                self.page = None;
+            }
+            if let Some((_, _, elements)) = &mut self.page {
+                elements.add(nodes, row);
+            }
+        }
+    }
+
+    fn end_page(&mut self) {
+        let Some((_, first, page)) = self.page.take() else {
+            return;
+        };
+        for (selector, rows) in self.selectors.iter().zip(&mut self.rows) {
+            for node_index in page.matches(selector) {
+                rows.set_bit(first + node_index as usize, true);
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<BooleanBuffer> {
+        self.end_page();
+        self.rows
+            .into_iter()
+            .map(|mut rows| rows.finish())
+            .collect()
+    }
+}
+
 enum PageState {
     Deferred { capture_id: String, text: String },
     Ready(Page),
@@ -403,6 +496,8 @@ impl Reading<'_> {
             self.batch_size,
         )
         .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let matched = self.matched()?;
+        let mut first = 0;
         loop {
             if self.sender.is_closed() {
                 break;
@@ -411,6 +506,8 @@ impl Reading<'_> {
                 break;
             };
             let batch = batch.map_err(|error| DataFusionError::External(Box::new(error)))?;
+            let batch = self.with_matches(batch, &matched, first)?;
+            first += batch.num_rows();
             let keep = self.keep(&batch)?;
             let going = if self.scan.slices {
                 self.sliced(&batch, keep.as_deref())?
@@ -427,6 +524,67 @@ impl Reading<'_> {
             }
         }
         Ok(())
+    }
+
+    fn matched(&self) -> Result<Vec<BooleanBuffer>> {
+        if self.scan.selectors.is_empty() {
+            return Ok(Vec::new());
+        }
+        let columns = std::iter::once("capture_id")
+            .chain(NodeRows::COLUMNS)
+            .map(|name| Ok(RowsTable::Dom.schema().index_of(name)?))
+            .collect::<Result<Vec<_>>>()?;
+        let mut sorted = columns.clone();
+        sorted.sort_unstable();
+        let batches = read_rows_batches_in_groups(
+            self.file,
+            Some(&sorted),
+            self.row_groups.clone(),
+            self.batch_size,
+        )
+        .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let mut matched = Matched::new(&self.scan.selectors);
+        for batch in batches {
+            if self.sender.is_closed() {
+                break;
+            }
+            let batch = batch.map_err(|error| DataFusionError::External(Box::new(error)))?;
+            let column = |name: &str| batch.column_by_name(name).cloned();
+            let nodes = NodeRows::COLUMNS
+                .iter()
+                .map(|name| column(name))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|columns| NodeRows::new(&columns));
+            let captures = column("capture_id");
+            let (Some(nodes), Some(captures)) = (
+                nodes,
+                captures.as_ref().and_then(|ids| ids.as_string_opt::<i32>()),
+            ) else {
+                return Err(self.malformed());
+            };
+            matched.read(captures, &nodes);
+        }
+        Ok(matched.finish())
+    }
+
+    fn with_matches(
+        &self,
+        batch: RecordBatch,
+        matched: &[BooleanBuffer],
+        first: usize,
+    ) -> Result<RecordBatch> {
+        if matched.is_empty() {
+            return Ok(batch);
+        }
+        let mut columns = batch.columns().to_vec();
+        for rows in matched {
+            if first + batch.num_rows() > rows.len() {
+                return Err(self.malformed());
+            }
+            let rows = rows.slice(first, batch.num_rows());
+            columns.push(Arc::new(BooleanArray::from(rows)));
+        }
+        Ok(RecordBatch::try_new(Arc::clone(&self.scan.read), columns)?)
     }
 
     fn keep(&self, batch: &RecordBatch) -> Result<Option<Vec<bool>>> {
