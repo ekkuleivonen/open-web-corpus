@@ -11,7 +11,6 @@ mod versions;
 use crate::discovery::Discovery;
 use crate::test_server;
 use owc_crawl::{CrawlRequest, Pattern};
-use owc_logs::Logs;
 use owc_query::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Readers, RowsBuilder, Segment, SignedCapture, Store};
 use test_server::TestServer;
@@ -45,7 +44,7 @@ fn writer_with_policy(
     Ok((store, builder))
 }
 
-async fn ready(peer: &Replication, count: u64) -> Result<()> {
+pub(super) async fn ready(peer: &Replication, count: u64) -> Result<()> {
     timeout(Duration::from_secs(10), async {
         loop {
             if owc_store::snapshot(&peer.dir).is_ok_and(|segments| {
@@ -82,7 +81,7 @@ async fn headings(peer: &Replication, writer: &CrawlStore, crawl: &str) -> Vec<V
     query(peer, writer, &sql).await
 }
 
-async fn query(peer: &Replication, writer: &CrawlStore, sql: &str) -> Vec<Vec<Value>> {
+pub(super) async fn query(peer: &Replication, writer: &CrawlStore, sql: &str) -> Vec<Vec<Value>> {
     let mut answer = ask(
         &peer.dir,
         sql,
@@ -309,8 +308,7 @@ async fn frontier_start(pattern: &str, from: bool) -> Result<Vec<(String, u16)>>
     let id = peer.id();
     let peer = with_board(peer, &[id], &net, &lookup).await?;
     let (store, _rows) = writer(&peer.service, None)?;
-    peer.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
     let root = format!("http://news.small.co.uk:{}/", server.main);
     let request = CrawlRequest {
         pattern: Pattern::parse(&format!("{root}{pattern}"))?,
@@ -372,8 +370,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
     let id = peer.id();
     let peer = with_board(peer, &[id], &net, &lookup).await?;
     let (store, _rows) = writer(&peer.service, None)?;
-    peer.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
     let root = format!("http://size.test:{}/", server.main);
     let mut service = std::pin::pin!(peer.service.run());
     for kind in ["count", "bytes"] {
@@ -425,8 +422,7 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
                 .set(Capacity::controlled(8000, 4 << 30))
                 .is_ok()
         );
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
         if let Some(first) = peers.first() {
             connect(&first.service, peer.id());
         }
@@ -519,8 +515,7 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
     let (sa, _ra) = writer(&a.service, None)?;
     let (sb, _rb) = writer(&b.service, None)?;
     for peer in [&a, &b] {
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
     }
     let mut request = CrawlRequest {
         pattern: Pattern::parse("http://*.test/*")?,
@@ -740,8 +735,7 @@ async fn frontier_crawls_share_one_session_while_another_dispatcher_is_silent() 
     let b = with_board(b, &holders, &net, &lookup).await?;
     let a = with_board(Peer::new(&net, &lookup).await, &holders, &net, &lookup).await?;
     let (_store, _rows) = writer(&b.service, None)?;
-    b.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    b.service.enable_crawling(Arc::new(server.fetcher()));
     let silent = SecretKey::generate().public();
     let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
     lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
@@ -821,9 +815,8 @@ async fn a_warm_connection_does_not_hide_an_unanswered_crawl_or_offer() -> Resul
     let holders = [b.id()];
     let a = with_board(Peer::new(&net, &lookup).await, &holders, &net, &lookup).await?;
     let b = with_board(b, &holders, &net, &lookup).await?;
-    let logs = Logs::open(a.dir.path());
-    a.service
-        .enable_crawling(Arc::new(server.fetcher()), logs.clone());
+    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(a.dir.path())?);
+    a.service.enable_crawling(Arc::new(server.fetcher()));
     let store = a.attach()?;
     let capture = prepare_capture(&store, TERMS, 1);
     store.with_store(|s| s.archive_group(&[capture]))?;
@@ -848,10 +841,13 @@ async fn a_warm_connection_does_not_hide_an_unanswered_crawl_or_offer() -> Resul
         assert!(started.elapsed() >= protocol::HANDSHAKE);
         assert!(conn.close_reason().is_none());
         loop {
-            if owc_logs::recent(a.dir.path(), 10)?.iter().any(|entry| {
-                entry.line.contains("keeping site until holder confirms")
-                    && entry.line.contains(&b.id().to_string())
-            }) {
+            if owc_logs::recent(a.dir.path(), 10, tracing::Level::TRACE)?
+                .iter()
+                .any(|entry| {
+                    entry.line.contains("keeping site until holder confirms")
+                        && entry.line.contains(&b.id().to_string())
+                })
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -932,8 +928,7 @@ async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new
     }
     let (_source, _rows) = writer(&a.service, None)?;
     let _copy = b.attach()?;
-    a.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    a.service.enable_crawling(Arc::new(server.fetcher()));
     let request = CrawlRequest {
         pattern: Pattern::parse(&server.pattern("big.test/*"))?,
         from: None,
@@ -1195,8 +1190,7 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_crawl() -> Result
     }
     let a = with_board(a, &board, &network, &lookup).await?;
     let (store, _rows) = writer(&a.service, None)?;
-    a.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    a.service.enable_crawling(Arc::new(server.fetcher()));
     let job = owc_crawl::work::Job {
         address: second.clone(),
         linked: second,
@@ -1774,8 +1768,7 @@ async fn only_the_starters_fleet_lists_a_crawl_saved_on_another_fleets_dispatche
     a.service.fleets.admit(b.id(), b.service.fleets.own)?;
     a.service.fleets.admit(c.id(), c.service.fleets.own)?;
     let (_store, _builder) = writer(&c.service, None)?;
-    c.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    c.service.enable_crawling(Arc::new(server.fetcher()));
     let request = CrawlRequest {
         pattern: Pattern::parse(&server.pattern("big.test/*"))?,
         from: None,

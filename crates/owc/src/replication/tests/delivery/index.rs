@@ -204,8 +204,7 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
                 .set(Capacity::controlled(8000, 4 << 30))
                 .is_ok()
         );
-        peer.service
-            .enable_crawling(Arc::new(server.fetcher()), Default::default());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
         nodes.push(Node::new(peer, &board)?);
     }
     let archive = &nodes[0];
@@ -515,8 +514,7 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let board = offers(&[peer.id()]);
     let server = TestServer::start().await;
-    peer.service
-        .enable_crawling(Arc::new(server.fetcher()), Default::default());
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
     let node = Node::new(peer, &board)?;
     let name = crawl_page(&node, &server.url("size.test/terms")).await?;
     node.store.with_store(|s| s.seal_site("size.test"))?;
@@ -537,6 +535,78 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
         assert!(status.contains(expected), "{status}");
     }
     node.doctor(true, true).await
+}
+
+#[tokio::test]
+async fn stored_bytes_match_the_disk_while_running_after_a_restart_and_after_letting_go()
+-> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&network, &lookup).await;
+    let empty = peer.service.used();
+    let board = offers(&[peer.id()]);
+    let node = Node::new(peer, &board)?;
+    let capture = prepare_capture(&node.store, TERMS, 1);
+    node.peer.service.deliver_capture(&capture).await?;
+    node.seal()?;
+    ready(&node.peer.service, 1).await?;
+    let Node {
+        task,
+        _rows: rows,
+        store,
+        peer,
+    } = node;
+    drop((task, rows, store));
+
+    let service = &peer.service;
+    let archive = service.used();
+    Limits {
+        disk_bytes: Some(archive + 1),
+        ..Default::default()
+    }
+    .save(peer.dir.path())?;
+    assert!(service.admits(1));
+    tokio::time::pause();
+    tokio::select! {
+        _ = service.keep_measuring_index() => unreachable!(),
+        measured = timeout(INDEX_MEASURED_EVERY * 2, async {
+            while service.used() == archive {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }) => measured?,
+    }
+    tokio::time::resume();
+    assert!(!service.admits(1));
+    let running = service.used();
+
+    let peer = peer.restart(&network, &lookup).await;
+    assert_eq!(peer.service.used(), running);
+    let next = Peer::new(&network, &lookup).await;
+    let board = offers(&[next.id()]);
+    let _next = Node::new(next, &board)?;
+    let node = Node::new(peer, &board)?;
+    ends::wait_for(&node.store, |s| !s.has_site(SITE)).await?;
+    let service = &node.peer.service;
+    service.measure_index().await?;
+    timeout(Duration::from_secs(10), async {
+        while service.used() != empty {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("{} bytes left, expected {empty}", service.used()))?;
+    for (path, bytes) in [
+        ("index/parsed/a/v1/0/one", 300),
+        ("index/parsed/a/v1/0/two", 70),
+        ("parts/b/three", 5),
+    ] {
+        let path = node.peer.dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, vec![0; bytes])?;
+    }
+    service.measure_index().await?;
+    assert_eq!(service.used(), empty + 375);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -700,6 +770,7 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
         let mut updated = board.clone();
         updated.push(Offer {
             id: newcomer.id().to_string(),
+            fleet: newcomer.id().to_string(),
             ..template
         });
         let site = (0..)
@@ -853,6 +924,51 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
     i.service.follow(SITE, a.id(), false).await?;
     let status = a.service.crawl_status("example.com/news").await?;
     assert_eq!((status.captures, status.archive_copies), (2, 2));
+    assert_eq!(status.archive_fleets, 2);
     assert!(status.text.contains("captures on 2 of 2 archivers;"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_names_captures_with_every_copy_in_one_fleet_beside_a_single_copy() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let b = a.in_fleet(&network, &lookup).await?;
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
+    }
+    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        &a
+    } else {
+        &b
+    };
+    primary
+        .service
+        .save_dispatch(&primary.service.new_dispatch(unfinished_crawl()))
+        .await?;
+    let (source, copy) = (a.attach()?, b.attach()?);
+    let pages = [11, 12].map(|at| prepare_capture(&source, TERMS, at));
+    source.with_store(|s| s.archive_group(&pages[..1]))?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
+    assert!(status.text.contains("1 of 2 archivers, not durable yet;"));
+    source.with_store(|s| s.archive_group(&pages[1..]))?;
+    copy.with_store(|s| s.archive_group(&pages[1..]))?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
+    assert!(
+        status
+            .text
+            .contains("1 of 2 archivers, not durable yet, some with every copy in one fleet;")
+    );
+    copy.with_store(|s| s.archive_group(&pages[..1]))?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.archive_copies, status.archive_fleets), (2, 1));
+    assert!(
+        status
+            .text
+            .contains("2 of 2 archivers, some with every copy in one fleet;")
+    );
     Ok(())
 }

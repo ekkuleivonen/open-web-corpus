@@ -212,8 +212,12 @@ impl Client {
         }
     }
 
-    pub async fn logs(mut self, limit: u16) -> Result<RecentLogs, ClientError> {
-        write_frame(&mut self.stream, &Request::logs(limit)).await?;
+    pub async fn logs(
+        mut self,
+        limit: u16,
+        at_least: Option<&str>,
+    ) -> Result<RecentLogs, ClientError> {
+        write_frame(&mut self.stream, &Request::logs(limit, at_least)).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             RESPONSE_LOGS => response

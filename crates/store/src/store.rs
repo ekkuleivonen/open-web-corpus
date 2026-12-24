@@ -19,7 +19,7 @@ use crate::SignedCapture;
 use crate::archive::{Bodies, Records};
 use crate::chunk::{Checkpoint, ChunkName, IndexChunk, hex, index_chunks_in, open_path};
 use crate::disk::{make_dirs, sync_dir};
-use crate::fingerprint::{self, Builder, Evidence};
+use crate::fingerprint::{Builder, Evidence};
 use crate::record::{CaptureRecord, sha256};
 use crate::segment::Segment;
 
@@ -31,7 +31,6 @@ pub struct Kept {
     pub capture_id: [u8; 32],
     pub sequence: u64,
     pub warc_bytes: u64,
-    pub input_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +73,6 @@ impl SegmentSnapshot {
                     capture_id: id,
                     sequence: stored.sequence,
                     warc_bytes: 0,
-                    input_bytes: 0,
                 });
             }
             newest = newest.max(Some(stored.record.observed_at));
@@ -260,26 +258,6 @@ fn parsed(segment: &Segment) -> bool {
         && segment
             .parser()
             .is_none_or(|v| v == owc_parse::PARSER_VERSION)
-}
-
-fn offsets(dir: &Path) -> io::Result<u64> {
-    let mut size = 0;
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.path().extension().is_some_and(|ext| ext == "offsets") {
-            size += entry.metadata()?.len();
-        }
-    }
-    Ok(size)
-}
-
-pub fn index_input_bytes(dir: &Path) -> io::Result<u64> {
-    let root = dir.join("parts");
-    let mut size = 0;
-    for segment in segments_in(&root)?.into_iter().filter(sql_input) {
-        size += offsets(&root.join(segment.dir()))? + fingerprint::INPUT_BYTES;
-    }
-    Ok(size)
 }
 
 pub fn discovery_segments(dir: &Path) -> io::Result<BTreeSet<Segment>> {
@@ -704,6 +682,39 @@ impl Store {
         SignedCapture::prepare(&self.key, record, body, document)
     }
 
+    pub fn imported_capture_id(
+        &self,
+        original: &CaptureRecord,
+        follows: Option<[u8; 32]>,
+    ) -> [u8; 32] {
+        let mut record = original.clone();
+        record.version = 2;
+        record.peer = (*self.key.public().as_bytes()).into();
+        record.fleet_id = (*self.fleet.fleet_id.as_bytes()).into();
+        record.network_id = self.fleet.network_id.into();
+        record.fleet_signature = self.fleet.signature.to_bytes().into();
+        record.follows = follows.map(Into::into);
+        crate::record::sha256(&record.encode())
+    }
+
+    pub fn re_sign_capture(
+        &self,
+        original: &SignedCapture,
+        follows: Option<[u8; 32]>,
+    ) -> io::Result<SignedCapture> {
+        let mut record = original.record.clone();
+        record.follows = follows.map(Into::into);
+        record.fleet_id = (*self.fleet.fleet_id.as_bytes()).into();
+        record.network_id = self.fleet.network_id.into();
+        record.fleet_signature = self.fleet.signature.to_bytes().into();
+        SignedCapture::prepare(
+            &self.key,
+            record,
+            original.body.clone(),
+            original.document.clone(),
+        )
+    }
+
     pub fn record_response(
         &mut self,
         segment: &Segment,
@@ -996,18 +1007,12 @@ impl Store {
         meta.segment = segment.to_string();
         meta.sequence = state.next;
         let open = state.open.as_mut().unwrap();
-        let mut input_bytes = 0;
         let mut appended = None;
         let warc_bytes = if let Write::Rows(text) = write {
-            let before = file.metadata()?.len();
             if let Some((sequence, location)) = signed.reference(segment, self.key.public()) {
                 location.reference(&mut file, sequence)?;
             } else {
                 meta.write_rows(&mut file, text)?;
-            }
-            input_bytes = file.stream_position()? - before;
-            if state.next == 1 {
-                input_bytes += fingerprint::INPUT_BYTES;
             }
             0
         } else {
@@ -1065,18 +1070,12 @@ impl Store {
                     capture_id: meta.capture_id,
                     sequence: 0,
                     warc_bytes: position.end - position.start,
-                    input_bytes: 0,
                 });
             }
             state.latest = Some(writer.commit());
             appended = Some((position, warc));
             if let Write::Follow(_, _, _, Some(text)) = write {
-                let before = file.metadata()?.len();
                 meta.write_rows(&mut file, text)?;
-                input_bytes = file.stream_position()? - before;
-                if state.next == 1 {
-                    input_bytes += fingerprint::INPUT_BYTES;
-                }
             } else if let Write::Follow(_, _, Some(sequence), _) = write {
                 position.followed(&mut file, sequence)?;
             } else {
@@ -1168,7 +1167,6 @@ impl Store {
             capture_id: meta.capture_id,
             sequence: meta.sequence,
             warc_bytes,
-            input_bytes,
         })
     }
 
@@ -1215,7 +1213,7 @@ impl Store {
         file: crate::ArchiveChunk,
         offset: u64,
         bytes: &[u8],
-    ) -> io::Result<u64> {
+    ) -> io::Result<()> {
         let id = file.id;
         self.check_writer(site, Some(id))?;
         if bytes.is_empty()
@@ -1297,19 +1295,16 @@ impl Store {
         let last_new = captures
             .iter()
             .rposition(|(_, _, sequence, _)| sequence.is_some());
-        let mut inputs = 0;
         for (i, (capture, raw, sequence, text)) in captures.iter().enumerate() {
-            inputs += self
-                .commit(
-                    &segment,
-                    capture,
-                    Write::Follow(id, raw, *sequence, text.as_deref()),
-                    &mut group,
-                    i + 1 == captures.len() || last_new == Some(i),
-                )?
-                .input_bytes;
+            self.commit(
+                &segment,
+                capture,
+                Write::Follow(id, raw, *sequence, text.as_deref()),
+                &mut group,
+                i + 1 == captures.len() || last_new == Some(i),
+            )?;
         }
-        Ok(inputs)
+        Ok(())
     }
 
     pub fn receive_sealed(
@@ -1317,7 +1312,7 @@ impl Store {
         site: &str,
         mut file: crate::ArchiveChunk,
         bytes: &[u8],
-    ) -> io::Result<u64> {
+    ) -> io::Result<()> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
@@ -1331,12 +1326,12 @@ impl Store {
             .iter()
             .any(|f| f.hash == file.hash)
         {
-            return Ok(0);
+            return Ok(());
         }
         file.id = self.free_archive_id(file.id)?;
-        let inputs = self.follow(site, file, 0, bytes)?;
+        self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;
-        Ok(inputs)
+        Ok(())
     }
 
     fn free_archive_id(&self, mut id: u64) -> io::Result<u64> {
@@ -1767,19 +1762,17 @@ fn reopening_an_old_segment_rebuilds_committed_inputs_once_across_sealed_and_ope
     let mut store = Store::open(dir.path())?;
     let segment = Segment::from_key("example.com");
     let root = store.segment_dir(&segment);
-    let mut sizes = Vec::new();
     for n in 1..=2 {
         let capture = store.prepare(
             CaptureRecord::new("https://example.com/", n, "1p1"),
             None,
             None,
         )?;
-        sizes.push(store.keep_rows(&segment, &capture)?.input_bytes);
+        store.keep_rows(&segment, &capture)?;
         if n == 1 {
             store.finish_index(&segment)?;
         }
     }
-    assert_eq!(sizes[0], sizes[1] + fingerprint::INPUT_BYTES);
     drop(store);
     let mut old = Checkpoint::read(&root)?.unwrap();
     let expected = old.inputs.take().unwrap();
@@ -1812,7 +1805,7 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_check
     for capture in &captures {
         let prepared = store.plan_rows(&segment, capture).prepare().unwrap();
         scans += usize::from(prepared.scanned.is_some());
-        assert!(store.commit_rows(prepared).unwrap().input_bytes > 0);
+        store.commit_rows(prepared).unwrap();
     }
     assert!(scans < 3, "{scans} full replay scans");
     let late = store
@@ -1829,7 +1822,7 @@ fn older_rows_share_one_replay_scan_but_a_racing_or_repeated_capture_still_check
         io::ErrorKind::WouldBlock
     );
     for capture in [&captures[0], &captures[63], &late] {
-        assert_eq!(store.keep_rows(&segment, capture).unwrap().input_bytes, 0);
+        store.keep_rows(&segment, capture).unwrap();
     }
     assert_eq!(store.records(&segment).unwrap().len(), captures.len() + 1);
 }

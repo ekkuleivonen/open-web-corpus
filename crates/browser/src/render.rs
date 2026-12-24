@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -14,8 +14,8 @@ use chromiumoxide::cdp::browser_protocol::fetch::{
     self, EventRequestPaused, FailRequestParams, RequestPattern,
 };
 use chromiumoxide::cdp::browser_protocol::network::{
-    ErrorReason, EventLoadingFailed, EventLoadingFinished, EventRequestWillBeSent,
-    EventResponseReceived, RequestId, ResourceType,
+    ErrorReason, EventDataReceived, EventLoadingFailed, EventLoadingFinished,
+    EventRequestWillBeSent, EventResponseReceived, RequestId, ResourceType,
 };
 use chromiumoxide::cdp::browser_protocol::page::{
     AddScriptToEvaluateOnNewDocumentParams, EventDomContentEventFired, EventFrameNavigated,
@@ -47,6 +47,8 @@ const EVAL_TIMEOUT: Duration = Duration::from_secs(8);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_DATA_REQUESTS: usize = 100;
+const MAX_DOWNLOADS: usize = 10_000;
+const LARGEST_DOWNLOADS: usize = 5;
 const SHORT_QUIET: Duration = Duration::from_millis(300);
 const SETTLE_POLL: Duration = Duration::from_millis(100);
 const BOOT_POLL: Duration = Duration::from_millis(200);
@@ -133,6 +135,7 @@ pub struct RenderedPage {
     pub document_too_large: bool,
     pub transfer_capped: bool,
     pub bytes_transferred: u64,
+    pub largest_downloads: Vec<(String, u64)>,
     pub proxy_blocked_requests: u64,
     pub data_requests: Vec<(String, u16)>,
     pub navigation_error: Option<String>,
@@ -760,7 +763,7 @@ struct TaskAbortGuard(Vec<JoinHandle<()>>);
 
 impl TaskAbortGuard {
     fn new() -> Self {
-        Self(Vec::with_capacity(6))
+        Self(Vec::with_capacity(7))
     }
 
     fn push(&mut self, handle: JoinHandle<()>) {
@@ -797,6 +800,7 @@ struct NetworkTracker {
     total_data_requests: usize,
     data_requests: Vec<(String, u16)>,
     cdp_encoded_bytes: u64,
+    downloads: HashMap<RequestId, (String, u64)>,
     dom_content_loaded: bool,
 }
 
@@ -814,8 +818,21 @@ impl NetworkTracker {
             total_data_requests: 0,
             data_requests: Vec::new(),
             cdp_encoded_bytes: 0,
+            downloads: HashMap::new(),
             dom_content_loaded: false,
         }
+    }
+
+    fn largest_downloads(&self) -> Vec<(String, u64)> {
+        let mut downloads: Vec<_> = self
+            .downloads
+            .values()
+            .filter(|(_, bytes)| *bytes > 0)
+            .cloned()
+            .collect();
+        downloads.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        downloads.truncate(LARGEST_DOWNLOADS);
+        downloads
     }
 
     fn is_same_site(&self, url: &str) -> bool {
@@ -824,6 +841,16 @@ impl NetworkTracker {
             _ => false,
         }
     }
+}
+
+fn without_query(raw: &str) -> Option<String> {
+    let mut url = Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url.into())
 }
 
 fn url_site(raw: &str) -> Option<String> {
@@ -973,6 +1000,7 @@ async fn run_page_render(
     let tracker = Arc::new(Mutex::new(NetworkTracker::new(url, main_frame_id)));
     let mut req_events = page.event_listener::<EventRequestWillBeSent>().await?;
     let mut resp_events = page.event_listener::<EventResponseReceived>().await?;
+    let mut data_events = page.event_listener::<EventDataReceived>().await?;
     let mut fin_events = page.event_listener::<EventLoadingFinished>().await?;
     let mut fail_events = page.event_listener::<EventLoadingFailed>().await?;
     let mut dcl_events = page.event_listener::<EventDomContentEventFired>().await?;
@@ -993,6 +1021,11 @@ async fn run_page_render(
                 if let Some(site) = url_site(&ev.request.url) {
                     state.target_site = Some(site);
                 }
+            }
+            if state.downloads.len() < MAX_DOWNLOADS
+                && let Some(url) = without_query(&ev.request.url)
+            {
+                state.downloads.insert(ev.request_id.clone(), (url, 0));
             }
             if matches!(ev.r#type, Some(ResourceType::Fetch | ResourceType::Xhr))
                 && state.is_same_site(&ev.request.url)
@@ -1035,6 +1068,20 @@ async fn run_page_render(
         }
     }));
 
+    let tracker_data = Arc::clone(&tracker);
+    listener_tasks.push(tokio::spawn(async move {
+        while let Some(ev) = data_events.next().await {
+            let received = if ev.encoded_data_length > 0 {
+                ev.encoded_data_length
+            } else {
+                ev.data_length
+            };
+            if let Some((_, bytes)) = tracker_data.lock().await.downloads.get_mut(&ev.request_id) {
+                *bytes = bytes.saturating_add(received.max(0) as u64);
+            }
+        }
+    }));
+
     let tracker_fin = Arc::clone(&tracker);
     listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = fin_events.next().await {
@@ -1044,6 +1091,9 @@ async fn run_page_render(
                 state.cdp_encoded_bytes = state
                     .cdp_encoded_bytes
                     .saturating_add(ev.encoded_data_length as u64);
+                if let Some((_, bytes)) = state.downloads.get_mut(&ev.request_id) {
+                    *bytes = ev.encoded_data_length as u64;
+                }
             }
         }
     }));
@@ -1339,6 +1389,7 @@ async fn run_page_render(
         document_too_large,
         transfer_capped,
         bytes_transferred,
+        largest_downloads: state.largest_downloads(),
         proxy_blocked_requests,
         data_requests: state.data_requests.clone(),
         navigation_error: nav_error.or_else(|| state.navigation_error.clone()),

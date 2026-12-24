@@ -6,6 +6,7 @@ import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Timestamp } from "@/components/timestamp";
+import { TileBar } from "@/components/tile-meters";
 import { WorldMap } from "@/components/world-map";
 import { Invitations, InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
@@ -261,9 +262,9 @@ function World({ groups, continents, metric, place, choose }: WorldProps) {
       formatValue={(value) => display(metric, value)}
       formatLabel={placeName}
       noDataLabel="No reports"
-      legendNoDataLabel="Grey: no reading"
+      legendNoDataLabel="Faint: no reading"
       legendEmptyLabel="No known IP countries"
-      legendZeroLabel="Blue: zero reported"
+      legendZeroLabel="Outlined: zero reported"
       legendNoAmountsLabel="No known amounts"
       ariaLabel={`${names[metric]} by ${continents ? "continent" : "IP country"}. Use Show figures for to select a place.`}
     />
@@ -329,14 +330,14 @@ function Distribution({ reports, connected }: { reports: Report[]; connected: st
     </div>
     {total ? <p>It takes {count(half, "peer")} to reach half the reported total ({percent(contributed / total)}).</p>
       : <p className={note}>No share to compare: {total === null ? "no readings" : "zero reported"}.</p>}
-    <p className={note}>{known} of {reports.length} peers reported. {reports.length - known} unknown.</p>
+    <p className={note}>{known} of {reports.length} peers reported. {reports.length - known} unknown.{total ? " 1 tile = 5%." : ""}</p>
     <table className="w-full text-right text-xs [&_td]:py-1.5 [&_td]:pl-2">
       <thead className={note}><tr><th className="text-left">{field === "cpu_millicores" ? "Cores" : "GiB"}</th><th>Peers</th><th>Share of {names[field]}</th></tr></thead>
       <tbody>{rows.map((row) => <tr key={row.label} className={row.connected ? "bg-accent" : undefined}>
         <th className="text-left font-normal">{row.label}{row.connected && <span className="ml-2 text-xs font-medium text-info-foreground">Connected peer</span>}</th>
         <td>{row.count}</td>
         <td className="w-2/5"><div className="flex items-center justify-end gap-2">
-          {total ? <><div className="h-2 flex-1 rounded-sm bg-muted"><div className="h-full rounded-sm bg-info" style={{width: `${100 * row.contributed / total}%`}} /></div>
+          {total ? <><TileBar share={row.contributed / total} />
             <span className="w-14">{percent(row.contributed / total)}</span></> : "—"}
         </div></td>
       </tr>)}</tbody>

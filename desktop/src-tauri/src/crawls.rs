@@ -279,6 +279,7 @@ mod tests {
             dispatchers: 1,
             dispatch_answered: 1,
             archive_copies: 1,
+            archive_fleets: 1,
             archivers: 1,
             archive_answered: 1,
             indexers: 1,

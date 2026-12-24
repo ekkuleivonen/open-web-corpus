@@ -6,7 +6,7 @@ export const resources = ["cpu_millicores", "memory_bytes", "disk_bytes"] as con
 export type Resource = keyof Amounts;
 export type Metric = Resource | "peers";
 export const names = { peers: "Peers", cpu_millicores: "CPU", memory_bytes: "Memory", disk_bytes: "Storage offered" };
-export const countries: Record<string, string[]> = world;
+const countries = world as unknown as Record<string, [continent: string, tiles: number[]]>;
 const regions = new Intl.DisplayNames("en-GB", { type: "region" });
 export const unknown = "Unknown";
 

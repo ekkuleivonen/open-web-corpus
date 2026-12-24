@@ -18,7 +18,7 @@ const fleetCrawl = {
 const progress = {
   state: "Finished", partial: false, captures: 12, ready_captures: 9, awaiting_indexing: 3, over_limit: 2,
   ended: "1798000060123456789", updated: "1798000060123456789", archive_answered: 2, archivers: 2,
-  archive_copies: 1, indexers: 1, index_answered: 1, crawl_copies: 2, end_note_copies: 1,
+  archive_copies: 1, archive_fleets: 1, indexers: 1, index_answered: 1, crawl_copies: 2, end_note_copies: 1,
   dispatchers: 2, dispatch_answered: 2, holders: [{ peer_id: "vps", job: "Both", ready: 9, archived: 12 }],
 };
 const crawl = summary(fleetCrawl, progress);
@@ -235,7 +235,8 @@ test("activity charts scale independently but share one selected interval and on
   ]);
   assert.match(html, /aria-label="Captures: 0 to 10"/);
   assert.match(html, /aria-label="Fetching peers: 0 to 2"/);
-  assert.equal(html.match(/<polyline /g).length, 2);
+  assert.deepEqual(html.match(/data-lit="\d+"/g), ['data-lit="5"', 'data-lit="2"', 'data-lit="1"', 'data-lit="2"']);
+  assert.doesNotMatch(html, /owc-matrix-cell/);
   assert.equal(html.match(/type="range"/g).length, 1);
   assert.match(html, /aria-valuetext="[^"]+3 captures · 2 fetching peers"/);
   assert.match(html, /2 peers · 13 captures/);
@@ -244,7 +245,7 @@ test("activity charts scale independently but share one selected interval and on
   assert.match(other, /alice.*<td>2<\/td><td>2<\/td>/);
   assert.doesNotMatch(other, /Yours|fleet|Helsinki/i);
   const single = chart([[1000, 1000, 0, "vps", "mine", 1, 0]]);
-  assert.doesNotMatch(single, /type="range"|polyline/);
+  assert.doesNotMatch(single, /type="range"|data-lit/);
   assert.match(single, /1 capture · 1 fetching peer/);
 });
 
@@ -302,6 +303,7 @@ test("a lifecycle survives missing replies without claiming zero captures, index
   assert.match(show({ ...progress, crawl_copies: 1 }), /Crawl copies1 of 2 · Not durable yet/);
   assert.match(show({ ...progress, archivers: 3 }), /Archive copies1 of 3 · Not durable yet/);
   assert.match(show(none), /Archive copiesUnknown/);
+  assert.match(show({ ...progress, archive_copies: 2, archive_fleets: 2 }), /Fleets with a copy2/);
   assert.doesNotMatch(show({ ...progress, end_note_copies: 2, archive_copies: 2 }), /Not durable yet/);
   assert.doesNotMatch(show(progress, null), /Starter logs/);
   const unknown = { ...none, state: "Unknown", pattern: null, began: null };
@@ -371,7 +373,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   assert.match(grid.textContent, /newsFinished.*offlineProgress unavailable.*slowChecking/);
   await act(async () => grid.parentNode.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
   assert.equal(calls.length, 2);
-  assert.equal(document.querySelector("aside a"), null);
+  assert.ok(document.querySelector("aside a") === null);
   await click("Starter logs");
   assert.match(document.querySelector("aside").textContent, /logs from vps/);
   await click("Open in SQL");
@@ -450,7 +452,10 @@ test("choosing an interval updates both readings and keeps the selected fetchers
     slider.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
   assert.match(slider.getAttribute("aria-valuetext"), /180 captures · 1 fetching peer/);
-  assert.deepEqual([...document.querySelectorAll("circle")].map((c) => c.getAttribute("cx")), ["25%", "25%"]);
+  assert.deepEqual([...document.querySelectorAll("[data-lit]")].map((c) => c.getAttribute("class").includes("info")), [true, false, true, false]);
+  await act(async () => root.render(createElement(CrawlActivity, { data, fleet: "one", live: true })));
+  const pulsing = [...document.querySelectorAll("[class*='owc-matrix-cell']")];
+  assert.deepEqual(pulsing.map((tile) => tile.parentNode.previousElementSibling !== null && tile.parentNode.nextElementSibling === null), [true, true]);
   await act(async () => document.querySelector('[title="Hide captures"]').click());
   assert.deepEqual([...document.querySelectorAll('[role="img"]')].map((c) => c.getAttribute("aria-label")), ["Fetching peers: 0 to 1"]);
   assert.equal(slider.value, "0");

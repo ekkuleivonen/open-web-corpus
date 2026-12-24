@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -15,7 +15,7 @@ use iroh::{
     protocol::Router,
 };
 use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
-use owc_control::{Contribution, PROTOCOL_VERSION, StatusInfo};
+use owc_control::{Contribution, PROTOCOL_VERSION, SoloImportStatus, StatusInfo};
 use tokio::time::{Instant, interval, sleep_until};
 
 use self::contacts::Contacts;
@@ -73,6 +73,8 @@ impl Neighbours {
 
 pub(crate) struct Discovery {
     network: Network,
+    solo: bool,
+    pub(crate) solo_import: Arc<Mutex<Option<SoloImportStatus>>>,
     pub replication: Arc<Replication>,
     router: Router,
     gossip: Gossip,
@@ -107,8 +109,8 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
         match builder.bind().await {
             Ok(endpoint) if saved.is_some() => {
                 if saved != Some([v4, v6]) {
-                    eprintln!(
-                        "owc: the previous UDP ports were unavailable; offline neighbours may not reconnect"
+                    tracing::warn!(
+                        "the previous UDP ports were unavailable; offline neighbours may not reconnect"
                     );
                 }
                 return Ok(endpoint);
@@ -128,15 +130,20 @@ async fn bind(dir: &Path, builder: impl Fn() -> Builder) -> Result<Endpoint, Str
         file.persist_noclobber(path)?;
         Ok(())
     }) {
-        eprintln!("owc: cannot save UDP ports for offline reconnection: {error}");
+        tracing::warn!(%error, "cannot save UDP ports for offline reconnection");
     }
     Ok(endpoint)
 }
 
 impl Discovery {
-    pub async fn start(dir: &Path, network: Network, key: SecretKey) -> Result<Self, String> {
+    pub async fn start(
+        dir: &Path,
+        network: Network,
+        key: SecretKey,
+        solo: bool,
+    ) -> Result<Self, String> {
         let fleets = Fleets::open(dir, network.network_id(), &key).map_err(|e| e.to_string())?;
-        let direct_only = std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
+        let direct_only = solo || std::env::var("OWC_DIRECT_ONLY").as_deref() == Ok("1");
         let admission = Admission::default();
         let endpoint = bind(dir, || {
             let builder = if direct_only {
@@ -153,7 +160,7 @@ impl Discovery {
                 .secret_key(key.clone())
         })
         .await?;
-        Self::run(dir, network, endpoint, fleets, admission)
+        Self::run(dir, network, solo, endpoint, fleets, admission)
     }
 
     #[cfg(test)]
@@ -175,12 +182,13 @@ impl Discovery {
             .bind()
             .await
             .unwrap();
-        Self::run(dir, network, endpoint, fleets, admission)
+        Self::run(dir, network, false, endpoint, fleets, admission)
     }
 
     fn run(
         dir: &Path,
         network: Network,
+        solo: bool,
         endpoint: Endpoint,
         fleets: Arc<Fleets>,
         admission: Admission,
@@ -206,22 +214,32 @@ impl Discovery {
             .alpn(GOSSIP_ALPN)
             .membership_config(membership)
             .spawn(endpoint.clone());
-        let router = Router::builder(endpoint)
-            .accept(GOSSIP_ALPN, gossip.clone())
-            .accept(replication::ALPN, replication.clone())
-            .accept(
-                management::ALPN,
-                management::Management(replication.clone()),
-            )
-            .spawn();
+        let router = if solo {
+            Router::builder(endpoint).spawn()
+        } else {
+            Router::builder(endpoint)
+                .accept(GOSSIP_ALPN, gossip.clone())
+                .accept(replication::ALPN, replication.clone())
+                .accept(
+                    management::ALPN,
+                    management::Management(replication.clone()),
+                )
+                .spawn()
+        };
         Ok(Self {
             network,
+            solo,
+            solo_import: Arc::new(Mutex::new(None)),
             replication,
             router,
             gossip,
             contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
             initial_limits: limits,
         })
+    }
+
+    pub fn is_solo(&self) -> bool {
+        self.solo
     }
 
     pub fn invite(&self) -> String {
@@ -258,6 +276,8 @@ impl Discovery {
             neighbours: self.replication.neighbour_contributions(),
             browser: Some(self.replication.browser_check()),
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            solo: Some(self.solo),
+            solo_import: self.solo_import.lock().unwrap().clone(),
         }
     }
 
@@ -304,11 +324,14 @@ impl Discovery {
                 .map_err(std::io::Error::other)
                 .and_then(|result| result)
         {
-            eprintln!("owc: cannot save neighbour contacts: {error}");
+            tracing::warn!(%error, "cannot save neighbour contacts");
         }
     }
 
     pub async fn exchange(&self, dir: &Path) -> anyhow::Result<()> {
+        if self.solo {
+            return self.exchange_solo().await;
+        }
         let fleets = &self.replication.fleets;
         let topic = TopicId::from_bytes(self.network.topic);
         let endpoint = self.router.endpoint();
@@ -345,7 +368,7 @@ impl Discovery {
                     if let Err(error) = result && error.is_panic()
                         && let Some((&id, task)) = sharing.iter_mut().find(|(_, task)| task.id() == error.id())
                     {
-                        eprintln!("owc: fleet updates to {id} stopped unexpectedly; retrying");
+                        tracing::warn!(peer = %id, "fleet updates stopped unexpectedly; retrying");
                         let replication = self.replication.clone();
                         *task = deliveries.spawn(async move {
                             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -367,6 +390,7 @@ impl Discovery {
                             if fleets.removed(id) || fleets.fleet_id(id).is_none() {
                                 continue;
                             }
+                            tracing::debug!(peer = %id, "neighbour connected");
                             self.replication.fleet_neighbour_changed(id);
                             self.neighbours().connected(id);
                             self.replication.compare_board_now.notify_one();
@@ -376,6 +400,7 @@ impl Discovery {
                             self.refresh_contacts(dir).await;
                         }
                         Event::NeighborDown(id) => {
+                            tracing::debug!(peer = %id, "neighbour disconnected");
                             self.replication.fleet_neighbour_changed(id);
                             if let Some(task) = sharing.remove(&id) {
                                 task.abort();
@@ -391,12 +416,16 @@ impl Discovery {
                             if fleets.removed(id) {
                                 continue;
                             }
-                            if matches!(msg.scope, DeliveryScope::Swarm(_)) {
-                                let _ = self.replication.receive_peer_report(id, &msg.content);
+                            if matches!(msg.scope, DeliveryScope::Swarm(_))
+                                && let Err(error) =
+                                    self.replication.receive_peer_report(id, &msg.content)
+                            {
+                                tracing::debug!(peer = %id, %error, "peer report refused");
                             }
                             continue;
                         }
                         Event::Lagged => {
+                            tracing::warn!("missed network events; listening again");
                             deliveries.abort_all();
                             sharing.clear();
                             self.neighbours().direct.clear();
@@ -449,6 +478,37 @@ impl Discovery {
             let mut own = self
                 .replication
                 .local_contribution(&limits, country.clone());
+            own.outbound_bytes_per_second = self.replication.resources().0;
+            self.replication.changed.notify_one();
+            *self.replication.own_contribution.lock().unwrap() = own;
+            if revised {
+                self.replication.revise_report();
+            }
+        }
+    }
+
+    async fn exchange_solo(&self) -> anyhow::Result<()> {
+        let failed = self.replication.settings.failed();
+        tokio::pin!(failed);
+        let mut config = interval(Duration::from_secs(2));
+        let mut limits = self.initial_limits.clone();
+        loop {
+            let revised;
+            tokio::select! {
+                error = &mut failed => anyhow::bail!(error),
+                _ = self.replication.limits_changed.notified() => {
+                    let updated = self.replication.settings.read()?;
+                    revised = updated != limits;
+                    limits = updated;
+                }
+                _ = config.tick() => {
+                    let updated = self.replication.settings.read()?;
+                    if updated == limits { continue; }
+                    revised = true;
+                    limits = updated;
+                }
+            }
+            let mut own = self.replication.local_contribution(&limits, None);
             own.outbound_bytes_per_second = self.replication.resources().0;
             self.replication.changed.notify_one();
             *self.replication.own_contribution.lock().unwrap() = own;

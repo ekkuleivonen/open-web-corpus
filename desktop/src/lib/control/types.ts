@@ -37,6 +37,14 @@ export type BrowserCheck = {
   allowNoSandbox: boolean;
 };
 
+export type SoloImportStatus = {
+  imported: number;
+  total: number;
+  bytesRemaining: number;
+  skippedViews: string[];
+  error: string | null;
+};
+
 export type PeerStatus = {
   networkId: string;
   fleetId: string;
@@ -49,6 +57,8 @@ export type PeerStatus = {
   boardPeers: number;
   browser: BrowserCheck | null;
   softwareVersion?: string | null;
+  solo?: boolean;
+  soloImport?: SoloImportStatus | null;
 };
 
 export type Target = { ssh: string | null; data: string | null };
@@ -69,6 +79,7 @@ export type PeerEntry = {
   name: string | null;
   peerId: string;
   state: "running" | "unresponsive" | "stopped";
+  solo?: boolean;
 };
 
 export type Column = {
@@ -189,6 +200,7 @@ export type CrawlStatus = Crawl & {
   dispatchers: number;
   dispatch_answered: number;
   archive_copies: number;
+  archive_fleets: number;
   archivers: number;
   archive_answered: number;
   indexers: number;
@@ -197,9 +209,11 @@ export type CrawlStatus = Crawl & {
   text: string;
 };
 
+export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
+
 export type LogEntry = {
   id: string;
-  fields: Record<string, string | number> & { time: string; what: string; took_ms?: number };
+  fields: Record<string, string | number> & { timestamp: string; level: string; message: string; took_ms?: number };
 };
 
 export type RemoteCheck = {
@@ -228,14 +242,18 @@ export type Limits = Partial<Pick<Contribution, "cpu_millicores" | "memory_bytes
 export type SetupInput = {
   source: { create: string } | { paste: string } | { file: string };
   recovery?: string;
-  separate?: boolean;
+};
+export type MigratesSolo = {
+  archiveFiles: number;
+  archiveBytes: number;
 };
 export type SetupReview = {
-  action: "create" | "network" | "fleet" | "recover";
+  action: "create" | "promote" | "network" | "fleet" | "recover";
   name: string;
   fingerprint: string;
   recommended: Contribution;
   replaces: Replaces | null;
+  migratesSolo?: MigratesSolo | null;
 };
 export type Replaces = {
   kind: "older" | "unreadable" | "peer";

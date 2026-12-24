@@ -5,7 +5,7 @@ mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
 mod fleet_crawls;
-mod fleet_views;
+pub(crate) mod fleet_views;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;
@@ -46,6 +46,7 @@ pub(crate) use protocol::ALPN;
 use protocol::{Reply, Request, Session};
 
 const LIVE_BYTES: usize = 128 << 20;
+const INDEX_MEASURED_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 struct SealedChunk {
@@ -91,6 +92,7 @@ pub(crate) struct Replication {
     checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
+    index_bytes: AtomicU64,
     uploaded: AtomicU64,
     pub open: AtomicU64,
     pub changed: Notify,
@@ -158,7 +160,9 @@ impl Replication {
             fleet_crawls::FleetCrawls::open(dir, fleets.own.binding.fleet_id)?;
         let (fleet_views, views_size) =
             fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
-        let used = crawls_size
+        let index_bytes = disk::index_bytes(dir)?;
+        let used = index_bytes
+            + crawls_size
             + views_size
             + disk::stored(dir, network.network_id())?
             + segments.values().sum::<u64>();
@@ -207,6 +211,7 @@ impl Replication {
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             used: Arc::new(AtomicU64::new(used)),
+            index_bytes: AtomicU64::new(index_bytes),
             uploaded: AtomicU64::default(),
             open: AtomicU64::default(),
             changed: Notify::new(),
@@ -259,9 +264,28 @@ impl Replication {
             self.keep.run(self),
             self.run_dispatch(),
             self.share_crawls(),
-            self.share_views()
+            self.share_views(),
+            self.keep_measuring_index()
         );
     }
+
+    async fn keep_measuring_index(&self) {
+        loop {
+            tokio::time::sleep(INDEX_MEASURED_EVERY).await;
+            if let Err(error) = self.measure_index().await {
+                tracing::warn!(error = format!("{error:#}"), "measuring the index failed");
+            }
+        }
+    }
+
+    async fn measure_index(&self) -> Result<()> {
+        let dir = self.dir.clone();
+        let now = protocol::blocking(move || disk::index_bytes(&dir)).await??;
+        let before = self.index_bytes.swap(now, Ordering::Relaxed);
+        keep::account(&self.used, (before, now));
+        Ok(())
+    }
+
     pub fn resources(&self) -> (Option<u64>, Option<u64>) {
         let speed = self.uploaded.load(Ordering::Relaxed);
         (

@@ -1,7 +1,6 @@
 use super::{Peer as Node, *};
 use crate::test_server::TestServer;
 use owc_crawl::{CEILING, CrawlRequest, Ending, Pattern, Report};
-use owc_logs::Logs;
 use owc_store::{Segment, Store, Stored};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -59,7 +58,6 @@ impl TestServer {
 struct Peer {
     node: Node,
     store: Arc<CrawlStore>,
-    logs: Logs,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -71,12 +69,16 @@ impl Drop for Peer {
 
 impl Peer {
     async fn new(server: &TestServer) -> Self {
+        Self::with_fetcher(server.fetcher()).await
+    }
+
+    async fn with_fetcher<L: owc_fetcher::Lookup, C: owc_fetcher::AddressCheck>(
+        fetcher: owc_fetcher::Fetcher<L, C>,
+    ) -> Self {
         let net = Network::new(None).unwrap();
         let node = Node::new(&net, &MemoryLookup::new()).await;
         node.service.keep.refresh(offers(&[node.id()]));
-        let logs = Logs::open(node.dir.path());
-        node.service
-            .enable_crawling(Arc::new(server.fetcher()), logs.clone());
+        node.service.enable_crawling(Arc::new(fetcher));
         let store = Arc::new(CrawlStore::new(
             Store::open(node.dir.path()).unwrap(),
             owc_store::Readers::new(),
@@ -84,12 +86,7 @@ impl Peer {
         node.service.writer.set(Arc::downgrade(&store)).unwrap();
         let service = node.service.clone();
         let task = tokio::spawn(async move { service.run().await });
-        Self {
-            node,
-            store,
-            logs,
-            task,
-        }
+        Self { node, store, task }
     }
 
     fn stored(&self, site: &str) -> Vec<Stored> {
@@ -416,18 +413,73 @@ async fn the_logs_give_both_the_status_and_the_problem_of_a_fetch() {
     let server = TestServer::start().await;
 
     let mut peer = Peer::new(&server).await;
+    let data = peer.node.dir.path().to_owned();
+    let logs = tracing::subscriber::set_default(owc_logs::subscriber(&data).unwrap());
     server
         .crawl(&mut peer, "size.test/over-limit/stated", None, CEILING)
         .await
         .unwrap();
-    peer.logs.clone().close();
-    let data = &peer.node.dir;
-    let fetch: Value = owc_logs::recent(data.path(), 250)
+    drop(logs);
+    let fetch: Value = owc_logs::recent(&data, 250, tracing::Level::TRACE)
         .unwrap()
         .iter()
         .map(|entry| serde_json::from_str::<Value>(&entry.line).unwrap())
-        .find(|line| line["what"] == "fetch")
+        .find(|line| line["message"] == "fetch")
         .unwrap();
     assert_eq!(fetch["status"], 200);
     assert_eq!(fetch["problem"], "document_too_large");
+}
+
+#[tokio::test]
+async fn pages_with_real_content_are_told_from_those_without_and_the_flag_says_why() {
+    let server = TestServer::start().await;
+    let browsers = owc_browser::Browsers::new(std::path::Path::new("../../target"));
+    assert!(browsers.installed(), "set OWC_BROWSER_HOME");
+    let mut peer = Peer::with_fetcher(server.fetcher().with_browsers(browsers)).await;
+    let data = peer.node.dir.path().to_owned();
+    let logs = tracing::subscriber::set_default(owc_logs::subscriber(&data).unwrap());
+    for path in ["stray-bytes", "stepping-stone", "heavy"] {
+        server
+            .crawl(&mut peer, &format!("size.test/{path}"), None, 1)
+            .await
+            .unwrap();
+    }
+    drop(logs);
+
+    let captures = peer.stored("size.test");
+    let flags: Vec<_> = captures.iter().map(|c| c.record.flag.as_deref()).collect();
+    assert_eq!(flags, [None, Some("empty_shell"), Some("transfer_limit")]);
+    let heavy = String::from_utf8(captures[2].document.clone().unwrap()).unwrap();
+    assert!(
+        heavy.contains("These terms were shown before the video loaded."),
+        "{heavy}"
+    );
+
+    let _rows = owc_store::RowsBuilder::start(data.clone(), peer.store.readers().clone(), |e| {
+        panic!("{e}")
+    });
+    super::delivery::ready(&peer.node.service, 3).await.unwrap();
+    let pages = super::delivery::query(
+        &peer.node.service,
+        &peer.store,
+        "SELECT p.url LIKE '%/stray-bytes', d.text LIKE '%would expect Uber’s use of your data%' FROM pages p JOIN dom d USING (capture_id) WHERE d.name = 'p'",
+    )
+    .await;
+    assert_eq!(
+        pages,
+        [[
+            owc_query::Value::Boolean(true),
+            owc_query::Value::Boolean(true)
+        ]]
+    );
+
+    let fetch: Value = owc_logs::recent(&data, 250, tracing::Level::TRACE)
+        .unwrap()
+        .iter()
+        .map(|entry| serde_json::from_str::<Value>(&entry.line).unwrap())
+        .find(|line| line["problem"] == "transfer_limit")
+        .unwrap();
+    assert!(fetch["loaded_bytes"].as_u64().unwrap() > 20 << 20);
+    let largest = fetch["largest_downloads"].as_str().unwrap();
+    assert_eq!(largest.matches("/heavy/video").count(), 5, "{largest}");
 }

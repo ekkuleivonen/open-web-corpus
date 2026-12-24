@@ -251,6 +251,7 @@ impl Replication {
                     let c = &report.contribution;
                     owc_ranking::Offer {
                         id: id.to_string(),
+                        fleet: report.author.binding.fleet_id.to_string(),
                         storage: c.disk_bytes.unwrap_or_default(),
                         cpu_millicores: c.cpu_millicores.unwrap_or_default(),
                         memory_bytes: c.memory_bytes.unwrap_or_default(),
@@ -381,7 +382,7 @@ impl Replication {
         let counter = match self.next_counter() {
             Ok(counter) => counter,
             Err(error) => {
-                eprintln!("owc: cannot save peer report counter: {error}");
+                tracing::warn!(%error, "cannot save peer report counter");
                 self.peer_reports.lock().unwrap().revised = true;
                 return;
             }

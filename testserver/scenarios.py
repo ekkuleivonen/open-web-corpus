@@ -284,6 +284,25 @@ def gzip_bomb(total: int) -> bytes:
     return _gzip_bombs[total]
 
 
+STEPPING_STONE = b"""<!doctype html>
+<title>Terms</title>
+<noscript><p>JavaScript must be enabled. Please enable JavaScript to continue.</p></noscript>
+<div id="app"></div>
+<script>
+document.getElementById("app").innerHTML = "<p>Continue to external site</p><p>If you are not redirected to the external site automatically, <a href='/heavy'>click here</a></p>";
+</script>
+"""
+HEAVY = b"""<!doctype html>
+<title>Terms of use</title>
+<h1>Terms of use</h1>
+<div id="app"></div>
+<script>
+document.getElementById("app").innerHTML = "<p>These terms were shown before the video loaded.</p>";
+(async () => { for (let part = 0; part < 60; part++) await (await fetch("/heavy/video?part=" + part)).arrayBuffer(); })();
+</script>
+"""
+
+
 async def size(request, conn):
     path = request.path
     sample = page("A page", text=" ".join(["This page is here to be compressed."] * 40))
@@ -349,6 +368,15 @@ async def size(request, conn):
         await conn.write_head(200, [("Content-Type", HTML), ("Content-Length", str(stated)), ("Connection", "close")])
         await conn.write(sample)
         return None
+    if path == "/stray-bytes":
+        return Response(body=page("Privacy notice", text="a" * 2_000 + " what you would expect Uber\0\0\u2019s use of your data to be"),
+                        content_type=HTML)
+    if path == "/stepping-stone":
+        return Response(body=STEPPING_STONE, content_type=HTML)
+    if path == "/heavy":
+        return Response(body=HEAVY, content_type=HTML)
+    if path == "/heavy/video":
+        return Response(body=BLOCK * (1024 * 1024 // len(BLOCK)), content_type="video/mp2t")
     if path == "/bomb":
         total = min(max(1, request.query_value("bytes", 100 * 1024 * 1024)), 4096 * 1024 * 1024)
         body = await asyncio.get_running_loop().run_in_executor(None, gzip_bomb, total)

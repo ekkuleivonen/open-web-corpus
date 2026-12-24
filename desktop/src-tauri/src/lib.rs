@@ -51,10 +51,13 @@ struct PeerStatus {
     board_peers: u32,
     browser: Option<owc_control::BrowserCheck>,
     software_version: Option<String>,
+    solo: bool,
+    solo_import: Option<owc_control::SoloImportStatus>,
 }
 
 impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
+        let solo = info.is_solo();
         PeerStatus {
             network_id: info.network_id,
             fleet_id: info.fleet_id,
@@ -67,6 +70,8 @@ impl From<StatusInfo> for PeerStatus {
             board_peers: info.board_peers,
             browser: info.browser,
             software_version: info.software_version,
+            solo,
+            solo_import: info.solo_import,
         }
     }
 }
@@ -443,10 +448,10 @@ struct LogEntry {
     fields: serde_json::Map<String, serde_json::Value>,
 }
 
-async fn recent_logs(session: &Session) -> Result<Vec<LogEntry>, String> {
+async fn recent_logs(session: &Session, level: Option<&str>) -> Result<Vec<LogEntry>, String> {
     let logs = session
         .call(false, None, |client| {
-            client.logs(owc_control::MAX_LOG_ENTRIES)
+            client.logs(owc_control::MAX_LOG_ENTRIES, level)
         })
         .await?;
     logs.entries
@@ -462,12 +467,18 @@ async fn recent_logs(session: &Session) -> Result<Vec<LogEntry>, String> {
 }
 
 #[tauri::command]
-async fn logs(state: State<'_, Connections>, generation: u64) -> Result<Vec<LogEntry>, String> {
-    recent_logs(&state.session(generation)?).await
+async fn logs(
+    state: State<'_, Connections>,
+    generation: u64,
+    level: Option<String>,
+) -> Result<Vec<LogEntry>, String> {
+    recent_logs(&state.session(generation)?, level.as_deref()).await
 }
 
 const MENU_EVENT: &str = "menu";
 const NEW_CRAWL: &str = "new-crawl";
+const CLOSE_RESEARCH: &str = "close-research";
+const CLOSE_WINDOW: &str = "close-window";
 const REFRESH: &str = "refresh";
 
 const GO_ITEMS: [(&str, &str, &str); 8] = [
@@ -482,7 +493,10 @@ const GO_ITEMS: [(&str, &str, &str); 8] = [
 ];
 
 fn is_app_command(id: &str) -> bool {
-    id == NEW_CRAWL || id == REFRESH || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
+    id == NEW_CRAWL
+        || id == CLOSE_RESEARCH
+        || id == REFRESH
+        || GO_ITEMS.iter().any(|(item, _, _)| *item == id)
 }
 
 fn item<R: Runtime>(
@@ -502,7 +516,8 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
         &[
             &item(app, (NEW_CRAWL, "New Crawl Request…", "CmdOrCtrl+N"))?,
             &separator()?,
-            &PredefinedMenuItem::close_window(app, None)?,
+            &item(app, (CLOSE_RESEARCH, "Close Research", "CmdOrCtrl+W"))?,
+            &item(app, (CLOSE_WINDOW, "Close Window", "CmdOrCtrl+Shift+W"))?,
         ],
     )?;
     let edit = Submenu::with_items(
@@ -606,6 +621,15 @@ pub fn run() {
                 }
                 "owc-quit" => return app.exit(0),
                 _ => {}
+            }
+            if id == CLOSE_WINDOW {
+                if let Some(window) = app.get_webview_window("main") {
+                    #[cfg(target_os = "macos")]
+                    let _ = window.hide();
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = window.close();
+                }
+                return;
             }
             if id == owc_command::INSTALL_OWC {
                 owc_command::install(app);

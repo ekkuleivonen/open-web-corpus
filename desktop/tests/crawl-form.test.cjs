@@ -83,7 +83,7 @@ test("a pattern cannot be sent before the check or after a refusal, and a fix is
   assert.ok(follows());
   await ui.click("Edit");
   assert.ok(follows());
-  assert.equal(document.querySelector("#crawl-limit").closest(".grid"), document.querySelector("#crawl-pattern").closest(".grid"));
+  assert.ok(document.querySelector("#crawl-limit").closest(".grid") === document.querySelector("#crawl-pattern").closest(".grid"));
   await ui.type("pattern", host);
   assert.equal(ui.button("Request crawl").disabled, false);
   await ui.type("pattern", `*${host}`);
@@ -112,7 +112,7 @@ test("the selected pattern, starting address and limit go to the connected peer 
   assert.deepEqual(ui.opened, []);
   await act(async () => ui.reply.resolve());
   assert.deepEqual(ui.opened, ["/crawls"]);
-  assert.equal(document.querySelector("form"), null);
+  assert.ok(document.querySelector("form") === null);
 });
 
 test("a stopped peer leaves its refusal and the draft in the dialog, but changing connections clears both", async (t) => {
@@ -123,19 +123,19 @@ test("a stopped peer leaves its refusal and the draft in the dialog, but changin
   await act(async () => ui.reply.reject(stopped));
   const refusal = document.querySelector('[role="alert"]');
   assert.equal(refusal.textContent, stopped);
-  assert.equal(refusal.nextElementSibling, ui.button("Request crawl").parentElement);
+  assert.ok(refusal.nextElementSibling === ui.button("Request crawl").parentElement);
   assert.equal(ui.button("Request crawl").disabled, false);
   assert.equal(document.querySelector("#crawl-start").value, start);
   assert.deepEqual(ui.opened, []);
   await ui.render({ generation: 4, peer: { networkId: "books" } });
-  assert.equal(document.querySelector("form"), null);
+  assert.ok(document.querySelector("form") === null);
 });
 
 test("crawl again opens on the choice that matches the saved crawl", async (t) => {
   const checked = () => document.querySelector('input[type="radio"]:checked');
   await dialog(t, { pattern: host, from: start, limit: 10 });
   assert.equal(document.querySelector("#crawl-start").value, start);
-  assert.equal(checked(), document.querySelectorAll('input[type="radio"]')[1]);
+  assert.ok(checked() === document.querySelectorAll('input[type="radio"]')[1]);
   assert.equal(document.querySelector("output").textContent, host);
   assert.equal(document.querySelector("#crawl-limit").value, "10");
 });

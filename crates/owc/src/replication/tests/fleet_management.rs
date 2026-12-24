@@ -50,9 +50,10 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     let folder = server.dir.path();
     let settings = folder.join("contribution.json");
     fs::write(&settings, r#"{"cpu_millicores":1,"disk_bytes":17}"#)?;
+    fs::create_dir(folder.join("logs"))?;
     fs::write(
-        folder.join("logs.jsonl"),
-        "{\"time\":\"now\",\"what\":\"private\"}\n".repeat(25),
+        folder.join("logs/logs.2026-12-23.jsonl"),
+        "{\"timestamp\":\"now\",\"level\":\"INFO\",\"message\":\"private\"}\n".repeat(25),
     )?;
     server
         .service

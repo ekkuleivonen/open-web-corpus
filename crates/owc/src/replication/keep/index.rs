@@ -55,8 +55,8 @@ impl Keep {
     pub(super) async fn cleanup_indexes(&self, peer: &Replication) {
         loop {
             for site in self.announcements.cleanup.next().await {
-                if let Err(e) = self.cleanup_index(peer, site).await {
-                    eprintln!("owc: retiring index inputs: {e:#}");
+                if let Err(e) = self.cleanup_index(peer, site.clone()).await {
+                    tracing::warn!(%site, error = format!("{e:#}"), "retiring index inputs failed");
                 }
             }
         }

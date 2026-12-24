@@ -58,8 +58,23 @@ pub(super) struct Crawl {
 
 #[derive(Clone, Serialize, Deserialize)]
 enum Hop {
-    Start { name: String, began: i64 },
-    Link(Option<[u8; 32]>),
+    Start {
+        name: String,
+        began: i64,
+    },
+    Link {
+        follows: Option<[u8; 32]>,
+        crawl: String,
+    },
+}
+
+impl Hop {
+    fn crawl(&self) -> &str {
+        match self {
+            Hop::Start { name, .. } => name,
+            Hop::Link { crawl, .. } => crawl,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -331,7 +346,17 @@ impl Replication {
             updates,
             done,
         } = submission;
+        let crawl = name.clone();
         let result = self.save_and_collect(request, name, began, updates).await;
+        match &result {
+            Ok(report) => tracing::info!(
+                %crawl,
+                captured = report.captured,
+                ending = ?report.ending,
+                "crawl ended"
+            ),
+            Err(error) => tracing::warn!(%crawl, error = format!("{error:#}"), "crawl stopped"),
+        }
         let _ = done.send(result);
     }
 
@@ -355,6 +380,13 @@ impl Replication {
             "crawl already exists"
         );
         let state = self.save_dispatch(&self.new_dispatch(saved)).await?;
+        tracing::info!(
+            %site,
+            crawl = %name,
+            pattern = %request.pattern,
+            limit = request.limit,
+            "crawl saved"
+        );
         let _ = updates.try_send(Update::Saved {
             name: format!("{site}/{name}"),
             copies: 1,
@@ -408,6 +440,7 @@ impl Replication {
         let Some((state, _running)) = self.resume_dispatch(site, name).await? else {
             return Ok(());
         };
+        tracing::info!(%site, crawl = %name, "crawl resumed");
         self.dispatch_job(site, state.footprint()?.0).await?;
         if self.local_dispatch(site, name).await?.as_ref() != Some(&state) {
             return Ok(());
@@ -553,7 +586,14 @@ impl Replication {
                     from: Some(link.linked.clone()),
                     limit: 1,
                 };
-                let handoff = self.route_crawl(&child, Hop::Link(link.follows), progress);
+                let handoff = self.route_crawl(
+                    &child,
+                    Hop::Link {
+                        follows: link.follows,
+                        crawl: hop.crawl().to_owned(),
+                    },
+                    progress,
+                );
                 let report = Box::pin(handoff).await.with_context(|| {
                     format!("partial crawl: {captured} captured; could not confirm the handoff to {destination}")
                 })?;
@@ -623,10 +663,10 @@ impl Replication {
             linked: address.linked,
             follows: match hop {
                 Hop::Start { .. } => address.follows,
-                Hop::Link(follows) => *follows,
+                Hop::Link { follows, .. } => *follows,
             },
             attempt: 1,
-            crawl: String::new(),
+            crawl: hop.crawl().to_owned(),
             render_hint: None,
         };
         self.visit(job, keep).await.map(|v| v.0)

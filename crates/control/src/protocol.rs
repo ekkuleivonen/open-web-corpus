@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 28;
+pub const PROTOCOL_VERSION: u32 = 29;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -50,6 +50,7 @@ pub const RESPONSE_VIEW: u32 = 22;
 pub const RESPONSE_VIEWS_DELETED: u32 = 23;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
+pub const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -154,6 +155,34 @@ pub struct StatusInfo {
     pub browser: Option<BrowserCheck>,
     #[n(16)]
     pub software_version: Option<String>,
+    #[n(17)]
+    pub solo: Option<bool>,
+    #[n(18)]
+    pub solo_import: Option<SoloImportStatus>,
+}
+
+impl StatusInfo {
+    pub fn is_solo(&self) -> bool {
+        self.solo.unwrap_or(false)
+    }
+}
+
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct SoloImportStatus {
+    #[n(0)]
+    pub imported: u64,
+    #[n(1)]
+    pub total: u64,
+    #[n(2)]
+    pub bytes_remaining: u64,
+    #[n(3)]
+    pub skipped_views: Vec<String>,
+    #[n(4)]
+    pub error: Option<String>,
 }
 
 #[derive(
@@ -414,6 +443,8 @@ pub struct CrawlStatus {
     pub dispatch_answered: u64,
     #[n(18)]
     pub archive_copies: u64,
+    #[n(25)]
+    pub archive_fleets: u64,
     #[n(19)]
     pub archivers: u64,
     #[n(20)]
@@ -745,6 +776,8 @@ pub struct Request {
     pub save_view: Option<SaveViewRequest>,
     #[n(14)]
     pub delete_view: Option<DeleteViewRequest>,
+    #[n(15)]
+    pub log_level: Option<String>,
 }
 
 impl Request {
@@ -763,12 +796,14 @@ impl Request {
             allow_no_sandbox: None,
             save_view: None,
             delete_view: None,
+            log_level: None,
         }
     }
 
-    pub fn logs(limit: u16) -> Request {
+    pub fn logs(limit: u16, at_least: Option<&str>) -> Request {
         let mut req = Request::base(COMMAND_LOGS);
         req.logs = Some(limit);
+        req.log_level = at_least.map(str::to_owned);
         req
     }
 

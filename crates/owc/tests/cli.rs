@@ -102,7 +102,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     let readable = String::from_utf8(logs.stdout).unwrap();
     let started = readable.lines().next().unwrap();
     assert!(
-        started.contains(" peer_started ") && started.ends_with(&format!(" peer={peer}")),
+        started.contains(" INFO   peer started ") && started.ends_with(&format!(" peer={peer}")),
         "{readable}"
     );
     let json = |limit: &'static str| {
@@ -115,7 +115,7 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
         (Some(1), Some(peer.as_str()))
     );
     let entries = all["entries"].as_array().unwrap();
-    assert_eq!(entries.last().unwrap()["fields"]["what"], "peer_started");
+    assert_eq!(entries.last().unwrap()["fields"]["message"], "peer started");
     let one: serde_json::Value = serde_json::from_slice(&json("1").await.stdout).unwrap();
     assert_eq!(one["entries"], serde_json::json!([entries[0]]));
     for limit in ["0", "251"] {
@@ -568,18 +568,10 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
     assert!(!sock.exists());
 
     let deep = dir.path().join("a".repeat(MAX_SOCKET_PATH_BYTES + 10));
-    let refused = run_cli(&[
-        "--data",
-        deep.to_str().unwrap(),
-        "network",
-        "create",
-        "--yes",
-    ])
-    .await;
+    let long = deep.to_str().unwrap();
+    let refused = run_cli(&["--data", long, "network", "create", "--yes"]).await;
     assert!(!refused.status.success());
-    let refused_err = String::from_utf8_lossy(&refused.stderr);
-    assert!(refused_err.contains("--data"), "{refused_err}");
-    assert!(!refused_err.contains("peer created"), "{refused_err}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--data"));
     assert!(!owc_control::peer_dir(&deep).exists());
     create_stopped(deep.to_str().unwrap()).await;
     let failed = run_cli(&["--data", deep.to_str().unwrap(), "peer", "start"]).await;

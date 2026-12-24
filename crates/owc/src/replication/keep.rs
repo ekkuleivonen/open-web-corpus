@@ -77,6 +77,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     let mut board: Board = (1..=6)
         .map(|i| Offer {
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
+            fleet: "fleet".into(),
             storage: u64::from(i),
             cpu_millicores: 1,
             memory_bytes: 1,
@@ -154,7 +155,7 @@ impl Queue<BTreeMap<(String, Option<EndpointId>), bool>> {
     }
 }
 
-fn account(used: &AtomicU64, (before, after): (u64, u64)) {
+pub(super) fn account(used: &AtomicU64, (before, after): (u64, u64)) {
     used.update(super::Ordering::Relaxed, super::Ordering::Relaxed, |v| {
         v.saturating_sub(before).saturating_add(after)
     });
@@ -493,14 +494,12 @@ impl Keep {
             Ok::<_, anyhow::Error>(())
         };
         reply.await.inspect_err(|error| {
-            if !self.archivers(site).contains(&peer.endpoint.id())
-                && let Some(helper) = peer.helper.get()
-            {
-                helper.logs().write(
-                    owc_logs::Line::new("keeping site until holder confirms")
-                        .text("site", site)
-                        .text("holder", id)
-                        .text("reason", error),
+            if !self.archivers(site).contains(&peer.endpoint.id()) {
+                tracing::warn!(
+                    %site,
+                    holder = %id,
+                    reason = %error,
+                    "keeping site until holder confirms"
                 );
             }
         })
@@ -634,7 +633,7 @@ impl Keep {
             })
             .await
             {
-                eprintln!("owc: confirming captures: {e}");
+                tracing::warn!(error = %e, "confirming captures failed");
                 return;
             }
         }
@@ -1337,44 +1336,39 @@ impl Replication {
                 } else {
                     archive
                 });
-                let (sealed_here, kept) =
-                    holder.with_store(|s| -> Result<(bool, Option<u64>)> {
-                        ensure!(s.compacted_count(&name)? == count);
-                        s.select_storage(&name, archive)?;
-                        if holds(s, &name, archive, file.hash)? {
-                            return Ok((false, None));
-                        }
-                        let mut sealed_here = false;
-                        if start == 0 {
-                            if !s.following(&name) && s.open_chunk(&name).is_some() {
-                                s.seal_site(&name)?;
-                                sealed_here = true;
-                                if holds(s, &name, archive, file.hash)? {
-                                    return Ok((true, None));
-                                }
-                            }
-                            if !takeover {
-                                return Ok((
-                                    sealed_here,
-                                    Some(s.receive_sealed(&name, file, &bytes)?),
-                                ));
-                            }
-                        }
-                        let inputs = if bytes.is_empty() {
-                            0
-                        } else {
-                            s.follow(&name, file, start, &bytes)?
-                        };
-                        if takeover {
-                            ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
+                let (sealed_here, kept) = holder.with_store(|s| -> Result<(bool, bool)> {
+                    ensure!(s.compacted_count(&name)? == count);
+                    s.select_storage(&name, archive)?;
+                    if holds(s, &name, archive, file.hash)? {
+                        return Ok((false, false));
+                    }
+                    let mut sealed_here = false;
+                    if start == 0 {
+                        if !s.following(&name) && s.open_chunk(&name).is_some() {
                             s.seal_site(&name)?;
-                        } else {
-                            s.seal_followed(&name, file)?;
+                            sealed_here = true;
+                            if holds(s, &name, archive, file.hash)? {
+                                return Ok((true, false));
+                            }
                         }
-                        Ok((sealed_here, Some(inputs)))
-                    })?;
-                if let Some(inputs) = kept {
-                    reservation.commit(length + inputs);
+                        if !takeover {
+                            s.receive_sealed(&name, file, &bytes)?;
+                            return Ok((sealed_here, true));
+                        }
+                    }
+                    if !bytes.is_empty() {
+                        s.follow(&name, file, start, &bytes)?;
+                    }
+                    if takeover {
+                        ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
+                        s.seal_site(&name)?;
+                    } else {
+                        s.seal_followed(&name, file)?;
+                    }
+                    Ok((sealed_here, true))
+                })?;
+                if kept {
+                    reservation.commit(length);
                     announcements.committed(&name, false);
                 } else if sealed_here {
                     announcements.committed(&name, false);

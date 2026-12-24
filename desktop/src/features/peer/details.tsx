@@ -215,7 +215,7 @@ function Entry({ line }: { line: string }) {
   let label: ReactNode;
   try {
     const fields = JSON.parse(line);
-    label = <><Timestamp value={String(fields.time)} exact /> · {String(fields.what).replaceAll("_", " ")}</>;
+    label = <><Timestamp value={String(fields.timestamp)} exact /> · {String(fields.level)} · {String(fields.message)}</>;
   } catch {
     label = "Unreadable log entry";
   }

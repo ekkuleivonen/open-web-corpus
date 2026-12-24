@@ -128,7 +128,7 @@ impl Replication {
             } else {
                 let next = retry(delay, &mut changes).await;
                 if delay < protocol::HANDSHAKE && next >= protocol::HANDSHAKE {
-                    eprintln!("owc: fleet updates to {peer} delayed; retrying");
+                    tracing::warn!(%peer, "fleet updates delayed; retrying");
                 }
                 delay = next;
             }

@@ -2,7 +2,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowDownLeft, ArrowUpRight, Download, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -95,7 +95,7 @@ function captureStatusBadge(group: SiteLinkGroup, checking: boolean) {
 }
 
 export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: LinksViewProps) {
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const openQuery = useOpenQuery("/browse", scope);
   const targetKey = `${scope.generation}:${scope.networkId}:${hit.site}:${hit.url}:${capture.id}`;
   const [selection, setSelection] = useState<{ key: string; groupId: string | null }>({
@@ -107,8 +107,8 @@ export function LinksView({ scope, hit, capture, onOpenUrl, refreshTick = 0 }: L
   const tableFilter = filterState.key === targetKey ? filterState.text : "";
 
   function openLink(url: string, event?: { metaKey?: boolean; ctrlKey?: boolean }) {
-    if (tabs && (event?.metaKey || event?.ctrlKey)) {
-      tabs.openBrowseTab(url);
+    if (research && (event?.metaKey || event?.ctrlKey)) {
+      research.openBrowse(url, { newResearch: true });
       return;
     }
     onOpenUrl(url);

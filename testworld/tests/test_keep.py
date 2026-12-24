@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -9,14 +10,17 @@ from testworld.world import World, WorldTest, run
 class RankedWorld(WorldTest):
     root = '/root/.local/share/owc/peer'
 
-    def prepare(self, age, stay_up=None):
+    def prepare(self, age, stay_up=None, first_fleet=()):
         first = self.world.peers[0]
         options = ['--report-stay-up-seconds', str(stay_up)] if stay_up else []
         self.world.owc(first, 'network', 'create', '--yes', '--max-age-seconds', str(age),
                        '--site-requests-per-second', '1', *options)
         ticket = self.world.owc(first, 'network', 'invite').strip()
+        if first_fleet:
+            self.world.owc(first, 'fleet', 'invite', '/tmp/fleet.invitation')
+            private = run('docker', 'exec', self.world.container(first), 'cat', '/tmp/fleet.invitation').strip()
         for peer in self.world.peers[1:]:
-            self.world.join(peer, ticket, '--no-start')
+            self.world.join(peer, private if peer in first_fleet else ticket, '--no-start')
         self.world.owc(first, 'peer', 'stop')
         ids = {}
         for peer in self.world.peers:
@@ -26,8 +30,8 @@ class RankedWorld(WorldTest):
             ids[peer] = json.loads(run('docker', 'exec', container, 'cat', f'{self.root}/network.json'))['peer']
         return ids
 
-    def predict(self, sites, age=8, stay_up=None):
-        ids = self.prepare(age, stay_up)
+    def predict(self, sites, age=8, stay_up=None, first_fleet=()):
+        ids = self.prepare(age, stay_up, first_fleet)
         for peer in ids:
             self.world.owc(peer, 'peer', 'start')
         return ids, self.ranking(self.world.peers[0], self.board(ids), sites)
@@ -353,6 +357,68 @@ class FourPeers(RankedWorld):
         self.wait_for_indexes(ids, ['big.test'])
 
 
+class TwoFleets(RankedWorld):
+    world = World(peers=0, open_peers=4, auto_start=False)
+    one_fleet = 'some with every copy in one fleet'
+
+    def start(self, **settings):
+        *mine, other = self.world.peers
+        ids, segments = self.predict(['big.test'], first_fleet=mine[1:], **settings)
+        board = self.board(ids)
+        self.assertEqual(len({row['fleetId'] for row in board}), 2)
+        dispatch = self.ranking(other, board, ['big.test'], 'dispatch')['big.test']
+        for chain in [segments['big.test'], dispatch]:
+            self.assertIn(ids[other], chain[:2])
+        return ids, mine, other
+
+    def crawl(self, peer, address, limit):
+        printed = self.world.owc(peer, 'crawl', address, '--limit', str(limit))
+        self.assertEqual(len(self.world.captured(printed)), limit)
+        return re.search(r'^crawl (\S+): saved on', printed, re.MULTILINE)[1]
+
+    def wait_for_status(self, peer, name, wanted):
+        deadline = time.monotonic() + 60
+        while True:
+            answer = self.world.owc(peer, 'crawl', 'status', name)
+            if wanted(answer):
+                return
+            self.assertLess(time.monotonic(), deadline, answer)
+            time.sleep(0.5)
+
+    def test_losing_every_peer_in_one_fleet_loses_no_confirmed_capture(self):
+        ids, mine, other = self.start(age=3, stay_up=24)
+        name = self.crawl(mine[0], 'http://big.test/*', 20)
+        self.wait_for_status(mine[0], name, lambda answer: self.one_fleet not in answer and re.search(
+            r'captures on [23] of 3 archivers;', answer))
+        for peer in mine:
+            self.world.kill_peer(peer)
+        deadline = time.monotonic() + 90
+        while True:
+            code, answer = self.world.run_owc(other, [
+                'sql', "SELECT count(DISTINCT capture_id) FROM captures WHERE site='big.test'"])
+            if code == 0 and answer.splitlines()[1].strip() == '20':
+                break
+            self.assertLess(time.monotonic(), deadline, answer)
+            time.sleep(0.5)
+        self.wait_for_status(other, name, lambda answer: '20 captures' in answer)
+
+    def test_collection_carries_on_and_says_so_while_the_other_fleet_is_full_or_off(self):
+        ids, mine, other = self.start(age=3)
+        contribution = f'{self.root}/contribution.json'
+        saved = run('docker', 'exec', self.world.container(other), 'cat', contribution)
+        run('docker', 'exec', '-i', self.world.container(other), 'tee', contribution,
+            input=json.dumps(json.loads(saved) | {'disk_bytes': 1}))
+        self.board(ids, (ids[other], 1))
+        name = self.crawl(mine[0], 'http://big.test/*', 4)
+        self.wait_for_status(mine[0], name, lambda answer: self.one_fleet in answer)
+        self.assertEqual(self.files(other), [])
+        run('docker', 'exec', '-i', self.world.container(other), 'tee', contribution, input=saved)
+        self.wait_for_status(mine[0], name, lambda answer: 'captures on 3 of 3 archivers;' in answer)
+        self.world.owc(other, 'peer', 'stop')
+        name = self.crawl(mine[0], 'http://big.test/*', 3)
+        self.wait_for_status(mine[0], name, lambda answer: self.one_fleet in answer)
+
+
 class TenPeers(RankedWorld):
     world = World(peers=0, open_peers=10, auto_start=False)
 
@@ -395,7 +461,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         ids = self.prepare(20)
         first = self.world.peers[0]
         peers = {id: peer for peer, id in ids.items()}
-        board = [{'peerId': id, 'storageOffered': 1} for id in peers]
+        board = [{'peerId': id, 'fleetId': id, 'storageOffered': 1} for id in peers]
         order = self.ranking(first, board, ['big.test'])['big.test']
         newcomer = next(peers[id] for id in order[1:] if peers[id] != first)
         original = {p: id for p, id in ids.items() if p != newcomer}
@@ -473,7 +539,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         while True:
             entries = json.loads(self.world.owc(displaced, 'logs', '--json', '--limit', '100'))['entries']
             if any(e['fields'].get('site') == site and e['fields'].get('holder') == replacement
-                   and e['fields']['what'] == 'keeping site until holder confirms' for e in entries):
+                   and e['fields'].get('message') == 'keeping site until holder confirms' for e in entries):
                 break
             self.assertLess(time.monotonic(), deadline, entries)
             time.sleep(0.5)

@@ -12,8 +12,10 @@ import { control, type QueryResult, type Scope, type Value } from "@/lib/control
 import { toCsv } from "@/lib/csv";
 import { copyText, exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
+import { barMeasure, drawTiles, fitCounts } from "@/features/agent/chart-tiles";
 import {
   buildVegaLiteSpec,
+  chartInk,
   detectUrlColumn,
   isHttpUrl,
   rowsToObjects,
@@ -26,8 +28,8 @@ export type VisualCardProps = {
   visual: VisualDefinition;
   scope: Scope;
   sqlNumber?: number;
-  onOpenSql: (sql: string) => void;
-  onOpenUrl: (url: string) => void;
+  onOpenSql: (sql: string, newResearch?: boolean) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
   onResolved?: (summary: { rows: number; coverage: string; uncertain: boolean }) => void;
   chartRenderer?: (props: { spec: Record<string, unknown>; rows: Record<string, Value>[] }) => ReactNode;
 };
@@ -344,7 +346,7 @@ export function VisualCard({
             type="button"
             size="xs"
             variant="ghost"
-            onClick={() => onOpenSql(visual.sql)}
+            onClick={(event) => onOpenSql(visual.sql, event.metaKey || event.ctrlKey)}
             className="text-muted-foreground hover:text-foreground"
           >
             SQL
@@ -363,7 +365,7 @@ export function VisualCard({
               <Button type="button" size="xs" variant="outline" onClick={() => void query.refetch()}>
                 Retry
               </Button>
-              <Button type="button" size="xs" variant="outline" onClick={() => onOpenSql(visual.sql)}>
+              <Button type="button" size="xs" variant="outline" onClick={(event) => onOpenSql(visual.sql, event.metaKey || event.ctrlKey)}>
                 Inspect SQL
                 <ArrowUpRight />
               </Button>
@@ -403,6 +405,7 @@ export function VisualCard({
             ) : (
               <VegaChart
                 spec={chartSpecResult.spec}
+                dark={dark}
                 onSwitchToTable={() => setView("table")}
                 onOpenSql={() => onOpenSql(visual.sql)}
               />
@@ -427,7 +430,7 @@ export function VisualCard({
                   onSelect={(code) => setSelectedCountry((current) => (current === code ? null : code))}
                   formatValue={(value) => formatMapMetric(value, visual.spec.unit)}
                   formatLabel={(code) => mapData.labels.get(code) ?? regionName(code)}
-                  legendNoDataLabel="Grey: no reading · Map: Natural Earth"
+                  legendNoDataLabel="Faint: no reading · Map: Natural Earth"
                   ariaLabel={`${visual.title} world map`}
                   className={expanded ? "h-96" : "h-60"}
                 />
@@ -553,15 +556,18 @@ function ChartFallback({
   );
 }
 
-function VegaChart({
+export function VegaChart({
   spec,
+  dark,
   onSwitchToTable,
   onOpenSql,
 }: {
   spec: Record<string, unknown>;
+  dark: boolean;
   onSwitchToTable: () => void;
   onOpenSql: () => void;
 }) {
+  const [tileNote, setTileNote] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [rendered, setRendered] = useState(false);
@@ -571,6 +577,7 @@ function VegaChart({
     let finalize: (() => void) | null = null;
     setRenderError(null);
     setRendered(false);
+    setTileNote(null);
 
     const mount = async () => {
       const target = containerRef.current;
@@ -585,6 +592,16 @@ function VegaChart({
           return;
         }
         finalize = embedded.finalize;
+        const measure = barMeasure(spec);
+        if (measure) {
+          const { view } = embedded;
+          const draw = () => {
+            if (!cancelled) setTileNote(drawTiles(view, target, measure, chartInk(dark)));
+          };
+          await fitCounts(view, spec, measure);
+          draw();
+          for (const signal of ["width", "height"]) view.addSignalListener(signal, () => view.runAfter(draw));
+        }
         setRendered(true);
       } catch (error: unknown) {
         if (!cancelled) {
@@ -599,13 +616,18 @@ function VegaChart({
       cancelled = true;
       finalize?.();
     };
-  }, [spec]);
+  }, [spec, dark]);
 
   if (renderError) {
     return <ChartFallback message={renderError} onSwitchToTable={onSwitchToTable} onOpenSql={onOpenSql} />;
   }
 
-  return <div ref={containerRef} className={rendered ? "w-full overflow-x-auto" : "min-h-[240px] w-full overflow-x-auto"} />;
+  return (
+    <>
+      <div ref={containerRef} className={rendered ? "w-full overflow-x-auto" : "min-h-[240px] w-full overflow-x-auto"} />
+      {tileNote && <p className="type-telemetry pt-1.5 text-[10.5px] text-muted-foreground">{tileNote}</p>}
+    </>
+  );
 }
 
 function VisualTable({
@@ -629,7 +651,7 @@ function VisualTable({
   countryColumnIndex: number;
   countryLabel: string | null;
   onClearCountry: () => void;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, newResearch?: boolean) => void;
 }) {
   const explicitUrlColumn = visual.kind === "table" ? visual.spec.url_column : undefined;
   const urlColumnIndex = useMemo(
@@ -683,7 +705,7 @@ function VisualTable({
                   className="inline-flex max-w-full items-center gap-1 text-left font-mono text-info-foreground hover:underline"
                   title={url}
                   aria-label={`Browse ${url}`}
-                  onClick={() => onOpenUrl(url)}
+                  onClick={(event) => onOpenUrl(url, event.metaKey || event.ctrlKey)}
                 >
                   <span className="min-w-0 truncate">{displayUrl}</span>
                   <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />

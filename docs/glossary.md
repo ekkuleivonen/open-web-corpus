@@ -2,7 +2,9 @@
 
 ## Network and fleet
 
-**Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers.
+**Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers. A peer in **solo mode** has not opened or joined a shareable network yet.
+
+**Solo mode** — A local-only peer on one computer that has not created or joined a network yet. It captures, crawls, indexes, queries and saves views locally, with networking disabled and invitations refused. Starting a network promotes it in place; joining a network replaces it in place and imports its local captures and views through the ranking.
 
 **Network ID** — The public identifier of one network. It doesn’t grant access to the network.
 
@@ -44,7 +46,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Capacity** — Total logical CPU cores, memory or space on the filesystem holding the peer’s data. **Available** is an estimate of how much is free now. A **saved limit** caps the contribution even when more is available.
 
-**OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored.
+**OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored, including tables.
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
@@ -52,7 +54,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports in memory, for three days by default.
 
-**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one.
 
 ## Keeping sites
 
@@ -96,7 +98,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Canary** — A periodic browser render triggered on a URL that the **method cache** would otherwise skip, used to confirm that plain HTTP is still sufficient for that **URL layout** and to detect site changes.
 
-**Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container or a stub that failed to load. Flagged as `empty_shell` and excluded from `pages`.
+**Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container, a stub that failed to load or a short page that only says it will send you elsewhere. Flagged as `empty_shell` and excluded from `pages`.
+
+**Transfer limit** — The most a page may load while the browser renders it: 20 MiB, counting everything it sends and receives. A page that passes it is flagged `transfer_limit` and excluded from `pages`, because it may be incomplete. The capture keeps what the page showed by then.
 
 **Takeover** — When a peer stops or cannot answer, the next available peer in the ranking takes over the work. For example, a dispatcher resumes unfinished crawls from saved checkpoints.
 
@@ -108,18 +112,22 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Connected peer** — The peer the desktop app, `owc mcp` or `owc ai` uses for queries, SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
 
-**AI harness** — A local AI assistant program installed on your computer (such as Claude Code) that `owc ai` and the desktop **Agent** tab connect to OWC over ACP and MCP using your own account or API key.
+**AI harness** — A local AI assistant program installed on your computer (such as Claude Code) that `owc ai` and the desktop **Agent** view connect to OWC over ACP and MCP using your own account or API key.
 
 **Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 
-**SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or a desktop **SQL** tab.
+**SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or the desktop **SQL** view.
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 
-**Browse** — The desktop web data browser for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Capture now** to record a fresh version through the ranking.
+**Browse** — The desktop web data browser view for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Capture now** to record a fresh version through the ranking.
 
-**Agent** — A desktop workspace tab where you investigate the corpus with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl or fleet **view** changes against the **connected peer**.
+**Agent** — The desktop investigation view inside a **Research** where you work with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl or fleet **view** changes against the **connected peer**.
 
-**Tab** — An independent workspace in the desktop app: **Browse**, **SQL**, **Agent**, or a singleton operational screen (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**).
+**Research** — An independent scope of work in the desktop app combining **Browse**, **SQL** and **Agent** views while keeping each view’s state intact as you switch between them. Manage researches and peer/network screens (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**) from the auto-hiding left sidebar.
 
-**Start Page** — The blank new-tab screen in the desktop app where you choose between **Browse**, **SQL** and **Agent**.
+**Tile** — A small square the desktop app uses to draw amounts and progress. In a chart, each tile, row or column of tiles stands for a stated amount or share, and an amount above zero always lights at least one. On the world map, each country has one or more tiles, shaded by its value. A tile pulses only while work is unfinished.
+
+**Log level** — How serious a log entry is: `error`, `warn`, `info`, `debug` or `trace`, from most to least serious. `owc logs --level` and the level picker on **Logs** show entries at the chosen level and above.
+
+**Start Page** — The initial **Browse** search screen of a new **Research** in the desktop app.

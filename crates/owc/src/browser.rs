@@ -3,7 +3,6 @@ use std::time::{Duration, SystemTime};
 
 use owc_browser::{Browsers, DidNotStart, SandboxUnavailable, pin};
 use owc_control::BrowserCheck;
-use owc_logs::{Line, Logs};
 use tokio::sync::Notify;
 
 use crate::replication::Replication;
@@ -15,7 +14,6 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 pub(crate) async fn keep_checking(
     browsers: Browsers,
     replication: Arc<Replication>,
-    logs: Logs,
     recheck: Arc<Notify>,
 ) {
     let mut initial = replication.browser_check();
@@ -42,14 +40,12 @@ pub(crate) async fn keep_checking(
             match browsers.reinstall().await {
                 Ok(_) => {
                     reinstalled = true;
-                    logs.write(
-                        Line::new("browser_reinstalled").text("problem", format!("{error:#}")),
-                    );
+                    tracing::warn!(problem = format!("{error:#}"), "browser reinstalled");
                     continue;
                 }
-                Err(failure) => logs.write(
-                    Line::new("browser_reinstall_failed").text("error", format!("{failure:#}")),
-                ),
+                Err(failure) => {
+                    tracing::error!(error = format!("{failure:#}"), "browser reinstall failed");
+                }
             }
         }
         let checked_at = SystemTime::UNIX_EPOCH
@@ -63,11 +59,7 @@ pub(crate) async fn keep_checking(
         };
         match result {
             Ok(proof) => {
-                logs.write(
-                    Line::new("browser_checked")
-                        .text("page", &proof.page)
-                        .text("browser", &proof.browser),
-                );
+                tracing::info!(page = %proof.page, browser = %proof.browser, "browser checked");
                 check.page = Some(proof.page);
                 check.browser = Some(proof.browser);
                 check.sandbox_blocked = false;
@@ -76,12 +68,12 @@ pub(crate) async fn keep_checking(
                 match browsers.remove_unused().await {
                     Ok(removed) => {
                         for version in removed {
-                            logs.write(Line::new("browser_removed").text("version", &version));
+                            tracing::info!(%version, "browser removed");
                         }
                     }
-                    Err(error) => logs.write(
-                        Line::new("browser_cleanup_failed").text("error", format!("{error:#}")),
-                    ),
+                    Err(error) => {
+                        tracing::warn!(error = format!("{error:#}"), "browser cleanup failed");
+                    }
                 }
                 wait = FIRST_WAIT;
                 recheck.notified().await;
@@ -101,10 +93,10 @@ pub(crate) async fn keep_checking(
                     LONGEST_WAIT
                 };
                 let delay = wait.min(cap);
-                logs.write(
-                    Line::new("browser_check_failed")
-                        .text("problem", &problem)
-                        .number("retry_in_seconds", delay.as_secs()),
+                tracing::warn!(
+                    problem = %problem,
+                    retry_in_seconds = delay.as_secs(),
+                    "browser check failed"
                 );
                 check.problem = Some(problem);
                 check.sandbox_blocked = is_sandbox;

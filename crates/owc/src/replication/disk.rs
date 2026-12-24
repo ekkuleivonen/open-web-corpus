@@ -141,8 +141,7 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<SealedChunk>> {
 }
 
 pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
-    let mut total =
-        owc_store::index_input_bytes(dir)? + super::dispatch::inventory(dir, true, network)?.0;
+    let mut total = super::dispatch::inventory(dir, true, network)?.0;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
@@ -156,6 +155,33 @@ pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
         total += file.metadata()?.len();
     }
     Ok(total)
+}
+
+pub(super) fn index_bytes(dir: &Path) -> io::Result<u64> {
+    let mut total = 0;
+    let mut folders = vec![dir.join("index/parsed"), dir.join("parts")];
+    while let Some(folder) = folders.pop() {
+        let Some(entries) = existing(fs::read_dir(folder))? else {
+            continue;
+        };
+        for entry in entries {
+            let entry = entry?;
+            match existing(entry.metadata())? {
+                Some(meta) if meta.is_dir() => folders.push(entry.path()),
+                Some(meta) => total += meta.len(),
+                None => (),
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn existing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -11,13 +11,15 @@ use owc::display::{
     parse_gib_bytes, short_id, terminal_prose_width, wrap_prose, write_stderr, write_stdout,
 };
 use owc::format::start_command_hint;
-use owc::network::{Joined, Membership, Network, Protection};
+use owc::network::{Joined, Membership, Network, Protection, SOLO_REFUSAL};
 use owc_control::remote::{self, Computer, PeerState, Remote};
-use owc_control::{Contribution, MAX_INVITATION, check_socket_path, peer_dir};
+use owc_control::{Contribution, MAX_INVITATION, check_network_name, check_socket_path, peer_dir};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
 use tokio::time::{Duration, timeout};
+
+use owc::solo_import::{SoloImportManifest, seal_solo_store, staged_dir, write_manifest};
 
 use super::replace::{self, Found};
 
@@ -57,6 +59,9 @@ pub struct Add {
 impl Add {
     pub async fn run(mut self, folder: &Path) -> Result<Option<String>, String> {
         let (saved, key) = Membership::load(folder)?;
+        if saved.solo {
+            return Err(SOLO_REFUSAL.into());
+        }
         let name = super::reads::network_label(saved.network.name.as_deref());
         let native = self.reviewed.is_some();
         let computer: Computer = if let Some(json) = self.reviewed {
@@ -415,14 +420,28 @@ impl Start {
         data_flag: Option<&Path>,
         name: Option<String>,
         protection: Protection,
+        solo: bool,
     ) -> Result<Option<String>, String> {
         let existing = replace::found(data)?;
+        if !solo
+            && !self.replace
+            && let Some(found) = &existing
+            && found.is_solo()
+        {
+            return self
+                .promote_solo(data, data_flag, name, protection, found)
+                .await;
+        }
         let theme = Theme::for_stderr();
-        let name = match name {
-            None if !self.yes && !self.review => Some(ask_text("Network name:", &theme)?),
-            other => other,
+        let name = if solo {
+            None
+        } else {
+            match name {
+                None if !self.yes && !self.review => Some(ask_text("Network name:", &theme)?),
+                other => other,
+            }
         };
-        let fingerprint = blake3::hash(&serde_json::to_vec(&(&name, protection)).unwrap());
+        let fingerprint = blake3::hash(&serde_json::to_vec(&(&name, protection, solo)).unwrap());
         let network = Network::create(name, protection)?;
         self.finish(
             data,
@@ -431,11 +450,176 @@ impl Start {
                 network,
                 fleet: None,
             },
-            "create",
+            if solo { "solo" } else { "create" },
             fingerprint,
             existing,
+            solo,
         )
         .await
+    }
+
+    async fn promote_solo(
+        mut self,
+        data: &Path,
+        data_flag: Option<&Path>,
+        name: Option<String>,
+        protection: Protection,
+        found: &Found,
+    ) -> Result<Option<String>, String> {
+        let folder = peer_dir(data);
+        let (mut saved, _) = Membership::load(&folder)?;
+        if !saved.solo {
+            return Err("this peer is already in a network".into());
+        }
+        if protection != saved.network.protection {
+            return Err(
+                "cannot change network protection settings when starting a network from solo mode"
+                    .into(),
+            );
+        }
+        let theme = Theme::for_stderr();
+        let name = match name {
+            None if !self.yes && !self.review => Some(ask_text("Network name:", &theme)?),
+            other => other,
+        };
+        if let Some(label) = &name {
+            check_network_name(label)?;
+        }
+        let label = super::reads::network_label(name.as_deref());
+        let fingerprint = blake3::hash(
+            &serde_json::to_vec(&("promote", &name, protection, found.key())).unwrap(),
+        );
+        let recommended = Limits::recommended(data);
+        if self.review {
+            return Ok(Some(
+                json!({
+                    "name": label,
+                    "action": "promote",
+                    "recommended": recommended,
+                    "fingerprint": fingerprint.to_string(),
+                    "replaces": null,
+                })
+                .to_string(),
+            ));
+        }
+        if self
+            .reviewed
+            .as_ref()
+            .is_some_and(|id| *id != fingerprint.to_string())
+        {
+            return Err("the setup details changed; review again".into());
+        }
+        if self.reviewed.is_some() {
+            if self.limits.disk_bytes.is_none() && recommended.disk_bytes.is_some() {
+                return Err("the setup details changed; review again".into());
+            }
+            for (limit, max) in [
+                (self.limits.cpu_millicores, recommended.cpu_millicores),
+                (self.limits.memory_bytes, recommended.memory_bytes),
+                (self.limits.disk_bytes, recommended.disk_bytes),
+            ] {
+                if limit.is_some_and(|n| max.is_none_or(|r| n > r)) {
+                    return Err(
+                        "the computer’s resources changed; review the contribution again".into(),
+                    );
+                }
+            }
+        }
+        let stderr_tty = io::stderr().is_terminal();
+        let stderr_theme = Theme::for_stderr();
+        let width = terminal_prose_width(stderr_tty);
+        if !self.yes {
+            if !stderr_tty {
+                return Err(TERMINAL.into());
+            }
+            write_stderr(&format!(
+                "\n{}\n{}",
+                stderr_theme.heading(label),
+                wrap_prose(
+                    "Start a new network and fleet using your captures, crawls and saved views.",
+                    width
+                )
+            ));
+            let action_label = if self.no_start {
+                "Promote peer"
+            } else {
+                "Start network"
+            };
+            confirm(
+                label,
+                &recommended,
+                &mut self.limits,
+                action_label,
+                "this computer",
+                &stderr_theme,
+                width,
+            )?;
+        }
+        let existing_limits = Limits::read(&folder).unwrap_or_default();
+        if self.yes && self.reviewed.is_none() {
+            self.limits.cpu_millicores = self
+                .limits
+                .cpu_millicores
+                .or(existing_limits.cpu_millicores);
+            self.limits.memory_bytes = self.limits.memory_bytes.or(existing_limits.memory_bytes);
+            self.limits.disk_bytes = self.limits.disk_bytes.or(existing_limits.disk_bytes);
+        }
+        if let Some(cap) = self.limits.disk_bytes {
+            if recommended.disk_bytes.is_none_or(|rec| cap > rec)
+                && existing_limits.disk_bytes != Some(cap)
+            {
+                return Err("storage limit exceeds the recommended contribution".into());
+            }
+        } else if let Some(rec) = recommended.disk_bytes.filter(|n| *n > 0) {
+            self.limits.disk_bytes = Some(rec);
+        }
+        if !self.no_start {
+            check_socket_path(&folder).map_err(|e| e.to_string())?;
+        }
+        let setup_lock = replace::lock_setup(data)?;
+        let lock = replace::stop_and_lock(&folder).await?;
+        if replace::found_locked(data)?.map(|now| now.key()) != Some(found.key()) {
+            return Err("the data folder changed since the review; review again".into());
+        }
+        saved.promote(&folder, name)?;
+        if self.limits != existing_limits && self.limits != Limits::default() {
+            self.limits.replace(&folder).map_err(|e| e.to_string())?;
+        }
+        drop(lock);
+        drop(setup_lock);
+        let result = if self.no_start {
+            let stdout_theme = Theme::for_stdout();
+            Some(format!(
+                "{} Network started ({} · peer {} · stopped)\nStart it with `{}`.",
+                stdout_theme.ok("✓"),
+                super::reads::network_heading(saved.network.name.as_deref(), &saved.network.id()),
+                short_id(&saved.peer.to_string()),
+                start_command_hint(data_flag),
+            ))
+        } else {
+            let peers = if self.reviewed.is_some() {
+                super::Peers::Unwatched
+            } else {
+                super::Peers::Known
+            };
+            super::run_peer_start(data, peers).await.map_err(|e| {
+                format!(
+                    "network started; check `owc status` and use `owc peer start` if stopped, not setup: {e}"
+                )
+            })?
+        };
+        if self.reviewed.is_some() {
+            return Ok(Some(saved.peer.to_string()));
+        }
+        if let Some(output) = result {
+            write_stdout(&output);
+        }
+        let warning = wrap_prose(
+            "Warning: save your fleet secret somewhere safe away from this computer with `owc fleet backup <file>`. Anyone with it can act as your fleet. OWC cannot recover it for you.",
+            width,
+        );
+        write_stderr(&format!("\n{}", stderr_theme.warn(warning)));
+        Ok(None)
     }
 
     pub async fn join(
@@ -504,10 +688,12 @@ impl Start {
             action,
             fingerprint.finalize(),
             existing,
+            false,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn finish(
         mut self,
         data: &Path,
@@ -516,6 +702,7 @@ impl Start {
         action: &str,
         fingerprint: blake3::Hash,
         existing: Option<Found>,
+        solo: bool,
     ) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
         let Joined { network, fleet } = joined;
@@ -528,7 +715,16 @@ impl Start {
                 "this computer’s peer is already in {current}; start it with `owc peer start`"
             ));
         }
+        let migrating_solo =
+            !solo && !self.replace && existing.as_ref().is_some_and(Found::is_solo);
+        if migrating_solo && staged_dir(data).try_exists().map_err(|e| e.to_string())? {
+            return Err(
+                "a previous solo import is still in progress; wait for it to finish before joining another network"
+                    .into(),
+            );
+        }
         if let Some(found) = &existing
+            && !migrating_solo
             && self.yes
             && !self.replace
         {
@@ -543,7 +739,28 @@ impl Start {
         };
         let recommended = Limits::recommended(data);
         if self.review {
-            return Ok(Some(json!({"name":name, "action":action, "recommended":recommended, "fingerprint":fingerprint.to_string(), "replaces": existing.as_ref().map(Found::json)}).to_string()));
+            let replaces = if migrating_solo {
+                None
+            } else {
+                existing.as_ref().map(Found::json)
+            };
+            let migrates_solo = existing.as_ref().filter(|_| migrating_solo).map(|found| {
+                json!({
+                    "archiveFiles": found.archive_files(),
+                    "archiveBytes": found.archive_bytes(),
+                })
+            });
+            return Ok(Some(
+                json!({
+                    "name": name,
+                    "action": action,
+                    "recommended": recommended,
+                    "fingerprint": fingerprint.to_string(),
+                    "replaces": replaces,
+                    "migratesSolo": migrates_solo,
+                })
+                .to_string(),
+            ));
         }
         if self
             .reviewed
@@ -576,6 +793,7 @@ impl Start {
                 return Err(TERMINAL.into());
             }
             let summary = match action {
+                "solo" => "Start in solo mode on this computer without networking.",
                 "create" => "Start a new network and fleet.",
                 "network" => "Join with your own new fleet.",
                 "recover" => {
@@ -589,12 +807,22 @@ impl Start {
                 wrap_prose(summary, width)
             ));
             if let Some(found) = &existing {
-                write_stderr(&format!(
-                    "\n{}",
-                    stderr_theme.warn(wrap_prose(&found.describe(), width))
-                ));
-                if !ask_confirm("Delete it and continue?", &stderr_theme)? {
-                    return Err("setup cancelled; nothing was deleted".into());
+                if migrating_solo {
+                    write_stderr(&format!(
+                        "\n{}",
+                        stderr_theme.muted(wrap_prose(
+                            "Your captures and saved views will automatically move into this network. Crawl history won’t transfer.",
+                            width
+                        ))
+                    ));
+                } else {
+                    write_stderr(&format!(
+                        "\n{}",
+                        stderr_theme.warn(wrap_prose(&found.describe(), width))
+                    ));
+                    if !ask_confirm("Delete it and continue?", &stderr_theme)? {
+                        return Err("setup cancelled; nothing was deleted".into());
+                    }
                 }
             }
             let action_label = if self.no_start {
@@ -622,41 +850,125 @@ impl Start {
         if !self.no_start {
             check_socket_path(&folder).map_err(|e| e.to_string())?;
         }
-        if let Some(found) = &existing {
-            replace::delete(data, found).await?;
-        }
-        fs::create_dir_all(data).map_err(|e| e.to_string())?;
-        let stage = tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(data)
-            .map_err(|e| e.to_string())?;
-        self.limits.save(stage.path()).map_err(|e| e.to_string())?;
-        let saved = match fleet {
-            Some(fleet) => network.initialise_fleet(stage.path(), fleet),
-            None => network.initialise(stage.path()),
-        }
-        .map_err(|e| e.to_string())?;
-        renameat_with(CWD, stage.path(), CWD, &folder, RenameFlags::NOREPLACE).map_err(|e| {
-            if folder.exists() {
-                DUPLICATE.to_owned()
-            } else {
-                e.to_string()
+        let saved = if migrating_solo {
+            let found = existing.as_ref().unwrap();
+            let setup_lock = replace::lock_setup(data)?;
+            let staged = staged_dir(data);
+            if staged.try_exists().map_err(|e| e.to_string())? {
+                return Err(
+                    "a previous solo import is still in progress; wait for it to finish before joining another network"
+                        .into(),
+                );
             }
-        })?;
-        File::open(data)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|e| format!("peer created; check `owc status` before continuing: {e}"))?;
+            let lock = replace::stop_and_lock(&folder).await?;
+            if replace::found_locked(data)?.map(|now| now.key()) != Some(found.key()) {
+                return Err("the data folder changed since the review; review again".into());
+            }
+            let (source_saved, _) = Membership::load(&folder)?;
+            if !source_saved.solo {
+                return Err("the data folder changed since the review; review again".into());
+            }
+            let stage = tempfile::Builder::new()
+                .prefix(replace::SOLO_STAGE_PREFIX)
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(data)
+                .map_err(|e| e.to_string())?;
+            self.limits.save(stage.path()).map_err(|e| e.to_string())?;
+            let target_saved = match fleet {
+                Some(fleet) => network.initialise_fleet(stage.path(), fleet),
+                None => network.initialise(stage.path()),
+            }
+            .map_err(|e| e.to_string())?;
+            drop(lock);
+            seal_solo_store(&folder)?;
+            let manifest = SoloImportManifest {
+                source_peer: source_saved.peer,
+                source_network_id: source_saved.network.network_id(),
+                target_peer: target_saved.peer,
+                target_network_id: target_saved.network.network_id(),
+                target_fleet_id: target_saved.fleet_id,
+                views_done: false,
+                skipped_views: Vec::new(),
+                total_captures: 0,
+                imported_captures: 0,
+            };
+            write_manifest(&folder, &manifest)?;
+            let stage_path = stage.keep();
+            if let Err(error) = renameat_with(CWD, &folder, CWD, &staged, RenameFlags::NOREPLACE) {
+                let _ = fs::remove_dir_all(&stage_path);
+                return Err(format!("could not stage solo peer: {error}"));
+            }
+            let _ = File::open(data).and_then(|dir| dir.sync_all());
+            if let Err(error) =
+                renameat_with(CWD, &stage_path, CWD, &folder, RenameFlags::NOREPLACE)
+            {
+                let _ = fs::rename(&staged, &folder);
+                let _ = owc::solo_import::remove_manifest(&folder);
+                let _ = fs::remove_dir_all(&stage_path);
+                let _ = File::open(data).and_then(|dir| dir.sync_all());
+                return Err(format!("could not install joined peer: {error}"));
+            }
+            File::open(data)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| format!("peer created; check `owc status` before continuing: {e}"))?;
+            drop(setup_lock);
+            target_saved
+        } else {
+            let setup_lock = replace::lock_setup(data)?;
+            if let Some(found) = &existing {
+                replace::delete_locked(data, found).await?;
+            }
+            let stage = tempfile::Builder::new()
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(data)
+                .map_err(|e| e.to_string())?;
+            self.limits.save(stage.path()).map_err(|e| e.to_string())?;
+            let saved = match fleet {
+                Some(fleet) => network.initialise_fleet(stage.path(), fleet),
+                None if solo => network.initialise_solo(stage.path()),
+                None => network.initialise(stage.path()),
+            }
+            .map_err(|e| e.to_string())?;
+            renameat_with(CWD, stage.path(), CWD, &folder, RenameFlags::NOREPLACE).map_err(
+                |e| {
+                    if folder.exists() {
+                        DUPLICATE.to_owned()
+                    } else {
+                        e.to_string()
+                    }
+                },
+            )?;
+            File::open(data)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| format!("peer created; check `owc status` before continuing: {e}"))?;
+            drop(setup_lock);
+            saved
+        };
         let result = if self.no_start {
             let stdout_theme = Theme::for_stdout();
+            let heading = if solo {
+                format!(
+                    "{} Solo peer created (peer {} · stopped)",
+                    stdout_theme.ok("✓"),
+                    short_id(&saved.peer.to_string()),
+                )
+            } else {
+                format!(
+                    "{} Peer created ({} · peer {} · stopped)",
+                    stdout_theme.ok("✓"),
+                    super::reads::network_heading(
+                        saved.network.name.as_deref(),
+                        &saved.network.id()
+                    ),
+                    short_id(&saved.peer.to_string()),
+                )
+            };
             Some(format!(
-                "{} Peer created ({} · peer {} · stopped)\nStart it with `{}`.",
-                stdout_theme.ok("✓"),
-                super::reads::network_heading(saved.network.name.as_deref(), &saved.network.id()),
-                short_id(&saved.peer.to_string()),
+                "{heading}\nStart it with `{}`.",
                 start_command_hint(data_flag),
             ))
         } else {
-            let peers = if self.reviewed.is_some() {
+            let peers = if self.reviewed.is_some() || solo {
                 super::Peers::Unwatched
             } else if action == "create" {
                 super::Peers::Known

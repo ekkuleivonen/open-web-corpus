@@ -759,13 +759,7 @@ fn local_sql_offsets_follow_the_signed_original_across_reordering_and_sealing() 
     store.keep_rows(&segment(), &captures[0]).unwrap();
     drop(store);
     let mut store = Store::open(dir.path()).unwrap();
-    assert_eq!(
-        store
-            .keep_rows(&segment(), &captures[2])
-            .unwrap()
-            .input_bytes,
-        0
-    );
+    store.keep_rows(&segment(), &captures[2]).unwrap();
     assert_eq!(store.verify().unwrap(), 3);
     let rows = store.captures(&segment()).unwrap();
     assert_eq!(rows.len(), 2);
@@ -805,13 +799,7 @@ fn a_stale_replay_check_cannot_duplicate_a_capture_or_stop_the_next_archive() {
     assert!(store.commit_rows(stale).is_err());
     let replay = store.plan_rows(&segment(), &first);
     store.original(&segment(), &mut next).unwrap();
-    assert_eq!(
-        store
-            .commit_rows(replay.prepare().unwrap())
-            .unwrap()
-            .input_bytes,
-        0
-    );
+    store.commit_rows(replay.prepare().unwrap()).unwrap();
     fs::write(segment_dir(dir.path()).join("head.tmp"), b"occupied").unwrap();
     assert!(store.keep_rows(&segment(), &next).is_err());
     assert!(store.unconfirmed());
@@ -1090,7 +1078,7 @@ fn receive_sealed_ignores_an_already_sealed_chunk_without_breaking_the_store() -
     let file = store.open_chunk(site).unwrap();
     let sealed = store.seal()?.unwrap();
     let bytes = fs::read(&sealed)?;
-    assert_eq!(store.receive_sealed(site, file, &bytes)?, 0);
+    store.receive_sealed(site, file, &bytes)?;
     assert!(!store.is_broken());
     assert!(open_warc(home.path()).is_none());
     assert_eq!(store.sealed_chunks(site)?, [file]);

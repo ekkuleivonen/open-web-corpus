@@ -274,9 +274,9 @@ impl Store {
             end: fresh.len() as u64,
             hash: *blake3::hash(&fresh).as_bytes(),
         };
-        let before = self.segment_bytes(site)?;
+        let before = self.sealed_chunk_bytes(site)?;
         self.receive_sealed(site, file, &fresh)?;
-        Ok(self.segment_bytes(site)? - before)
+        Ok(self.sealed_chunk_bytes(site)? - before)
     }
 
     pub fn compact_split(&mut self, split: &Split) -> io::Result<(u64, u64)> {
@@ -287,15 +287,6 @@ impl Store {
             &split.staying,
             false,
         )
-    }
-
-    fn segment_bytes(&self, site: &str) -> io::Result<u64> {
-        let mut size = self.sealed_chunk_bytes(site)?;
-        if self.has_site(site) {
-            size +=
-                offsets(&self.segment_dir(&Segment::from_key(site)))? + fingerprint::INPUT_BYTES;
-        }
-        Ok(size)
     }
 
     pub fn replace_segment(
@@ -316,7 +307,7 @@ impl Store {
         if original.iter().any(|f| !old.contains(f)) {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        let before = self.segment_bytes(site)?;
+        let before = self.sealed_chunk_bytes(site)?;
         let segment = Segment::from_key(site);
         let stage = self.dir.join("compacting.tmp");
         remove_dir(&stage)?;
@@ -388,7 +379,7 @@ impl Store {
             self.replay_filter = None;
             self.broken = false;
             self.tell();
-            Ok((before, self.segment_bytes(site)?))
+            Ok((before, self.sealed_chunk_bytes(site)?))
         })?
     }
 }

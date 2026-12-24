@@ -1,17 +1,16 @@
-import { ArrowLeft, ArrowRight, Compass, Globe, Search, SquareTerminal, UserPlus, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Globe, Search, UserPlus, X } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
-import { setupIntent } from "@/app/session";
-import { TabsProvider, useOptionalTabs, useTabs } from "@/app/tabs";
+import { ResearchProvider, useOptionalResearch, useResearch } from "@/app/research";
 import {
-  type BrowseTab,
+  type BrowseState,
   canBrowseBack,
   canBrowseForward,
   canBrowseReload,
   committedBrowseInput,
-  isBlankBrowseTab,
-  tabElementId,
-} from "@/app/tabs-state";
-import { AgentIcon } from "@/components/icons/agent-icon";
+  isBlankBrowse,
+  researchElementId,
+} from "@/app/research-state";
+import { setupIntent } from "@/app/session";
 import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import {
   CorpusTelemetry,
@@ -39,45 +38,65 @@ const STARTER_CHIPS = [
 
 export function BrowseScreen({
   scope,
-  tab,
+  researchId,
+  browse,
   active,
 }: {
   scope?: Scope;
-  tab?: BrowseTab;
+  researchId?: string;
+  browse?: BrowseState;
   active?: boolean;
 } = {}) {
-  const existing = useOptionalTabs();
+  const existing = useOptionalResearch();
   if (existing) {
-    if (tab) {
-      return <BrowseTabContent tab={tab} active={active ?? existing.activeId === tab.id} />;
+    if (researchId && browse) {
+      return (
+        <BrowseContent
+          researchId={researchId}
+          browse={browse}
+          active={active ?? (existing.operationalView === null && existing.activeResearchId === researchId && existing.active.view === "browse")}
+        />
+      );
     }
-    if (existing.active.kind === "browse") {
-      return <BrowseTabContent tab={existing.active} active={active ?? true} />;
-    }
-    return null;
+    return (
+      <BrowseContent
+        researchId={existing.active.id}
+        browse={existing.active.browse}
+        active={active ?? (existing.operationalView === null && existing.active.view === "browse")}
+      />
+    );
   }
   if (!scope) {
-    throw new Error("BrowseScreen requires TabsProvider or a scope prop");
+    throw new Error("BrowseScreen requires ResearchProvider or a scope prop");
   }
   return (
-    <TabsProvider scope={scope}>
+    <ResearchProvider scope={scope}>
       <ActiveBrowseScreen />
-    </TabsProvider>
+    </ResearchProvider>
   );
 }
 
-function keyboardFocusIsOnTab(tabId: string): boolean {
+function keyboardFocusIsOnChrome(researchId: string): boolean {
   const focused = document.activeElement;
-  return focused?.id === tabElementId(tabId) && focused.matches(":focus-visible");
+  if (!focused) return false;
+  if (focused.id === researchElementId(researchId) && focused.matches(":focus-visible")) return true;
+  return Boolean(focused.closest('header [role="tablist"], aside[aria-label="Researches and navigation"]'));
 }
 
 function ActiveBrowseScreen() {
-  const { active } = useTabs();
-  if (active.kind !== "browse") return null;
-  return <BrowseTabContent tab={active} active={true} />;
+  const { active } = useResearch();
+  return <BrowseContent researchId={active.id} browse={active.browse} active={true} />;
 }
 
-function BrowseToolbar({ tab, inputRef }: { tab: BrowseTab; inputRef: RefObject<HTMLInputElement | null> }) {
+function BrowseToolbar({
+  researchId,
+  browse,
+  inputRef,
+}: {
+  researchId: string;
+  browse: BrowseState;
+  inputRef: RefObject<HTMLInputElement | null>;
+}) {
   const {
     setBrowseDraft,
     submitBrowse,
@@ -85,18 +104,18 @@ function BrowseToolbar({ tab, inputRef }: { tab: BrowseTab; inputRef: RefObject<
     goBrowseForward,
     reloadBrowse,
     cancelBrowse,
-  } = useTabs();
+  } = useResearch();
 
-  const canBack = canBrowseBack(tab);
-  const canForward = canBrowseForward(tab);
-  const canReload = canBrowseReload(tab);
-  const committedInput = committedBrowseInput(tab);
+  const canBack = canBrowseBack(browse);
+  const canForward = canBrowseForward(browse);
+  const canReload = canBrowseReload(browse);
+  const committedInput = committedBrowseInput(browse);
   const backTitle = isMac ? "Back (⌘[)" : "Back (Alt+←)";
   const forwardTitle = isMac ? "Forward (⌘])" : "Forward (Alt+→)";
 
   function handleOmniboxRevert() {
-    if (!tab.loading && committedInput !== null && tab.draft !== committedInput) {
-      setBrowseDraft(tab.id, committedInput);
+    if (!browse.loading && committedInput !== null && browse.draft !== committedInput) {
+      setBrowseDraft(researchId, committedInput);
     }
   }
 
@@ -114,7 +133,7 @@ function BrowseToolbar({ tab, inputRef }: { tab: BrowseTab; inputRef: RefObject<
           aria-label="Back"
           title={backTitle}
           disabled={!canBack}
-          onClick={() => goBrowseBack(tab.id)}
+          onClick={() => goBrowseBack(researchId)}
         >
           <ArrowLeft />
         </Button>
@@ -125,21 +144,21 @@ function BrowseToolbar({ tab, inputRef }: { tab: BrowseTab; inputRef: RefObject<
           aria-label="Forward"
           title={forwardTitle}
           disabled={!canForward}
-          onClick={() => goBrowseForward(tab.id)}
+          onClick={() => goBrowseForward(researchId)}
         >
           <ArrowRight />
         </Button>
       </div>
       <OmniboxInput
-        value={tab.draft}
-        onChange={(value) => setBrowseDraft(tab.id, value)}
-        onSubmit={(value) => submitBrowse(tab.id, value)}
-        onCancel={() => cancelBrowse(tab.id)}
+        value={browse.draft}
+        onChange={(value) => setBrowseDraft(researchId, value)}
+        onSubmit={(value) => submitBrowse(researchId, value)}
+        onCancel={() => cancelBrowse(researchId)}
         onEscape={handleOmniboxRevert}
         onBlur={handleOmniboxRevert}
-        onReload={canReload ? () => reloadBrowse(tab.id) : undefined}
+        onReload={canReload ? () => reloadBrowse(researchId) : undefined}
         canReload={canReload}
-        loading={tab.loading}
+        loading={browse.loading}
         placeholder="Enter a URL or search saved pages…"
         inputRef={inputRef}
         className="flex-1"
@@ -148,58 +167,107 @@ function BrowseToolbar({ tab, inputRef }: { tab: BrowseTab; inputRef: RefObject<
   );
 }
 
-function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) {
+function BrowseContent({
+  researchId,
+  browse,
+  active,
+}: {
+  researchId: string;
+  browse: BrowseState;
+  active: boolean;
+}) {
   const {
     scope,
-    openSqlTab,
-    openAgentTab,
-    openUtilityTab,
-    convertBlankTabToSql,
-    convertBlankTabToAgent,
+    openBrowse,
+    openSql,
+    openOperational,
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,
     fetchBrowseUrl,
     selectBrowsePageTab,
+    goBrowseBack,
+    goBrowseForward,
     reloadBrowse,
     cancelBrowse,
     fillBrowseStarter,
     registerBrowseInput,
-  } = useTabs();
+  } = useResearch();
 
-  const blank = isBlankBrowseTab(tab);
-  const looksLikeUrl = detectUrlCandidate(tab.draft) !== null;
+  const blank = isBlankBrowse(browse);
+  const canForwardFromStart = blank && canBrowseForward(browse);
+  const backTitle = isMac ? "Back (⌘[)" : "Back (Alt+←)";
+  const forwardTitle = isMac ? "Forward (⌘])" : "Forward (Alt+→)";
+  const looksLikeUrl = detectUrlCandidate(browse.draft) !== null;
   const startInputRef = useRef<HTMLInputElement | null>(null);
   const toolbarInputRef = useRef<HTMLInputElement | null>(null);
   const corpus = useStartPageCorpus(scope, active && blank);
   const liveChips = buildBrowseCorpusChips(corpus);
   const changeConnection = useChangeConnection();
-  const isSolo = corpus.boardPeers !== null && corpus.boardPeers <= 1;
+  const isSinglePeerNetwork = !corpus.solo && corpus.boardPeers !== null && corpus.boardPeers <= 1;
 
   useEffect(() => {
     const input = blank ? startInputRef.current : toolbarInputRef.current;
-    registerBrowseInput(tab.id, input);
-    return () => registerBrowseInput(tab.id, null);
-  }, [tab.id, blank, active, registerBrowseInput]);
+    registerBrowseInput(researchId, input);
+    return () => registerBrowseInput(researchId, null);
+  }, [researchId, blank, active, registerBrowseInput]);
 
   useEffect(() => {
-    if (active && blank && !keyboardFocusIsOnTab(tab.id)) {
+    if (active && blank && !keyboardFocusIsOnChrome(researchId)) {
       startInputRef.current?.focus();
     }
-  }, [active, blank, tab.id]);
+  }, [active, blank, researchId]);
+
+  const handleOpenUrl = (url: string, newResearch = false) => {
+    if (newResearch) {
+      openBrowse(url, { newResearch: true, autoFetch: true });
+      return;
+    }
+    openBrowseUrl(researchId, url);
+  };
 
   return (
-    <div hidden={!active} className="flex min-h-0 flex-1 flex-col">
-      {!blank && <BrowseToolbar tab={tab} inputRef={toolbarInputRef} />}
+    <div id={`research-panel-${researchId}-browse`} role="tabpanel" hidden={!active} className="flex min-h-0 flex-1 flex-col">
+      {!blank ? (
+        <BrowseToolbar researchId={researchId} browse={browse} inputRef={toolbarInputRef} />
+      ) : canForwardFromStart ? (
+        <div
+          role="toolbar"
+          aria-label="Browse history"
+          className="flex h-10 shrink-0 items-center gap-1 border-b bg-background px-3"
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Back"
+            title={backTitle}
+            disabled
+            onClick={() => goBrowseBack(researchId)}
+          >
+            <ArrowLeft />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Forward"
+            title={forwardTitle}
+            onClick={() => goBrowseForward(researchId)}
+          >
+            <ArrowRight />
+          </Button>
+        </div>
+      ) : null}
       <div
-        aria-busy={tab.loading}
+        aria-busy={browse.loading}
         className={`flex min-h-0 flex-1 flex-col overflow-hidden transition-opacity ${
-          tab.loading && tab.view.kind !== "landing" && tab.view.kind !== "fetching"
+          browse.loading && browse.view.kind !== "landing" && browse.view.kind !== "fetching"
             ? "pointer-events-none opacity-60"
             : ""
         }`}
       >
-        {tab.view.kind === "landing" ? (
+        {browse.view.kind === "landing" ? (
           blank ? (
             active ? (
               <div className="flex flex-1 flex-col items-center justify-start overflow-y-auto px-6 pt-[19.5vh] pb-16">
@@ -207,71 +275,20 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                   <StartPageMark />
                   <CorpusTelemetry
                     corpus={corpus}
-                    onOpenNetwork={() => openUtilityTab("network")}
-                    onOpenCorpusSql={() => openSqlTab(HOSTS_OVERVIEW_SQL)}
+                    onOpenNetwork={() => openOperational("network")}
+                    onOpenCorpusSql={() => openSql(HOSTS_OVERVIEW_SQL)}
                   />
-                  <div
-                    role="group"
-                    aria-label="New tab mode"
-                    className="mb-6 inline-flex rounded-xl border border-border bg-card p-1"
-                  >
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="segment"
-                      aria-pressed={true}
-                      onClick={() => startInputRef.current?.focus()}
-                      className="h-7 min-w-24 px-3.5"
-                    >
-                      <Compass className="size-3.5" />
-                      Browse
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="segment"
-                      aria-pressed={false}
-                      onClick={() => {
-                        if (tab.draft.trim().length > 0) {
-                          openSqlTab();
-                        } else {
-                          convertBlankTabToSql(tab.id);
-                        }
-                      }}
-                      className="h-7 min-w-24 px-3.5"
-                    >
-                      <SquareTerminal className="size-3.5" />
-                      SQL
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="segment"
-                      aria-pressed={false}
-                      onClick={() => {
-                        if (tab.draft.trim().length > 0) {
-                          openAgentTab({ draft: tab.draft.trim() });
-                        } else {
-                          convertBlankTabToAgent(tab.id);
-                        }
-                      }}
-                      className="h-7 min-w-24 px-3.5"
-                    >
-                      <AgentIcon className="size-3.5" />
-                      Agent
-                    </Button>
-                  </div>
 
                   <form
                     role="search"
                     className="mb-7 flex h-13 w-full max-w-2xl items-center gap-3 rounded-full border border-border bg-card pl-5 pr-2.5 transition-colors focus-within:border-input"
                     onSubmit={(event) => {
                       event.preventDefault();
-                      submitBrowse(tab.id, tab.draft);
+                      submitBrowse(researchId, browse.draft);
                     }}
                   >
                     <span className="flex shrink-0 items-center text-muted-foreground" aria-hidden="true">
-                      {tab.loading ? (
+                      {browse.loading ? (
                         <LoadingTiles />
                       ) : looksLikeUrl ? (
                         <Globe className="size-4.5" />
@@ -287,11 +304,11 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                       autoComplete="off"
                       autoCapitalize="none"
                       spellCheck={false}
-                      value={tab.draft}
-                      onChange={(event) => setBrowseDraft(tab.id, event.target.value)}
+                      value={browse.draft}
+                      onChange={(event) => setBrowseDraft(researchId, event.target.value)}
                       className="h-full min-w-0 flex-1 bg-transparent py-0 text-[15px] leading-none text-foreground outline-none placeholder:text-muted-foreground"
                     />
-                    {tab.draft.length > 0 && !tab.loading && (
+                    {browse.draft.length > 0 && !browse.loading && (
                       <Button
                         type="button"
                         variant="ghost"
@@ -300,7 +317,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                         title="Clear"
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
-                          setBrowseDraft(tab.id, "");
+                          setBrowseDraft(researchId, "");
                           startInputRef.current?.focus();
                         }}
                         className="rounded-full"
@@ -308,12 +325,12 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                         <X />
                       </Button>
                     )}
-                    {tab.loading ? (
+                    {browse.loading ? (
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={() => cancelBrowse(tab.id)}
+                        onClick={() => cancelBrowse(researchId)}
                         className="h-8 rounded-full px-4 text-xs font-medium"
                       >
                         Cancel
@@ -322,7 +339,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                       <Button
                         type="submit"
                         size="sm"
-                        disabled={!tab.draft.trim()}
+                        disabled={!browse.draft.trim()}
                         className="h-8 rounded-full px-4 text-xs font-medium"
                       >
                         Go
@@ -340,7 +357,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                               key={chip.key}
                               type="button"
                               title={chip.title}
-                              onClick={() => submitBrowse(tab.id, chip.query)}
+                              onClick={() => submitBrowse(researchId, chip.query)}
                               className="inline-flex cursor-default items-center gap-1.5 rounded-full border border-border/60 bg-secondary/80 px-3 py-1 font-mono text-[11.5px] text-foreground/85 transition-colors hover:border-input hover:bg-accent hover:text-foreground"
                             >
                               <span className="max-w-72 truncate">{chip.label}</span>
@@ -357,7 +374,7 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                             <button
                               key={chip}
                               type="button"
-                              onClick={() => fillBrowseStarter(tab.id, chip)}
+                              onClick={() => fillBrowseStarter(researchId, chip)}
                               className="rounded-full bg-secondary px-3.5 py-1.5 font-mono text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                             >
                               {chip}
@@ -369,13 +386,13 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                     <p className="text-xs text-muted-foreground/80">
                       Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
-                    {isSolo && (
+                    {isSinglePeerNetwork && (
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
                         <UserPlus className="size-3.5 text-info-foreground" />
                         <span>Running on this computer only.</span>
                         <button
                           type="button"
-                          onClick={() => openUtilityTab("network")}
+                          onClick={() => openOperational("network")}
                           className="font-medium text-info-foreground hover:underline"
                         >
                           Add a peer for backups & faster crawls
@@ -402,40 +419,40 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
               <LoadingTiles />
             </div>
           )
-        ) : tab.view.kind === "fetching" ? (
+        ) : browse.view.kind === "fetching" ? (
           <LoadingProgress
-            startedAt={tab.view.startedAt}
-            label={tab.view.phase === "requesting" ? "Requesting capture…" : "Capturing page…"}
-            detail={tab.view.url}
-            onCancel={() => cancelBrowse(tab.id)}
+            startedAt={browse.view.startedAt}
+            label={browse.view.phase === "requesting" ? "Requesting capture…" : "Capturing page…"}
+            detail={browse.view.url}
+            onCancel={() => cancelBrowse(researchId)}
             handleEscape={false}
           />
-        ) : tab.view.kind === "error" ? (
+        ) : browse.view.kind === "error" ? (
           <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
             <p className="text-sm font-medium text-destructive-foreground">
-              {tab.view.title ?? "Could not complete lookup"}
+              {browse.view.title ?? "Could not complete lookup"}
             </p>
-            {tab.view.url && (
+            {browse.view.url && (
               <p className="max-w-lg font-mono text-xs text-muted-foreground wrap-anywhere select-text">
-                {tab.view.url}
+                {browse.view.url}
               </p>
             )}
             <p className="max-w-lg font-mono text-xs text-muted-foreground wrap-anywhere select-text">
-              {tab.view.message}
+              {browse.view.message}
             </p>
-            <Button type="button" size="sm" variant="outline" onClick={() => reloadBrowse(tab.id)}>
+            <Button type="button" size="sm" variant="outline" onClick={() => reloadBrowse(researchId)}>
               Try again
             </Button>
           </div>
-        ) : tab.view.kind === "results" ? (
+        ) : browse.view.kind === "results" ? (
           <ResultsList
-            reply={tab.view.reply}
-            query={tab.view.input}
-            onOpenUrl={(url) => openBrowseUrl(tab.id, url)}
+            reply={browse.view.reply}
+            query={browse.view.input}
+            onOpenUrl={handleOpenUrl}
           />
-        ) : tab.view.kind === "uncaptured" ? (
+        ) : browse.view.kind === "uncaptured" ? (
           (() => {
-            const uncaptured = tab.view;
+            const uncaptured = browse.view;
             return (
               <UncapturedView
                 scope={scope}
@@ -443,20 +460,20 @@ function BrowseTabContent({ tab, active }: { tab: BrowseTab; active: boolean }) 
                 reply={uncaptured.reply}
                 networkDetail={uncaptured.networkDetail}
                 fetchRequested={uncaptured.fetchRequested}
-                onFetch={() => fetchBrowseUrl(tab.id, uncaptured.url)}
-                onRefresh={() => reloadBrowse(tab.id)}
+                onFetch={() => fetchBrowseUrl(researchId, uncaptured.url)}
+                onRefresh={() => reloadBrowse(researchId)}
               />
             );
           })()
         ) : (
           <PageView
             scope={scope}
-            hit={tab.view.hit}
-            coverage={formatCoverage(tab.view.reply)}
-            tab={tab.tab}
-            onTabChange={(next) => selectBrowsePageTab(tab.id, next)}
-            onOpenUrl={(url) => openBrowseUrl(tab.id, url)}
-            onRefresh={() => reloadBrowse(tab.id)}
+            hit={browse.view.hit}
+            coverage={formatCoverage(browse.view.reply)}
+            tab={browse.tab}
+            onTabChange={(next) => selectBrowsePageTab(researchId, next)}
+            onOpenUrl={handleOpenUrl}
+            onRefresh={() => reloadBrowse(researchId)}
           />
         )}
       </div>

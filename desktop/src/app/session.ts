@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { clearQuery } from "@/features/query/run";
 import type { NewCrawl, Scope } from "@/lib/control";
 import { formatSql } from "@/lib/sql";
@@ -7,8 +7,14 @@ import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
 export const selectedViewName = createStore<string | null>(null);
-export type SetupIntent = "auto" | "welcome" | "join";
+export type SetupIntent = "auto" | "welcome" | "join" | "picker" | "remote";
 export const setupIntent = createStore<SetupIntent>("auto");
+export type SoloOnboardingPage = "welcome" | "join" | "create";
+export const soloOnboarding = createStore<SoloOnboardingPage | null>(null);
+
+export function openSoloOnboarding(page: SoloOnboardingPage = "welcome") {
+  soloOnboarding.set(page);
+}
 
 type QueryOrigin = "/crawls" | "/browse" | "/views";
 export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);
@@ -23,10 +29,10 @@ export function openNewCrawl(scope: Scope, initial: NewCrawl = { pattern: "", fr
 
 export function useOpenQuery(from: QueryOrigin, scope: Scope) {
   const navigate = useNavigate();
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   return (sql: string) => {
-    if (tabs) {
-      tabs.openSqlTab(sql);
+    if (research) {
+      research.openSql(sql);
       return;
     }
     clearQuery();

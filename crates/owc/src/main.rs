@@ -18,7 +18,7 @@ use owc::format::{
     answer_delimited, answer_json, answer_jsonl, answer_table, crawl_file, crawl_summary,
     doctor_report, format_client_error, is_complete_status, log_line, parse_crawl_request,
 };
-use owc::network::{Membership, Network, Protection};
+use owc::network::{Membership, Network, Protection, SOLO_REFUSAL};
 use owc_control::{
     Client, ClientError, CrawlArgs, DeleteViewRequest, QueryAnswer, SaveViewRequest, StatusInfo,
     peer_dir, prepare_run_dir, resolve_data_dir,
@@ -82,6 +82,9 @@ enum Command {
         /// How many recent events to show, from 1 to 250.
         #[arg(long, default_value_t = owc_control::MAX_LOG_ENTRIES, value_parser = clap::value_parser!(u16).range(1..=i64::from(owc_control::MAX_LOG_ENTRIES)))]
         limit: u16,
+        /// Show only events at this level and above.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(owc_control::LOG_LEVELS))]
+        level: Option<String>,
     },
     /// Check the running peer's captures, sealed files and local SQL inputs.
     Doctor {
@@ -356,6 +359,12 @@ enum NetworkCommand {
         /// Optional display label, not an invitation or folder name.
         #[arg(long)]
         name: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "name",
+            help = "Start in solo mode without creating a shareable network"
+        )]
+        solo: bool,
         #[command(flatten)]
         start: Start,
     },
@@ -487,7 +496,17 @@ pub(crate) enum Peers {
 
 async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, String> {
     let peer_dir = peer_dir(data);
-    let (saved, _) = Membership::load(&peer_dir)?;
+    let saved = {
+        let _setup_lock = if data.try_exists().map_err(|e| e.to_string())? {
+            let lock = replace::lock_setup(data)?;
+            replace::recover_staged_solo_locked(data)?;
+            Some(lock)
+        } else {
+            None
+        };
+        let (saved, _) = Membership::load(&peer_dir)?;
+        saved
+    };
     let network = saved.network.id();
     match probe_status(&peer_dir, PROBE_TIMEOUT).await {
         Ok(_) => return Err(format!("peer for {network} is already running")),
@@ -552,14 +571,22 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
             && info.pid == Some(child_pid)
         {
             let theme = Theme::for_stdout();
-            let started = format!(
-                "{} Peer started ({} · peer {})",
-                theme.ok("✓"),
-                reads::network_heading(info.name.as_deref(), &network),
-                short_id(&info.peer_id)
-            );
+            let started = if info.is_solo() {
+                format!(
+                    "{} Solo peer started (peer {})",
+                    theme.ok("✓"),
+                    short_id(&info.peer_id)
+                )
+            } else {
+                format!(
+                    "{} Peer started ({} · peer {})",
+                    theme.ok("✓"),
+                    reads::network_heading(info.name.as_deref(), &network),
+                    short_id(&info.peer_id)
+                )
+            };
             let others = info.fleet_ids.keys().any(|id| *id != info.peer_id);
-            if peers == Peers::Unwatched {
+            if peers == Peers::Unwatched || info.is_solo() {
                 return Ok(Some(started));
             }
             if peers == Peers::Known && !others {
@@ -678,11 +705,11 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 &Theme::for_stdout(),
             )))
         }
-        Command::Logs { json, limit } => {
+        Command::Logs { json, limit, level } => {
             let logs = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .logs(limit)
+                .logs(limit, level.as_deref())
                 .await
                 .map_err(client_error)?;
             reads::logs(logs, json).map(Some)
@@ -871,6 +898,10 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
                 ignore_hangup();
+                let logs = owc_logs::subscriber(&peer_dir)
+                    .map_err(|error| format!("cannot open the logs: {error}"))?;
+                tracing::subscriber::set_global_default(logs)
+                    .map_err(|error| format!("cannot start the logs: {error}"))?;
                 let fleet_auto_update = (!owc_update::updates_disabled())
                     .then(|| {
                         owc_update::current_target()
@@ -929,6 +960,9 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     return Err("refusing to write a fleet invitation to a terminal".into());
                 }
                 let (saved, peer) = load_membership(&peer_dir, output.expected_peer.as_deref())?;
+                if saved.solo {
+                    return Err(SOLO_REFUSAL.into());
+                }
                 let ticket = timeout(PROBE_TIMEOUT, async {
                     let mut client = Client::connect(&peer_dir).await.map_err(client_error)?;
                     let current = client.check_target().await.map_err(client_error)?;
@@ -964,6 +998,10 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
             FleetCommand::Add(add) => add.run(&peer_dir).await,
             FleetCommand::Remove { peer_id } => {
+                let (saved, _) = Membership::load(&peer_dir)?;
+                if saved.solo {
+                    return Err(SOLO_REFUSAL.into());
+                }
                 Client::connect(&peer_dir)
                     .await
                     .map_err(client_error)?
@@ -1011,14 +1049,21 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Network { command } => match command {
             NetworkCommand::Create {
                 name,
+                solo,
                 protection,
                 start,
             } => {
                 start
-                    .create(&data, data_flag.as_deref(), name, protection)
+                    .create(&data, data_flag.as_deref(), name, protection, solo)
                     .await
             }
-            NetworkCommand::Invite => invite().await.map(Some),
+            NetworkCommand::Invite => {
+                let (saved, _) = Membership::load(&peer_dir)?;
+                if saved.solo {
+                    return Err(SOLO_REFUSAL.into());
+                }
+                invite().await.map(Some)
+            }
         },
         Command::View { command } => match command {
             ViewCommand::List { json } => {

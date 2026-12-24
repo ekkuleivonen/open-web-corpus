@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { Copy, Compass } from "lucide-react";
 import { useState } from "react";
 import { openNewCrawl } from "@/app/session";
-import { useOptionalTabs } from "@/app/tabs";
+import { useOptionalResearch } from "@/app/research";
 import { InspectorSection, PropertyList } from "@/components/layout/screen";
 import { StateLabel, type Tone } from "@/components/state-dot";
 import { CrawlTileMeter } from "@/components/tile-meters";
@@ -76,7 +76,7 @@ function Coverage({
           <span>Holder coverage</span>
           <span className="text-[11px] font-normal text-muted-foreground">{durableSummary}</span>
         </summary>
-        {peer.boardPeers <= 1 && onGrowNetwork && (
+        {!peer.solo && peer.boardPeers <= 1 && onGrowNetwork && (
           <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-2.5 py-2 text-xs">
             <span className="text-muted-foreground">Stored on this computer only.</span>
             <button
@@ -93,6 +93,7 @@ function Coverage({
           ["End note copies", copies(p.end_note_copies, p.dispatchers)],
           ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
           ["Archive copies", p.archive_answered ? copies(p.archive_copies, p.archivers) : "Unknown"],
+          ["Fleets with a copy", p.archive_answered ? `${p.archive_fleets}` : "Unknown"],
           ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
           ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
         ]} />
@@ -137,7 +138,7 @@ type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number; stale:
 
 export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
   const { pattern, from, limit, starter, progress } = crawl;
-  const tabs = useOptionalTabs();
+  const research = useOptionalResearch();
   const [logs, showLogs] = useState(false);
   const remote = starter && starter !== peer.peerId && members(peer).includes(starter);
   return (
@@ -174,8 +175,8 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
         {crawl.saved !== null && progress?.over_limit != null && <p className="type-telemetry text-[11px] text-muted-foreground">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
         {crawl.indexed !== null && progress && <p className="type-telemetry text-[11px] text-muted-foreground">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
         <div className="flex flex-wrap gap-2">
-          {tabs && pattern && (
-            <Button size="xs" onClick={() => tabs.openBrowseTab(`pattern:${pattern}`)}>
+          {research && pattern && (
+            <Button size="xs" onClick={() => research.openBrowse(`pattern:${pattern}`)}>
               <Compass />
               Browse pattern
             </Button>
@@ -203,7 +204,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             progress={progress}
             peer={peer}
             finished={crawl.ended !== null}
-            onGrowNetwork={tabs ? () => tabs.openUtilityTab("network") : undefined}
+            onGrowNetwork={research ? () => research.openOperational("network") : undefined}
           />
         )}
       </CaptureDetails>
