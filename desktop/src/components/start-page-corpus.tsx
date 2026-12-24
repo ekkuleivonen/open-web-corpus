@@ -201,6 +201,19 @@ export function buildAgentCorpusChips(corpus: StartPageCorpus): AgentCorpusChip[
   return chips.slice(0, 3);
 }
 
+const SHIMMER_LAYERS = Array.from({ length: 16 }, (_, layer) => ({
+  seconds: 3.5 + ((layer * 7) % 16) * 0.31,
+  head: ((layer * 5) % 16) * 0.93,
+  cells: MATRIX_CELLS.flatMap((cell, index) => {
+    if (((index * 4481 + 53) % 101) % 16 !== layer) return [];
+    const column = (index % MATRIX_COLS) - (MATRIX_COLS - 1) / 2;
+    const row = Math.floor(index / MATRIX_COLS) - (MATRIX_ROWS - 1) / 2;
+    const fade = Math.max(0, 1 - (column / (MATRIX_COLS / 2)) ** 2 - (row / (MATRIX_ROWS / 2 + 0.3)) ** 2);
+    const scatter = ((index * 7919 + 131) % 97) / 97;
+    return [{ x: cell.x, y: cell.y, opacity: fade * (0.06 + scatter * 0.26) }];
+  }),
+}));
+
 export function StartPageMark() {
   const id = useId();
   const gradientId = `${id}-fade`;
@@ -239,6 +252,30 @@ export function StartPageMark() {
           ))}
         </g>
       </svg>
+      {SHIMMER_LAYERS.map(({ seconds, head, cells }, layer) => (
+        <svg
+          key={layer}
+          aria-hidden="true"
+          viewBox={`0 0 ${MATRIX_WIDTH} ${MATRIX_HEIGHT}`}
+          width={MATRIX_WIDTH}
+          height={MATRIX_HEIGHT}
+          fill="currentColor"
+          className="start-page-shimmer pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-foreground select-none"
+          style={{ animationDuration: `${seconds}s`, animationDelay: `${-head}s` }}
+        >
+          {cells.map((cell) => (
+            <rect
+              key={`${cell.x}:${cell.y}`}
+              x={cell.x}
+              y={cell.y}
+              width={MATRIX_CELL}
+              height={MATRIX_CELL}
+              rx={0.85}
+              opacity={cell.opacity}
+            />
+          ))}
+        </svg>
+      ))}
       <OwcLogo className="relative h-7 w-auto text-foreground" />
     </div>
   );
