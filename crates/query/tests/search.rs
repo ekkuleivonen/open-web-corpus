@@ -388,6 +388,15 @@ async fn a_search_stays_within_the_memory_of_the_question() {
         let first = answer.next_rows().await.unwrap();
         assert_eq!(first.is_ok(), fits, "{first:?}");
     }
+    let sql = "SELECT score FROM search('needle') WHERE score > 0 LIMIT 1";
+    let limits = QueryLimits {
+        memory: 64 << 10,
+        ..plenty
+    };
+    let mut answer = ask(large.dir.path(), sql, limits, &large.readers)
+        .await
+        .unwrap();
+    assert!(answer.next_rows().await.unwrap().is_ok());
     let one_site = "SELECT url FROM search('widget') WHERE site = 'a.test' LIMIT 3";
     let (_, plan) = asked(pages.dir.path(), one_site, &pages.readers)
         .await

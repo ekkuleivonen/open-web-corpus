@@ -304,3 +304,32 @@ fn many_small_sites_share_batches() {
     assert_eq!(found(&builder.text, "words").len(), 30);
     assert_eq!(builder.text.reader.searcher().segment_readers().len(), 1);
 }
+
+#[test]
+fn the_check_covers_files_merged_since_the_index_was_last_opened() {
+    let dir = crate::test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let readers = Readers::new();
+    let mut builder =
+        Builder::new(dir.path().into(), readers.clone(), ParseLimits::default()).unwrap();
+    for (at, path) in [(1, "a"), (2, "b")] {
+        capture(&mut store, path, at, |_| ());
+        build_missing_rows(dir.path(), &running()).unwrap();
+        builder.pass(&running(), &mut |e| panic!("{e}")).unwrap();
+    }
+    let searcher = builder.text.reader.searcher();
+    let parts: Vec<_> = searcher
+        .segment_readers()
+        .iter()
+        .map(|reader| reader.segment_id())
+        .collect();
+    assert_eq!(parts.len(), 2);
+    let merged = builder.text.writer.merge(&parts).wait().unwrap().unwrap();
+    readers.check_text().unwrap();
+    let file = format!("{}.idx", merged.id().uuid_string());
+    let file = TextIndex::folder(dir.path()).join(file);
+    let mut bytes = fs::read(&file).unwrap();
+    bytes[0] ^= 1;
+    fs::write(file, bytes).unwrap();
+    assert!(readers.check_text().is_err());
+}

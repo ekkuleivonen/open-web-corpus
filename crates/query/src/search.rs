@@ -521,7 +521,8 @@ impl SearchExec {
         let mut left = self.most.unwrap_or(usize::MAX);
         let score = SCHEMA.index_of("score")?;
         let snippet = SCHEMA.index_of("snippet")?;
-        let read_pages = self.filter.is_some() || self.columns.iter().any(|&at| at != score);
+        let filtered = self.filter.iter().flat_map(|filter| &filter.columns);
+        let read_pages = self.columns.iter().chain(filtered).any(|&at| at != score);
         let with_snippets = self.columns.contains(&snippet);
         let ranked = pages.bytes() + best.capacity() * size_of::<Match>();
         let mut rest = best.as_slice();

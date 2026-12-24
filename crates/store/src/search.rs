@@ -203,17 +203,26 @@ impl TextView {
     }
 
     pub(crate) fn verify(&self) -> tantivy::Result<()> {
-        self.verify_with(false)
+        self.verify_files(self.files(), false)
     }
 
     fn check(&self) -> tantivy::Result<()> {
-        self.searcher.index().load_metas()?;
-        self.verify_with(true)
+        let on_disk = self.searcher.index().load_metas()?.segments;
+        let mut files = self.files();
+        for file in on_disk
+            .iter()
+            .flat_map(|meta| files_of(meta.id(), meta.delete_opstamp()))
+        {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        self.verify_files(files, true)
     }
 
-    fn verify_with(&self, again: bool) -> tantivy::Result<()> {
+    fn verify_files(&self, files: Vec<PathBuf>, again: bool) -> tantivy::Result<()> {
         let mut fresh = None;
-        for file in self.files() {
+        for file in files {
             let found = match fs::metadata(self.folder.join(&file)) {
                 Ok(found) => (found.len(), found.modified()?),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {

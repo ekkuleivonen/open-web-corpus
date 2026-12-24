@@ -77,19 +77,15 @@ pub enum Unreadable {
 }
 
 pub fn unreadable(error: &DataFusionError) -> Option<Unreadable> {
-    let root = error.find_root();
-    match root {
-        DataFusionError::IoError(_) => return Some(Unreadable::Here),
-        DataFusionError::External(error) if error.is::<std::io::Error>() => {
-            return Some(Unreadable::Here);
-        }
-        DataFusionError::ArrowError(..) => return None,
-        _ => {}
+    match error.find_root() {
+        DataFusionError::IoError(_) => Some(Unreadable::Here),
+        DataFusionError::External(error) if error.is::<std::io::Error>() => Some(Unreadable::Here),
+        DataFusionError::Execution(said) => said
+            .strip_prefix("indexer ")
+            .and_then(|said| said.strip_suffix(COULD_NOT_READ))
+            .map(|indexer| Unreadable::Indexer(indexer.trim_end().to_owned())),
+        _ => None,
     }
-    let said = root.to_string();
-    let (before, _) = said.split_once(&format!(" {COULD_NOT_READ}"))?;
-    let (_, indexer) = before.rsplit_once("indexer ")?;
-    Some(Unreadable::Indexer(indexer.to_owned()))
 }
 
 pub(super) struct Bound {

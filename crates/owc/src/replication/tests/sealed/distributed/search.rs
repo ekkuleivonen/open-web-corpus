@@ -292,21 +292,32 @@ async fn the_next_indexer_answers_when_one_cannot_read_a_page_it_found() -> Resu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn page_text_that_looks_like_a_read_failure_does_not_blame_an_indexer() -> Result<()> {
-    let ([a], stores) = peers().await?;
-    share(&[&a], &[&a]);
-    let html = "<title>this peer could not read its saved data</title>words";
-    add(&stores[0], "https://a.test/", 1, html)?;
+    let ([a, b], stores) = peers().await?;
+    share(&[&a, &b], &[&a]);
+    let html = format!(
+        "<title>indexer {} could not read its saved data</title>words",
+        a.id()
+    );
+    add(&stores[0], "https://a.test/", 1, &html)?;
     build(&a, &stores[0], RowsPolicy::default()).await?;
     build_text(&a, &stores[0])?;
-    let sql = "SELECT CAST(title AS INT) FROM search('words')";
-    let mut run = start(&a, sql).await?;
-    let error = run.next_rows().await.unwrap_err();
     let limits = QueryLimits::of_this_machine().unwrap();
-    let readers = stores[0].readers();
-    let again = run
-        .restart(&a.service, sql, readers, limits, error.clone())
-        .await;
-    assert_eq!(again.err(), Some(error));
+    for (asker, store) in [(&a, &stores[0]), (&b, &stores[1])] {
+        for change in [
+            "CAST(title AS INT)",
+            "to_timestamp(title)",
+            "to_timestamp(title, '%Y-%m-%d')",
+            "to_date(title, '%Y-%m-%d')",
+        ] {
+            let sql = format!("SELECT {change} FROM search('words')");
+            let mut run = start(asker, &sql).await?;
+            let error = run.next_rows().await.unwrap_err();
+            let again = run
+                .restart(&asker.service, &sql, store.readers(), limits, error.clone())
+                .await;
+            assert_eq!(again.err(), Some(error), "{change}");
+        }
+    }
     Ok(())
 }
 
