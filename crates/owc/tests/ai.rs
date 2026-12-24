@@ -5,26 +5,17 @@ mod test_server;
 mod wait;
 
 use std::fs;
-use std::io::{Cursor, Write};
-use std::os::unix::fs::symlink;
+use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
-use owc::ai::{
-    ArchiveKind, ArchiveSpec, ToolKindDecision, classify_tool, ensure_cached_binary,
-    safe_relative_path,
-};
+use owc::ai::{ToolKindDecision, classify_tool};
 use owc::daemon::serve;
 use owc::network::{Network, Protection};
 use owc_control::peer_dir;
 use owc_fetcher::{Fetcher, Limits, Pace};
-use sha2::{Digest, Sha256};
 use test_server::{OnlyThis, TestLookup, TestServer};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 use tokio::process::Command;
 use tokio::sync::oneshot;
 
@@ -58,64 +49,6 @@ fn paced_fetcher(server: &TestServer) -> Fetcher<TestLookup, OnlyThis> {
     )
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
-}
-
-fn make_tar_gz(binary_name: &str, contents: &[u8]) -> Vec<u8> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    {
-        let mut tar = tar::Builder::new(&mut encoder);
-        let mut header = tar::Header::new_gnu();
-        header.set_size(contents.len() as u64);
-        header.set_mode(0o755);
-        header.set_cksum();
-        tar.append_data(&mut header, binary_name, contents).unwrap();
-        tar.finish().unwrap();
-    }
-    encoder.finish().unwrap()
-}
-
-fn make_zip(binary_name: &str, contents: &[u8]) -> Vec<u8> {
-    let mut buf = Cursor::new(Vec::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut buf);
-        let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
-        writer.start_file(binary_name, options).unwrap();
-        writer.write_all(contents).unwrap();
-        writer.finish().unwrap();
-    }
-    buf.into_inner()
-}
-
-async fn serve_bytes(body: Vec<u8>, times: usize) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        for _ in 0..times {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let mut req_buf = [0u8; 1024];
-            let _ = stream.read(&mut req_buf).await;
-            let header = format!(
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(header.as_bytes()).await;
-            let _ = stream.write_all(&body).await;
-            let _ = stream.shutdown().await;
-        }
-    });
-    format!("http://{addr}/archive")
-}
-
 #[test]
 fn classify_tool_requires_exact_owc_names() {
     assert_eq!(
@@ -147,18 +80,6 @@ fn classify_tool_requires_exact_owc_names() {
         ToolKindDecision::Other
     );
     assert_eq!(classify_tool(""), ToolKindDecision::Other);
-}
-
-#[test]
-fn safe_relative_path_rejects_traversal() {
-    assert!(safe_relative_path(Path::new("../evil")).is_err());
-    assert!(safe_relative_path(Path::new("/etc/passwd")).is_err());
-    assert!(safe_relative_path(Path::new("a/../b")).is_err());
-    assert!(safe_relative_path(Path::new("")).is_err());
-    assert_eq!(
-        safe_relative_path(Path::new("./claude-agent-acp")).unwrap(),
-        Path::new("claude-agent-acp")
-    );
 }
 
 #[tokio::test]
@@ -200,6 +121,7 @@ async fn ai_fails_cleanly_when_no_harness_is_installed() {
         .args(["ai", "hello"])
         .env("PATH", "")
         .env("HOME", empty_home.path())
+        .env("OWC_AI_NO_LOGIN_SHELL", "1")
         .env_remove("OWC_AI_AGENT")
         .env_remove("GEMINI_API_KEY")
         .output()
@@ -211,73 +133,6 @@ async fn ai_fails_cleanly_when_no_harness_is_installed() {
 
     let _ = shutdown_tx.send(());
     let _ = daemon.await;
-}
-
-#[tokio::test]
-async fn ai_rejects_checksum_mismatch_and_caches_tar_gz_and_zip() {
-    let tar_bytes = make_tar_gz("claude-agent-acp", b"#!/bin/sh\nexit 0\n");
-    let tar_sha = sha256_hex(&tar_bytes);
-    let tar_url = serve_bytes(tar_bytes, 2).await;
-    let dir = tempfile::tempdir().unwrap();
-    let tar_cache = dir.path().join("agents").join("tar-test");
-
-    let bad = ensure_cached_binary(
-        &tar_cache,
-        &ArchiveSpec {
-            url: tar_url.clone(),
-            sha256: "0".repeat(64),
-            binary_name: "claude-agent-acp".into(),
-            kind: ArchiveKind::TarGz,
-        },
-    )
-    .await;
-    assert!(bad.unwrap_err().contains("checksum mismatch"));
-    assert!(!tar_cache.exists());
-
-    let ok = ensure_cached_binary(
-        &tar_cache,
-        &ArchiveSpec {
-            url: tar_url,
-            sha256: tar_sha,
-            binary_name: "claude-agent-acp".into(),
-            kind: ArchiveKind::TarGz,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(ok.is_file());
-
-    let zip_bytes = make_zip("claude-agent-acp", b"#!/bin/sh\nexit 0\n");
-    let zip_sha = sha256_hex(&zip_bytes);
-    let zip_url = serve_bytes(zip_bytes, 1).await;
-    let zip_cache = dir.path().join("agents").join("zip-test");
-    let zip_bin = ensure_cached_binary(
-        &zip_cache,
-        &ArchiveSpec {
-            url: zip_url,
-            sha256: zip_sha,
-            binary_name: "claude-agent-acp".into(),
-            kind: ArchiveKind::Zip,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(zip_bin.is_file());
-
-    let symlink_cache = dir.path().join("agents").join("sym-test");
-    fs::create_dir_all(&symlink_cache).unwrap();
-    symlink(&zip_bin, symlink_cache.join("claude-agent-acp")).unwrap();
-    let sym_err = ensure_cached_binary(
-        &symlink_cache,
-        &ArchiveSpec {
-            url: "http://127.0.0.1:1/unreachable".into(),
-            sha256: "0".repeat(64),
-            binary_name: "claude-agent-acp".into(),
-            kind: ArchiveKind::Zip,
-        },
-    )
-    .await;
-    assert!(sym_err.is_err());
 }
 
 fn write_mock_acp_script(path: &Path) {
@@ -551,13 +406,13 @@ async fn ai_wires_mcp_gates_permissions_checks_stop_reason_and_isolates_cwd() {
     assert!(stderr.contains("INTERMEDIATE_NARRATION"), "{stderr}");
     let report: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
     assert_eq!(report["mode"], "default", "{report}");
-    assert_eq!(
-        report["cwd"],
-        dir.path()
-            .join("agents")
-            .join("workspace")
-            .to_str()
-            .unwrap()
+    let cwd = Path::new(report["cwd"].as_str().unwrap());
+    assert_eq!(cwd.parent(), Some(dir.path().join("agents").as_path()));
+    assert!(
+        cwd.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("session-")),
+        "{report}"
     );
     assert_eq!(report["has_schema"], true, "{report}");
     assert_eq!(report["has_views"], true, "{report}");
