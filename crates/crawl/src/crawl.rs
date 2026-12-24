@@ -286,6 +286,14 @@ fn log_fetch(
     parsed: Duration,
     parse_error: Option<&str>,
 ) {
+    let largest = capture.transfer.as_ref().map(|transfer| {
+        transfer
+            .largest
+            .iter()
+            .map(|(url, bytes)| format!("{bytes} {url}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
     macro_rules! fetched {
         ($level:expr) => {
             tracing::event!(
@@ -297,6 +305,8 @@ fn log_fetch(
                 browser = capture.fetch_browser.as_deref(),
                 status = capture.http_status,
                 problem = capture.flag.map(|flag| flag.as_str()),
+                loaded_bytes = capture.transfer.as_ref().map(|transfer| transfer.bytes),
+                largest_downloads = largest.as_deref(),
                 parse_error,
                 waited_ms = millis(capture.waited),
                 took_ms = millis(capture.took),

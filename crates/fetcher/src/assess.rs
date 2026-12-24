@@ -41,6 +41,14 @@ pub fn assess_rendered(
     rendered: &RenderedPage,
     max_document_bytes: u64,
 ) -> Option<Flag> {
+    if rendered.document_too_large || rendered.html.len() as u64 > max_document_bytes {
+        return Some(Flag::DocumentTooLarge);
+    }
+
+    if rendered.transfer_capped {
+        return Some(Flag::TransferLimit);
+    }
+
     if rendered.navigation_error.is_some() || rendered.final_url.starts_with("chrome-error://") {
         if rendered.proxy_blocked_requests > 0
             && rendered.http_status.is_none_or(|status| status == 403)
@@ -49,13 +57,6 @@ pub fn assess_rendered(
             return Some(Flag::Refused);
         }
         return Some(Flag::NetworkError);
-    }
-
-    if rendered.document_too_large
-        || rendered.transfer_capped
-        || rendered.html.len() as u64 > max_document_bytes
-    {
-        return Some(Flag::DocumentTooLarge);
     }
 
     let title = extract_title(&rendered.html);
@@ -223,6 +224,7 @@ mod tests {
             document_too_large: false,
             transfer_capped: false,
             bytes_transferred: html.len() as u64,
+            largest_downloads: Vec::new(),
             proxy_blocked_requests: 0,
             data_requests: Vec::new(),
             navigation_error: None,
@@ -473,7 +475,7 @@ mod tests {
         capped.transfer_capped = true;
         assert_eq!(
             assess_rendered(&url("https://example.com/capped"), &capped, 1024 * 1024),
-            Some(Flag::DocumentTooLarge)
+            Some(Flag::TransferLimit)
         );
 
         let empty_html = base_rendered("https://example.com/empty", "   \n\t  ", "Some text");

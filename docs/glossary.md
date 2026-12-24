@@ -98,7 +98,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Canary** — A periodic browser render triggered on a URL that the **method cache** would otherwise skip, used to confirm that plain HTTP is still sufficient for that **URL layout** and to detect site changes.
 
-**Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container or a stub that failed to load. Flagged as `empty_shell` and excluded from `pages`.
+**Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container, a stub that failed to load or a short page that only says it will send you elsewhere. Flagged as `empty_shell` and excluded from `pages`.
+
+**Transfer limit** — The most a page may load while the browser renders it: 20 MiB, counting everything it sends and receives. A page that passes it is flagged `transfer_limit` and excluded from `pages`, because it may be incomplete. The capture keeps what the page showed by then.
 
 **Takeover** — When a peer stops or cannot answer, the next available peer in the ranking takes over the work. For example, a dispatcher resumes unfinished crawls from saved checkpoints.
 

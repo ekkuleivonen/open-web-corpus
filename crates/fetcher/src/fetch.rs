@@ -15,7 +15,7 @@ use url::{Host, Url};
 
 use crate::address::{AddressCheck, PublicOnly, refuse_url};
 use crate::assess;
-use crate::capture::{Capture, Flag, RenderHint, RenderObservation};
+use crate::capture::{Capture, Flag, RenderHint, RenderObservation, Transfer};
 use crate::compare;
 use crate::html;
 use crate::lookup::{Lookup, SystemLookup};
@@ -589,12 +589,22 @@ fn reconcile_rendered(
         if already_http_safe && flag == Flag::NetworkError {
             return (capture, None);
         }
-        if !matches!(
-            flag,
-            Flag::NetworkError | Flag::Refused | Flag::DocumentTooLarge
-        ) && !rendered.html.trim().is_empty()
-            && valid_browser_name(&rendered.browser)
-        {
+        let keep = match flag {
+            Flag::NetworkError | Flag::Refused | Flag::DocumentTooLarge => false,
+            Flag::TransferLimit => {
+                rendered.navigation_error.is_none()
+                    && !rendered.final_url.starts_with("chrome-error://")
+                    && !rendered.visible_text.trim().is_empty()
+            }
+            _ => !rendered.html.trim().is_empty(),
+        };
+        if flag == Flag::TransferLimit {
+            capture.transfer = Some(Transfer {
+                bytes: rendered.bytes_transferred,
+                largest: rendered.largest_downloads.clone(),
+            });
+        }
+        if keep && valid_browser_name(&rendered.browser) {
             apply_rendered(&mut capture, rendered, render_elapsed);
             return (capture.flagged(flag), None);
         }
@@ -855,6 +865,7 @@ mod tests {
             document_too_large: false,
             transfer_capped: false,
             bytes_transferred: html.len() as u64,
+            largest_downloads: Vec::new(),
             proxy_blocked_requests: 0,
             data_requests: Vec::new(),
             navigation_error: None,
@@ -863,25 +874,36 @@ mod tests {
     }
 
     #[test]
-    fn transfer_capped_render_is_flagged_too_large_and_never_http_sufficient() {
+    fn a_render_past_the_transfer_limit_keeps_only_what_the_page_showed() {
         let page_url = url("https://example.com/capped");
         let raw_html = "<html><body><p>Static copy</p><script>1</script></body></html>";
-        let (capture, analysis) = http_html_capture(&page_url, raw_html);
-        let mut rendered = sample_rendered(&page_url, raw_html, "Static copy", "Static copy");
-        rendered.transfer_capped = true;
+        for (visible, navigation_error, kept) in [
+            ("Static copy", None, true),
+            ("", None, false),
+            ("This site can't be reached", Some("net::ERR_FAILED"), false),
+        ] {
+            let (capture, analysis) = http_html_capture(&page_url, raw_html);
+            let mut rendered = sample_rendered(&page_url, raw_html, visible, visible);
+            rendered.transfer_capped = true;
+            rendered.navigation_error = navigation_error.map(str::to_owned);
+            rendered.largest_downloads = vec![("https://example.com/big.js".to_owned(), 900)];
 
-        let (result, obs) = reconcile_rendered(
-            capture,
-            &analysis,
-            raw_html.len() as u64,
-            false,
-            1024 * 1024,
-            rendered,
-            Duration::from_millis(10),
-        );
-        assert_eq!(result.flag, Some(Flag::DocumentTooLarge));
-        assert!(result.document.is_none());
-        assert!(obs.is_none());
+            let (result, obs) = reconcile_rendered(
+                capture,
+                &analysis,
+                raw_html.len() as u64,
+                false,
+                1024 * 1024,
+                rendered,
+                Duration::from_millis(10),
+            );
+            assert_eq!(result.flag, Some(Flag::TransferLimit));
+            assert_eq!(result.http_status, Some(200));
+            assert_eq!(result.document.is_some(), kept, "{visible}");
+            assert_eq!(result.body.is_some(), kept, "{visible}");
+            assert_eq!(result.transfer.unwrap().largest[0].1, 900);
+            assert!(obs.is_none());
+        }
     }
 
     #[test]
