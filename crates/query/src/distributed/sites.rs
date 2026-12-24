@@ -167,6 +167,14 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             vec!["a.test"],
         ),
         (
+            "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='a.test' AND css(d.node_index, 'h2')",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT l.target_url FROM pages p JOIN links l USING(capture_id) WHERE p.site='a.test' AND css(l.node_index, 'nav a')",
+            vec!["a.test"],
+        ),
+        (
             "SELECT * FROM captures WHERE site='a.test' OR http_status=404",
             vec![],
         ),
