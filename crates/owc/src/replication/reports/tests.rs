@@ -674,22 +674,23 @@ async fn one_exchange_fills_several_batches_from_the_same_neighbour() -> Result<
     wait(|| client.report_neighbour(id) && server.report_neighbour(client.endpoint.id())).await;
     let fleet = FleetSecret::generate(FleetSecret::load(second.path())?.network_id);
     let at = now();
-    let add = |count| -> Result<()> {
+    let add = async |count| -> Result<()> {
         for _ in 0..count {
             let report = make(&SecretKey::generate(), &fleet, at, Contribution::default());
             let author = report.author;
             client.fleets.admit(author.peer, author)?;
             server.fleets.admit(author.peer, author)?;
             server.receive_reports(client.endpoint.id(), vec![report], false, at)?;
+            tokio::task::yield_now().await;
         }
         Ok(())
     };
-    add(101)?;
+    add(101).await?;
     client.compare_board(id).await?;
     assert_eq!(client.network_view().reports.len(), 101);
     assert!(!client.network_view().catching_up);
     let limit = MAX_BATCHES * BATCH;
-    add(limit + 1)?;
+    add(limit + 1).await?;
     client.compare_board(id).await?;
     assert_eq!(client.network_view().reports.len(), 101 + limit);
     assert!(client.network_view().catching_up);
