@@ -13,7 +13,7 @@ use crate::dom::DomTable;
 
 pub(super) enum Target {
     Row { input: usize, path: Vec<usize> },
-    Keys(Keys),
+    Keys(Box<Keys>),
 }
 
 #[derive(Clone, PartialEq)]
@@ -119,11 +119,11 @@ pub(super) fn resolve(
         });
     }
     let capture = capture.ok_or_else(nameless)?;
-    Ok(Target::Keys(Keys {
+    Ok(Target::Keys(Box::new(Keys {
         input,
         capture: Expr::Column(Column::from(schema.qualified_field(capture))),
         node,
-    }))
+    })))
 }
 
 fn named<'a>(plan: &'a LogicalPlan, name: &'a str) -> impl Iterator<Item = usize> + 'a {
@@ -256,12 +256,12 @@ pub(crate) fn strays(plan: &LogicalPlan) -> Result<bool> {
                 strays = true;
                 return Ok(());
             }
-            if let Ok(Target::Keys(Keys { input, capture, .. })) =
-                resolve(&inputs, call.node.clone(), &call, "__css")
-                && let Expr::Column(capture) = capture
+            if let Ok(Target::Keys(keys)) = resolve(&inputs, call.node.clone(), &call, "__css")
+                && let Expr::Column(capture) = &keys.capture
             {
-                let at = inputs[input].schema().maybe_index_of_column(&capture);
-                strays |= !at.is_some_and(|at| from_the_corpus(&inputs[input], at));
+                let input = &inputs[keys.input];
+                let at = input.schema().maybe_index_of_column(capture);
+                strays |= !at.is_some_and(|at| from_the_corpus(input, at));
             }
             Ok(())
         })?;

@@ -378,7 +378,7 @@ impl Rewrite<'_> {
         let mut keyed = Vec::new();
         for (site, target, matched_first, known) in joined {
             let keys = match target {
-                Target::Keys(keys) => keys,
+                Target::Keys(keys) => *keys,
                 Target::Row { input, path } => {
                     let row = (input, path);
                     match shown.iter().find(|(known, _)| *known == row) {
