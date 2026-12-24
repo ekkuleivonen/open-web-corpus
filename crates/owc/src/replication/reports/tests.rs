@@ -879,10 +879,12 @@ async fn a_one_way_board_digest_refreshes_the_responder_and_wakes_it_on_mismatch
         assert!(higher.network_view().reports.is_empty());
         timeout(
             COMPARISON + Duration::from_secs(2),
-            wait(|| !higher.network_view().reports.is_empty()),
+            wait(|| {
+                let view = higher.network_view();
+                !view.reports.is_empty() && !view.catching_up
+            }),
         )
         .await?;
-        assert!(!higher.network_view().catching_up);
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! { _ = comparison => unreachable!(), result = check => result? }
