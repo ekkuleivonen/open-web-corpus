@@ -54,7 +54,7 @@ import {
   buildSqlContextChip,
   collectOutputs,
   hasPendingApproval,
-  loadLastHarnessId,
+  chooseHarness,
 } from "@/features/agent/state";
 import { useTimelineFollow } from "@/features/agent/use-timeline-follow";
 import { ViewApprovalCard } from "@/features/agent/view-approval-card";
@@ -392,15 +392,10 @@ export function AgentScreen({
 
   const harnesses = harnessesQuery.data ?? [];
   const availableHarnesses = useMemo(() => harnesses.filter((item) => item.available), [harnesses]);
-  const rememberedHarnessId = useMemo(
-    () => (tab.harnessId === null ? loadLastHarnessId() : null),
-    [tab.harnessId, availableHarnesses],
+  const selectedHarness = useMemo(
+    () => chooseHarness(harnesses, tab.harnessId),
+    [harnesses, tab.harnessId],
   );
-  const selectedHarness =
-    availableHarnesses.find((item) => item.id === tab.harnessId) ??
-    (rememberedHarnessId ? availableHarnesses.find((item) => item.id === rememberedHarnessId) : undefined) ??
-    availableHarnesses[0] ??
-    null;
   const noHarnessAvailable = !harnessesQuery.isPending && availableHarnesses.length === 0;
 
   useEffect(() => {

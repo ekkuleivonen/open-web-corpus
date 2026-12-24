@@ -1,4 +1,9 @@
-import type { AgentEvent, AgentPromptContext, CrawlWakeupPromptContext } from "@/features/agent/bridge";
+import type {
+  AgentEvent,
+  AgentPromptContext,
+  CrawlWakeupPromptContext,
+  HarnessInfo,
+} from "@/features/agent/bridge";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
 import type { Value } from "@/lib/control";
 
@@ -283,6 +288,12 @@ export function saveLastHarnessId(harnessId: string | null): void {
     storageArea()?.setItem(LAST_HARNESS_STORAGE_KEY, harnessId.trim());
   } catch {
   }
+}
+
+export function chooseHarness(harnesses: readonly HarnessInfo[], preferredId: string | null): HarnessInfo | null {
+  const available = harnesses.filter((item) => item.available);
+  const remembered = preferredId ?? loadLastHarnessId();
+  return available.find((item) => item.id === remembered) ?? available[0] ?? null;
 }
 
 function compactText(text: string): string {

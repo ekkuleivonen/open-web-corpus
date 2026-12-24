@@ -116,7 +116,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
 
-**AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex or Antigravity) that the desktop **Agent** view connects to OWC over MCP using your own account or API key.
+**AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex or Antigravity) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
 
 **Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 
@@ -129,6 +129,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 **SQL** — Running read-only SQL directly over the corpus tables through `owc sql` or the desktop **SQL** view.
 
 **Selector** — A CSS pattern, such as `article h2`, that picks elements of a saved page. In SQL, `css('article h2')` is true when the row’s node matches it. What sits in a `<template>` never matches. Selectors that need a live browser, such as `a:hover`, are errors.
+
+**SQL fix** — A proposed correction to the SQL in the desktop **SQL** view, made by a local **AI harness** that can only run read-only SQL. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made. Distinct from **Agent**.
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 

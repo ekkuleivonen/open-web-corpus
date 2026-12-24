@@ -6,6 +6,7 @@ mod instructions;
 mod policy;
 mod session;
 mod shell_path;
+mod sql_fix;
 mod stdio;
 
 pub use agent_client_protocol::v1::schema::{StopReason, ToolCallStatus};
@@ -26,3 +27,4 @@ pub use policy::{
 };
 pub use session::{AgentSession, SessionConfig, SessionEvent, extract_output_text};
 pub use shell_path::{refresh_shell_path, warm_shell_path};
+pub use sql_fix::SqlFixRequest;

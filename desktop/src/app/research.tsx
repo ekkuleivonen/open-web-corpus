@@ -785,7 +785,7 @@ export function ResearchProvider({
         dispatch({
           type: "sql-set-run",
           id: researchId,
-          run: { status: "failed", id: reqId, message: error instanceof Error ? error.message : String(error) },
+          run: { status: "failed", id: reqId, message: error instanceof Error ? error.message : String(error), sql },
         });
       },
     );

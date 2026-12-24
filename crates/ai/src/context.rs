@@ -8,7 +8,8 @@ const MAX_URL_BYTES: usize = 1024;
 const MAX_IDENTIFIER_BYTES: usize = 256;
 const MAX_ROW_VALUE_BYTES: usize = 400;
 const MAX_ROW_FIELDS_BYTES: usize = 4 * 1024;
-const MAX_SQL_CONTEXT_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_SQL_CONTEXT_BYTES: usize = 4 * 1024;
+const MAX_SQL_ERROR_BYTES: usize = 2 * 1024;
 const MAX_VIEW_DESCRIPTION_BYTES: usize = 512;
 const CONTEXT_TRUNCATION_NOTE: &str =
     "\n… (additional attached context omitted to stay within size limit)";
@@ -362,7 +363,7 @@ fn render_context_item(item: &ContextItem) -> String {
             append_fenced_sql(&mut block, sql);
             if let Some(err) = error
                 .as_deref()
-                .map(|e| bounded_inline(e, MAX_ROW_VALUE_BYTES))
+                .map(|e| bounded_inline(e, MAX_SQL_ERROR_BYTES))
                 .filter(|v| !v.is_empty())
             {
                 let _ = write!(block, "\n  Error: {err}");

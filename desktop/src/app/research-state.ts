@@ -75,7 +75,7 @@ export type SqlRun =
   | { status: "idle" }
   | { status: "running"; id: number; startedAt: number }
   | { status: "done"; id: number; result: QueryResult; sql?: string }
-  | { status: "failed"; id: number; message: string };
+  | { status: "failed"; id: number; message: string; sql?: string };
 
 export type BrowseRollback = {
   history: BrowseHistory;

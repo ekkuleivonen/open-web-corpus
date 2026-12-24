@@ -648,6 +648,7 @@ pub fn run() {
             menu_bar::update_menu_bar,
             agent::agent_harnesses,
             agent::agent_start_session,
+            agent::agent_start_sql_fix,
             agent::agent_prompt,
             agent::agent_respond_permission,
             agent::agent_cancel_turn,

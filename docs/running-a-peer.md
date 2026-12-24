@@ -148,7 +148,7 @@ Your peer stores fleet views in `peer/fleet-views.json` (up to 256 active and de
 
 If you have Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) installed and signed in, you can investigate your connected peer in a desktop **Research**’s **Agent** view, or attach OWC to your own MCP client over stdio with `owc mcp`.
 
-In the desktop app, switch to **Agent** in the top bar (Ctrl+3 or Cmd+3), or click **Ask Agent** from a **Browse** page, an inspected row in **Rows**, or **SQL** to switch to the research’s **Agent** view with that page, row or query attached as context:
+In the desktop app, switch to **Agent** in the top bar (Ctrl+3 or Cmd+3), or click **Ask Agent** from a **Browse** page or an inspected row in **Rows** to switch to the research’s **Agent** view with that page or row attached as context. To discuss SQL, open **Agent** and attach it with **Context**.
 
 - **Corpus-first and adaptive:** the agent checks what the network already holds with `sql`, sees your fleet’s saved `views.*` names, column metadata and descriptions in its instructions and `owc://schema` (documentation and columns, not raw SQL), surfaces coverage and gaps, and turns broad questions into concrete data checks before proposing new crawls.
 - **Explicit approval for mutations:** any `crawl`, `save_view` or `delete_view` call pauses for your approval or decline decision in the chat before requesting a crawl or modifying a fleet view.
@@ -163,6 +163,16 @@ Each desktop **Agent** session detects your installed harness (Claude Code, Code
 - **Provider independence:** OWC does not read or store your provider credentials; your installed harness handles sign-in and billing under your provider’s own terms.
 
 From the terminal, attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop) by configuring it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status`, `visualize` and (unless restricted) `crawl`, `save_view` and `delete_view` over standard input and output, plus the `owc://schema` resource (including active `views.*` documentation and columns, not raw SQL). Pass `--read-only` to disable `crawl`, `save_view` and `delete_view`, `--no-crawl` to disable only `crawl`, or `--no-views` to disable only `save_view` and `delete_view`. Pass `--socket /path/to/control.sock` to connect directly to a peer control Unix socket.
+
+### Fix SQL
+
+When SQL fails in the desktop **SQL** view, click **Fix SQL** beside the error. Your AI harness reads the SQL and its error, tries a correction and shows the change under the editor. If you ran a selection, only that part changes. To say what you want, write it as a comment in the SQL, such as `-- count by host`.
+
+- **Nothing changes until you click Apply.** Your draft stays under **Recent**. If you edit the SQL before applying a fix, you can only copy it.
+- **Not checked** means that exact SQL did not run without an error while the harness worked. A row count means it did. That does not prove it answers your question, so read the change.
+- **Read-only.** OWC lets the harness use only `sql`. It cannot request a crawl or change a fleet view. Each SQL fix is a new session, which closes when it finishes or you cancel it.
+
+The harness’s model provider receives the SQL, its error, your fleet’s view names and descriptions, and rows returned while it checks the fix. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**. The limit is 4 KiB of SQL.
 
 ## Read headings while a crawl runs
 

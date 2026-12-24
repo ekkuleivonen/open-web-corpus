@@ -76,6 +76,7 @@ function createMockAgentBridge(initialHarnesses) {
     harnesses: 0,
     harnessRefresh: [],
     startSession: [],
+    startSqlFix: [],
     prompt: [],
     respondPermission: [],
     cancelTurn: [],
@@ -93,6 +94,12 @@ function createMockAgentBridge(initialHarnesses) {
       sessionSeq += 1;
       const sessionId = `agent-${sessionSeq}`;
       calls.startSession.push({ ...args, sessionId });
+      return sessionId;
+    },
+    startSqlFix: async (args, request) => {
+      sessionSeq += 1;
+      const sessionId = `agent-${sessionSeq}`;
+      calls.startSqlFix.push({ ...args, request, sessionId });
       return sessionId;
     },
     prompt: async (sessionId, prompt, contexts) => {
@@ -781,7 +788,7 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
   assert.equal(mockAgent.calls.harnessRefresh.at(-1), false);
 });
 
-test("Browse PageView, Browse RowsView and SQL QueryScreen hand off context to Agent, and + Context attaches open tabs", async (t) => {
+test("Browse PageView and Browse RowsView hand off context to Agent, and + Context attaches open tabs", async (t) => {
   const hit = {
     url: "https://acme.example/pricing",
     site: "acme.example",
@@ -951,17 +958,13 @@ test("Browse PageView, Browse RowsView and SQL QueryScreen hand off context to A
   });
   await flush();
 
-  await ui.click("Ask Agent");
+  await ui.click("Agent");
   assert.equal(ui.getResearch().active.view, "agent");
+  await ui.click("Context");
+  await ui.click("SQL · pages");
   const sqlChip = ui.getResearch().active.agent.contexts.find((chip) => chip.kind === "sql");
   assert.ok(Boolean(sqlChip));
   assert.match(sqlChip.summary, /1 row/);
-
-  await ui.click("Remove context SQL · pages");
-  assert.equal(ui.getResearch().active.agent.contexts.some((chip) => chip.kind === "sql"), false);
-  await ui.click("Context");
-  await ui.click("SQL · pages");
-  assert.equal(ui.getResearch().active.agent.contexts.some((chip) => chip.kind === "sql"), true);
   await ui.click("Remove context SQL · pages");
   assert.equal(ui.getResearch().active.agent.contexts.some((chip) => chip.kind === "sql"), false);
   assert.equal(ui.getResearch().active.agent.contexts[0].kind, "browse");
@@ -2820,38 +2823,168 @@ test("stopping Agent or switching peer during startup closes late session and ne
   assert.equal(mockAgent.calls.prompt.length, 0);
 });
 
-test("repeated Ask Agent from SQL updates attached SQL context chip before sending", async (t) => {
-  const ui = await mountAgentWorkspace(t);
+const BROKEN_SQL = "SELECT site, count(*) FROM pages";
+const FIXED_SQL = "SELECT site, count(*) FROM pages GROUP BY site";
+
+async function mountFailedSql(t, options = {}) {
+  const ran = [];
+  const ui = await mountAgentWorkspace(t, {
+    ...options,
+    controlImpl: {
+      sql: async (sql) => {
+        ran.push(sql);
+        if (!sql.includes("GROUP BY")) throw new Error("pages.site must appear in the GROUP BY clause");
+        return { columns: ["site"], rows: [["a.example"]], coverage: "1/1 indexers answered", elapsedMs: 1 };
+      },
+    },
+  });
   const researchId = ui.getResearch().activeResearchId;
-
   await ui.click("SQL");
-  await act(async () => {
-    ui.getResearch().setSqlText(researchId, "SELECT url FROM pages LIMIT 5");
-  });
-  await ui.click("Ask Agent");
-  assert.equal(ui.getResearch().active.view, "agent");
-  assert.equal(ui.getResearch().active.agent.contexts.length, 1);
-  assert.match(ui.getResearch().active.agent.contexts[0].sql, /LIMIT 5/);
+  await act(async () => ui.getResearch().setSqlText(researchId, BROKEN_SQL));
+  await act(async () => ui.getResearch().runSql(researchId));
+  await flush();
+  const emit = async (event, attempt = ui.mockAgent.calls.startSqlFix.at(-1)) => {
+    await act(async () => ui.mockAgent.emit({ sessionId: attempt.sessionId, tabId: attempt.tabId, event }));
+    await flush();
+  };
+  const reply = async (sql, { ranSql = sql, status = "completed" } = {}) => {
+    await emit({ type: "textDelta", text: "Let me test that." });
+    await emit({ type: "toolCall", id: "t1", name: "mcp__owc__sql", rawInput: { query: ranSql } });
+    await emit({ type: "toolCallUpdate", id: "t1", status, outputText: JSON.stringify({ total_rows: 3 }) });
+    await emit({ type: "textDelta", text: `Group by \`site\`.\n\n\`\`\`sql\n${sql}\n\`\`\`` });
+    await emit({ type: "turnDone", stopReason: "end_turn" });
+  };
+  const panel = () => document.querySelector('section[aria-label="SQL fix"]');
+  const sqlState = () => ui.getResearch().active.sql;
+  return { ui, ran, researchId, emit, reply, panel, sqlState };
+}
 
-  await ui.click("SQL");
-  await act(async () => {
-    ui.getResearch().setSqlText(researchId, "SELECT site, COUNT(*) FROM pages GROUP BY site");
-  });
-  await ui.click("Ask Agent");
-  assert.equal(ui.getResearch().active.agent.contexts.length, 1);
-  assert.match(ui.getResearch().active.agent.contexts[0].sql, /GROUP BY site/);
+test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft in history", async (t) => {
+  const { ui, ran, emit, reply, panel, sqlState } = await mountFailedSql(t);
+  assert.equal(ui.findButton("Ask Agent"), null);
 
-  const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
-    (el) => !el.closest("[hidden]"),
-  );
-  assert.ok(textarea !== undefined);
-  await act(async () => {
-    ui.setInputValue(textarea, "Explain this query");
-  });
-  await ui.click("Send");
-  assert.equal(ui.mockAgent.calls.prompt.length, 1);
-  assert.equal(ui.mockAgent.calls.prompt[0].prompt, "Explain this query");
-  assert.equal(ui.mockAgent.calls.prompt[0].contexts[0].kind, "sql");
-  assert.match(ui.mockAgent.calls.prompt[0].contexts[0].sql, /GROUP BY site/);
-  assert.doesNotMatch(ui.mockAgent.calls.prompt[0].contexts[0].sql, /LIMIT 5/);
+  await ui.click("Fix SQL");
+  const [attempt] = ui.mockAgent.calls.startSqlFix;
+  assert.equal(attempt.harnessOverride, "claude");
+  assert.equal(attempt.request.sql, BROKEN_SQL);
+  assert.match(attempt.request.error, /GROUP BY/);
+  await emit({ type: "textDelta", text: "someone else" }, { sessionId: "agent-9", tabId: "other" });
+  assert.match(panel().textContent, /Fixing/);
+
+  await reply(FIXED_SQL);
+  assert.equal(ui.getResearch().active.view, "sql");
+  assert.equal(ui.getResearch().active.agent.items.length, 0);
+  assert.deepEqual(ui.mockAgent.calls.closeSession, [attempt.sessionId]);
+  assert.match(panel().textContent, /Apply3 rows$/);
+  assert.doesNotMatch(panel().textContent, /Let me test that/);
+  assert.equal(panel().querySelector("del").textContent, `- ${BROKEN_SQL}`);
+  assert.equal(panel().querySelector("ins").textContent, `+ ${FIXED_SQL}`);
+  assert.equal(sqlState().sql, BROKEN_SQL);
+
+  assert.doesNotMatch(ui.text(), /SQL failed/);
+  await ui.click("Apply");
+  assert.equal(sqlState().sql, FIXED_SQL);
+  assert.deepEqual(sqlState().history, [BROKEN_SQL]);
+  assert.equal(sqlState().run.status, "idle");
+  assert.ok(!ran.includes(FIXED_SQL));
+  assert.equal(panel(), null);
+});
+
+test("a SQL fix says when it was not checked, when there is no fix, and cannot overwrite later edits", async (t) => {
+  const { ui, researchId, emit, reply, panel, sqlState } = await mountFailedSql(t);
+
+  await ui.click("Fix SQL");
+  await reply(FIXED_SQL, { ranSql: `${FIXED_SQL} LIMIT 1` });
+  assert.match(panel().textContent, /Not checked/);
+  await ui.click("Dismiss fix");
+  assert.equal(panel(), null);
+
+  await ui.click("Fix SQL");
+  await reply(FIXED_SQL, { status: "failed" });
+  assert.match(panel().textContent, /Not checked/);
+
+  const edited = `${BROKEN_SQL} WHERE site = 'a.example'`;
+  await act(async () => ui.getResearch().setSqlText(researchId, edited));
+  assert.equal(ui.findButton("Apply"), null);
+  assert.match(ui.text(), /SQL failed/);
+  await ui.click("Copy");
+  assert.deepEqual(ui.copiedTexts, [FIXED_SQL]);
+  await ui.click("Run");
+  assert.equal(panel(), null);
+  assert.match(ui.text(), /SQL failed/);
+
+  await ui.click("Fix SQL");
+  const retry = ui.mockAgent.calls.startSqlFix.at(-1).request;
+  assert.equal(retry.sql, edited);
+  assert.match(retry.error, /GROUP BY/);
+  await emit({ type: "textDelta", text: "That site is not captured yet." });
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  assert.match(panel().textContent, /not captured yet/);
+  assert.equal(ui.findButton("Apply"), null);
+  assert.equal(sqlState().sql, edited);
+});
+
+test("cancelling, a harness error or a peer switch ends the SQL fix session and keeps the SQL", async (t) => {
+  const mockAgent = createMockAgentBridge();
+  const { ui, emit, panel, sqlState } = await mountFailedSql(t, { mockAgent });
+  const closed = mockAgent.calls.closeSession;
+
+  await ui.click("Fix SQL");
+  await emit({ type: "toolCall", id: "t1", name: "mcp__owc__sql", rawInput: { query: FIXED_SQL } });
+  await ui.click("Cancel fix");
+  assert.equal(panel(), null);
+  assert.deepEqual(closed, ["agent-1"]);
+
+  await ui.click("Fix SQL");
+  await emit({ type: "turnError", message: "Sign in to Claude Code first." });
+  assert.match(panel().querySelector('[role="alert"]').textContent, /Sign in to Claude Code first/);
+  assert.deepEqual(closed, ["agent-1", "agent-2"]);
+
+  const { startSqlFix } = mockAgent.bridge;
+  let finishStart;
+  mockAgent.bridge.startSqlFix = async (...args) => {
+    await new Promise((resolve) => {
+      finishStart = resolve;
+    });
+    return startSqlFix(...args);
+  };
+  await ui.click("Fix SQL");
+  await ui.click("Cancel fix");
+  await act(async () => finishStart());
+  await flush();
+  assert.deepEqual(closed, ["agent-1", "agent-2", "agent-3"]);
+  assert.equal(panel(), null);
+
+  mockAgent.bridge.startSqlFix = startSqlFix;
+  await ui.click("Fix SQL");
+  assert.equal(sqlState().sql, BROKEN_SQL);
+  await ui.rerenderScope({ generation: 2, networkId: "net-2" });
+  assert.deepEqual(closed, ["agent-1", "agent-2", "agent-3", "agent-4"]);
+  assert.equal(panel(), null);
+
+  mockAgent.setHarnesses([]);
+  ui.queryClient.clear();
+  await act(async () => ui.getResearch().setSqlText(ui.getResearch().activeResearchId, BROKEN_SQL));
+  await ui.click("Fix SQL");
+  assert.match(panel().textContent, /No AI harness found/);
+  assert.equal(mockAgent.calls.startSqlFix.length, 4);
+});
+
+test("a SQL fix for a selection replaces only that range, and only while the editor is unchanged", () => {
+  const load = loader({});
+  const { applySqlFix, currentTarget, selectedTarget } = load("@/features/query/sql-fix-state");
+  const { sameSql } = load("@/lib/sql");
+  const editorSql = "SELECT 1;\nSELECT 1 FRM pages;\nSELECT 1";
+  const from = editorSql.indexOf("\nSELECT 1 FRM");
+  const target = selectedTarget(editorSql, { from, text: "\nSELECT 1 FRM pages" });
+
+  assert.equal(target.sql, "SELECT 1 FRM pages");
+  assert.equal(applySqlFix(editorSql, target, "SELECT 2"), "SELECT 1;\nSELECT 2;\nSELECT 1");
+  assert.equal(applySqlFix(`${editorSql} `, target, "SELECT 2"), null);
+  assert.equal(currentTarget(editorSql, target), target);
+  assert.equal(currentTarget(`${editorSql} `, target).sql, `${editorSql} `);
+
+  assert.ok(sameSql("SELECT  1\nFROM pages;", "SELECT 1 FROM pages"));
+  assert.ok(!sameSql("SELECT 'a  b'", "SELECT 'a b'"));
+  assert.ok(!sameSql("SELECT 1 -- x\nFROM pages", "SELECT 1 -- x FROM pages"));
 });

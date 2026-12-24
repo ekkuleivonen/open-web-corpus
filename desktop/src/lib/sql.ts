@@ -98,6 +98,16 @@ function tokenizeSql(sql: string): SqlToken[] {
   return tokens;
 }
 
+export function sameSql(a: string, b: string): boolean {
+  const canonical = (sql: string) => {
+    const parts = tokenizeSql(sql.trim().replace(/[;\s]+$/, "")).map((token) =>
+      token.kind === "space" ? " " : token.text,
+    );
+    return JSON.stringify(parts);
+  };
+  return canonical(a) === canonical(b);
+}
+
 function nextWord(tokens: readonly SqlToken[], fromIndex: number): { index: number; upper: string } | null {
   for (let i = fromIndex + 1; i < tokens.length; i += 1) {
     if (tokens[i].kind === "space") continue;

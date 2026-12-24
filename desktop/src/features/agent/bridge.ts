@@ -82,9 +82,15 @@ export type StartSessionArgs = {
   harnessOverride: string | null;
 };
 
+export type SqlFixRequest = {
+  sql: string;
+  error?: string | null;
+};
+
 export type AgentBridge = {
   harnesses: (refresh?: boolean) => Promise<HarnessInfo[]>;
   startSession: (args: StartSessionArgs) => Promise<string>;
+  startSqlFix: (args: StartSessionArgs, request: SqlFixRequest) => Promise<string>;
   prompt: (sessionId: string, prompt: string, contexts?: readonly AgentPromptContext[]) => Promise<void>;
   respondPermission: (sessionId: string, requestId: string, allow: boolean) => Promise<void>;
   cancelTurn: (sessionId: string) => Promise<void>;
@@ -100,6 +106,14 @@ const defaultBridge: AgentBridge = {
       generation: args.generation,
       networkId: args.networkId,
       harnessOverride: args.harnessOverride,
+    }),
+  startSqlFix: (args, request) =>
+    invoke<string>("agent_start_sql_fix", {
+      tabId: args.tabId,
+      generation: args.generation,
+      networkId: args.networkId,
+      harnessOverride: args.harnessOverride,
+      request,
     }),
   prompt: (sessionId, prompt, contexts) =>
     invoke<void>("agent_prompt", {
@@ -129,6 +143,7 @@ export function setAgentBridgeOverride(bridge: AgentBridge | null) {
 export const agentBridge: AgentBridge = {
   harnesses: (refresh) => (overrideBridge ?? defaultBridge).harnesses(refresh),
   startSession: (args) => (overrideBridge ?? defaultBridge).startSession(args),
+  startSqlFix: (args, request) => (overrideBridge ?? defaultBridge).startSqlFix(args, request),
   prompt: (sessionId, prompt, contexts) => (overrideBridge ?? defaultBridge).prompt(sessionId, prompt, contexts),
   respondPermission: (sessionId, requestId, allow) =>
     (overrideBridge ?? defaultBridge).respondPermission(sessionId, requestId, allow),
