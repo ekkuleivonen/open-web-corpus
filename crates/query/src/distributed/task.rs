@@ -68,14 +68,28 @@ impl ChannelResolver for Channels {
 
 type Failure = Arc<OnceLock<&'static str>>;
 
-pub const UNREADABLE: &str = "could not read its saved data";
+pub const COULD_NOT_READ: &str = "could not read its saved data";
 
-pub fn is_unreadable(error: &DataFusionError) -> bool {
-    match error.find_root() {
-        DataFusionError::IoError(_) => true,
-        DataFusionError::External(error) => error.is::<std::io::Error>(),
-        _ => false,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    Here,
+    Indexer(String),
+}
+
+pub fn unreadable(error: &DataFusionError) -> Option<Unreadable> {
+    let root = error.find_root();
+    match root {
+        DataFusionError::IoError(_) => return Some(Unreadable::Here),
+        DataFusionError::External(error) if error.is::<std::io::Error>() => {
+            return Some(Unreadable::Here);
+        }
+        DataFusionError::ArrowError(..) => return None,
+        _ => {}
     }
+    let said = root.to_string();
+    let (before, _) = said.split_once(&format!(" {COULD_NOT_READ}"))?;
+    let (_, indexer) = before.rsplit_once("indexer ")?;
+    Some(Unreadable::Indexer(indexer.to_owned()))
 }
 
 pub(super) struct Bound {
@@ -112,9 +126,9 @@ fn worker_error(
     failure: &OnceLock<&'static str>,
     indexer: &str,
 ) -> DataFusionError {
-    if is_unreadable(&error) {
+    if unreadable(&error) == Some(Unreadable::Here) {
         let _ = failure.set("failed");
-        return DataFusionError::Execution(format!("indexer {indexer} {UNREADABLE}"));
+        return DataFusionError::Execution(format!("indexer {indexer} {COULD_NOT_READ}"));
     }
     let (outcome, message) = match error.find_root() {
         _ if error

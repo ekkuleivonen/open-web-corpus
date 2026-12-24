@@ -188,6 +188,11 @@ async fn a_page_appears_once_while_its_old_segment_still_holds_it_after_a_split(
     let everywhere = "SELECT url, score FROM search('words')";
     let without_a_count = collect(start(&reader, everywhere).await?).await?.0;
     assert_eq!(without_a_count.len(), 1);
+    for (word, expected) in [("after", 1), ("before", 0)] {
+        let sql = format!("SELECT url FROM search('{word}')");
+        let found = collect(start(&reader, &sql).await?).await?.0;
+        assert_eq!(found.len(), expected, "{word}");
+    }
     a.service.raise_segment_count("site.test", 2).await?;
     let with_a_count = collect(start(&reader, everywhere).await?).await?.0;
     assert_eq!(with_a_count, without_a_count);
@@ -254,6 +259,7 @@ async fn the_next_indexer_answers_when_one_cannot_read_a_page_it_found() -> Resu
             let readers = asker.service.readers().unwrap();
             let pause = first.service.readers().unwrap().pause();
             let mut run = start(asker, sql).await?;
+            let entered = readers.last_entered();
             let folder = std::fs::read_dir(first.dir.path().join("index/search"))?;
             let folder = folder.map(|entry| entry.unwrap().path()).next().unwrap();
             let store = std::fs::read_dir(folder)?
@@ -269,10 +275,52 @@ async fn the_next_indexer_answers_when_one_cannot_read_a_page_it_found() -> Resu
                 .restart(&asker.service, sql, &readers, limits, error)
                 .await
                 .map_err(anyhow::Error::msg)?;
-            let rows = collect(run).await?.0;
-            assert_eq!(rows, [[Value::Text("some words".into())]], "{sql}");
+            let mut run = run;
+            let rows = run.next_rows().await.map_err(anyhow::Error::msg)?;
+            let expected = vec![vec![Value::Text("some words".into())]];
+            assert_eq!(rows, Some(expected), "{sql}");
+            assert!(
+                readers.clear_of(entered),
+                "the failed attempt is still open"
+            );
+            drop(run);
             file.write_all_at(&whole, 0)?;
         }
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn page_text_that_looks_like_a_read_failure_does_not_blame_an_indexer() -> Result<()> {
+    let ([a], stores) = peers().await?;
+    share(&[&a], &[&a]);
+    let html = "<title>this peer could not read its saved data</title>words";
+    add(&stores[0], "https://a.test/", 1, html)?;
+    build(&a, &stores[0], RowsPolicy::default()).await?;
+    build_text(&a, &stores[0])?;
+    let sql = "SELECT CAST(title AS INT) FROM search('words')";
+    let mut run = start(&a, sql).await?;
+    let error = run.next_rows().await.unwrap_err();
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let readers = stores[0].readers();
+    let again = run
+        .restart(&a.service, sql, readers, limits, error.clone())
+        .await;
+    assert_eq!(again.err(), Some(error));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn both_sides_of_a_comparison_between_subqueries_ask_their_own_site() -> Result<()> {
+    let ([a, reader], stores) = peers().await?;
+    share(&[&a, &reader], &[&a]);
+    for site in ["a", "b"] {
+        add(&stores[0], &format!("https://{site}.test/"), 1, "words")?;
+    }
+    build(&a, &stores[0], RowsPolicy::default()).await?;
+    let sql = "SELECT (SELECT count(*) FROM captures WHERE site = 'a.test') \
+               IN (SELECT count(*) FROM captures WHERE site = 'b.test')";
+    let rows = collect(start(&reader, sql).await?).await?.0;
+    assert_eq!(rows, [[Value::Boolean(true)]]);
     Ok(())
 }

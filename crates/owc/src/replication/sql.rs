@@ -15,7 +15,7 @@ use iroh::{
 use owc_control::QueryStatus;
 use owc_query::{
     Answer, QueryLimits, Value,
-    distributed::{self, BoxCloneSyncChannel, Fragment, UNREADABLE},
+    distributed::{self, BoxCloneSyncChannel, Fragment, Unreadable},
 };
 use owc_store::Readers;
 use serde::{Deserialize, Serialize};
@@ -173,12 +173,15 @@ impl Running {
                 .conn
                 .close_reason()
                 .is_some_and(|reason| worker_error(reason) == "required SQL worker disconnected");
-            let unreadable = error.contains(&format!("indexer {id} {UNREADABLE}"));
+            let unreadable = matches!(
+                self.answer.unreadable(),
+                Some(Unreadable::Indexer(indexer)) if *indexer == id.to_string()
+            );
             (disconnected || unreadable).then_some(id)
         });
         let before = self.report.unavailable.len();
         self.report.unavailable.extend(failed);
-        if error.contains(&format!("this peer {UNREADABLE}")) {
+        if self.answer.unreadable() == Some(&Unreadable::Here) {
             self.report.unavailable.insert(peer.endpoint.id());
         }
         if !matches!(self.status, QueryStatus::Holders { .. })
@@ -191,6 +194,7 @@ impl Running {
         drop(self.answer);
         drop(self.remotes);
         self.report.rows = 0;
+        self.report.let_go_of_plans();
         peer.attempt(sql, readers, limits, self.report)
             .await
             .map_err(|again| format!("{again}; {error}"))
@@ -289,6 +293,7 @@ impl Replication {
                 && report.unavailable.insert(id)
             {
                 earlier = Some(error);
+                report.let_go_of_plans();
                 continue;
             }
             return Err(match earlier {

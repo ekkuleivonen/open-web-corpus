@@ -148,9 +148,7 @@ impl Replication {
         let sites = self.assigned_sites(count.work).await?;
         let split = sites
             .iter()
-            .filter_map(|key| owc_ranking::split_segment_key(key))
-            .filter(|(_, number)| *number > 0)
-            .map(|(site, number)| (site.to_owned(), (number + 1).next_power_of_two()))
+            .filter_map(|key| owc_store::least_segments(key))
             .fold(SegmentCounts::new(), at_least);
         let segments: Vec<_> = sites
             .iter()
@@ -197,7 +195,8 @@ impl Replication {
             }
             let mut counts = futures::stream::iter(unknown)
                 .map(|(site, seen)| async move {
-                    let count = self.segment_count(&site).await.unwrap_or(seen);
+                    let saved = self.saved_segment_count(&site).await;
+                    let count = saved.ok().flatten().unwrap_or(seen);
                     (site, count)
                 })
                 .buffer_unordered(CONTACTS);
@@ -428,9 +427,14 @@ impl Replication {
                 (assigned, vec![], expected)
             }
         };
-        let guard = readers.enter();
         let question = self
-            .add_word_counts(question, &assigned, &mut segment_counts, &guard, report)
+            .add_word_counts(
+                question,
+                &assigned,
+                &mut segment_counts,
+                &readers.enter(),
+                report,
+            )
             .await?;
         let searches = !question.searches().is_empty();
         let mut holders = BTreeMap::new();
@@ -446,6 +450,7 @@ impl Replication {
             captures: Default::default(),
             holders,
         };
+        let guard = readers.enter();
         let mut segments = Vec::new();
         if let Some(local) = assigned.remove(&own) {
             let named = matches!(local, Work::Sites { .. });

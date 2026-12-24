@@ -142,7 +142,12 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
 
 impl Replication {
     pub(super) async fn segment_count(&self, site: &str) -> Result<u32> {
-        self.route_segments(site, Action::Read).await
+        Ok(self.route_segments(site, Action::Read).await?.count)
+    }
+
+    pub(super) async fn saved_segment_count(&self, site: &str) -> Result<Option<u32>> {
+        let record = self.route_segments(site, Action::Read).await?;
+        Ok((!record.witnesses.is_empty()).then_some(record.count))
     }
 
     pub(super) async fn raise_segment_count(&self, site: &str, min_count: u32) -> Result<u32> {
@@ -150,10 +155,11 @@ impl Replication {
             is_valid_segment_count(min_count),
             "segment count must be a power of two"
         );
-        self.route_segments(site, Action::Raise(min_count)).await
+        let record = self.route_segments(site, Action::Raise(min_count)).await?;
+        Ok(record.count)
     }
 
-    async fn route_segments(&self, key: &str, action: Action) -> Result<u32> {
+    async fn route_segments(&self, key: &str, action: Action) -> Result<SegmentRecord> {
         let (site, _) = root(key)?;
         let own = self.endpoint.id();
         for id in self.keep.archivers(site) {
@@ -163,7 +169,7 @@ impl Replication {
                 self.ask_segments(id, key, action.clone()).await
             };
             if let Ok(record) = result {
-                return Ok(record.count);
+                return Ok(record);
             }
         }
         bail!("no root archiver confirmed the segment count for {site}")

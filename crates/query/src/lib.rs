@@ -93,8 +93,8 @@ impl QueryLimits {
                 size(self.scratch)
             );
         }
-        if distributed::is_unreadable(error) {
-            return format!("this peer {}: {error}", distributed::UNREADABLE);
+        if distributed::unreadable(error) == Some(distributed::Unreadable::Here) {
+            return format!("this peer {}: {error}", distributed::COULD_NOT_READ);
         }
         match error.find_root() {
             DataFusionError::ResourcesExhausted(_) => format!(
@@ -122,10 +122,15 @@ pub struct Answer {
     batches: SendableRecordBatchStream,
     limits: QueryLimits,
     deadline: Instant,
+    unreadable: Option<distributed::Unreadable>,
     _guard: Arc<ReaderGuard>,
 }
 
 impl Answer {
+    pub fn unreadable(&self) -> Option<&distributed::Unreadable> {
+        self.unreadable.as_ref()
+    }
+
     pub async fn next_rows(&mut self) -> Option<Result<Vec<Vec<Value>>, String>> {
         let next = match timeout_at(self.deadline, self.batches.next()).await {
             Ok(next) => next?,
@@ -133,7 +138,10 @@ impl Answer {
         };
         let batch = match next {
             Ok(batch) => batch,
-            Err(error) => return Some(Err(self.limits.said(&error))),
+            Err(error) => {
+                self.unreadable = distributed::unreadable(&error);
+                return Some(Err(self.limits.said(&error)));
+            }
         };
         Some(rows_of(&batch).map_err(|error| error.to_string()))
     }
@@ -535,6 +543,7 @@ pub async fn ask_snapshot_with_views(
         batches,
         limits,
         deadline,
+        unreadable: None,
         _guard: guard,
     })
 }

@@ -26,7 +26,7 @@ use crate::chunk::{ChunkName, index_chunks_in};
 use crate::parsed::Index;
 use crate::readers::Readers;
 use crate::rows_folder::{damage, readable, stopped};
-use crate::search::{TextView, Verified};
+use crate::search::{TextView, Verified, has_damaged_files};
 use crate::segment::Segment;
 use crate::store::{Stored, segments_on_disk};
 use crate::words::Words;
@@ -150,12 +150,9 @@ impl TextIndex {
     }
 
     fn is_damaged(dir: &Path) -> bool {
-        let check = || {
-            tantivy::Index::open_in_dir(Self::folder(dir))
-                .and_then(|index| index.validate_checksum())
-        };
-        match catch_unwind(AssertUnwindSafe(check)) {
-            Ok(Ok(files)) => !files.is_empty(),
+        let folder = Self::folder(dir);
+        match catch_unwind(AssertUnwindSafe(|| has_damaged_files(&folder))) {
+            Ok(Ok(damaged)) => damaged,
             Ok(Err(error)) => failed(error).kind() == io::ErrorKind::InvalidData,
             Err(_) => true,
         }

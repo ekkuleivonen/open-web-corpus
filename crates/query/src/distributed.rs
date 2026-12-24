@@ -30,7 +30,7 @@ pub use fragment::Fragment;
 use fragment::{Kind, aligned, can_ship_rows};
 pub use sites::{SiteScope, SiteTargets};
 use task::{Bound, Channels, Codec, Holders, SnapshotExec};
-pub use task::{Cost, MAX_MESSAGE, UNREADABLE, is_unreadable, task_bytes};
+pub use task::{COULD_NOT_READ, Cost, MAX_MESSAGE, Unreadable, task_bytes, unreadable};
 
 pub const MAX_INPUTS: usize = 32;
 
@@ -746,6 +746,7 @@ impl Distributed {
             batches,
             limits,
             deadline,
+            unreadable: None,
             _guard: guard,
             cost: Cost::new(plan, &ctx),
         })

@@ -127,7 +127,7 @@ fn every_target(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<SiteTargets
                 Some(found) => all = union_targets(std::mem::take(&mut all), found),
                 None => every = None,
             }
-            Ok(TreeNodeRecursion::Jump)
+            Ok(TreeNodeRecursion::Continue)
         })?;
         Ok(TreeNodeRecursion::Continue)
     })
@@ -215,6 +215,14 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
         (
             "SELECT (SELECT count(*) FROM search('x') WHERE site='a.test') AS x, (SELECT count(*) FROM search('y')) AS y",
             vec![],
+        ),
+        (
+            "SELECT (SELECT count(*) FROM captures WHERE site='a.test') IN (SELECT count(*) FROM captures WHERE site='b.test')",
+            vec!["a.test", "b.test"],
+        ),
+        (
+            "SELECT url FROM captures WHERE site='a.test' AND (SELECT count(*) FROM captures WHERE site='b.test') NOT IN (SELECT count(*) FROM captures WHERE site='c.test')",
+            vec!["a.test", "b.test", "c.test"],
         ),
         (
             "SELECT * FROM (SELECT path AS site FROM captures) WHERE site='a.test'",

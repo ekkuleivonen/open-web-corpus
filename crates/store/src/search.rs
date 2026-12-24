@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use tantivy::directory::error::OpenReadError;
+use tantivy::directory::{ManagedDirectory, MmapDirectory};
+use tantivy::index::SegmentId;
 use tantivy::query::{
     Bm25StatisticsProvider, EnableScoring, PhraseQuery, Query, Scorer, TermQuery, Weight,
 };
@@ -16,7 +18,8 @@ use tantivy::schema::{Field, IndexRecordOption, Value};
 use tantivy::snippet::SnippetGenerator;
 use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{
-    DocAddress, DocId, DocSet, Searcher, SegmentReader, TERMINATED, TantivyDocument, Term,
+    DocAddress, DocId, DocSet, Opstamp, Searcher, SegmentReader, TERMINATED, TantivyDocument,
+    TantivyError, Term,
 };
 
 use crate::readers::{ReaderGuard, Readers};
@@ -133,6 +136,42 @@ pub(crate) struct TextView {
 
 pub(crate) type Verified = Arc<Mutex<HashMap<PathBuf, (u64, SystemTime)>>>;
 
+const FILE_KINDS: [&str; 6] = ["term", "idx", "pos", "store", "fast", "fieldnorm"];
+
+fn files_of(segment: SegmentId, deletions: Option<Opstamp>) -> impl Iterator<Item = PathBuf> {
+    let id = segment.uuid_string();
+    let deletions = deletions.map(|at| format!("{id}.{at}.del"));
+    FILE_KINDS
+        .into_iter()
+        .map(move |kind| format!("{id}.{kind}"))
+        .chain(deletions)
+        .map(PathBuf::from)
+}
+
+fn files_on_disk(folder: &Path) -> tantivy::Result<ManagedDirectory> {
+    ManagedDirectory::wrap(Box::new(MmapDirectory::open(folder)?))
+}
+
+fn unsound(file: &Path) -> TantivyError {
+    TantivyError::InternalError(format!(
+        "{} is missing or does not match its checksum",
+        file.display()
+    ))
+}
+
+pub(crate) fn has_damaged_files(folder: &Path) -> tantivy::Result<bool> {
+    let directory = files_on_disk(folder)?;
+    let metas = tantivy::Index::open_in_dir(folder)?.load_metas()?;
+    for meta in &metas.segments {
+        for file in files_of(meta.id(), meta.delete_opstamp()) {
+            if !directory.validate_checksum(&file)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 impl fmt::Debug for TextView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TextView").finish_non_exhaustive()
@@ -157,63 +196,61 @@ impl TextView {
     }
 
     fn files(&self) -> Vec<PathBuf> {
-        let managed = self.searcher.index().directory().list_managed_files();
-        let mut files = Vec::new();
-        for reader in self.searcher.segment_readers() {
-            let id = reader.segment_id().uuid_string();
-            let deletions = reader.delete_opstamp().map(|at| format!("{id}.{at}.del"));
-            files.extend(managed.iter().filter(|path| {
-                let name = path.to_string_lossy();
-                if name.ends_with(".del") {
-                    deletions.as_deref() == Some(&*name)
-                } else {
-                    name.starts_with(&id)
-                }
-            }));
-        }
-        files.into_iter().cloned().collect()
-    }
-
-    fn still_named(&self, file: &Path) -> tantivy::Result<bool> {
-        let metas = self.searcher.index().load_metas()?;
-        Ok(metas.segments.iter().any(|meta| {
-            let id = meta.id().uuid_string();
-            let name = file.to_string_lossy();
-            match meta.delete_opstamp() {
-                Some(at) if name.ends_with(".del") => *name == format!("{id}.{at}.del"),
-                _ => !name.ends_with(".del") && name.starts_with(&id),
-            }
-        }))
+        let readers = self.searcher.segment_readers().iter();
+        readers
+            .flat_map(|reader| files_of(reader.segment_id(), reader.delete_opstamp()))
+            .collect()
     }
 
     pub(crate) fn verify(&self) -> tantivy::Result<()> {
-        let index = self.searcher.index();
+        self.verify_with(false)
+    }
+
+    fn check(&self) -> tantivy::Result<()> {
+        self.searcher.index().load_metas()?;
+        self.verify_with(true)
+    }
+
+    fn verify_with(&self, again: bool) -> tantivy::Result<()> {
+        let mut fresh = None;
         for file in self.files() {
-            let found = fs::metadata(self.folder.join(&file))
-                .and_then(|found| Ok((found.len(), found.modified()?)));
-            let sound = match found {
-                Ok(found) if self.verified.lock().unwrap().get(&file) == Some(&found) => continue,
-                Ok(found) => match index.directory().validate_checksum(&file) {
-                    Ok(true) => {
-                        self.verified.lock().unwrap().insert(file.clone(), found);
-                        true
-                    }
-                    Err(OpenReadError::FileDoesNotExist(_)) => !self.still_named(&file)?,
-                    result => result?,
-                },
+            let found = match fs::metadata(self.folder.join(&file)) {
+                Ok(found) => (found.len(), found.modified()?),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    !self.still_named(&file)?
+                    if self.still_named(&file)? {
+                        return Err(unsound(&file));
+                    }
+                    continue;
                 }
                 Err(error) => return Err(error.into()),
             };
-            if !sound {
-                return Err(tantivy::TantivyError::InternalError(format!(
-                    "{} is missing or does not match its checksum",
-                    file.display()
-                )));
+            let known = self.verified.lock().unwrap().get(&file).copied();
+            if known.is_some_and(|known| known.0 != found.0) {
+                return Err(unsound(&file));
             }
+            if !again && known == Some(found) {
+                continue;
+            }
+            let directory = match &fresh {
+                Some(directory) => directory,
+                None => fresh.insert(files_on_disk(&self.folder)?),
+            };
+            match directory.validate_checksum(&file) {
+                Ok(true) => {}
+                Err(OpenReadError::FileDoesNotExist(_)) if !self.still_named(&file)? => continue,
+                Ok(false) | Err(OpenReadError::FileDoesNotExist(_)) => return Err(unsound(&file)),
+                Err(error) => return Err(error.into()),
+            }
+            self.verified.lock().unwrap().insert(file, found);
         }
         Ok(())
+    }
+
+    fn still_named(&self, file: &Path) -> tantivy::Result<bool> {
+        let metas = self.searcher.index().load_metas()?.segments;
+        Ok(metas
+            .iter()
+            .any(|meta| files_of(meta.id(), meta.delete_opstamp()).any(|named| named == file)))
     }
 
     pub(crate) fn forget_other_files(&self) {
@@ -222,21 +259,16 @@ impl TextView {
         verified.retain(|file, _| files.contains(file));
     }
 
-    fn check(&self) -> tantivy::Result<()> {
-        self.verified.lock().unwrap().clear();
-        self.searcher.index().load_metas()?;
-        self.verify()
-    }
-
     fn choose(
         &self,
         reader: &SegmentReader,
         wanted: &HashMap<String, (u32, u32)>,
-    ) -> tantivy::Result<(Vec<bool>, u64, u64)> {
+        carry_on: &dyn Fn() -> bool,
+    ) -> tantivy::Result<Option<(Vec<bool>, u64, u64)>> {
         let mut chosen = vec![false; reader.max_doc() as usize];
         let fast = reader.fast_fields();
         let Some(segments) = fast.str("segment")? else {
-            return Ok((chosen, 0, 0));
+            return Ok(Some((chosen, 0, 0)));
         };
         let mut keep = vec![None; segments.num_terms()];
         let mut names = segments.dictionary().stream()?;
@@ -249,7 +281,10 @@ impl TextView {
         let places = fast.u64("place")?;
         let lengths = reader.get_fieldnorms_reader(self.fields.text)?;
         let (mut pages, mut words) = (0, 0);
-        for doc in reader.doc_ids_alive() {
+        for (seen, doc) in reader.doc_ids_alive().enumerate() {
+            if seen.is_multiple_of(CHECK_EVERY) && !carry_on() {
+                return Ok(None);
+            }
             let segment = segments.ords().first(doc);
             let Some(&(number, count)) = segment.and_then(|at| keep[at as usize]) else {
                 continue;
@@ -264,7 +299,7 @@ impl TextView {
                 words += u64::from(lengths.fieldnorm(doc));
             }
         }
-        Ok((chosen, pages, words))
+        Ok(Some((chosen, pages, words)))
     }
 }
 
@@ -299,6 +334,7 @@ pub struct FoundPage {
     pub capture_id: [u8; 32],
     pub observed_at: i64,
     pub text: Option<String>,
+    pub bytes: usize,
 }
 
 pub struct Snippets(SnippetGenerator);
@@ -333,11 +369,7 @@ impl fmt::Debug for SearchedPages {
 
 fn read<T>(readers: &Readers, work: impl FnOnce() -> tantivy::Result<T>) -> io::Result<T> {
     let result = catch_unwind(AssertUnwindSafe(work))
-        .unwrap_or_else(|_| {
-            Err(tantivy::TantivyError::InternalError(
-                "it could not be read".into(),
-            ))
-        })
+        .unwrap_or_else(|_| Err(TantivyError::InternalError("it could not be read".into())))
         .map_err(failed);
     if result.is_err() {
         readers.suspect_text();
@@ -346,7 +378,11 @@ fn read<T>(readers: &Readers, work: impl FnOnce() -> tantivy::Result<T>) -> io::
 }
 
 impl SearchedPages {
-    pub fn open(guard: &ReaderGuard, segments: &[(Segment, u32)]) -> io::Result<Self> {
+    pub fn open(
+        guard: &ReaderGuard,
+        segments: &[(Segment, u32)],
+        carry_on: &dyn Fn() -> bool,
+    ) -> io::Result<Self> {
         let readers = guard.readers();
         let view = guard.text().map_err(io::Error::other)?;
         let wanted: HashMap<String, (u32, u32)> = segments
@@ -358,16 +394,23 @@ impl SearchedPages {
             .collect();
         let mut chosen = Vec::new();
         let (mut pages, mut words) = (0, 0);
-        read(readers, || {
+        let finished = read(readers, || {
             view.verify()?;
             for reader in view.searcher.segment_readers() {
-                let (some, more_pages, more_words) = view.choose(reader, &wanted)?;
+                let Some((some, more_pages, more_words)) =
+                    view.choose(reader, &wanted, carry_on)?
+                else {
+                    return Ok(false);
+                };
                 chosen.push(some);
                 pages += more_pages;
                 words += more_words;
             }
-            Ok(())
+            Ok(true)
         })?;
+        if !finished {
+            return Err(stopped());
+        }
         Ok(Self {
             view,
             readers: readers.clone(),
@@ -383,6 +426,9 @@ impl SearchedPages {
             for (reader, chosen) in self.readers_of_pages() {
                 let index = reader.inverted_index(self.view.fields.text)?;
                 for (word, pages) in search.words.iter().zip(&mut pages_with) {
+                    if !carry_on() {
+                        return Ok(false);
+                    }
                     let Some(mut found) =
                         index.read_postings(&self.term(word), IndexRecordOption::Basic)?
                     else {
@@ -530,6 +576,10 @@ impl SearchedPages {
                     .ok()?,
                 observed_at: page.get_first(fields.observed_at)?.as_i64()?,
                 text: with_text.then(|| text(fields.visible)).flatten(),
+                bytes: page
+                    .field_values()
+                    .filter_map(|(_, value)| Some(value.as_str()?.len()))
+                    .sum(),
             })
         };
         read().ok_or_else(|| {

@@ -116,9 +116,10 @@ pub async fn answer<Ask>(
 where
     Ask: Future<Output = Result<(Vec<Vec<Value>>, QueryStatus), String>>,
 {
-    let (mut rows, status) = ask(compiled.sql.clone()).await?;
+    let (mut rows, mut status) = ask(compiled.sql.clone()).await?;
     if compiled.searches && !rows.is_empty() {
-        let (others, _) = ask(other_captures(&rows)?).await?;
+        let (others, counted) = ask(other_captures(&rows)?).await?;
+        add_missing(&mut status, &counted);
         rows = with_captures(rows, &others)?;
     }
     Ok(QueryReply {
@@ -130,6 +131,23 @@ where
             .collect::<Result<_, _>>()?,
         status,
     })
+}
+
+fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
+    if let (
+        QueryStatus::Holders {
+            expected, missing, ..
+        },
+        QueryStatus::Holders { missing: more, .. },
+    ) = (status, counted)
+    {
+        for site in more {
+            if !missing.contains(site) {
+                missing.push(site.clone());
+                *expected += 1;
+            }
+        }
+    }
 }
 
 fn other_captures(found: &[Vec<Value>]) -> Result<String, String> {
@@ -349,7 +367,7 @@ fn parse_search(input: &str) -> Result<ParsedQuery, String> {
     let mut terms = Vec::new();
     for token in tokenise(input) {
         match token {
-            Token::Quoted(phrase) => terms.push(phrase),
+            Token::Quoted(phrase) => terms.push(format!("\"{phrase}\"")),
             Token::Word(word) => {
                 if let Some(value) = strip_prefix_ascii(&word, "site:") {
                     sites.push(parse_site_filter(value)?);
@@ -369,7 +387,7 @@ fn parse_search(input: &str) -> Result<ParsedQuery, String> {
             return Err("enter a URL or query terms".to_owned());
         }
     } else {
-        Search::parse(&search_text(&terms))?;
+        Search::parse(&terms.join(" "))?;
     }
     Ok(ParsedQuery::Search {
         sites,
@@ -708,20 +726,6 @@ fn compile_filters(
     )
 }
 
-fn search_text(terms: &[String]) -> String {
-    let terms: Vec<String> = terms
-        .iter()
-        .map(|term| {
-            if term.contains(char::is_whitespace) {
-                format!("\"{term}\"")
-            } else {
-                term.clone()
-            }
-        })
-        .collect();
-    terms.join(" ")
-}
-
 const PATH_AND_QUERY: &str = "substr(url, strpos(substr(url, 9), '/') + 8)";
 
 fn search_pattern_predicate(pattern: &Pattern) -> String {
@@ -754,7 +758,7 @@ fn compile_search(
     format!(
         "SELECT url, site, title, format, observed_at, snippet, capture_id FROM search({}){} \
         ORDER BY score DESC LIMIT {limit}",
-        sql_string(&search_text(terms)),
+        sql_string(&terms.join(" ")),
         join_where(&filters)
     )
 }
@@ -888,7 +892,7 @@ mod tests {
                     explicit_scheme: false,
                 }],
                 patterns: vec![Pattern::parse("*.big.test/guide/*").unwrap()],
-                terms: vec!["light in the attic".into(), "poetry".into()],
+                terms: vec!["\"light in the attic\"".into(), "poetry".into()],
             }
         );
 
@@ -921,7 +925,7 @@ mod tests {
                 sites: vec!["example.com".into()],
                 pages: vec![],
                 patterns: vec![],
-                terms: vec!["unclosed phrase".into()],
+                terms: vec!["\"unclosed phrase\"".into()],
             }
         );
         assert_eq!(
@@ -930,9 +934,58 @@ mod tests {
                 sites: vec![],
                 pages: vec![],
                 patterns: vec![],
-                terms: vec!["site:example.com".into()],
+                terms: vec!["\"site:example.com\"".into()],
             }
         );
+    }
+
+    #[test]
+    fn a_quoted_phrase_stays_quoted_even_without_a_space() {
+        for (input, expected) in [
+            (r#""low-cost" fares"#, r#"search('"low-cost" fares')"#),
+            ("low-cost", "search('low-cost')"),
+        ] {
+            let compiled = compile_omnibox(input, None).unwrap();
+            assert!(compiled.sql.contains(expected), "{}", compiled.sql);
+        }
+    }
+
+    #[tokio::test]
+    async fn sites_missing_from_the_capture_counts_are_reported() {
+        let compiled = compile_omnibox("terms", None).unwrap();
+        let text = |text: &str| Value::Text(text.into());
+        let hit = |site: &str| {
+            vec![
+                text(&format!("https://{site}/")),
+                text(site),
+                Value::Null,
+                text("html"),
+                text("time"),
+                text("terms"),
+                text(&format!("id of {site}")),
+            ]
+        };
+        let status = |missing: &[&str]| QueryStatus::Holders {
+            expected: 1 + missing.len() as u64,
+            answered: 1,
+            missing: missing.iter().map(|&site| site.to_owned()).collect(),
+            captures: Default::default(),
+            holders: Default::default(),
+        };
+        let counts = vec![vec![text("https://b.test/"), Value::Integer(4)]];
+        let mut answers = vec![
+            (vec![hit("a.test"), hit("b.test")], status(&[])),
+            (counts, status(&["a.test"])),
+        ]
+        .into_iter();
+        let reply = answer(&compiled, |_| {
+            std::future::ready(Ok(answers.next().unwrap()))
+        })
+        .await
+        .unwrap();
+        let captures: Vec<u64> = reply.results.iter().map(|hit| hit.captures).collect();
+        assert_eq!(captures, [1, 5]);
+        assert_eq!(reply.status, status(&["a.test"]));
     }
 
     #[tokio::test]

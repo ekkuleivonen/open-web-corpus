@@ -192,9 +192,9 @@ LIMIT 20;
 - **Whole words only.** `search('arbitr')` does not find “arbitration”. Use `LIKE` or `ILIKE` on [`documents.text`](#documents) to look for part of a word, for markup or in earlier versions of a page. They compare every character, so they are much slower.
 - **Languages written without spaces.** Chinese, Japanese, Thai, Lao, Burmese and Khmer can be searched by any run of characters, down to a single one.
 - **Every match, unless you set a limit.** With `ORDER BY score DESC LIMIT 20`, each indexer sends only its best 20 matches. A condition such as `site = 'example.com'` is applied before the best are chosen.
-- **Scores.** A word counts for more when few pages have it. Pages that match equally well get very slightly different scores, so the order stays the same each time you ask. Compare scores only within one answer.
+- **Scores.** A word counts for more when few pages have it. Pages that match equally well get very slightly different scores, so they keep the same order each time you ask, apart from a very rare tie between indexers. Compare scores only within one answer.
 - **Order.** Add `ORDER BY score DESC` to get the best matches first. As with any table, rows come in no fixed order without it, and a plain `LIMIT` can leave out better matches.
-- **Joining.** Name it to join it: `FROM search('refund') s JOIN dom d USING (capture_id)`.
+- **Joining.** Name it to join it: `FROM search('refund') s JOIN dom d USING (capture_id)`. While a crawl runs, `pages` can already point at a newer capture than the text index, so join to `captures` for facts about the capture that was found.
 
 ### `captures`
 

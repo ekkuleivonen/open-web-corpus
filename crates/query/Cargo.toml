@@ -32,6 +32,7 @@ url = "2.5.9"
 owc-crawl = { path = "../crawl" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
+owc-ranking = { path = "../ranking" }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "column_decltype"] }
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

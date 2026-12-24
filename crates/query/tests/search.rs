@@ -1,7 +1,7 @@
 mod fixture;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -377,10 +377,105 @@ async fn a_search_stays_within_the_memory_of_the_question() {
             assert!(error.contains("of memory"), "{error}");
         }
     }
+    let page = format!("<title>{}</title>needle", "a".repeat(512 << 10));
+    let large = Pages::with(&[("https://a.test/", &page)]);
+    let sql = "SELECT length(title) FROM search('needle') WHERE url LIKE '%test/%' LIMIT 1";
+    for (memory, fits) in [(plenty.memory, true), (64 << 10, false)] {
+        let limits = QueryLimits { memory, ..plenty };
+        let mut answer = ask(large.dir.path(), sql, limits, &large.readers)
+            .await
+            .unwrap();
+        let first = answer.next_rows().await.unwrap();
+        assert_eq!(first.is_ok(), fits, "{first:?}");
+    }
     let one_site = "SELECT url FROM search('widget') WHERE site = 'a.test' LIMIT 3";
     let (_, plan) = asked(pages.dir.path(), one_site, &pages.readers)
         .await
         .unwrap();
     assert!(plan.contains("most=3, sites=1"), "{plan}");
     assert!(!plan.contains("filter="), "{plan}");
+}
+
+fn text_file(pages: &Pages, ends: &str) -> PathBuf {
+    let folder = fs::read_dir(pages.dir.path().join("index/search"));
+    let folder = folder.unwrap().next().unwrap().unwrap().path();
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|found| found == ends))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_shortened_index_file_is_an_error_and_does_not_stop_the_peer() {
+    let pages = legal();
+    fs::write(text_file(&pages, "idx"), []).unwrap();
+    let error = pages
+        .ask("SELECT url FROM search('mandatory')")
+        .await
+        .unwrap_err();
+    assert!(error.contains("does not match its checksum"), "{error}");
+}
+
+#[tokio::test]
+async fn the_index_check_reads_the_files_on_disk_even_without_a_list_of_them() {
+    let pages = legal();
+    let file = text_file(&pages, "idx");
+    let sound = fs::read(&file).unwrap();
+    let mut damaged = sound.clone();
+    damaged[0] ^= 1;
+    let put = |bytes: &[u8]| {
+        let new = file.with_extension("new");
+        fs::write(&new, bytes).unwrap();
+        fs::rename(new, &file).unwrap();
+    };
+    put(&damaged);
+    assert!(pages.readers.check_text().is_err());
+    put(&sound);
+    pages.readers.check_text().unwrap();
+
+    fs::remove_file(file.with_file_name(".managed.json")).unwrap();
+    put(&damaged);
+    let readers = Readers::new();
+    let running = AtomicBool::new(false);
+    let error = build_missing_text(pages.dir.path(), &readers, &running).unwrap_err();
+    assert!(error.to_string().contains("checksum"), "{error}");
+    readers.check_text().unwrap();
+    let rows = asked(
+        pages.dir.path(),
+        "SELECT url FROM search('mandatory')",
+        &readers,
+    );
+    assert_eq!(rows.await.unwrap().0.len(), 3);
+}
+
+#[tokio::test]
+async fn a_page_held_only_by_a_later_segment_is_found_in_the_store() {
+    let mut pages = Pages::new();
+    let url = (0..)
+        .map(|n| format!("https://site.test/{n}"))
+        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
+        .unwrap();
+    let mut record = CaptureRecord::new(&url, 1, "search");
+    record.format = Some("html".into());
+    record.http_status = Some(200);
+    let body = Some(b"words".as_slice());
+    pages
+        .store
+        .record_response(&Segment::from_key("site.test/1"), record, body, body)
+        .unwrap();
+    pages.build();
+    assert_eq!(pages.urls("SELECT url FROM search('words')").await, [url]);
+}
+
+#[tokio::test]
+async fn a_cancelled_count_stops_before_it_reads_the_pages() {
+    let pages = legal();
+    for word in ["absent", "privacy"] {
+        let segments = [(Segment::from_key("a.test"), 1)];
+        let guard = pages.readers.enter();
+        let counts = owc_query::count_words(&[word.into()], &segments, &guard, &|| false);
+        assert!(counts.is_err(), "{counts:?}");
+    }
+    pages.readers.check_text().unwrap();
 }

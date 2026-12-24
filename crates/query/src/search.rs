@@ -219,7 +219,7 @@ pub fn count_words(
     guard: &ReaderGuard,
     carry_on: &dyn Fn() -> bool,
 ) -> io::Result<Vec<WordCounts>> {
-    let pages = SearchedPages::open(guard, segments)?;
+    let pages = SearchedPages::open(guard, segments, carry_on)?;
     texts
         .iter()
         .map(|text| pages.count(&parse(text).map_err(io::Error::other)?, carry_on))
@@ -354,7 +354,21 @@ impl TableProvider for SearchTable {
             }
         }
         let filter = conjunction(others)
-            .map(|filter| state.create_physical_expr(filter, &DFSchema::try_from(schema())?))
+            .map(|filter| {
+                let read = filter
+                    .column_refs()
+                    .iter()
+                    .map(|column| Ok(SCHEMA.index_of(&column.name)?))
+                    .collect::<Result<BTreeSet<_>>>()?;
+                let read: Vec<usize> = read.into_iter().collect();
+                let read_schema = Arc::new(SCHEMA.project(&read)?);
+                let known = DFSchema::try_from(Arc::clone(&read_schema))?;
+                Ok::<_, DataFusionError>(RowFilter {
+                    keeps: state.create_physical_expr(filter, &known)?,
+                    columns: read,
+                    schema: read_schema,
+                })
+            })
             .transpose()?;
         let projected = Arc::new(SCHEMA.project(&columns)?);
         let mut order = EquivalenceProperties::new(Arc::clone(&projected));
@@ -385,10 +399,25 @@ struct SearchExec {
     source: Arc<Source>,
     columns: Vec<usize>,
     sites: Option<BTreeSet<String>>,
-    filter: Option<Arc<dyn PhysicalExpr>>,
+    filter: Option<RowFilter>,
     most: Option<usize>,
     schema: SchemaRef,
     properties: Arc<PlanProperties>,
+}
+
+#[derive(Clone, Debug)]
+struct RowFilter {
+    keeps: Arc<dyn PhysicalExpr>,
+    columns: Vec<usize>,
+    schema: SchemaRef,
+}
+
+fn batch_of(rows: &[Row], columns: &[usize], schema: &SchemaRef) -> Result<RecordBatch> {
+    Ok(RecordBatch::try_new_with_options(
+        Arc::clone(schema),
+        columns_of(rows, columns),
+        &RecordBatchOptions::new().with_row_count(Some(rows.len())),
+    )?)
 }
 
 struct Row {
@@ -462,7 +491,7 @@ impl SearchExec {
         let counts = match &self.asked.counts {
             Some(counts) => counts.clone(),
             None => {
-                let pages = SearchedPages::open(guard, &self.source.segments)?;
+                let pages = SearchedPages::open(guard, &self.source.segments, &wanted)?;
                 memory.try_resize(pages.bytes())?;
                 pages.count(&search, &wanted)?
             }
@@ -477,7 +506,7 @@ impl SearchExec {
             })
             .cloned()
             .collect();
-        let pages = SearchedPages::open(guard, &searched)?;
+        let pages = SearchedPages::open(guard, &searched, &wanted)?;
         let snippets = pages.snippets(&search, &counts);
         let needed = self.most.filter(|_| self.filter.is_none());
         let mut full = None;
@@ -494,6 +523,7 @@ impl SearchExec {
         let snippet = SCHEMA.index_of("snippet")?;
         let read_pages = self.filter.is_some() || self.columns.iter().any(|&at| at != score);
         let with_snippets = self.columns.contains(&snippet);
+        let ranked = pages.bytes() + best.capacity() * size_of::<Match>();
         let mut rest = best.as_slice();
         let mut size = FIRST_BATCH;
         while !rest.is_empty() && left > 0 {
@@ -502,11 +532,16 @@ impl SearchExec {
             rest = after;
             size = (size * 2).min(LARGEST_BATCH);
             let mut rows = Vec::with_capacity(some.len());
+            let mut held = 0;
             for &found in some {
                 if !wanted() {
                     return Ok(());
                 }
                 let page = read_pages.then(|| pages.page(found, false)).transpose()?;
+                if let Some(page) = &page {
+                    memory.try_resize(ranked + 2 * held + page.bytes)?;
+                    held += page.url.len() + page.title.as_ref().map_or(0, String::len);
+                }
                 rows.push(Row {
                     found,
                     page,
@@ -514,9 +549,8 @@ impl SearchExec {
                 });
             }
             if let Some(filter) = &self.filter {
-                let every: Vec<usize> = (0..SCHEMA.fields().len()).collect();
-                let batch = RecordBatch::try_new(schema(), columns_of(&rows, &every))?;
-                let kept = filter.evaluate(&batch)?.into_array(rows.len())?;
+                let batch = batch_of(&rows, &filter.columns, &filter.schema)?;
+                let kept = filter.keeps.evaluate(&batch)?.into_array(rows.len())?;
                 let mut kept = kept.as_boolean().iter();
                 rows.retain(|_| kept.next().flatten() == Some(true));
             }
@@ -534,12 +568,7 @@ impl SearchExec {
             if rows.is_empty() {
                 continue;
             }
-            let batch = RecordBatch::try_new_with_options(
-                Arc::clone(&self.schema),
-                columns_of(&rows, &self.columns),
-                &RecordBatchOptions::new().with_row_count(Some(rows.len())),
-            )?;
-            if !send(batch) {
+            if !send(batch_of(&rows, &self.columns, &self.schema)?) {
                 break;
             }
         }
@@ -557,7 +586,7 @@ impl DisplayAs for SearchExec {
             write!(f, ", sites={}", sites.len())?;
         }
         if let Some(filter) = &self.filter {
-            write!(f, ", filter={filter}")?;
+            write!(f, ", filter={}", filter.keeps)?;
         }
         Ok(())
     }

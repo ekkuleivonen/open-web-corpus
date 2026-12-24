@@ -83,6 +83,7 @@ pub(super) struct Report {
     pub(super) workers: usize,
     pub(super) rows: usize,
     pub(super) costs: Vec<Cost>,
+    earlier: (usize, usize),
     pub(super) operations: Operations,
     resource: Option<&'static str>,
 }
@@ -111,6 +112,7 @@ impl Service {
             workers: 0,
             rows: 0,
             costs: vec![],
+            earlier: (0, 0),
             operations: Operations::new(),
             resource: None,
         }
@@ -163,6 +165,14 @@ pub(super) fn resource(error: &str) -> Option<&'static str> {
 }
 
 impl Report {
+    pub(super) fn let_go_of_plans(&mut self) {
+        for plan in self.costs.drain(..) {
+            let (_, memory, spills) = plan.measurements();
+            self.earlier.0 = self.earlier.0.max(memory);
+            self.earlier.1 += spills;
+        }
+    }
+
     pub(super) fn failed(&mut self, error: &str) {
         self.outcome = "failed";
         self.resource = resource(error);
@@ -202,6 +212,8 @@ impl Drop for Report {
         entry.received_bytes += t.received as u64;
         entry.elapsed_ms += self.started.elapsed().as_millis() as u64;
         entry.rows += self.rows as u64;
+        entry.peak_memory_bytes = entry.peak_memory_bytes.max(self.earlier.0 as u64);
+        entry.spilled_bytes += self.earlier.1 as u64;
         for plan in &self.costs {
             let (rows, memory, spills) = plan.measurements();
             if self.role == "holder" {
