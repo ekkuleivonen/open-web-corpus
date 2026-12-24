@@ -1201,6 +1201,59 @@ async fn a_holder_takes_a_long_list_in_batches_and_none_while_it_is_busy() -> Re
 }
 
 #[tokio::test]
+async fn a_holder_that_accepts_a_question_and_never_answers_counts_as_unreachable() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
+    }
+    let _store = b.attach()?;
+    let ask = || a.service.holder_progress(b.id(), "example.com", &[[9; 32]]);
+    ask().await?;
+    let all = (routes::CONTACTS * routes::FANOUT) as u32;
+    let held = b.service.requests.streams.acquire_many(all).await?;
+    let error = timeout(Duration::from_secs(10), ask()).await?.unwrap_err();
+    assert!(error.is::<status::Unreachable>(), "{error:#}");
+    drop(held);
+    let busy = b.service.inspections.acquire_many(4).await?;
+    let error = ask().await.unwrap_err();
+    assert!(!error.is::<status::Unreachable>(), "{error:#}");
+    drop(busy);
+    Ok(())
+}
+
+#[tokio::test]
+async fn sql_counts_captures_whose_tables_are_not_built_yet() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let peer = Peer::new(&network, &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = peer.attach()?;
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let status = || async {
+        let sql = "SELECT count(*) FROM captures";
+        let run = peer.service.sql(sql, store.readers(), limits).await;
+        let run = run.map_err(anyhow::Error::msg)?;
+        let owc_control::QueryStatus::Holders { captures, .. } = &run.status else {
+            anyhow::bail!("not a question to holders");
+        };
+        Ok((captures.ready, captures.archived))
+    };
+    let first = prepare_capture(&store, TERMS, 1);
+    store.with_store(|s| s.archive_group(&[first]))?;
+    let dir = peer.dir.path().to_owned();
+    let rows = RowsBuilder::start(dir, store.readers().clone(), |e| panic!("{e}"));
+    ready(&peer.service, 1).await?;
+    drop(rows);
+    assert_eq!(status().await?, (1, 1));
+    let second = prepare_capture(&store, "https://example.org/terms", 2);
+    store.with_store(|s| s.archive_group(&[second]))?;
+    assert_eq!(status().await?, (1, 2));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_clock_step_backwards_reuses_the_newest_date() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();

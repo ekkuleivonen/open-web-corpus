@@ -506,6 +506,7 @@ impl Replication {
             super::routes::CONTACTS.min(self.policy.site_requests_per_second.get() as usize);
         let mut pending = FuturesUnordered::new();
         let mut dirty = false;
+        let mut full = false;
         let mut flush = Instant::now() + Duration::from_millis(50);
         loop {
             changes.borrow_and_update();
@@ -547,23 +548,15 @@ impl Replication {
                     }
                     Ok(())
                 };
-                let mut full = false;
                 if save {
                     checkpoint(&mut state)?;
-                    full = !done && state.checkpoint.is_full();
-                }
-                if full {
-                    let c = &mut state.checkpoint;
-                    tracing::warn!(site = %name, %crawl, waiting = c.pending.len(), "crawl stopped: its saved progress is full");
-                    c.pending.clear();
-                    c.capped = true;
-                    state.end = Some(owc_store::EndNote {
-                        site: name.clone(),
-                        name: crawl.clone(),
-                        began: state.crawl.began,
-                        ended: c.clock,
-                        capped: true,
-                    });
+                    if !full && !done && state.checkpoint.is_full() {
+                        full = true;
+                        let waiting = registration.stop()? + links.len();
+                        links.clear();
+                        tracing::warn!(site = %name, %crawl, waiting, "crawl stops here: its saved progress is full");
+                        continue;
+                    }
                 }
                 let ranks = self.keep.dispatchers(&name);
                 let ranks = if ranks.first() == Some(&self.endpoint.id()) {
@@ -581,9 +574,6 @@ impl Replication {
                 if save {
                     state = self.commit_dispatch(&state, &ranks).await?;
                     dirty = false;
-                }
-                if full {
-                    return Ok(Some(state.checkpoint.tally().into()));
                 }
                 flush = Instant::now() + Duration::from_millis(50);
             }

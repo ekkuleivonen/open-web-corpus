@@ -487,6 +487,27 @@ fn a_checkpoint_saved_before_redirects_were_counted_keeps_the_bytes_that_were_si
     assert_eq!((tally.matched, tally.captured, tally.redirects), (2, 1, 0));
 }
 
+#[test]
+fn the_size_of_a_checkpoint_is_never_measured_too_small() {
+    let mut checkpoint = progress();
+    let address = format!("https://example.com/?{}\"", "\\".repeat(500));
+    for i in 0..100 {
+        let id = Some(Hash::from([255; 32]));
+        checkpoint.visited.insert(format!("{address}{i}"), id);
+        checkpoint.pending.push(Pending {
+            linked: format!("{address}{i}").parse().unwrap(),
+            jump: false,
+            keep: false,
+            follows: id,
+            redirects: 10,
+            start: true,
+        });
+    }
+    let written = serde_json::to_vec(&checkpoint).unwrap().len();
+    assert!(written > 200_000);
+    assert!(checkpoint.size() >= written, "{written}");
+}
+
 #[tokio::test]
 async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;

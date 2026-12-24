@@ -31,6 +31,7 @@ pub struct Crawl {
     id: i64,
     left: u64,
     front: Option<Url>,
+    stopped: bool,
     pub tally: Tally,
 }
 
@@ -135,6 +136,7 @@ impl Frontier {
             id,
             left: 0,
             front: None,
+            stopped: false,
             tally: Tally::default(),
         })
     }
@@ -226,7 +228,7 @@ impl Crawl {
         let visited = self.visited(&tx, &page.capture.address)?;
         let front = self.front.take().filter(|_| page.capture.flag.is_some());
         let mut links = Vec::from_iter(self.follow(&tx, request, &page.capture, &visited)?);
-        if page.capture.redirect.is_none() {
+        if page.capture.redirect.is_none() && !self.stopped {
             self.tally.capped |= page.capture.truncated;
             self.discover(&tx, request, page, &visited, front, &mut links)?;
         }
@@ -254,6 +256,18 @@ impl Crawl {
             kept: visited.keep,
             links,
         })
+    }
+
+    pub fn stop(&mut self) -> Result<usize> {
+        self.stopped = true;
+        self.front = None;
+        self.tally.capped = true;
+        Ok(self
+            .frontier
+            .db
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM interests WHERE want=? AND done=0", [self.id])?)
     }
 
     pub fn share(&self, page: &ResultPage) -> Result<()> {
@@ -350,6 +364,9 @@ impl Crawl {
         target: &str,
         visited: &Visited,
     ) -> Result<Option<Handoff>> {
+        if self.stopped {
+            return Ok(None);
+        }
         let target = Url::parse(target)
             .ok()
             .filter(|url| matches!(url.scheme(), "http" | "https"))
@@ -908,6 +925,27 @@ mod tests {
         let next = second.next_address()?.unwrap();
         assert_eq!(next.follows, Some([1; 32]));
         assert_eq!(next.linked.as_str(), "https://a.test/new#part");
+        Ok(())
+    }
+
+    #[test]
+    fn a_stopped_crawl_counts_what_is_still_being_fetched_and_takes_no_more() -> Result<()> {
+        let frontier = Frontier::open()?;
+        let request = request("https://a.test/*", None, 100)?;
+        let mut crawl = frontier.register(&request)?;
+        let start = crawl.next_address()?.unwrap().url;
+        let links = ["https://a.test/1", "https://a.test/2", "https://a.test/3"];
+        crawl.accept(&request, &answer(start, None, &links)?)?;
+        let first = crawl.next_address()?.unwrap().url;
+        let second = crawl.next_address()?.unwrap().url;
+        assert_eq!(crawl.stop()?, 1);
+        assert_eq!(crawl.pending()?.len(), 2);
+        crawl.accept(&request, &answer(first, None, &["https://a.test/4"])?)?;
+        crawl.accept(&request, &answer(second, Some("https://a.test/5"), &[])?)?;
+        assert!(!crawl.waiting()? && crawl.pending()?.is_empty());
+        let tally = &crawl.tally;
+        assert_eq!((tally.captured, tally.matched), (3, 3));
+        assert!(tally.capped);
         Ok(())
     }
 

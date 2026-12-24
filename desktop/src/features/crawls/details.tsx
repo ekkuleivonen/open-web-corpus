@@ -166,6 +166,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             indexed={crawl.indexed}
             awaiting={progress?.awaiting_indexing ?? 0}
             captured={crawl.saved}
+            places={progress?.places}
             limit={limit}
             active={crawl.status === "StillCollecting"}
             tiles={40}

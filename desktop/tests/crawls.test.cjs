@@ -463,3 +463,14 @@ test("choosing an interval updates both readings and keeps the selected fetchers
   assert.equal(slider.value, "0");
   assert.equal(document.querySelector("tbody td:nth-child(2)").textContent, "180");
 });
+
+test("the crawl meter fills by places used, not by captures", () => {
+  const { CrawlTileMeter } = loader({})("@/components/tile-meters");
+  const lit = (props) => {
+    const html = renderToStaticMarkup(createElement(CrawlTileMeter, { active: true, tiles: 10, ...props }));
+    return [html.split("bg-foreground/90").length - 1, html.split("bg-foreground/34").length - 1];
+  };
+  assert.deepEqual(lit({ indexed: 10, awaiting: 0, captured: 10, places: 5, limit: 10 }), [5, 0]);
+  assert.deepEqual(lit({ indexed: 5, awaiting: 5, captured: 10, places: 4, limit: 10 }), [2, 2]);
+  assert.deepEqual(lit({ indexed: 5, awaiting: 0, captured: 5, limit: 10 }), [5, 0]);
+});

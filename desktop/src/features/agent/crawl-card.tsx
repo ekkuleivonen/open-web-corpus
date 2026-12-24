@@ -302,6 +302,7 @@ export function CrawlStatusCard({
               indexed={live.ready_captures}
               awaiting={live.awaiting_indexing}
               captured={live.captures}
+              places={live.places}
               limit={effectiveLimit}
               active={isActive}
               tiles={50}

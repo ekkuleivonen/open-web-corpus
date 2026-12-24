@@ -120,6 +120,7 @@ function CrawlOutputRow({
               indexed={live ? live.ready_captures : (entry.captured ?? 0)}
               awaiting={live ? live.awaiting_indexing : 0}
               captured={live ? live.captures : (entry.captured ?? 0)}
+              places={live?.places}
               limit={live?.limit ?? entry.limit}
               active={isActive}
               tiles={16}

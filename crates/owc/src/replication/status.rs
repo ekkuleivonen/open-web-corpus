@@ -1,6 +1,6 @@
 use super::{
     Replication,
-    protocol::{HANDSHAKE, MAX_METADATA, TRANSFER, blocking},
+    protocol::{HANDSHAKE, MAX_METADATA, blocking},
 };
 use crate::format::{collected, ended_elsewhere};
 use anyhow::{Context, Result, ensure};
@@ -26,7 +26,10 @@ const READY: u8 = 1;
 const ARCHIVED: u8 = 2;
 const ID: usize = 32;
 pub(super) const BATCH: usize = 1 << 16;
+#[cfg(not(test))]
 const RECEIVE: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const RECEIVE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Capture {
@@ -53,11 +56,11 @@ struct Holder {
 }
 
 #[derive(Debug)]
-struct Unreachable;
+pub(super) struct Unreachable;
 
 impl std::fmt::Display for Unreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("holder could not be reached")
+        f.write_str("holder did not answer")
     }
 }
 
@@ -262,8 +265,11 @@ impl Replication {
             tx.finish()?;
             anyhow::Ok(())
         })
-        .await??;
-        let reply = timeout(TRANSFER, rx.read_to_end(ids.len() + 1)).await??;
+        .await
+        .map_err(|_| Unreachable)??;
+        let reply = timeout(RECEIVE, rx.read_to_end(ids.len() + 1))
+            .await
+            .map_err(|_| Unreachable)??;
         checked(reply, ids.len())
     }
 

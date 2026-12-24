@@ -53,11 +53,21 @@ const FULL: usize = 48 << 20;
 #[cfg(test)]
 const FULL: usize = 4 << 20;
 
+fn written(address: &str) -> usize {
+    let escaped = address.bytes().filter(|b| matches!(b, b'"' | b'\\'));
+    address.len() + escaped.count()
+}
+
 impl Checkpoint {
+    pub fn size(&self) -> usize {
+        let visited = self.visited.keys().map(|address| written(address) + 72);
+        let pending = self.pending.iter();
+        let pending = pending.map(|p| written(p.linked.as_str()) + 160);
+        visited.chain(pending).sum()
+    }
+
     pub fn is_full(&self) -> bool {
-        let visited = self.visited.keys().map(|address| address.len() + 72);
-        let pending = self.pending.iter().map(|p| p.linked.as_str().len() + 160);
-        visited.chain(pending).sum::<usize>() > FULL
+        self.size() > FULL
     }
 
     pub fn tally(&self) -> Tally {

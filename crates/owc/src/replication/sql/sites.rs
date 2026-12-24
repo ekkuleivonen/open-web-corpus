@@ -151,6 +151,7 @@ impl Replication {
         let writer = self.archive_writer()?;
         blocking(move || {
             ensure!(!writer.is_broken(), "store write failed");
+            let named = sites.is_some();
             let sites = sites.unwrap_or_else(|| {
                 writer
                     .with_store(|s| s.segments())
@@ -163,7 +164,7 @@ impl Replication {
             let mut progress = Progress::default();
             let mut segments = Vec::new();
             for site in sites {
-                if !writer.with_store(|s| s.indexed(&site)) {
+                if named && !writer.with_store(|s| s.indexed(&site)) {
                     continue;
                 }
                 let (view, read) = ReadView::open(&dir, Segment::from_key(&site), Some(&guard))?;
