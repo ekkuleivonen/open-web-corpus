@@ -155,10 +155,10 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 ### When a peer writes
 
 - At startup.
-- When a fact in its peer report changes.
+- When its contribution or IP country changes, or its browser first renders a page.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
-Figures that drift, such as bytes stored, are refreshed only at the repeat.
+Figures that drift, such as bytes stored and its connection, do not cause a report. They are refreshed whenever one goes out.
 
 A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. How long it stays up is a network setting, as section 10 sets out. The repeat comes four times within that time, and at least every six hours.
 
@@ -199,7 +199,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 | That the peer is known | A report is kept only from a peer whose fleet binding has arrived and that has no removal |
 | That it is not from the future | A report dated ahead of the reader’s clock is refused |
 | That it is newer | Its counter is higher than the one held |
-| That only admitted peers take part | Broadcasts travel over connections that passed admission, and a peer compares only with direct neighbours |
+| That only admitted peers take part | Broadcasts travel over connections that passed admission, and a peer compares only with neighbours |
 
 ### What "matched" means
 
