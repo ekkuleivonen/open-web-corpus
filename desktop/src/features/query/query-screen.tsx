@@ -4,7 +4,7 @@ import { useOptionalResearch } from "@/app/research";
 import { DEFAULT_SQL, type SqlState } from "@/app/research-state";
 import { queryDraft, selectedViewName } from "@/app/session";
 import type { CodeEditorHandle } from "@/components/code-editor";
-import { Inspector, InspectorButton } from "@/components/layout/screen";
+import { Inspector } from "@/components/layout/screen";
 import { useStartPageCorpus } from "@/components/start-page-corpus";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,7 @@ import { useSqlFix } from "@/features/query/use-sql-fix";
 import { useTables } from "./queries";
 import { QueryProgress } from "./query-progress";
 import { ResultsTable } from "./results-table";
-import { cancelQuery, clearQuery, queryRun, runQuery } from "./run";
+import { cancelQuery, queryRun, runQuery } from "./run";
 import { SqlEditor } from "./sql-editor";
 import { buildStarterQueries, previewQuery } from "./sql-templates";
 import { TableBrowser } from "./table-browser";
@@ -54,7 +54,6 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
   const research = useOptionalResearch();
   const draft = useStore(queryDraft);
   const sharedRun = useStore(queryRun);
-  const [localOpen, setLocalOpen] = useState(true);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [hasSelection, setHasSelection] = useState(false);
   const [executedSql, setExecutedSql] = useState<string | null>(null);
@@ -78,16 +77,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
   const sql = activeSqlState ? activeSqlState.sql : (draft?.sql ?? DEFAULT_SQL);
   const sqlHistory = activeSqlState?.history ?? [];
   const run = activeSqlState ? activeSqlState.run : sharedRun;
-  const open = activeSqlState ? activeSqlState.inspectorOpen : localOpen;
   const isPrefilled = sql.trim() !== "" && (Boolean(activeSqlState?.prefilled) || sql !== DEFAULT_SQL);
-
-  const toggleInspector = () => {
-    if (research && activeResearchId) {
-      research.toggleSqlInspector(activeResearchId);
-    } else {
-      setLocalOpen((value) => !value);
-    }
-  };
 
   const setSql = (next: string) => {
     if (research && activeResearchId) {
@@ -164,16 +154,8 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
     }
   };
 
-  const clear = () => {
-    if (research && activeResearchId) {
-      research.clearSql(activeResearchId);
-    } else {
-      clearQuery();
-    }
-  };
-
   const pickStarter = (starter: string, runImmediately = false) => {
-    clear();
+    cancel();
     setSql(starter);
     if (runImmediately) {
       setExecutedSql(starter);
@@ -247,12 +229,6 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
               Save as view
             </Button>
           )}
-          {(run.status === "done" || run.status === "failed") && (
-            <Button variant="ghost" size="sm" onClick={clear}>
-              Clear
-            </Button>
-          )}
-          <InspectorButton label="tables" open={open} toggle={toggleInspector} />
         </div>
       </div>
 
@@ -360,7 +336,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
           )}
         </div>
 
-        <Inspector open={open}>
+        <Inspector open>
           <TableBrowser
             views={views}
             viewsError={viewsQuery.error}

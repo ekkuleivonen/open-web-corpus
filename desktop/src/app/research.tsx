@@ -55,7 +55,6 @@ import {
   loadSidebarPinned,
   researchReducer,
   saveSidebarPinned,
-  saveSqlInspectorOpen,
 } from "@/app/research-state";
 
 export type ResearchContextValue = {
@@ -81,6 +80,7 @@ export type ResearchContextValue = {
     autoFetch?: boolean;
   }) => string;
   closeResearch: (id: string) => void;
+  renameResearch: (id: string, name: string) => void;
   openOperational: (view: OperationalView) => void;
   closeOperational: () => void;
   openBrowse: (initialInput?: string, options?: { autoFetch?: boolean; newResearch?: boolean }) => string;
@@ -104,8 +104,6 @@ export type ResearchContextValue = {
   restoreSqlHistory: (researchId: string, sql: string) => void;
   runSql: (researchId: string, sqlOverride?: string) => void;
   cancelSql: (researchId: string) => void;
-  clearSql: (researchId: string) => void;
-  toggleSqlInspector: (researchId: string) => void;
   setAgentDraft: (researchId: string, draft: string) => void;
   setAgentHarness: (researchId: string, harnessId: string | null) => void;
   addAgentContext: (researchId: string, context: AgentContextChip) => void;
@@ -584,6 +582,10 @@ export function ResearchProvider({
     return id;
   }
 
+  function renameResearch(id: string, name: string) {
+    dispatch({ type: "rename-research", id, name });
+  }
+
   function closeResearch(id: string) {
     closedResearchesRef.current.add(id);
     agentStartEpochRef.current.set(id, (agentStartEpochRef.current.get(id) ?? 0) + 1);
@@ -794,18 +796,6 @@ export function ResearchProvider({
   function cancelSql(researchId: string) {
     abortSql(researchId);
     dispatch({ type: "sql-set-run", id: researchId, run: { status: "idle" } });
-  }
-
-  function clearSql(researchId: string) {
-    cancelSql(researchId);
-  }
-
-  function toggleSqlInspector(researchId: string) {
-    const found = stateRef.current.researches.find((item) => item.id === researchId);
-    if (found) {
-      saveSqlInspectorOpen(!found.sql.inspectorOpen);
-    }
-    dispatch({ type: "sql-toggle-inspector", id: researchId });
   }
 
   function setAgentDraft(researchId: string, draft: string) {
@@ -1239,6 +1229,7 @@ export function ResearchProvider({
     setResearchView,
     newResearch,
     closeResearch,
+    renameResearch,
     openOperational,
     closeOperational,
     openBrowse,
@@ -1258,8 +1249,6 @@ export function ResearchProvider({
     restoreSqlHistory,
     runSql,
     cancelSql,
-    clearSql,
-    toggleSqlInspector,
     setAgentDraft,
     setAgentHarness,
     addAgentContext,

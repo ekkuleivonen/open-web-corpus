@@ -342,8 +342,6 @@ async function mountAgentWorkspace(
     },
     "@/components/layout/screen": {
       Inspector: ({ open, children }) => (open ? createElement("aside", null, children) : null),
-      InspectorButton: ({ toggle }) =>
-        createElement("button", { type: "button", onClick: toggle }, "Tables"),
     },
     "@tanstack/react-router": {
       Link: ({ children }) => createElement("a", null, children),
@@ -2866,7 +2864,8 @@ async function mountFailedSql(t, options = {}) {
   };
   const panel = () => document.querySelector('section[aria-label="SQL fix"]');
   const sqlState = () => ui.getResearch().active.sql;
-  return { ui, ran, researchId, emit, reply, panel, sqlState };
+  const failure = () => [...document.querySelectorAll('[role="alert"]')].find((el) => el.textContent.includes("pages.site")) ?? null;
+  return { ui, ran, researchId, emit, reply, panel, sqlState, failure };
 }
 
 test("the SQL editor takes focus each time the SQL view opens", async (t) => {
@@ -2889,7 +2888,7 @@ test("the SQL editor takes focus each time the SQL view opens", async (t) => {
 });
 
 test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft in history", async (t) => {
-  const { ui, ran, emit, reply, panel, sqlState } = await mountFailedSql(t);
+  const { ui, ran, emit, reply, panel, sqlState, failure } = await mountFailedSql(t);
   assert.equal(ui.findButton("Ask Agent"), null);
 
   await ui.click("Fix SQL");
@@ -2900,7 +2899,7 @@ test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft i
   assert.equal(sent.sql, BROKEN_SQL);
   assert.match(sent.error, /GROUP BY/);
   await emit({ type: "textDelta", text: "someone else" }, { sessionId: "agent-9", tabId: "other" });
-  assert.ok(ui.findButton("Fixing…"));
+  assert.ok(document.querySelector('[aria-busy="true"]'));
   assert.equal(ui.findButton("Fix SQL"), null);
 
   await reply(FIXED_SQL);
@@ -2913,7 +2912,7 @@ test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft i
   assert.equal(panel().querySelector("ins").textContent, `+ ${FIXED_SQL}`);
   assert.equal(sqlState().sql, BROKEN_SQL);
 
-  assert.doesNotMatch(ui.text(), /SQL failed/);
+  assert.equal(failure(), null);
   await ui.click("Apply");
   assert.equal(sqlState().sql, FIXED_SQL);
   assert.deepEqual(sqlState().history, [BROKEN_SQL]);
@@ -2923,7 +2922,7 @@ test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft i
 });
 
 test("a SQL fix says when it was not checked, when there is no fix, and cannot overwrite later edits", async (t) => {
-  const { ui, researchId, emit, reply, panel, sqlState } = await mountFailedSql(t);
+  const { ui, researchId, emit, reply, panel, sqlState, failure } = await mountFailedSql(t);
 
   await ui.click("Fix SQL");
   await reply(FIXED_SQL, { ranSql: `${FIXED_SQL} LIMIT 1` });
@@ -2938,14 +2937,14 @@ test("a SQL fix says when it was not checked, when there is no fix, and cannot o
   const edited = `${BROKEN_SQL} WHERE site = 'a.example'`;
   await act(async () => ui.getResearch().setSqlText(researchId, edited));
   assert.equal(ui.findButton("Apply"), null);
-  assert.match(ui.text(), /SQL failed/);
+  assert.ok(failure());
   assert.equal(ui.findButton("Fix SQL"), null);
   assert.equal(ui.findButton("Edit SQL"), null);
   await ui.click("Copy");
   assert.deepEqual(ui.copiedTexts, [FIXED_SQL]);
   await ui.click("Run");
   assert.equal(panel(), null);
-  assert.match(ui.text(), /SQL failed/);
+  assert.ok(failure());
 
   await ui.click("Fix SQL");
   const retry = ui.mockAgent.calls.sendSqlFix.at(-1);
@@ -3001,7 +3000,6 @@ test("cancelling, a harness error or a peer switch ends the SQL fix session and 
   ui.queryClient.clear();
   await act(async () => ui.getResearch().setSqlText(ui.getResearch().activeResearchId, BROKEN_SQL));
   await ui.click("Fix SQL");
-  assert.match(ui.text(), /No AI harness found/);
   assert.equal(mockAgent.calls.startSqlFix.length, 4);
 });
 

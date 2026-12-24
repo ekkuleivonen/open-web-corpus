@@ -27,7 +27,7 @@ const levels: [LogLevel, string][] = [
 const columns: Column<LogEntry>[] = [
   { key: "time", header: "Time", cell: ({ fields }) => <Timestamp value={fields.timestamp} short exact /> },
   { key: "level", header: "Level", cell: ({ fields }) => fields.level },
-  { key: "what", header: "What happened", cell: ({ fields }) => fields.message },
+  { key: "what", header: "Event", cell: ({ fields }) => fields.message },
   {
     key: "took",
     header: "Took",

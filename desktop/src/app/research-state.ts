@@ -98,7 +98,6 @@ export type SqlState = {
   sql: string;
   history: string[];
   run: SqlRun;
-  inspectorOpen: boolean;
   prefilled: boolean;
 };
 
@@ -108,6 +107,7 @@ export type Research = {
   browse: BrowseState;
   sql: SqlState;
   agent: AgentTab;
+  name?: string;
 };
 
 export type ResearchWorkspaceState = {
@@ -121,6 +121,7 @@ export { createAgentTab };
 
 export type ResearchAction =
   | { type: "select-research"; id: string }
+  | { type: "rename-research"; id: string; name: string }
   | { type: "set-view"; id: string; view: ResearchView }
   | {
       type: "new-research";
@@ -155,7 +156,6 @@ export type ResearchAction =
   | { type: "browse-go-forward"; id: string }
   | { type: "sql-set-text"; id: string; sql: string }
   | { type: "sql-set-run"; id: string; run: SqlRun }
-  | { type: "sql-toggle-inspector"; id: string }
   | { type: "agent-set-draft"; id: string; draft: string }
   | { type: "agent-set-harness"; id: string; harnessId: string | null }
   | { type: "agent-add-context"; id: string; context: AgentContextChip }
@@ -213,7 +213,6 @@ export type ResearchAction =
     };
 
 export const DEFAULT_SQL = starterQueries[0].sql;
-export const SQL_INSPECTOR_STORAGE_KEY = "owc:sql:inspector-open";
 export const SIDEBAR_PINNED_STORAGE_KEY = "owc:sidebar:pinned";
 const MAX_SQL_HISTORY = 20;
 
@@ -223,23 +222,6 @@ function safeStorage(): Storage | null {
     return window.localStorage ?? null;
   } catch {
     return null;
-  }
-}
-
-export function loadSqlInspectorOpen(): boolean {
-  try {
-    const stored = safeStorage()?.getItem(SQL_INSPECTOR_STORAGE_KEY);
-    if (stored === "false") return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-export function saveSqlInspectorOpen(open: boolean): void {
-  try {
-    safeStorage()?.setItem(SQL_INSPECTOR_STORAGE_KEY, open ? "true" : "false");
-  } catch {
   }
 }
 
@@ -291,7 +273,6 @@ export function createSqlState(initialSql?: string): SqlState {
     sql: formatted ?? DEFAULT_SQL,
     history: [],
     run: { status: "idle" },
-    inspectorOpen: loadSqlInspectorOpen(),
     prefilled: formatted !== undefined && formatted !== DEFAULT_SQL,
   };
 }
@@ -398,6 +379,8 @@ export function browseTitle(browse: BrowseState): string | null {
 }
 
 export function researchTitle(research: Research): string {
+  if (research.name) return research.name;
+
   const firstUser = research.agent.items.find((item) => item.kind === "user");
   if (firstUser && firstUser.kind === "user" && firstUser.text.trim().length > 0) {
     return firstUser.text.replace(/\s+/g, " ").trim();
@@ -475,6 +458,10 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
         return state;
       }
       return { ...next, activeResearchId: action.id, operationalView: null };
+    }
+    case "rename-research": {
+      const name = action.name.replace(/\s+/g, " ").trim();
+      return updateResearch(state, action.id, (item) => ({ ...item, name: name || undefined }));
     }
     case "set-view": {
       if (!state.researches.some((item) => item.id === action.id)) return state;
@@ -770,12 +757,6 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       return updateResearch(state, action.id, (item) => ({
         ...item,
         sql: { ...item.sql, run: action.run },
-      }));
-    }
-    case "sql-toggle-inspector": {
-      return updateResearch(state, action.id, (item) => ({
-        ...item,
-        sql: { ...item.sql, inspectorOpen: !item.sql.inspectorOpen },
       }));
     }
     case "agent-set-draft": {

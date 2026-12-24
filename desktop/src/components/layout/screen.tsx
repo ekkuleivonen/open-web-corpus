@@ -17,8 +17,8 @@ type ScreenProps = {
 export function Screen({ title, subtitle, actions, inspector, children }: ScreenProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex min-h-10 shrink-0 items-center gap-3 border-b px-4 py-1.5">
-        <div className="flex min-w-0 flex-col">
+      <header className="flex min-h-14 shrink-0 items-center gap-3 border-b px-3 py-2.5">
+        <div className="flex min-w-0 flex-col gap-1">
           <h1 className="text-[13px] leading-tight font-semibold">
             {title}
           </h1>
