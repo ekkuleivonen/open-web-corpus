@@ -543,7 +543,7 @@ class DesktopInstallScriptTest(unittest.TestCase):
         result, owc = self.install_macos(fake_owc("0.1.20", log, running))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(owc.is_file())
-        self.assertEqual(self.calls(), ["0.1.20 --version", "0.1.20 browser install"])
+        self.assertEqual(self.calls(), ["0.1.20 --version", "0.1.20 browser install", "0.1.20 peer stop"])
 
     def test_installs_verified_linux_app_launcher_and_browser(self):
         log, running = self.home / "calls", self.home / "running"
@@ -556,8 +556,26 @@ class DesktopInstallScriptTest(unittest.TestCase):
         self.assertTrue((data_home / "icons" / "hicolor" / "128x128" / "apps" / "open-web-corpus.png").is_file())
         desktop_entry = (data_home / "applications" / "open-web-corpus.desktop").read_text(encoding="utf-8")
         self.assertIn(f'Exec="{desktop_dir}/owc-desktop"', desktop_entry)
-        self.assertEqual(self.calls(), ["0.1.20 --version", "0.1.20 browser install"])
+        self.assertEqual(self.calls(), ["0.1.20 --version", "0.1.20 browser install", "0.1.20 peer stop"])
         self.assertNotIn("Quit it and open it again", result.stdout)
+
+    def test_macos_reinstall_restarts_a_peer_whose_app_is_gone(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        result, _ = self.install_macos(fake_owc("0.1.20", log, running))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[-2:], ["0.1.20 peer stop", "0.1.20 peer start"])
+        self.assertTrue(running.exists())
+
+    def test_a_peer_that_cannot_be_verified_blocks_the_install(self):
+        log, running = self.home / "calls", self.home / "running"
+        running.touch()
+        refuses = fake_owc("0.1.20", log, running).replace(b'    rm "', b'    echo "wrong peer" >&2; exit 1; rm "')
+        result, owc = self.install_macos(refuses)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("nothing was replaced: wrong peer", result.stderr)
+        self.assertEqual(list(owc.parents[3].iterdir()), [])
+        self.assertTrue(running.exists())
 
     def test_macos_upgrade_restarts_a_running_peer_and_asks_to_reopen_the_app(self):
         log, running = self.home / "calls", self.home / "running"
@@ -566,7 +584,7 @@ class DesktopInstallScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.calls(),
-            ["0.1.20 --version", "0.1.20 browser install", "0.1.19 peer stop", "0.1.20 peer start"],
+            ["0.1.20 --version", "0.1.20 browser install", "0.1.20 peer stop", "0.1.20 peer start"],
         )
         self.assertTrue(running.exists())
         self.assertIn("Open Web Corpus is open. Quit it and open it again to use the new version.", result.stdout)
@@ -580,7 +598,7 @@ class DesktopInstallScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.calls(),
-            ["0.1.20 --version", "0.1.20 browser install", "0.1.19 peer stop", "0.1.20 peer start"],
+            ["0.1.20 --version", "0.1.20 browser install", "0.1.20 peer stop", "0.1.20 peer start"],
         )
         self.assertTrue(running.exists())
         out = subprocess.run([str(desktop_dir / "owc"), "--version"], capture_output=True, text=True, check=True)
