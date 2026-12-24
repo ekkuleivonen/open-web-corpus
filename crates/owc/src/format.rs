@@ -465,6 +465,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_crawl_says_how_many_pages_it_has_and_why_it_may_have_none() {
+        for (counts, text) in [
+            ((0, 0, 0), "no page captured"),
+            ((1, 0, 0), "1 page captured"),
+            ((2, 1, 0), "1 page captured after 1 redirect"),
+            ((13, 2, 1), "10 pages captured after 2 redirects, 1 flagged"),
+            ((1, 0, 1), "no page captured, 1 flagged"),
+        ] {
+            assert_eq!(collected(counts.0, counts.1, counts.2), text);
+        }
+        assert_eq!(ended_elsewhere(None, false), "");
+        assert!(ended_elsewhere(None, true).contains("do not lead to a page"));
+        assert!(ended_elsewhere(Some("https://new.example/"), false).contains("new.example"));
+    }
+
+    #[test]
     fn a_limit_must_be_between_one_and_the_ceiling() {
         assert_eq!(limit(None), Ok(CEILING));
         assert_eq!(limit(Some(5)), Ok(5));

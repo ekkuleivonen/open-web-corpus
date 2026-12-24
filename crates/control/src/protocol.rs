@@ -510,6 +510,14 @@ pub struct CrawlReport {
     pub pattern: String,
 }
 
+impl CrawlReport {
+    pub fn pages(&self) -> u64 {
+        self.captured
+            .saturating_sub(self.redirects)
+            .saturating_sub(self.flagged)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Null,

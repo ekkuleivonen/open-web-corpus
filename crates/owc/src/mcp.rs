@@ -783,6 +783,7 @@ impl OwcMcp {
                 "state": "finished",
                 "pattern": report.pattern,
                 "captured": report.captured,
+                "pages": report.pages(),
                 "redirects": report.redirects,
                 "flagged": report.flagged,
                 "moved": report.moved,
