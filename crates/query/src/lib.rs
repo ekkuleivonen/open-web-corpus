@@ -270,7 +270,6 @@ fn session_with_runtime(
         .with_runtime_env(runtime)
         .with_default_features()
         .with_physical_optimizer_rules(rules)
-        .with_analyzer_rule(Arc::new(css::CssRule))
         .build();
     SessionContext::new_with_state(state)
 }
@@ -323,6 +322,11 @@ async fn context_over(
         context.register_udf(function.clone());
     }
     context.register_udf(css::function());
+    let dom = context
+        .table_provider("dom")
+        .await
+        .map_err(|error| error.to_string())?;
+    context.add_analyzer_rule(Arc::new(css::CssRule::new(dom)));
     for (name, sql) in VIEWS {
         let frame = context
             .sql(sql)

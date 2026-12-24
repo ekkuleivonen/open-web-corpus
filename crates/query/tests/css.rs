@@ -369,6 +369,64 @@ const SHAPES: &[(&str, Option<&str>)] = &[
         "SELECT count(*) FROM views.headings x WHERE css(x.node_index, 'h2')",
         None,
     ),
+    (
+        "SELECT d.node_index FROM dom d WHERE EXISTS (SELECT 1 FROM captures c WHERE c.capture_id = d.capture_id AND css(d.node_index, 'h2'))",
+        None,
+    ),
+    (
+        "SELECT x.node_index FROM (SELECT capture_id, node_index, kind, name FROM dom GROUP BY capture_id, node_index, kind, name) x WHERE css(x.node_index, 'h2')",
+        None,
+    ),
+    (
+        "SELECT x.node_index FROM (SELECT DISTINCT capture_id, node_index, kind, name FROM dom) x WHERE css(x.node_index, 'h2')",
+        None,
+    ),
+    (
+        "SELECT x.node_index FROM (SELECT * FROM dom WHERE depth < 5 UNION ALL SELECT * FROM dom WHERE depth > 5) x WHERE css(x.node_index, 'h2')",
+        None,
+    ),
+    (
+        "SELECT target_url FROM links WHERE css('h2 a')",
+        Some(LINKS_IN_HEADINGS),
+    ),
+    (
+        "SELECT p.url, l.target_url FROM links l JOIN pages p USING (capture_id) WHERE NOT css(l.node_index, 'a')",
+        Some(
+            "SELECT p.url, l.target_url FROM links l JOIN pages p USING (capture_id) JOIN dom d ON d.capture_id = l.capture_id AND d.node_index = l.node_index WHERE d.name <> 'a'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM links l JOIN dom d ON d.capture_id = l.capture_id WHERE css(d.node_index, 'title') AND css(l.node_index, 'a')",
+        Some(
+            "SELECT count(*) FROM links l JOIN dom d ON d.capture_id = l.capture_id JOIN dom x ON x.capture_id = l.capture_id AND x.node_index = l.node_index WHERE d.kind = 'element' AND d.name = 'title' AND x.name = 'a'",
+        ),
+    ),
+    (
+        "SELECT capture_id, node_index, css('h2') AS hit FROM (SELECT capture_id, node_index, count(*) AS n FROM dom WHERE kind = 'element' GROUP BY capture_id, node_index)",
+        Some("SELECT capture_id, node_index, name = 'h2' AS hit FROM dom WHERE kind = 'element'"),
+    ),
+    (
+        "SELECT css(p.node_index, 'a') AS hit, count(*) FROM captures c LEFT JOIN (SELECT DISTINCT capture_id, node_index, kind, name FROM dom WHERE name = 'h2') p ON p.capture_id = c.capture_id GROUP BY hit",
+        None,
+    ),
+    (
+        "SELECT d.node_index FROM dom d WHERE css(d.node_index + 1, 'h2')",
+        Some(
+            "SELECT d.node_index FROM dom d JOIN dom n ON n.capture_id = d.capture_id AND n.node_index = d.node_index + 1 WHERE n.kind = 'element' AND n.name = 'h2'",
+        ),
+    ),
+    (
+        "SELECT c.url, t.text FROM captures c JOIN LATERAL (SELECT d.text FROM dom d WHERE d.capture_id = c.capture_id AND css(d.node_index, 'title')) t ON true",
+        Some(
+            "SELECT c.url, d.text FROM captures c JOIN dom d USING (capture_id) WHERE d.kind = 'element' AND d.name = 'title'",
+        ),
+    ),
+    (
+        "WITH RECURSIVE up AS (SELECT capture_id, node_index, parent_index, kind, name FROM dom d WHERE css(d.node_index, 'title') UNION ALL SELECT p.capture_id, p.node_index, p.parent_index, p.kind, p.name FROM up JOIN dom p ON p.capture_id = up.capture_id AND p.node_index = up.parent_index) SELECT d.capture_id, d.node_index FROM up d WHERE NOT css(d.node_index, 'title')",
+        Some(
+            "WITH RECURSIVE up AS (SELECT capture_id, node_index, parent_index, kind, name FROM dom WHERE kind = 'element' AND name = 'title' UNION ALL SELECT p.capture_id, p.node_index, p.parent_index, p.kind, p.name FROM up JOIN dom p ON p.capture_id = up.capture_id AND p.node_index = up.parent_index) SELECT capture_id, node_index FROM up WHERE NOT (kind = 'element' AND name = 'title')",
+        ),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -454,6 +512,11 @@ async fn a_question_css_cannot_answer_says_why() {
         (
             "SELECT 1 FROM dom n JOIN dom p USING (capture_id) WHERE css('h2')",
             "name one, as in css(d.node_index, 'h2')",
+        ),
+        ("SELECT url FROM pages WHERE css('h2')", "do not have both"),
+        (
+            "SELECT 1 FROM (SELECT name, count(*) FROM dom GROUP BY name) WHERE css('h2')",
+            "do not have both",
         ),
     ] {
         for answer in [alone(&page, sql, &[]).await, split(&page, sql, &[]).await] {
