@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import { count, formatNumber } from "@/lib/text";
+import { litTiles } from "@/lib/tiles";
 
 export type CrawlTileMeterProps = {
   indexed: number;
@@ -131,6 +132,17 @@ export function CrawlTileSwatch({
           style={{ animationDelay: "-0.6s" }}
         />
       )}
+    </span>
+  );
+}
+
+export function TileBar({ share }: { share: number }) {
+  const lit = litTiles(share, 0.05, 20);
+  return (
+    <span aria-hidden="true" data-tile-bar={lit} className="inline-flex shrink-0 gap-[2px]">
+      {Array.from({ length: 20 }, (_, index) => (
+        <span key={index} className={cn("size-[5px] rounded-[1px]", index < lit ? "bg-foreground/90" : "bg-foreground/[0.08]")} />
+      ))}
     </span>
   );
 }
