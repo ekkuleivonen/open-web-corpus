@@ -311,7 +311,10 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
             attempt: 1,
             render_hint: None,
         };
-        let (page, _) = dispatcher.service.visit(job, true).await?;
+        let (page, _) = dispatcher
+            .service
+            .visit(job, true, &Default::default())
+            .await?;
         assert_eq!(
             first
                 .service
@@ -347,7 +350,10 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
             attempt: 1,
             render_hint: None,
         };
-        let (page, _) = dispatcher.service.visit(job, true).await?;
+        let (page, _) = dispatcher
+            .service
+            .visit(job, true, &Default::default())
+            .await?;
         let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
         let saved = captures
             .iter()
@@ -367,7 +373,8 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
                 attempt: 1,
                 render_hint: None,
             };
-            dispatcher.service.visit(job, true)
+            let service = &dispatcher.service;
+            async move { service.visit(job, true, &Default::default()).await }
         }))
         .await?;
         assert_eq!(lone_results.len(), 4);
@@ -455,7 +462,7 @@ async fn failed_peer_is_not_retried_during_busy_passes_and_busy_wait_is_bounded(
         let visit_task = tokio::spawn({
             let service = Arc::clone(&dispatcher.service);
             let job = make_job(url.clone());
-            async move { service.visit(job, true).await }
+            async move { service.visit(job, true, &Default::default()).await }
         });
 
         timeout(Duration::from_secs(5), async {
@@ -519,7 +526,10 @@ async fn failed_peer_is_not_retried_during_busy_passes_and_busy_wait_is_bounded(
             .loans
             .load(std::sync::atomic::Ordering::Relaxed);
         let started = Instant::now();
-        let outcome = dispatcher.service.visit(make_job(url), true).await;
+        let outcome = dispatcher
+            .service
+            .visit(make_job(url), true, &Default::default())
+            .await;
         assert!(outcome.is_err());
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(
@@ -628,7 +638,7 @@ async fn refused_peer_is_not_polled_repeatedly_while_another_peer_is_busy() -> R
         let visit_task = tokio::spawn({
             let service = Arc::clone(&dispatcher.service);
             let job = job.clone();
-            async move { service.visit(job, true).await }
+            async move { service.visit(job, true, &Default::default()).await }
         });
 
         timeout(Duration::from_secs(5), async {

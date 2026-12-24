@@ -918,17 +918,32 @@ async fn a_displaced_peer_offers_again_after_the_new_holder_refused() -> Result<
 }
 
 #[tokio::test]
-async fn a_silent_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
+async fn an_unreachable_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let silent = SecretKey::generate().public();
     let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
     lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
     let a = Peer::new(&net, &lookup).await;
-    let a = with_board(a, &[silent], &net, &lookup).await?;
+    many_unanswered_offers(with_board(a, &[silent], &net, &lookup).await?).await
+}
+
+#[tokio::test]
+async fn a_connected_but_silent_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let b = Peer::new(&net, &lookup).await;
+    let a = with_board(Peer::new(&net, &lookup).await, &[b.id()], &net, &lookup).await?;
+    let _conn = a.service.requests.pool.get_or_connect(b.id()).await?;
+    let slots = &b.service.requests.streams;
+    let _held = slots.acquire_many(slots.available_permits() as u32).await?;
+    many_unanswered_offers(a).await
+}
+
+async fn many_unanswered_offers(a: Peer) -> Result<()> {
     let _logs = tracing::subscriber::set_default(owc_logs::subscriber(a.dir.path())?);
     let store = a.attach()?;
-    let sites: Vec<_> = (0..12).map(|i| format!("site-{i}.test")).collect();
+    let sites: Vec<_> = (0..40).map(|i| format!("site-{i}.test")).collect();
     for site in &sites {
         let capture = prepare_capture(&store, &format!("http://{site}/"), 1);
         store.with_store(|s| s.archive_group(&[capture]))?;
@@ -950,7 +965,7 @@ async fn a_silent_holder_delays_handing_over_many_sites_only_once() -> Result<()
     };
     tokio::select! {
         _ = a.service.run() => unreachable!(),
-        result = timeout(protocol::HANDSHAKE * 2, work) => result??,
+        result = timeout(protocol::HANDSHAKE * 4, work) => result??,
     }
     assert_eq!(store.with_store(|s| s.verify())?, sites.len() as u64);
     Ok(())
@@ -1265,7 +1280,8 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_crawl() -> Result
         .keep
         .clock("status.test")
         .store(observed, std::sync::atomic::Ordering::Relaxed);
-    tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true)=>{r?;}}
+    let lending = Default::default();
+    tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true,&lending)=>{r?;}}
     state.end = Some(owc_store::EndNote {
         site: "status.test".into(),
         name: crawl.name,

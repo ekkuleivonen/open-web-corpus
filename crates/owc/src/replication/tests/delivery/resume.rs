@@ -613,8 +613,12 @@ async fn a_page_fetched_just_before_the_ranking_changes_is_not_fetched_again() -
         tokio::pin!(run);
         let name =
             tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=saved_name(&mut rx,SITE)=>r?};
+        peer.service.keep.refresh(boards[1].clone());
         let change = async {
-            for board in boards.iter().cycle().take(9) {
+            while server.log().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            for board in boards.iter().cycle().take(11) {
                 peer.service.keep.refresh(board.clone());
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -629,6 +633,67 @@ async fn a_page_fetched_just_before_the_ranking_changes_is_not_fetched_again() -
     tokio::select! {
         _ = peer.service.run() => unreachable!(),
         result = timeout(Duration::from_secs(40), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_displaced_dispatcher_waits_for_the_page_it_lent_before_handing_back() -> Result<()> {
+    let world = World::new().await?;
+    let (site, url, old, fetcher, board) = (0..)
+        .find_map(|i| {
+            let site = format!("site-{i}.test");
+            let url = world.server.url(&format!("{site}/"));
+            let old = world.keep().dispatchers(&site)[0];
+            let fetcher = world.keep().fetch_ranking(url.as_str().as_bytes())[0];
+            let mut board = world.board.clone();
+            board
+                .iter_mut()
+                .find(|offer| offer.id == old.to_string())?
+                .cpu_millicores = 1;
+            let next =
+                owc_ranking::ranking_for(&board, owc_ranking::Job::Dispatch, site.as_bytes());
+            (fetcher != old && next[0] != old.to_string())
+                .then_some((site, url, old, fetcher, board))
+        })
+        .unwrap();
+    let request = CrawlRequest {
+        pattern: Pattern::parse(url.as_str())?,
+        from: None,
+        limit: 1,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let gate = world.peer(fetcher).service.reply_gate.lock().await;
+        let run = world.peer(old).service.register(&request, tx);
+        tokio::pin!(run);
+        let name =
+            tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=saved_name(&mut rx,&site)=>r?};
+        tokio::select! {
+            r = &mut run => panic!("early end {r:?}"),
+            _ = async {
+                while world.server.log().await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            } => (),
+        }
+        for peer in &world.peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        let release = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            drop(gate);
+        };
+        let (report, ()) = tokio::join!(&mut run, release);
+        assert_eq!(report?.captured, 1);
+        let first = world.peer(world.keep().dispatchers(&site)[0]);
+        wait(first, &site, &name, 1, true).await?;
+        assert_eq!(world.server.log().await.len(), 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = world.run(None) => unreachable!(),
+        result = timeout(Duration::from_secs(30), work) => result?,
     }
 }
 

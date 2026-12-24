@@ -490,20 +490,31 @@ impl Keep {
         let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
         let _place = peer.requests.place(id, Place::Offer).await;
         let reply = async {
-            let (_conn, mut rx) = if handover {
-                let _turn = peer.requests.place(id, Place::Handover).await;
-                ensure!(!self.unanswered(id), "holder did not answer another offer");
-                peer.frontier_request(peer.address(id).await, request)
-                    .await
-                    .inspect_err(|_| {
-                        self.unanswered.lock().unwrap().insert(id, Instant::now());
-                    })?
-            } else {
-                peer.frontier_request(peer.address(id).await, request)
-                    .await?
+            let opened = async {
+                let _turn = if handover {
+                    Some(peer.requests.place(id, Place::Handover).await)
+                } else {
+                    None
+                };
+                ensure!(
+                    !handover || !self.unanswered(id),
+                    "holder did not answer another offer"
+                );
+                let opened = peer.frontier_request(peer.address(id).await, request).await;
+                if handover && opened.is_err() {
+                    self.unanswered.lock().unwrap().insert(id, Instant::now());
+                }
+                opened
             };
+            let (_conn, mut rx) = opened.await?;
             let mut answer = [0];
-            timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
+            timeout(HANDSHAKE, rx.read_exact(&mut answer))
+                .await
+                .inspect_err(|_| {
+                    if handover {
+                        self.unanswered.lock().unwrap().insert(id, Instant::now());
+                    }
+                })??;
             ensure!(answer[0] != 0, "holder refused offer");
             timeout(TRANSFER, rx.read_to_end(0)).await??;
             Ok::<_, anyhow::Error>(())
@@ -539,28 +550,44 @@ impl Keep {
         unanswered.contains_key(&id)
     }
 
+    async fn repeat_offer(&self, peer: &Replication, id: EndpointId, site: &str) {
+        let ranks = self.archivers(site);
+        if !ranks.contains(&id)
+            || ranks.contains(&peer.endpoint.id())
+            || !peer
+                .archive_writer()
+                .is_ok_and(|w| w.with_store(|s| s.has_site(site) && !s.transient(site)))
+        {
+            self.unconfirmed
+                .lock()
+                .unwrap()
+                .remove(&(id, site.to_owned()));
+            return;
+        }
+        let request = FrontierRequest::ArchiveOffer(site.to_owned());
+        let _ = self.offer_files(peer, id, site, request).await;
+    }
+
     async fn repeat_offers(&self, peer: &Replication) {
+        let mut retry = tokio::time::interval(Duration::from_secs(10));
+        let mut active = stream::FuturesUnordered::new();
+        let mut repeating = BTreeSet::new();
+        let mut pending = BTreeSet::new();
         loop {
-            tokio::time::sleep(Duration::from_secs(10)).await;
-            let Ok(writer) = peer.archive_writer() else {
-                continue;
-            };
-            let offers: Vec<_> = {
-                let mut unconfirmed = self.unconfirmed.lock().unwrap();
-                unconfirmed.retain(|(id, site)| {
-                    let ranks = self.archivers(site);
-                    ranks.contains(id)
-                        && !ranks.contains(&peer.endpoint.id())
-                        && writer.with_store(|s| s.has_site(site) && !s.transient(site))
-                });
-                unconfirmed.iter().cloned().collect()
-            };
-            drop(writer);
-            stream::iter(offers)
-                .for_each_concurrent(8, |(id, site)| async move {
-                    let _ = self.offer_sealed(peer, id, &site).await;
-                })
-                .await;
+            tokio::select! {
+                Some(offer) = active.next() => { repeating.remove(&offer); }
+                _ = retry.tick() => pending.extend(self.unconfirmed.lock().unwrap().iter().cloned()),
+            }
+            while active.len() < super::routes::MAX_ROOTS
+                && let Some(offer) = pending.pop_first()
+            {
+                if repeating.insert(offer.clone()) {
+                    active.push(async move {
+                        self.repeat_offer(peer, offer.0, &offer.1).await;
+                        offer
+                    });
+                }
+            }
         }
     }
 
