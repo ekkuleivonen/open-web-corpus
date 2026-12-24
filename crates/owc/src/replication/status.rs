@@ -7,7 +7,7 @@ use iroh::{EndpointId, endpoint::SendStream};
 use owc_control::{CrawlState, CrawlStatus, HolderJob, HolderReadiness};
 use owc_crawl::Pattern;
 use owc_store::{ReadView, SavedCrawl, Segment};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tokio::time::timeout;
 
 const INDEX_ERROR: u8 = 1;
@@ -20,6 +20,7 @@ const MAX_BYTES: usize = ROW * owc_crawl::CEILING as usize * 3 + 1;
 #[derive(Default)]
 struct Capture {
     holders: usize,
+    fleets: BTreeSet<EndpointId>,
     last: usize,
     archived_here: bool,
     ready_here: bool,
@@ -49,6 +50,7 @@ impl Coverage {
         &mut self,
         totals: &mut Holder,
         bytes: &[u8],
+        fleet: Option<EndpointId>,
         archive: bool,
         index: bool,
     ) -> Result<()> {
@@ -74,6 +76,7 @@ impl Coverage {
             if archived && !capture.archived_here {
                 totals.archived += 1;
                 capture.holders += 1;
+                capture.fleets.extend(fleet);
                 capture.archived_here = true;
             }
             if index && row[32] & READY != 0 && !capture.ready_here {
@@ -286,6 +289,7 @@ impl Replication {
             dispatchers: dispatchers as u64,
             dispatch_answered: looked_up as u64,
             archive_copies: 0,
+            archive_fleets: 0,
             archivers: holders.len() as u64,
             archive_answered: 0,
             indexers: indexes.len() as u64,
@@ -352,9 +356,10 @@ impl Replication {
             asked += usize::from(segments.iter().any(|p| p.1));
             expected += usize::from(segments.iter().any(|p| p.2));
             let mut totals = Holder::default();
+            let fleet = self.fleets.fleet_id(id);
             for (number, archive, index) in segments {
                 match self.holder_progress(id, crawl, end, number).await {
-                    Ok(bytes) => read.include(&mut totals, &bytes, archive, index)?,
+                    Ok(bytes) => read.include(&mut totals, &bytes, fleet, archive, index)?,
                     Err(error) => {
                         incomplete = true;
                         if error.is::<tokio::time::error::Elapsed>()
@@ -400,6 +405,11 @@ impl Replication {
             .map(|capture| capture.holders)
             .min()
             .unwrap_or(0);
+        let fleets = captures
+            .values()
+            .map(|capture| capture.fleets.len())
+            .min()
+            .unwrap_or(0);
         let behind = captures.values().filter(|capture| !capture.ready).count();
         let over = (captures.len() as u64).saturating_sub(crawl.limit);
         let partial = incomplete || looked_up < dispatchers || truncated || !scope.is_empty();
@@ -424,11 +434,20 @@ impl Replication {
         result.awaiting_indexing = behind as u64;
         result.ready_captures = result.captures - result.awaiting_indexing;
         result.archive_copies = copies as u64;
-        let warning = if copies == 1 { ", not durable yet" } else { "" };
+        result.archive_fleets = fleets as u64;
+        let durable = if copies == 1 { ", not durable yet" } else { "" };
+        let one_fleet = if captures
+            .values()
+            .any(|capture| capture.holders > 1 && capture.fleets.len() == 1)
+        {
+            ", some with every copy in one fleet"
+        } else {
+            ""
+        };
         result.text = format!(
             "crawl {key}: {source}{}, {minimum}{} {unit}, {excess}, {behind} awaiting indexing in these files; \
              {dispatch_copies}; \
-             captures on {copies} of {asked} archivers{warning}; {coverage}; files read: {}",
+             captures on {copies} of {asked} archivers{durable}{one_fleet}; {coverage}; files read: {}",
             result.state,
             captures.len(),
             files.join("; ")

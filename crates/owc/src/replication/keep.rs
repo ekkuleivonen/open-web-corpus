@@ -77,6 +77,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     let mut board: Board = (1..=6)
         .map(|i| Offer {
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
+            fleet: "fleet".into(),
             storage: u64::from(i),
             cpu_millicores: 1,
             memory_bytes: 1,

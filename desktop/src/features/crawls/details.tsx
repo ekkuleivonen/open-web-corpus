@@ -93,6 +93,7 @@ function Coverage({
           ["End note copies", copies(p.end_note_copies, p.dispatchers)],
           ["Dispatcher replies", `${p.dispatch_answered} of ${p.dispatchers}`],
           ["Archive copies", p.archive_answered ? copies(p.archive_copies, p.archivers) : "Unknown"],
+          ["Fleets with a copy", p.archive_answered ? `${p.archive_fleets}` : "Unknown"],
           ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
           ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
         ]} />

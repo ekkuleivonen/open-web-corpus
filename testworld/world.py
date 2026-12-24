@@ -748,7 +748,7 @@ class WorldTest(unittest.TestCase):
 
     def ranking(self, first, board, sites, job='archive'):
         lines = [f'job {job}']
-        lines += [f"offer {row['peerId']} {row['storageOffered'] or 0} {row.get('cpuMillicores') or 0} {row.get('memoryBytes') or 0} {int(bool(row.get('rendersPages')))}"
+        lines += [f"offer {row['peerId']} {row['fleetId']} {row['storageOffered'] or 0} {row.get('cpuMillicores') or 0} {row.get('memoryBytes') or 0} {int(bool(row.get('rendersPages')))}"
                   for row in board]
         lines += [f'key {site}' for site in sites]
         result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',

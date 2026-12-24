@@ -443,6 +443,8 @@ pub struct CrawlStatus {
     pub dispatch_answered: u64,
     #[n(18)]
     pub archive_copies: u64,
+    #[n(25)]
+    pub archive_fleets: u64,
     #[n(19)]
     pub archivers: u64,
     #[n(20)]

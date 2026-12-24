@@ -54,7 +54,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports in memory, for three days by default.
 
-**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one.
 
 ## Keeping sites
 

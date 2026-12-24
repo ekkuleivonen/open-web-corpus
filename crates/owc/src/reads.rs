@@ -131,6 +131,7 @@ pub fn board(
             .map(|report| {
                 json!({
                     "peerId": report.peer_id,
+                    "fleetId": report.fleet_id,
                     "postedAtSeconds": report.published,
                     "storageOffered": report.contribution.disk_bytes,
                     "cpuMillicores": report.contribution.cpu_millicores,
@@ -1403,6 +1404,7 @@ mod tests {
             dispatchers: 1,
             dispatch_answered: 1,
             archive_copies: 0,
+            archive_fleets: 0,
             archivers: 1,
             archive_answered: 0,
             indexers: 1,

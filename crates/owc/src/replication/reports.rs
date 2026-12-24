@@ -251,6 +251,7 @@ impl Replication {
                     let c = &report.contribution;
                     owc_ranking::Offer {
                         id: id.to_string(),
+                        fleet: report.author.binding.fleet_id.to_string(),
                         storage: c.disk_bytes.unwrap_or_default(),
                         cpu_millicores: c.cpu_millicores.unwrap_or_default(),
                         memory_bytes: c.memory_bytes.unwrap_or_default(),

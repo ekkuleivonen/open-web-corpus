@@ -172,6 +172,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     let mut offers = offers(&board);
     offers.push(owc_ranking::Offer {
         id: reader.id().to_string(),
+        fleet: reader.id().to_string(),
         storage: 0,
         cpu_millicores: 0,
         memory_bytes: 0,
@@ -869,6 +870,7 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
         .iter()
         .map(|id| owc_ranking::Offer {
             id: id.to_string(),
+            fleet: id.to_string(),
             cpu_millicores: 1000,
             memory_bytes: 2 << 30,
             renders_pages: true,
@@ -1010,6 +1012,7 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
         .iter()
         .map(|id| owc_ranking::Offer {
             id: id.to_string(),
+            fleet: id.to_string(),
             cpu_millicores: 1000,
             memory_bytes: 2 << 30,
             renders_pages: true,
