@@ -30,6 +30,10 @@ impl Checks {
         }
     }
 
+    pub(super) fn first_known(&self) -> bool {
+        self.last.is_none() && self.total >= ENOUGH
+    }
+
     pub(super) fn take(&mut self, at: u64, period: u64) -> Option<Connection> {
         if self.total >= ENOUGH {
             let connection = if self.direct * 10 >= self.total * 9 {

@@ -156,9 +156,10 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 
 - At startup.
 - When its contribution or IP country changes, or its browser first renders a page.
+- Once after starting, as soon as it knows its connection.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
-Figures that drift, such as bytes stored and its connection, do not cause a report. They are refreshed whenever one goes out.
+Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
 
 A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. How long it stays up is a network setting, as section 10 sets out. The repeat comes four times within that time, and at least every six hours.
 

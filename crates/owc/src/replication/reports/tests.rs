@@ -1670,10 +1670,12 @@ async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result
     check(9, 0);
     service.post_for_test();
     assert_eq!(posted().1, None);
+    let revised = || std::mem::take(&mut service.peer_reports.lock().unwrap().revised);
+    assert!(!revised());
     check(0, 1);
     let before = posted();
     assert_eq!(before.1, None);
-    assert!(!service.peer_reports.lock().unwrap().revised);
+    assert!(revised());
     service.post_for_test();
     assert!(posted().0 > before.0);
     assert_eq!(posted().1, Some(Connection::Direct));
@@ -1686,6 +1688,7 @@ async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result
         (90, 10, Connection::Direct),
     ] {
         check(direct_checks, relayed_checks);
+        assert!(!revised());
         service.post_for_test();
         assert_eq!(
             posted().1,
@@ -1701,11 +1704,14 @@ fn a_connection_is_repeated_between_reports_but_not_after_hours_without_checks()
     let id = SecretKey::from_bytes(&[1; 32]).public();
     let direct = iroh::EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse().unwrap());
     let mut checks = connection::Checks::default();
-    checks.add(&vec![direct; 10]);
+    checks.add(&vec![direct.clone(); 10]);
+    assert!(checks.first_known());
     assert_eq!(checks.take(0, PERIOD), Some(Connection::Direct));
     assert_eq!(
         checks.take(PERIOD / 2 - 1, PERIOD),
         Some(Connection::Direct)
     );
     assert_eq!(checks.take(PERIOD / 2, PERIOD), None);
+    checks.add(&vec![direct; 10]);
+    assert!(!checks.first_known());
 }

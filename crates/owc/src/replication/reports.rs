@@ -368,7 +368,14 @@ impl Replication {
     }
 
     pub(crate) fn check_connections(&self, active: &[iroh::EndpointAddr]) {
-        self.peer_reports.lock().unwrap().checks.add(active);
+        let first_known = {
+            let mut reports = self.peer_reports.lock().unwrap();
+            reports.checks.add(active);
+            reports.checks.first_known()
+        };
+        if first_known {
+            self.revise_report();
+        }
     }
 
     pub(crate) fn revise_report(&self) {
