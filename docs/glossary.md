@@ -140,6 +140,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Research** — An independent scope of work in the desktop app combining **Browse**, **SQL** and **Agent** views while keeping each view’s state intact as you switch between them. Manage researches and peer/network screens (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**) from the auto-hiding left sidebar.
 
+**Chart** — A drawing of SQL rows made by the **Agent**. There are five kinds. **Bars** compare named things. A **count over time** adds up how many fall in each period. A **value over time** shows each reading of a number and joins readings that stayed the same with a strong line. A **grid** compares two categories, or one category over time, darker for more in light mode and lighter for more in dark mode. **Dots** place each row by two numbers. Maps and evidence tables are visualisations but not charts.
+
 **Tile** — A small square the desktop app uses to draw amounts and progress. In a chart, each tile, row or column of tiles stands for a stated amount or share, and an amount above zero always lights at least one. On the world map, each country has one or more tiles, shaded by its value. A tile pulses only while work is unfinished. The pattern behind the logo on the **Start Page** is decoration, not tiles, so its slow shimmer means nothing.
 
 **Log level** — How serious a log entry is: `error`, `warn`, `info`, `debug` or `trace`, from most to least serious. `owc logs --level` and the level picker on **Logs** show entries at the chosen level and above.
