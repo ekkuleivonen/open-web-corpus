@@ -175,8 +175,7 @@ def make_status(app):
                 return Response(body=page("The end of the chain", [("/", "Back")]), content_type=HTML)
             if code not in (301, 302, 303, 307, 308):
                 return not_found(request)
-            query = f"?code={code}" if "code" in request.query else ""
-            return Response(code, [("Location", f"/redirect/chain/{left - 1}{query}")], b"")
+            return Response(code, [("Location", f"/redirect/chain/{left - 1}{target[len(path):]}")], b"")
         if target in ("/redirect/loop/a", "/redirect/loop/b"):
             return Response(302, [("Location", "/redirect/loop/b" if target.endswith("a") else "/redirect/loop/a")], b"")
         if target == "/redirect/self":
@@ -199,6 +198,9 @@ def make_status(app):
 
 
 async def other(request, conn):
+    if request.path.startswith("/redirect/sites/") and request.path[16:].isdigit() and (left := int(request.path[16:])):
+        host = request.host_with_client_port(f"site-{left - 1}.test")
+        return Response(302, [("Location", f"http://{host}/redirect/sites/{left - 1}")], b"")
     return Response(body=page("Another site", text=f"This is {request.host}{request.target}."), content_type=HTML)
 
 

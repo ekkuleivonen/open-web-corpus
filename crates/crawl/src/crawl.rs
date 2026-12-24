@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::work::{Archive, CaptureReport, Job, ResultPage};
+use crate::frontier::Tally;
+use crate::work::{Archive, CaptureReport, Job, MAX_URL, ResultPage};
 use anyhow::{Context, Result, ensure};
 use minicbor::bytes::ByteArray;
 use owc_fetcher::{AddressCheck, Capture, Fetcher, Format, Lookup, RenderHint, site};
@@ -43,7 +44,36 @@ pub enum Ending {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report {
     pub captured: u64,
+    pub redirects: u64,
+    pub flagged: u64,
+    pub moved: Option<Url>,
+    pub lost: bool,
     pub ending: Ending,
+}
+
+impl Report {
+    pub fn pages(&self) -> u64 {
+        self.captured
+            .saturating_sub(self.redirects)
+            .saturating_sub(self.flagged)
+    }
+}
+
+impl From<Tally> for Report {
+    fn from(tally: Tally) -> Self {
+        Self {
+            captured: tally.captured,
+            redirects: tally.redirects,
+            flagged: tally.flagged,
+            moved: tally.moved,
+            lost: tally.lost,
+            ending: if tally.capped {
+                Ending::Capped
+            } else {
+                Ending::Finished
+            },
+        }
+    }
 }
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -187,21 +217,14 @@ fn found(record: &CaptureRecord, page: &Url, rows: Option<Vec<LinkRow>>) -> Foun
             LinkKind::Other => found.links.push(row.resolved),
         }
     }
-    found.jumps.extend(jumps(record, page));
-    found
-}
-
-pub(crate) fn jumps(record: &CaptureRecord, page: &Url) -> impl Iterator<Item = Url> {
-    let redirect = record
-        .redirect_url
-        .as_deref()
-        .and_then(|target| Url::parse(target).ok());
     let refresh = first_header(record, b"refresh").map(String::from_utf8_lossy);
-    let refreshed = refresh
-        .as_deref()
-        .and_then(refresh_address)
-        .and_then(|address| resolve(page, address));
-    redirect.into_iter().chain(refreshed)
+    found.jumps.extend(
+        refresh
+            .as_deref()
+            .and_then(refresh_address)
+            .and_then(|address| resolve(page, address)),
+    );
+    found
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -382,11 +405,22 @@ impl CrawlStore {
             flag: record.flag.clone(),
             id: None,
             archive: Archive::NotKept,
+            redirect: record.redirect_url.clone().map(|url| {
+                if url.len() <= MAX_URL {
+                    url
+                } else {
+                    String::new()
+                }
+            }),
             count: 0,
             truncated: false,
             render,
         };
-        let mut page = ResultPage::filtered(capture, None, links.candidates())?;
+        let mut page = if capture.redirect.is_some() {
+            ResultPage::filtered(capture, None, std::iter::empty())?
+        } else {
+            ResultPage::filtered(capture, None, links.candidates())?
+        };
         record.fetch_country = self.network.as_ref().and_then(|network| network.country());
         let signed =
             self.with_store(|s| s.prepare_bytes(record, fetched.body, fetched.document))?;
@@ -428,8 +462,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn a_page_whose_parse_is_stopped_gives_no_links_but_its_redirect_and_refresh_are_followed()
-     {
+    async fn a_page_whose_parse_is_stopped_gives_no_links_but_its_refresh_is_followed() {
         let limits = ParseLimits {
             dom_nodes: 1_000,
             ..ParseLimits::default()
@@ -437,7 +470,6 @@ mod tests {
         let found = |breaks: usize| async move {
             let mut record = CaptureRecord::new("https://example.com/", 1, "c");
             record.format = Some(Format::Html.as_str().to_owned());
-            record.redirect_url = Some("https://example.com/moved".to_owned());
             record.response_headers = vec![header(b"Refresh", b"0; url=/refreshed")];
             let document = format!("{}<a href='/linked'>x</a>", "<br>".repeat(breaks));
             let page = Url::parse(&record.url).unwrap();
@@ -463,10 +495,7 @@ mod tests {
             let strings = |urls: Vec<Url>| urls.iter().map(Url::to_string).collect::<Vec<_>>();
             (strings(found.links), strings(found.jumps))
         };
-        let jumps = [
-            "https://example.com/moved".to_owned(),
-            "https://example.com/refreshed".to_owned(),
-        ];
+        let jumps = ["https://example.com/refreshed".to_owned()];
         assert_eq!(
             found(10).await,
             (

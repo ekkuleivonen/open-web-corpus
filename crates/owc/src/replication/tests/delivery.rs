@@ -517,21 +517,18 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
     for peer in [&a, &b] {
         peer.service.enable_crawling(Arc::new(server.fetcher()));
     }
-    let mut request = CrawlRequest {
+    let request = CrawlRequest {
         pattern: Pattern::parse("http://*.test/*")?,
         from: Some(format!("http://status.test:{}/redirect/other-site", server.main).parse()?),
         limit: 1,
     };
     let work = async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        assert_eq!(a.service.register(&request, tx.clone()).await?.captured, 1);
-        assert!(!sb.with_store(|s| s.has_site("other.test")));
-        request.limit = 2;
         assert_eq!(a.service.register(&request, tx.clone()).await?.captured, 2);
         assert_eq!(
             sa.with_store(|s| s.captures(&Segment::from_key("status.test")))?
                 .len(),
-            2
+            1
         );
         let landing = timeout(Duration::from_secs(5), async {
             loop {
@@ -543,14 +540,15 @@ async fn frontier_hands_a_redirect_to_the_other_dispatcher_then_falls_back_local
         })
         .await??;
         assert_eq!(landing.len(), 1);
-        assert_eq!(next_page(&mut rx).status, Some(302));
-        let parent = next_page(&mut rx).id.unwrap();
+        let parent = next_page(&mut rx);
+        assert_eq!(parent.status, Some(302));
+        let parent = parent.id.unwrap();
         assert_eq!(landing[0].record.follows.as_deref(), Some(&parent));
         assert_eq!(next_page(&mut rx).address.path(), "/landing");
         b.router.shutdown().await?;
         a.service.keep.refresh(offers(&[a.id()]));
         assert_eq!(a.service.register(&request, tx).await?.captured, 2);
-        assert_eq!(server.log().await.len(), 5);
+        assert_eq!(server.log().await.len(), 4);
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(20),work)=>result?}
@@ -1061,17 +1059,31 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         .await?;
     let status = a.service.crawl_status("example.com/empty").await?;
     assert_eq!((status.crawl_copies, status.end_note_copies), (2, 2));
-    assert!(status.text.contains("finished, 0 captures"));
+    assert!(
+        status
+            .text
+            .contains("finished, no page captured; 0 captures")
+    );
     let common = prepare_capture(&left, TERMS, 11);
-    for (store, ended) in [(&left, 15), (&right, 20)] {
-        let captures = [
-            prepare_capture(store, TERMS, 9),
-            common.clone(),
-            prepare_capture(store, TERMS, ended - 1),
-            prepare_capture(store, TERMS, 21),
-        ];
-        store.with_store(|s| s.archive_group(&captures))?;
-    }
+    let only = prepare_capture(&left, "https://example.com/only", 14);
+    let other_crawl = prepare_capture(&left, TERMS, 12);
+    left.with_store(|s| s.archive_group(&[common.clone(), only.clone(), other_crawl]))?;
+    right.with_store(|s| s.archive_group(std::slice::from_ref(&common)))?;
+    state.checkpoint.visited = [
+        (TERMS.to_owned(), Some(common.id().into())),
+        (
+            "https://example.com/only".to_owned(),
+            Some(only.id().into()),
+        ),
+        (
+            "https://example.com/lost".to_owned(),
+            Some(super::Hash::from([9; 32])),
+        ),
+        ("https://example.com/links".to_owned(), None),
+    ]
+    .into();
+    state.checkpoint.matched = 2;
+    state.checkpoint.redirects = 1;
     state.end = Some(EndNote {
         site: "example.com".into(),
         name: crawl.name,
@@ -1090,8 +1102,8 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
         (Some(10), Some(20), Some(20))
     );
     assert_eq!(
-        (status.captures, status.over_limit, status.awaiting_indexing),
-        (3, Some(1), 3)
+        (status.captures, status.redirects, status.awaiting_indexing),
+        (3, 1, 3)
     );
     assert_eq!(
         (
@@ -1099,24 +1111,24 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
             status.end_note_copies,
             status.archive_copies
         ),
-        (2, 2, 1)
+        (2, 2, 0)
     );
     assert!(!status.partial);
     let answer = status.text;
     assert!(
-        answer.contains("limit reached, 3 captures, 1 over limit, 3 awaiting indexing"),
+        answer.contains("limit reached, 2 pages captured after 1 redirect; 3 captures, 3 awaiting indexing in these files, 1 not confirmed by an archiver;"),
         "{answer}"
     );
     assert!(
         answer.contains(
-            "crawl on 2 of 2 dispatchers, latest end note on 2 of 2; captures on 1 of 2 archivers"
+            "crawl on 2 of 2 dispatchers, latest end note on 2 of 2; captures on 0 of 2 archivers"
         ),
         "{answer}"
     );
     b.router.shutdown().await?;
     let status = a.service.crawl_status(key).await?;
     assert!(status.partial);
-    assert_eq!(status.over_limit, None);
+    assert_eq!(status.captures, 3);
     assert_eq!(
         (
             status.dispatch_answered,
@@ -1127,12 +1139,12 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
     );
     let answer = status.text;
     assert!(
-        answer.contains("partial: limit reached, at least 2 captures"),
+        answer.contains("partial: limit reached, 2 pages captured after 1 redirect; 3 captures"),
         "{answer}"
     );
     assert!(answer.contains("1 of 2 dispatchers answered"), "{answer}");
     let empty = a.service.crawl_status("example.com/empty").await?.text;
-    assert!(empty.contains("at least 0 captures"), "{empty}");
+    assert!(empty.contains("no page captured; 0 captures"), "{empty}");
     a.service.keep.refresh(offers(&[b.id()]));
     assert_eq!(
         a.service.crawl_status(key).await?.text,
@@ -1142,32 +1154,23 @@ async fn status_uses_dispatch_end_and_counts_each_capture_once() -> Result<()> {
 }
 
 #[tokio::test]
-async fn status_keeps_whole_rows_up_to_the_bound() -> Result<()> {
+async fn a_holder_answers_for_exactly_the_captures_it_is_asked_about() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&network, &lookup).await;
     let board = [a.id()];
     let a = with_board(a, &board, &network, &lookup).await?;
     let store = a.attach()?;
-    let captures = [
-        prepare_capture(&store, TERMS, 11),
-        prepare_capture(&store, TERMS, 12),
-    ];
+    let captures = [11, 12, 13].map(|at| prepare_capture(&store, TERMS, at));
     store.with_store(|s| s.archive_group(&captures))?;
-    let crawl = owc_store::SavedCrawl {
-        name: "limited".into(),
-        pattern: TERMS.into(),
-        from: TERMS.into(),
-        limit: 2,
-        began: 10,
-    };
-    let bytes = a.service.progress(crawl, None, 0, 34).await?;
-    assert_eq!((bytes.len(), bytes[0]), (34, 2));
+    let ids = Arc::new(vec![captures[2].id(), [9; 32], captures[0].id()]);
+    let bytes = a.service.progress("example.com".into(), ids).await?;
+    assert_eq!(bytes[1..], [2, 0, 2]);
     Ok(())
 }
 
 #[tokio::test]
-async fn a_clock_step_backwards_keeps_both_captures_inside_the_crawl() -> Result<()> {
+async fn a_clock_step_backwards_reuses_the_newest_date() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
@@ -1199,32 +1202,18 @@ async fn a_clock_step_backwards_keeps_both_captures_inside_the_crawl() -> Result
         attempt: 1,
         render_hint: None,
     };
-    let mut state = a
-        .service
-        .save_dispatch(&a.service.new_dispatch(crawl.clone()))
-        .await?;
     a.service
         .keep
         .clock("status.test")
         .store(observed, std::sync::atomic::Ordering::Relaxed);
     tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true)=>{r?;}}
-    state.end = Some(owc_store::EndNote {
-        site: "status.test".into(),
-        name: crawl.name,
-        began: crawl.began,
-        ended: observed,
-        capped: false,
-    });
-    a.service.save_dispatch(&state).await?;
-    let answer = a.service.crawl_status("status.test/future").await?.text;
-    assert!(answer.contains("finished, 2 captures"), "{answer}");
     let pages = store.with_store(|s| s.captures(&Segment::from_key("status.test")))?;
     assert_eq!(pages[1].record.observed_at, observed);
     Ok(())
 }
 
 #[tokio::test]
-async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() -> Result<()> {
+async fn status_counts_captures_on_every_site_the_crawl_reached() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&network, &lookup).await;
@@ -1233,24 +1222,50 @@ async fn status_counts_only_the_starting_site_even_when_a_holder_keeps_both() ->
     let store = a.attach()?;
     let crawl = owc_store::SavedCrawl {
         name: "wide".into(),
-        pattern: "https://*.test/*".into(),
+        pattern: "https://one.test/".into(),
         from: "https://one.test/".into(),
-        limit: 2,
+        limit: 1,
         began: 10,
     };
-    a.service
+    let mut state = a
+        .service
         .save_dispatch(&a.service.new_dispatch(crawl))
         .await?;
     for url in ["https://one.test/", "https://two.test/"] {
         let capture = prepare_capture(&store, url, 11);
+        let id = Some(capture.id().into());
         store.with_store(|s| s.archive_group(&[capture]))?;
+        state.checkpoint.visited.insert(url.into(), id);
     }
-    let answer = a.service.crawl_status("one.test/wide").await?.text;
+    state.checkpoint.redirects = 1;
+    a.service.save_dispatch(&state).await?;
+    let status = a.service.crawl_status("one.test/wide").await?;
+    assert_eq!((status.captures, status.archive_copies), (2, 1));
+    assert!(!status.partial);
     assert!(
-        answer.contains("partial: still collecting, at least 1 capture, excess unknown"),
-        "{answer}"
+        status
+            .text
+            .contains("still collecting, 1 page captured after 1 redirect; 2 captures"),
+        "{}",
+        status.text
     );
-    assert!(answer.contains("other sites not counted"), "{answer}");
+    Ok(())
+}
+
+async fn save_listed(peer: &Replication, captures: &[SignedCapture]) -> Result<()> {
+    let crawl = unfinished_crawl();
+    let mut state = match peer.local_dispatch(&crawl.site()?, &crawl.name).await? {
+        Some(state) => state,
+        None => peer.save_dispatch(&peer.new_dispatch(crawl)).await?,
+    };
+    for capture in captures {
+        let count = state.checkpoint.visited.len();
+        state
+            .checkpoint
+            .visited
+            .insert(format!("{TERMS}?{count}"), Some(capture.id().into()));
+    }
+    peer.save_dispatch(&state).await?;
     Ok(())
 }
 
@@ -1720,15 +1735,12 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
         .into_iter()
         .find(|p| p.id() == a.service.keep.dispatchers("example.com")[0])
         .unwrap();
-    primary
-        .service
-        .save_dispatch(&primary.service.new_dispatch(unfinished_crawl()))
-        .await?;
+    let next = prepare_capture(&middle, TERMS, 12);
+    save_listed(&primary.service, &[first, next.clone()]).await?;
     primary
         .service
         .repair_dispatch("example.com", "news", false)
         .await?;
-    let next = prepare_capture(&middle, TERMS, 12);
     middle.with_store(|s| s.archive_group(&[next]))?;
     ready(&b.service, 2).await?;
     a.router.shutdown().await?;
@@ -1742,7 +1754,7 @@ async fn status_reads_the_second_holder_before_the_lagging_local_copy() -> Resul
         "{answer}"
     );
     assert!(
-        answer.contains("partial: still collecting, at least 2 captures, excess unknown"),
+        answer.contains("partial: still collecting, 2 pages captured; 2 captures"),
         "{answer}"
     );
     assert!(
@@ -1847,7 +1859,6 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
         assert_eq!(status.end_note_copies, u64::from(capped.is_some()));
         assert_eq!(status.ended, capped.map(|_| 20));
         assert!(status.partial && status.text.contains("progress unknown"));
-        assert_eq!(status.over_limit, None);
         assert_eq!(status.state, expected);
     }
     Ok(())

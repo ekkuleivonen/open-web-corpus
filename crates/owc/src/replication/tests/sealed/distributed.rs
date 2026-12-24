@@ -701,9 +701,21 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         name: "news".into(),
         pattern: "https://example.com/*".into(),
         from: "https://example.com/".into(),
-        limit: 3,
+        limit: 4,
         began: 1,
     });
+    let mut saved = dispatcher.service.save_dispatch(&saved).await?;
+    for store in &_stores {
+        store.with_store(|s| -> Result<()> {
+            for segment in s.segments() {
+                for stored in s.captures(&segment)? {
+                    let id = Some(stored.capture_id.into());
+                    saved.checkpoint.visited.insert(stored.record.url, id);
+                }
+            }
+            Ok(())
+        })?;
+    }
     dispatcher.service.save_dispatch(&saved).await?;
     let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'example.com'";
     let key = segment_key(SITE, 2);
@@ -751,10 +763,7 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         assert_eq!(collect(run).await?.0, [vec![Value::Integer(4); 3]]);
         let status = service.crawl_status("example.com/news").await?;
         assert!(status.text.contains("4 segments"), "{}", status.text);
-        assert_eq!(
-            (status.captures, status.ready_captures, status.over_limit),
-            (4, 4, Some(1))
-        );
+        assert_eq!((status.captures, status.ready_captures), (4, 4));
         assert_eq!(
             (
                 status.archive_copies,

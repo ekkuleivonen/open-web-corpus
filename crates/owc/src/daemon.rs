@@ -641,8 +641,12 @@ async fn run_crawl_worker(
     match result {
         Ok(CrawlOutcome::Finished(report)) => {
             let _ = done.send(Ok(CrawlReport {
-                not_shown: report.captured - shown,
+                not_shown: report.captured.saturating_sub(shown),
                 captured: report.captured,
+                redirects: report.redirects,
+                flagged: report.flagged,
+                moved: report.moved.as_ref().map(ToString::to_string),
+                lost: report.lost,
                 capped: report.ending == Ending::Capped,
                 pattern: submission.pattern,
             }));
@@ -1485,6 +1489,10 @@ mod tests {
                     not_shown: 0,
                     pattern: "status.test".into(),
                     captured: 1,
+                    redirects: 0,
+                    flagged: 0,
+                    moved: None,
+                    lost: false,
                     capped: false,
                 }),
             )

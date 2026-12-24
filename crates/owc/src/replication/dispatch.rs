@@ -3,6 +3,7 @@ mod transfer;
 use super::{Hash, Replication, Reply, Request, dispatcher::Running};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, Signature};
+use owc_crawl::frontier::Tally;
 use owc_store::{EndNote, SavedCrawl};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Duration};
@@ -16,6 +17,14 @@ pub(super) struct Pending {
     pub jump: bool,
     pub keep: bool,
     pub follows: Option<Hash>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub redirects: u8,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub start: bool,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +38,37 @@ pub(super) struct Checkpoint {
     pub recent: Vec<Duration>,
     pub releases: Vec<i64>,
     pub capped: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub redirects: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub flagged: u64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub moved: Option<Url>,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lost: bool,
+}
+
+impl Checkpoint {
+    pub fn tally(&self) -> Tally {
+        Tally {
+            matched: self.matched,
+            captured: self.visited.values().flatten().count() as u64,
+            redirects: self.redirects,
+            flagged: self.flagged,
+            capped: self.capped,
+            moved: self.moved.clone(),
+            lost: self.lost,
+        }
+    }
+
+    pub fn count(&mut self, tally: &Tally) {
+        self.matched = tally.matched;
+        self.redirects = tally.redirects;
+        self.flagged = tally.flagged;
+        self.capped = tally.capped;
+        self.moved.clone_from(&tally.moved);
+        self.lost = tally.lost;
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

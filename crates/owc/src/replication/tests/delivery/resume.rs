@@ -494,7 +494,10 @@ async fn second_dispatcher_finishes_the_saved_frontier_without_an_archive() -> R
             .crawl_status(&format!("{site}/{name}"))
             .await?
             .text;
-        assert!(answer.contains("limit reached, 3 captures"), "{answer}");
+        assert!(
+            answer.contains("limit reached, 3 pages captured; 3 captures"),
+            "{answer}"
+        );
         assert_eq!(world.server.log().await.len(), 3);
         anyhow::Ok(())
     };
@@ -852,4 +855,166 @@ async fn hand_back_live_frontier(
         world.captures(site, 3).await
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(20),work)=>r?}
+}
+
+async fn crawl_from(
+    world: &World,
+    pattern: &str,
+    from: &str,
+    limit: u64,
+) -> Result<(owc_crawl::Report, owc_control::CrawlStatus)> {
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&world.server.pattern(pattern))?,
+        from: Some(world.server.url(from)),
+        limit,
+    };
+    let site = owc_fetcher::site(&request.starting_address()).unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let asker = &world.peers[5].service;
+    let report = asker.register(&request, tx).await?;
+    let name = saved_name(&mut rx, &site).await?;
+    let status = asker.crawl_status(&format!("{site}/{name}")).await?;
+    Ok((report, status))
+}
+
+#[tokio::test]
+async fn a_chain_of_redirects_crosses_sites_and_each_site_keeps_its_own_step() -> Result<()> {
+    let world = World::new().await?;
+    let work = async {
+        let start = "other.test/redirect/sites/3";
+        let (report, status) = crawl_from(&world, start, start, 1).await?;
+        assert_eq!((report.pages(), report.redirects), (1, 3));
+        assert_eq!((report.moved, report.lost), (None, false));
+        assert_eq!((status.captures, status.redirects), (4, 3));
+        assert!(!status.partial, "{}", status.text);
+        assert!(
+            status
+                .text
+                .contains("finished, 1 page captured after 3 redirects; 4 captures"),
+            "{}",
+            status.text
+        );
+        let mut before: Option<[u8; 32]> = None;
+        for site in ["other.test", "site-2.test", "site-1.test", "site-0.test"] {
+            world.captures(site, 1).await?;
+            let archiver = world.keep().archivers(site)[0];
+            let at = world.peers.iter().position(|p| p.id() == archiver).unwrap();
+            let step = world.stores[at]
+                .0
+                .with_store(|s| s.captures(&Segment::from_key(site)))?
+                .remove(0);
+            assert_eq!(step.record.follows.as_deref().copied(), before);
+            before = Some(step.capture_id);
+            let dispatcher = &world.peer(world.keep().dispatchers(site)[0]).service;
+            assert!(dispatcher.keep.clock(site).load(Ordering::Relaxed) > 0);
+        }
+
+        let start = "site-19.test/redirect/sites/19";
+        let (report, status) = crawl_from(&world, start, start, 1).await?;
+        assert_eq!((report.pages(), report.captured), (0, 11));
+        assert!(report.lost && status.lost);
+        assert!(
+            status.text.contains(
+                "no page captured after 11 redirects; the redirects from the starting page do not lead to a page"
+            ),
+            "{}",
+            status.text
+        );
+
+        let (report, status) = crawl_from(
+            &world,
+            "site-18.test/*",
+            "site-18.test/redirect/sites/8",
+            100,
+        )
+        .await?;
+        let moved = world.server.url("site-0.test/redirect/sites/0");
+        assert_eq!((report.pages(), report.redirects), (1, 8));
+        assert_eq!(report.moved, Some(moved.clone()));
+        assert_eq!(status.moved, Some(moved.to_string()));
+        assert!(
+            status.text.contains("outside the pattern"),
+            "{}",
+            status.text
+        );
+        Ok(())
+    };
+    tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(40),work)=>r?}
+}
+
+#[tokio::test]
+async fn the_next_dispatcher_follows_the_rest_of_a_chain_of_redirects() -> Result<()> {
+    let world = World::new().await?;
+    let site = "status.test";
+    let ranks = world.keep().dispatchers(site);
+    let (first, second) = (world.peer(ranks[0]), world.peer(ranks[1]));
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&world.server.pattern("status.test/redirect/chain/4"))?,
+        from: None,
+        limit: 1,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let saved = |name: String| async move { second.service.local_dispatch(site, &name).await };
+    let work = async {
+        let name = {
+            let service = first.service.run();
+            tokio::pin!(service);
+            let run = first.service.register(&request, tx);
+            tokio::pin!(run);
+            let stopped = async {
+                let name = saved_name(&mut rx, site).await?;
+                while saved(name.clone())
+                    .await?
+                    .is_none_or(|c| c.checkpoint.redirects < 2)
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                anyhow::Ok(name)
+            };
+            tokio::select! {
+                _ = &mut service => unreachable!(),
+                r = &mut run => panic!("early end {r:?}"),
+                name = stopped => name?,
+            }
+        };
+        first.router.shutdown().await?;
+        let mut board = world.board.clone();
+        board.retain(|p| p.id != first.id().to_string());
+        for p in &world.peers {
+            p.service.keep.refresh(board.clone());
+        }
+        wait(second, site, &name, 1, true).await?;
+        let crawl = saved(name).await?.unwrap();
+        assert_eq!(crawl.checkpoint.redirects, 4);
+        assert_eq!(crawl.checkpoint.visited.len(), 5);
+        assert!(crawl.checkpoint.visited.values().all(Option::is_some));
+        assert!(!crawl.checkpoint.lost);
+        Ok(())
+    };
+    tokio::select! {_=world.run(Some(first.id()))=>unreachable!(),r=timeout(Duration::from_secs(30),work)=>r?}
+}
+
+#[tokio::test]
+async fn a_redirect_to_a_private_address_is_never_followed() -> Result<()> {
+    let world = World::new().await?;
+    let work = async {
+        let names = [
+            "loopback",
+            "localhost",
+            "loopback-v6",
+            "private-10",
+            "link-local-metadata",
+            "link-local-v6",
+        ];
+        for name in names {
+            let start = format!("status.test/redirect/private/{name}");
+            let (report, _) = crawl_from(&world, &start, &start, 1).await?;
+            assert_eq!(report.pages(), 0, "{name}: {report:?}");
+        }
+        let log = world.server.log().await;
+        assert_eq!(log.len(), names.len());
+        assert!(log.iter().all(|r| r["scenario"] == "status"));
+        Ok(())
+    };
+    tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(40),work)=>r?}
 }

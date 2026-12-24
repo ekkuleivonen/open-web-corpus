@@ -137,6 +137,8 @@ Addresses written in full carry the port the request came in on.
 | `/links/private` | A page of links to private addresses, in every spelling |
 | `/redirect/private/<name>` | A redirect to one of them |
 
+`other.test` and `site-0.test` to `site-19.test` answer every path with a page, except `/redirect/sites/<n>`. That redirects to `/redirect/sites/<n - 1>` on `site-<n - 1>.test`, and so on until `/redirect/sites/0`, which is a page.
+
 ### Private addresses
 
 A crawler must never request a private, local or internal address. `/links/private` and `/redirect/private/<name>` offer seventeen of them:
