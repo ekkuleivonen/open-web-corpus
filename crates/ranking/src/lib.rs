@@ -70,6 +70,7 @@ impl Job {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer<I> {
     pub id: I,
+    pub fleet: I,
     pub storage: u64,
     pub cpu_millicores: u64,
     pub memory_bytes: u64,
@@ -117,15 +118,35 @@ pub fn weighted_peers<I>(board: &[Offer<I>], job: Job) -> Vec<Peer<&I>> {
         .collect()
 }
 
-pub fn ranking_for<I: AsRef<[u8]> + Clone>(board: &[Offer<I>], job: Job, key: &[u8]) -> Vec<I> {
+pub fn ranking_for<I: AsRef<[u8]> + Clone + PartialEq>(
+    board: &[Offer<I>],
+    job: Job,
+    key: &[u8],
+) -> Vec<I> {
     let key = job.key(key);
-    rank(
+    let mut order = rank(
         board
             .iter()
             .filter(|offer| offer.takes(job))
-            .map(|offer| (&offer.id, offer.weight(job))),
+            .map(|offer| (offer, offer.id.as_ref(), offer.weight(job))),
         &key,
-    )
+    );
+    if matches!(job, Job::Archive | Job::Dispatch) {
+        second_from_another_fleet(&mut order, job);
+    }
+    order.into_iter().map(|offer| offer.id.clone()).collect()
+}
+
+fn second_from_another_fleet<I: PartialEq>(order: &mut [&Offer<I>], job: Job) {
+    let Some(first) = order.first() else {
+        return;
+    };
+    let other = order
+        .iter()
+        .position(|offer| offer.fleet != first.fleet && offer.weight(job) > 0);
+    if let Some(place) = other {
+        order[1..=place].rotate_right(1);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,21 +165,22 @@ pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>
 where
     I: AsRef<[u8]> + Clone,
 {
-    rank(board.iter().map(|peer| (&peer.id, peer.weight)), key)
+    rank(
+        board
+            .iter()
+            .map(|peer| (peer.id.clone(), peer.id.as_ref(), peer.weight)),
+        key,
+    )
 }
 
-fn rank<'a, I: AsRef<[u8]> + Clone + 'a>(
-    peers: impl Iterator<Item = (&'a I, u64)>,
-    key: &[u8],
-) -> Vec<I> {
+fn rank<'a, T>(peers: impl Iterator<Item = (T, &'a [u8], u64)>, key: &[u8]) -> Vec<T> {
     let mut draws: Vec<_> = peers
-        .map(|(id, weight)| (Draw::new(key, id.as_ref(), weight), id))
+        .map(|(peer, id, weight)| (Draw::new(key, id, weight), id, peer))
         .collect();
-    draws.sort_by(|(left, left_id), (right, right_id)| {
-        left.order(right)
-            .then_with(|| left_id.as_ref().cmp(right_id.as_ref()))
+    draws.sort_by(|(left, left_id, _), (right, right_id, _)| {
+        left.order(right).then_with(|| left_id.cmp(right_id))
     });
-    draws.into_iter().map(|(_, id)| id.clone()).collect()
+    draws.into_iter().map(|(_, _, peer)| peer).collect()
 }
 
 pub fn choose<I: Clone>(
@@ -293,6 +315,7 @@ mod tests {
     fn offer(id: &'static str, disk_gib: u64, cores: u64, ram_gib: u64) -> Offer<&'static str> {
         Offer {
             id,
+            fleet: "fleet",
             storage: disk_gib * GIB,
             cpu_millicores: cores * 1000,
             memory_bytes: ram_gib * GIB,
@@ -318,6 +341,7 @@ mod tests {
     fn the_smallest_offer_can_do_every_job_alone() {
         let board = [Offer {
             id: "alone",
+            fleet: "fleet",
             storage: 1,
             cpu_millicores: 1,
             memory_bytes: 1,
@@ -382,6 +406,52 @@ mod tests {
         board.rotate_left(3);
         board.reverse();
         assert_eq!(ranks(&board), before);
+    }
+
+    #[test]
+    fn the_second_copy_goes_to_another_fleet_and_the_rest_keep_their_order() {
+        let mut one_fleet = ["a", "b", "c", "d", "e"].map(|id| offer(id, 128, 1, 2));
+        one_fleet[4].storage = GIB;
+        let mut fleets = one_fleet.clone();
+        fleets[3].fleet = "other";
+        fleets[4].fleet = "third";
+        let mut moved = 0;
+        for key in keys(500) {
+            for job in JOBS {
+                let before = ranking_for(&one_fleet, job, key.as_bytes());
+                let after = ranking_for(&fleets, job, key.as_bytes());
+                if matches!(job, Job::Index | Job::Fetch) {
+                    assert_eq!(after, before);
+                    continue;
+                }
+                let fleet = |id: &str| fleets.iter().find(|offer| offer.id == id).unwrap().fleet;
+                let promoted = *before
+                    .iter()
+                    .find(|id| fleet(id) != fleet(before[0]))
+                    .unwrap();
+                let mut expected = before.clone();
+                expected.retain(|id| *id != promoted);
+                expected.insert(1, promoted);
+                assert_eq!(after, expected, "{job:?} {key}");
+                moved += usize::from(after != before);
+            }
+        }
+        assert!(moved > 0);
+    }
+
+    #[test]
+    fn a_peer_that_offers_nothing_is_not_moved_up_for_its_fleet() {
+        let mut board = [
+            offer("a", 128, 1, 2),
+            offer("b", 128, 1, 2),
+            offer("empty", 0, 0, 0),
+        ];
+        board[2].fleet = "other";
+        for job in [Job::Archive, Job::Dispatch] {
+            for key in keys(50) {
+                assert_eq!(ranking_for(&board, job, key.as_bytes())[2], "empty");
+            }
+        }
     }
 
     fn board(peers: &[(&'static str, u64)]) -> Vec<Peer<&'static str>> {

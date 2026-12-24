@@ -770,6 +770,7 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
         let mut updated = board.clone();
         updated.push(Offer {
             id: newcomer.id().to_string(),
+            fleet: newcomer.id().to_string(),
             ..template
         });
         let site = (0..)

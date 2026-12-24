@@ -1519,13 +1519,14 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
 }
 
 #[tokio::test]
-async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
+async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Result<()> {
     use owc_ranking::{Job, Offer, ranking_for};
 
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
     let fleet = FleetSecret::load(dir.path())?;
+    let other_fleet = FleetSecret::generate(fleet.network_id);
     let mut board = Vec::new();
     for (n, disk, cpu, ram) in [
         (1, 8192, 1, 8),
@@ -1536,12 +1537,13 @@ async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
     ] {
         let key = SecretKey::from_bytes(&[n; 32]);
         let id = key.public();
-        service
-            .fleets
-            .admit(id, SignedFleetBinding::new(&key, &fleet))?;
+        let fleet = if n == 2 { &other_fleet } else { &fleet };
+        let binding = SignedFleetBinding::new(&key, fleet);
+        service.fleets.admit(id, binding)?;
         service.neighbours.lock().unwrap().connected(id);
         let offer = Offer {
             id: id.to_string(),
+            fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
             cpu_millicores: cpu * 1000,
             memory_bytes: ram << 30,
@@ -1553,11 +1555,12 @@ async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
             memory_bytes: Some(offer.memory_bytes),
             ..Default::default()
         };
-        service.receive_reports(id, vec![make(&key, &fleet, 105, contribution)], false, 105)?;
+        service.receive_reports(id, vec![make(&key, fleet, 105, contribution)], false, 105)?;
         board.push(offer);
     }
     let keep = &service.keep;
     assert_eq!(keep.peers_for_everything().len(), 4);
+    let laptop = SecretKey::from_bytes(&[2; 32]).public();
     for n in 0..16 {
         let site = format!("site-{n}.test");
         let expected = |job, count| {
@@ -1568,6 +1571,7 @@ async fn all_four_rankings_use_the_hardware_in_signed_reports() -> Result<()> {
                 .collect::<Vec<_>>()
         };
         assert_eq!(keep.archivers(&site), expected(Job::Archive, 3));
+        assert!(keep.archivers(&site)[..2].contains(&laptop));
         assert_eq!(keep.indexers(&site), expected(Job::Index, 3));
         assert_eq!(keep.dispatchers(&site), expected(Job::Dispatch, 3));
         assert_eq!(

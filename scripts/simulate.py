@@ -9,6 +9,16 @@ PROGRAM = ROOT / "target" / "release" / ("owc-ranking.exe" if os.name == "nt" el
 STORAGE_GIB = (100, 250, 500, 1000, 2000, 8000)
 HOW_COMMON = (0.25, 0.30, 0.20, 0.15, 0.08, 0.02)
 HARDWARE = ((1, 2), (2, 4), (4, 8), (8, 16))
+FLEET_SIZES = (1, 2, 5)
+HOW_COMMON_FLEETS = (0.6, 0.2, 0.2)
+FLEET_NETWORKS = {
+    "a fleet of 3": [("mine", 500, 4, 8)] * 3,
+    "a fleet of 3 and 2 other peers, all equal": [("mine", 500, 4, 8)] * 3
+    + [("b", 500, 4, 8), ("c", 500, 4, 8)],
+    "a fleet of 3 big peers and a laptop": [("mine", 1000, 4, 8)] * 3 + [("b", 100, 4, 8)],
+    "a fleet of 3 big peers and 2 laptops": [("mine", 1000, 4, 8)] * 3
+    + [("b", 100, 4, 8), ("c", 100, 4, 8)],
+}
 TABLES_PER_ARCHIVE = 4.2
 HOLDERS = 3
 GIB = 1 << 30
@@ -19,8 +29,8 @@ def holders(board, sites, job=None):
         lines = [f"peer {peer} {weight}" for peer, weight in board.items()]
     else:
         lines = [f"job {job}"] + [
-            f"offer {peer} {storage * GIB} {cores * 1000} {memory * GIB}"
-            for peer, (storage, cores, memory) in board.items()
+            f"offer {peer} {fleet} {storage * GIB} {cores * 1000} {memory * GIB} 1"
+            for peer, (storage, cores, memory, fleet) in board.items()
         ]
     lines += [f"key {site}" for site in sites]
     lines.append(f"take {HOLDERS}")
@@ -49,7 +59,7 @@ def moved(before, after):
 
 
 def share(board, peers):
-    return sum(board[peer][0] for peer in peers) / sum(storage for storage, _, _ in board.values())
+    return sum(board[peer][0] for peer in peers) / sum(offer[0] for offer in board.values())
 
 
 def most_loaded(board, chosen):
@@ -60,6 +70,50 @@ def most_loaded(board, chosen):
                 held[peer] += size
     total = sum(held.values())
     return max(held[peer] / total / share(board, [peer]) for peer in board)
+
+
+def draw_fleets(peers, draw):
+    fleets = {}
+    while len(fleets) < len(peers):
+        size = draw.choices(FLEET_SIZES, HOW_COMMON_FLEETS)[0]
+        name = f"fleet-{len(fleets):05}"
+        fleets |= dict.fromkeys(peers[len(fleets):len(fleets) + size], name)
+    return fleets
+
+
+def in_one_fleet(board, chosen, count):
+    alone = sum(1 for peers in chosen.values() if len({board[p][3] for p in peers[:count]}) == 1)
+    return f"{alone / len(chosen):.1%}"
+
+
+def spread_over_fleets(board, sites):
+    ignored = {peer: (*offer[:3], "same") for peer, offer in board.items()}
+    before, _ = holders(ignored, sites, "archive")
+    after, _ = holders(board, sites, "archive")
+    held = dict.fromkeys(board, 0)
+    for peers in after.values():
+        for peer in peers:
+            held[peer] += 1
+    total = sum(held.values())
+    loads = {peer: held[peer] / total / share(board, [peer]) for peer in board}
+    most = max(loads, key=loads.get)
+    print("    archive copies, ignoring fleets and with the second in another fleet")
+    print(f"      all in one fleet              {in_one_fleet(board, before, HOLDERS)}, "
+          f"{in_one_fleet(board, after, HOLDERS)}")
+    print(f"      first two in one fleet        {in_one_fleet(board, before, 2)}, "
+          f"{in_one_fleet(board, after, 2)}")
+    print(f"      difference                    {moved(before, after)}")
+    print(f"      most loaded archiver          {held[most] / total:.1%} of copies, "
+          f"{loads[most]:.1f} times its share of storage")
+
+
+def fleet_networks(sites):
+    print(f"Fleets, {len(sites)} sites")
+    for name, offers in FLEET_NETWORKS.items():
+        print(f"  {name}")
+        board = {f"peer-{i}": (*offer[1:], offer[0]) for i, offer in enumerate(offers)}
+        spread_over_fleets(board, sites)
+    print()
 
 
 def filling(board, sites):
@@ -103,12 +157,15 @@ def simulate(peer_count, site_count, seed, fill=False):
     storage = {
         f"peer-{index:05}": draw.choices(STORAGE_GIB, HOW_COMMON)[0] for index in range(peer_count)
     }
-    board = {peer: (offered, *draw.choice(HARDWARE)) for peer, offered in storage.items()}
+    fleets = draw_fleets(list(storage), random.Random(seed))
+    board = {
+        peer: (offered, *draw.choice(HARDWARE), fleets[peer]) for peer, offered in storage.items()
+    }
     sites = [f"site-{index:06}.test" for index in range(site_count)]
     if fill:
         filling(storage, sites)
 
-    joined = board | {"peer-new": (500, 2, 4)}
+    joined = board | {"peer-new": (500, 2, 4, "fleet-new")}
     leaver = draw.choice(sorted(board))
     left = {peer: offer for peer, offer in board.items() if peer != leaver}
     growers = draw.sample(sorted(board), max(1, peer_count // 100))
@@ -130,6 +187,7 @@ def simulate(peer_count, site_count, seed, fill=False):
             (f"{len(growers)} double their storage", grown),
         ):
             print(f"    {change:31} {moved(before, holders(after, sites, job)[0])}")
+    spread_over_fleets(board, sites)
     print("  share of all storage")
     print(f"    the peer that joins             {share(joined, ['peer-new']):.2%}")
     print(f"    the peer that leaves            {share(board, [leaver]):.2%}")
@@ -147,6 +205,7 @@ def main():
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--fill", action="store_true")
     arguments = parser.parse_args()
+    fleet_networks([f"site-{index:06}.test" for index in range(arguments.sites)])
     for peer_count in arguments.peers:
         simulate(peer_count, arguments.sites, arguments.seed, arguments.fill)
 
