@@ -12,6 +12,7 @@ export type PeerReport = {
   fleet_id: string;
   published: number;
   software_version?: string | null;
+  connection: "direct" | "mixed" | "relayed" | null;
   contribution: Contribution;
   usage: {
     cpu: { elapsed_ms: number; cpu_ms: number; contributed_millicore_ms: number } | null;
