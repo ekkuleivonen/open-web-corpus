@@ -48,6 +48,11 @@ class Comparison(unittest.TestCase):
             with patch.object(world, 'owc', return_value=json.dumps({'board': rows})):
                 world.predict(ids, ['sample.test'])
                 self.assertTrue(ranking.call_args.kwargs['input'].startswith('job archive\noffer a 1 500 4000\n'))
+            for row in rows:
+                row.update(fleetId='mine')
+            with patch.object(world, 'owc', return_value=json.dumps({'board': rows})):
+                world.predict(ids, ['sample.test'])
+                self.assertTrue(ranking.call_args.kwargs['input'].startswith('job archive\noffer a mine 1 500 4000 1\n'))
             ranking.return_value = 'nanoseconds 3\nsample.test d b b\n'
             with self.assertRaisesRegex(ValueError, 'ranking'):
                 world.predict(ids, ['sample.test'])

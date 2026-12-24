@@ -39,6 +39,7 @@ const flagLabels: Record<string, string> = {
   timeout: "Timed out",
   truncated: "Truncated",
   document_too_large: "Too large",
+  transfer_limit: "Transfer limit",
   not_text: "Non-text",
   network_error: "Network error",
   http_error: "HTTP error",

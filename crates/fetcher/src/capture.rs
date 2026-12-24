@@ -12,6 +12,7 @@ pub enum Flag {
     Refused,
     NetworkError,
     DocumentTooLarge,
+    TransferLimit,
     NotText,
     HttpError,
     Blocked,
@@ -26,6 +27,7 @@ impl Flag {
             Flag::Refused => "refused",
             Flag::NetworkError => "network_error",
             Flag::DocumentTooLarge => "document_too_large",
+            Flag::TransferLimit => "transfer_limit",
             Flag::NotText => "not_text",
             Flag::HttpError => "http_error",
             Flag::Blocked => "blocked",
@@ -50,6 +52,12 @@ pub struct RenderObservation {
     pub exact_only: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub bytes: u64,
+    pub largest: Vec<(String, u64)>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Capture {
     pub url: Url,
@@ -66,6 +74,7 @@ pub struct Capture {
     pub byte_length: Option<u64>,
     pub body: Option<Bytes>,
     pub document: Option<Bytes>,
+    pub transfer: Option<Transfer>,
     pub waited: Duration,
     pub took: Duration,
 }
@@ -87,6 +96,7 @@ impl Capture {
             byte_length: None,
             body: None,
             document: None,
+            transfer: None,
             waited: Duration::ZERO,
             took: Duration::ZERO,
         }

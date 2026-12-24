@@ -3,21 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Open Web Corpus — The public web as a shared database</title>
-  <meta name="description" content="Collect public web pages, compare versions over time and query them with SQL. Open Web Corpus is open-source software for sharing that work.">
+  <title>Open Web Corpus — The web data browser</title>
+  <meta name="description" content="Ask questions across many web pages at once, and check every answer. Open-source software you can run alone or with others.">
   <link rel="canonical" href="https://openwebcorpus.org/">
   <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
   <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Open Web Corpus">
   <meta property="og:url" content="https://openwebcorpus.org/">
-  <meta property="og:title" content="Open Web Corpus — The public web as a shared database">
-  <meta property="og:description" content="Collect public web pages, compare versions over time and query them with SQL. Open Web Corpus is open-source software for sharing that work.">
+  <meta property="og:title" content="Open Web Corpus — The web data browser">
+  <meta property="og:description" content="Ask questions across many web pages at once, and check every answer. Open-source software you can run alone or with others.">
   <meta property="og:image" content="https://openwebcorpus.org/social.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Open Web Corpus — The public web as a shared database, surrounded by a network of connected peers">
+  <meta property="og:image:alt" content="Open Web Corpus — The web data browser, surrounded by a network of connected peers">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
     {
@@ -132,7 +132,7 @@
 
     h1 {
       margin: 0 auto 18px;
-      max-width: 14ch;
+      max-width: 22ch;
       font-size: clamp(40px, 6.2vw, 68px);
       line-height: 1.04;
       letter-spacing: -0.04em;
@@ -485,10 +485,7 @@
       }
     }
   </style>
-  <link rel="stylesheet" href="preview/links-graph.css">
   <link rel="stylesheet" href="preview/preview.css">
-  <link rel="license" href="preview/licences.txt">
-  <script defer src="preview/assets.js"></script>
   <script defer src="preview/preview.js"></script>
 </head>
 <body>
@@ -505,8 +502,8 @@
           </svg>
         </div>
 
-        <h1>The public web as a shared database</h1>
-        <p class="sub">Open Web Corpus is an open-source project to share the work of collecting web data, so each question makes the next one easier to answer.</p>
+        <h1>The web data&nbsp;browser</h1>
+        <p class="sub">The web was designed to be browsed one page at a time. Open Web Corpus lets you ask questions across many pages at once, and check every answer.</p>
 
         <div class="cta-stack">
           <div class="cta-cli">
@@ -548,7 +545,9 @@
             <span>View source on GitHub ↗</span>
           </a>
           <nav class="meta-line" aria-label="On this page">
-            <a href="#example">Why share web data?</a>
+            <a href="#ways">SQL or agents</a>
+            <a href="#why">Why build it?</a>
+            <a href="#sharing">Why share the work?</a>
             <a href="#how-it-works">How it works</a>
             <a href="#get-involved">Get involved</a>
           </nav>
@@ -556,41 +555,94 @@
       </section>
 
       <div id="try-owc">
-        <div class="mini" aria-label="Try Open Web Corpus with example sites" role="region">
-          <div class="workbench">
-            <aside class="sidenav">
-              <div class="wordmark">
-                <svg viewBox="82 -1510 4951 1530" fill="currentColor" aria-hidden="true">
-                  <path d="M792.0 20Q591.0 20 430.5 -69.0Q270.0 -158 176.0 -329.0Q82.0 -500 82.0 -744Q82.0 -990 176.0 -1161.0Q270.0 -1332 430.5 -1421.0Q591.0 -1510 792.0 -1510Q992.0 -1510 1152.5 -1421.0Q1313.0 -1332 1406.5 -1161.0Q1500.0 -990 1500.0 -744Q1500.0 -499 1406.5 -328.0Q1313.0 -157 1152.5 -68.5Q992.0 20 792.0 20ZM792.0 -290Q900.0 -290 978.0 -342.0Q1056.0 -394 1098.0 -495.5Q1140.0 -597 1140.0 -744Q1140.0 -892 1098.0 -994.0Q1056.0 -1096 978.0 -1148.0Q900.0 -1200 792.0 -1200Q683.0 -1200 605.0 -1147.5Q527.0 -1095 485.0 -993.5Q443.0 -892 443.0 -744Q443.0 -597 485.0 -496.0Q527.0 -395 605.0 -342.5Q683.0 -290 792.0 -290ZM1946.08 0 1548.08 -1490H1939.08L2086.08 -831Q2108.08 -731 2125.58 -614.5Q2143.08 -498 2160.08 -381.5Q2177.08 -265 2194.08 -161H2128.08Q2148.08 -265 2166.08 -381.5Q2184.08 -498 2204.08 -614.5Q2224.08 -731 2248.08 -831L2406.08 -1490H2765.08L2922.08 -831Q2946.08 -731 2966.08 -614.5Q2986.08 -498 3004.58 -381.5Q3023.08 -265 3042.08 -161H2975.08Q2993.08 -265 3009.58 -381.5Q3026.08 -498 3044.58 -614.5Q3063.08 -731 3084.08 -831L3231.08 -1490H3622.08L3224.08 0H2824.08L2650.08 -688Q2615.08 -829 2592.58 -993.5Q2570.08 -1158 2540.08 -1320H2630.08Q2596.08 -1160 2577.08 -997.0Q2558.08 -834 2521.08 -688L2347.08 0ZM4374.16 20Q4173.16 20 4013.66 -69.0Q3854.16 -158 3761.66 -329.0Q3669.16 -500 3669.16 -744Q3669.16 -990 3762.66 -1161.0Q3856.16 -1332 4016.16 -1421.0Q4176.16 -1510 4374.16 -1510Q4507.16 -1510 4620.16 -1473.5Q4733.16 -1437 4820.16 -1367.0Q4907.16 -1297 4961.66 -1195.5Q5016.16 -1094 5032.16 -964H4675.16Q4666.16 -1019 4642.16 -1062.5Q4618.16 -1106 4580.66 -1137.0Q4543.16 -1168 4493.16 -1184.0Q4443.16 -1200 4383.16 -1200Q4274.16 -1200 4194.66 -1146.0Q4115.16 -1092 4072.66 -990.5Q4030.16 -889 4030.16 -744Q4030.16 -595 4073.66 -493.5Q4117.16 -392 4195.66 -341.0Q4274.16 -290 4381.16 -290Q4441.16 -290 4491.16 -306.0Q4541.16 -322 4579.16 -353.0Q4617.16 -384 4642.16 -427.5Q4667.16 -471 4676.16 -526H5033.16Q5023.16 -426 4976.16 -329.5Q4929.16 -233 4845.66 -153.5Q4762.16 -74 4644.16 -27.0Q4526.16 20 4374.16 20Z"/>
-                </svg>
+        <section class="scene" aria-labelledby="question">
+          <h2 id="question">What happened to the Netflix subscription price?</h2>
+          <div class="sides">
+            <div class="ask">
+              <pre class="query" tabindex="0" aria-label="SQL query">SELECT left(j.string_value, 10) AS published,
+       max(regexp_match(d.text,
+         '(?i)standard.*?(?:to|you) \$([\d.]+)'
+       )[1]::double) AS price,
+       min(c.url) AS url
+FROM captures c
+JOIN dom d USING (capture_id)
+JOIN json j USING (capture_id)
+WHERE c.url LIKE '%netflix%'
+  AND d.name IN ('p', 'li')
+  AND j.path LIKE '%datePublished%'
+GROUP BY published
+HAVING price &gt; 0
+ORDER BY published</pre>
+              <div class="status"><span class="busy">Running…</span><span class="done">7 rows · 0.1 s · 78 of 78 captures checked</span></div>
+              <table class="rows">
+                <thead><tr><th>published</th><th>price</th><th>url</th></tr></thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="answer">
+              <div class="total"><p>It has doubled since 2015.</p><div class="price"><span class="when"></span><span class="amount"></span></div></div>
+              <svg class="plot" role="img" aria-label="Price of the US Standard plan, from $9.99 a month in 2015 to $19.99 in 2026"></svg>
+              <div class="years" aria-hidden="true"></div>
+              <div class="article" aria-live="polite">
+                <div class="where"><a target="_blank" rel="noreferrer"></a><span>Saved 24 Dec 2026</span></div>
+                <h3></h3>
+                <p></p>
               </div>
-              <div class="computer">This computer</div>
-              <nav id="switch" aria-label="Preview workspaces"></nav>
-            </aside>
-            <div class="workspace">
-              <div class="heading">
-                <div id="title"></div>
-                <div class="tools" id="actions"></div>
-              </div>
-              <div id="workspace"></div>
             </div>
           </div>
-          <div class="foot"><span class="led"></span>Peer running<i></i>Northern Atlas<i></i>2 crawls running</div>
-        </div>
+        </section>
       </div>
     </div>
   </div>
 
+  <section class="ways" id="ways" aria-label="Two ways to ask">
+    <div class="way">
+      <h2>Write the query yourself</h2>
+      <p>The corpus is fully deterministic. No AI reads, sorts or sums up your pages. The same saved pages and the same query give the same rows, every time.</p>
+      <pre class="shell" tabindex="0" aria-label="Running the query in a terminal"><b>$</b> owc sql "SELECT … FROM …"
+2015-10-08  9.99   <i>https://deadline.com/…</i>
+<i>…</i>
+2026-05-10  19.99  <i>https://www.cnbc.com/…</i></pre>
+      <p class="more"><a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">See the tables and example queries ↗</a></p>
+    </div>
+    <div class="way">
+      <h2>Or let your agent write it</h2>
+      <p>On the open web, agents read one page at a time too. Here, yours can query every saved page at once, including versions a site has since changed. You can check every query it runs.</p>
+      <pre class="shell" tabindex="0" aria-label="An agent answering from saved articles"><b>$</b> owc ai "What do our saved news articles say …"
+<i>7 SQL queries · 15 saved pages</i>
+The saved articles tell one story: US Netflix
+prices go up every year or two.</pre>
+      <p class="more"><a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/running-a-peer.md#ask-with-an-ai-harness">Works with Claude Code, Codex and other agents ↗</a></p>
+    </div>
+  </section>
+
   <div class="reading">
-    <section id="example">
-      <h2>Why share web data?</h2>
+    <section id="why">
+      <h2>Why build it?</h2>
       <div>
+        <p>The web is arguably the largest source of data known to humanity. But it was designed to be browsed one page at a time.</p>
+        <p>Agents, researchers and data teams are more interested in the data, and data often becomes valuable in aggregate. One price on one page doesn’t say much. Ten years of prices, from seven articles, do.</p>
+        <p>That’s what Open Web Corpus is for.</p>
+        <h3>Go back in time</h3>
+        <p>Every time you capture a page, the earlier version stays. You can read what it said before, even after the site has changed it.</p>
+        <h3>Ask many pages at once</h3>
+        <p>Saved pages become tables. One question can cover every page and every version you’ve collected.</p>
+        <h3>Check the evidence</h3>
+        <p>Answers come from saved pages you can open, with the address and time of each one. Query results also say how much of the collection they cover.</p>
+        <p>Open Web Corpus works with saved copies of public pages. It doesn’t log in to sites.</p>
+      </div>
+    </section>
+
+    <section id="sharing">
+      <h2>Why share the work?</h2>
+      <div>
+        <p>You can do all of this on one computer. Other people make it better.</p>
+        <h3>Finding what you missed</h3>
+        <p>Pages change or disappear. Someone else may have saved last year’s version before you thought to ask about it.</p>
         <h3>Sharing the workload</h3>
         <p>Collecting and querying millions of pages takes more storage and computing power than most of us have to spare. By pooling those resources, we can work with much larger collections.</p>
         <h3>Keeping the collection independent</h3>
         <p>With copies spread across members’ computers, we don’t have to rely on any one organisation to keep the collection available.</p>
-        <h3>Studying how the web changes</h3>
-        <p>Pages change or disappear. Keeping earlier versions lets others compare what a page says today with what it said years ago, even if nobody thought to ask the question at the time.</p>
       </div>
     </section>
 
@@ -598,19 +650,19 @@
       <h2>How it works</h2>
       <div>
         <h3>Collecting pages</h3>
-        <p>Ask for a website, part of a site or a single page. Open Web Corpus keeps what the site sent back and when, and turns it into tables. Ask again later and you can compare the two versions.</p>
-        <h3>Querying the collection</h3>
-        <p>Use SQL, or have your AI agent write a query for you. The aim is for every member to be able to query everything the network holds, regardless of who asked for it.</p>
-        <h3>Running a peer</h3>
-        <p>A peer is one running copy of Open Web Corpus. You choose how much CPU, memory and storage it contributes to the network.</p>
-        <p>The network is designed to make even small contributions useful. If you’re counting how many pages contain a phrase, each peer can count matches on the pages it holds and send back a number instead of the pages themselves.</p>
+        <p>Ask for a website, part of a site or a single page. Open Web Corpus keeps the page and the time it was captured, and turns it into tables. Ask again later and you can compare the two versions.</p>
+        <h3>Asking questions</h3>
+        <p>Browse saved pages, write SQL, or connect an AI agent already installed on your computer. An agent can also suggest pages to collect. In the app, it asks before starting a crawl.</p>
+        <h3>Working with others</h3>
+        <p>Start on your own, then create a network or join one when you’re ready. Each computer runs a peer, which is one running copy of Open Web Corpus. You choose how much CPU, memory and storage it contributes.</p>
+        <p>Even small contributions are useful. If you’re counting how many pages contain a phrase, each peer can count matches on the pages it holds and send back a number instead of the pages themselves.</p>
       </div>
     </section>
 
     <section id="get-involved">
       <h2>Getting involved</h2>
       <div>
-        <p id="status">You can already collect web pages and query them on your own computer. We’re still building the shared network. The software needs more testing before it’s ready for production use.</p>
+        <p id="status">You can already collect and question web pages on your own computer, invite other people, keep copies together and query what the network holds. It’s still early, and the software needs more testing before you rely on it for important work.</p>
         <p>What would you like to find out from the web? If you’ve built a collection of your own, we’d love to hear what it took. If you’re interested in running a peer, tell us where you’d like to try it.</p>
         <p><a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion on GitHub ↗</a></p>
       </div>

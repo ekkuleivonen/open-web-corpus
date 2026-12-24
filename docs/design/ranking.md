@@ -40,7 +40,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
-| Peers on another version | **Fixed.** They keep their places. Crawls, links, deliveries and questions try the next holder when a version differs. The returning holder catches up without a stand-in | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. An upgrade moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
+| Peers on another version | **Fixed.** They keep their places. Crawls, links, deliveries and questions try the next holder when a version differs. The returning holder catches up without a stand-in | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. A version difference alone moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
 | A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the segments it holds and ranks first for among those that answered | The ranking names the peers to ask. For now it names every peer with positive Index weight, since each could be a holder of some site. For each segment, the first indexer in line that answers then answers for it. Decided 19 December 2026. Still to consider: naming only the peers whose report says they hold data |
 | A writer that stops in an open chunk | **Fixed.** The next archiver seals its own copy. Dispatchers resume unfinished crawls separately | The writer gives up its unconfirmed tail. Another holder with extra captures sets them aside in a chunk of its own. Decided 19 December 2026 |
 | Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
@@ -276,14 +276,16 @@ An older peer must still be able to read a newer report. So the report only gain
 
 ## 5. One ranking
 
-**Decided 17 December 2026.** There is one way to compute a ranking. A purpose only changes what the ranking is computed for and what peers are weighed by.
+**Decided 17 December 2026.** There is one way to compute a ranking. A purpose changes what the ranking is computed for and what peers are weighed by. Since 24 December 2026, the Archive and Dispatch rankings also give second place to a peer from another fleet, as section 15 sets out.
 
 ```
-ranking(board, key, weight) -> [peer ID]
+ranking(board, key, weight, second from another fleet) -> [peer ID]
 
     board   the peer reports that are up
     key     what the ranking is for
     weight  what peers are weighed by
+    second from another fleet
+            yes for Archive and Dispatch, no for Index and Fetch
     returns every peer on the board, in order, best first
 
 choose(ranking, enough, fits = any) -> [peer ID]
@@ -293,7 +295,7 @@ choose(ranking, enough, fits = any) -> [peer ID]
 
 `enough` can be a plain count, or a rule about the peers taken so far.
 
-- Same board, key and weight give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
+- The same board and the same purpose give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
 - "Who should hold it" and "who probably has it" are the same call.
 - With one peer on the board, the answer is that peer.
 - A peer joining or leaving moves a few positions, not the whole order.
@@ -314,7 +316,7 @@ In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has 
 
 **Decided 17 December 2026. Splitting settled 20 December 2026.** Captures are kept by site, in segments. A small site is one segment. Each segment has two sets of holders, one for the archive and one for the tables. Section 15 gives the weights for the two rankings.
 
-**A capture is kept by the archivers of its segment.** In the terms of section 5, that is `choose(ranking(board, segment, archive weight), enough holders)`.
+**A capture is kept by the archivers of its segment.** In the terms of section 5, that is `choose(ranking(board, segment, archive weight, second from another fleet), enough holders)`.
 
 ```
  ranking for example.com:   a120   j990   c771   b202   k310 …
@@ -387,7 +389,7 @@ After the fewest, the algorithm keeps adding holders the same way while the hold
 - Where every peer is always on, every segment has the first three holders in each ranking.
 - Where peers keep different hours, a few segments get a fourth, fifth or sixth holder. In a simulated network of mixed hours, three holders could be reached for 94% of the week. Three to six could be reached for 99%, using 13% more storage.
 - Where few peers can be counted on, segments get more copies, spread over less reliable peers. In a simulated network with no always-on peers, three holders could be reached for 68% of the week and three to six for 89%, using nearly twice the storage.
-- A peer in a fleet already chosen is passed over. Peers of one owner tend to stop together.
+- The second archiver comes from another fleet, as section 15 sets out. The hours choose among the peers that rule leaves.
 - With fewer peers than the fewest, the algorithm takes what there is. One peer on the board does both jobs.
 
 ### What this costs
@@ -766,7 +768,8 @@ Changing which settings exist, or what one of them means, is a change to the pro
 - **A peer upgrades itself.** It looks for a new release, checks the signature, installs it and restarts. Its owner does nothing.
 - **A peer works only with peers on its own version.** Same version means same behaviour, so nothing has to be translated between versions.
 - **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It does not fetch, keep or answer, and the next in line takes its place for each delivery and each question, as the second [principle](../principles.md) says.
-- **An upgrade moves no captures.** A peer report stays up for three days by default, and a release reaches every peer in hours.
+- **A version difference alone moves no captures.** A peer report stays up for three days by default, and a release reaches every peer in hours.
+- **A release that changes a ranking can move captures.** The old holders keep them until the new ones confirm.
 - **A peer that never upgrades is treated like any peer that went quiet.** After the stay-up time, section 10 applies and others take over its sites. When it does upgrade, it catches up without losing its disk.
 - **While a release spreads, a question may reach fewer peers.** It says so, as section 8 sets out.
 
@@ -850,6 +853,26 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 - **Index 1 follows Archive 1 for the same segment.** If Archive 1 fails, Index 1 tries the next archiver. Index 1 passes the open chunk to Index 2, Index 2 to Index 3 and so on. Each builds all the tables, including `dom`, and answers SQL. An indexer that is not also an archiver drops the chunk after publication and downstream confirmation, retaining signed inputs, compressed document text and the chunk hash. A holder in both rankings keeps the archive.
 - **This build takes up to three holders** in each of Archive, Index and Dispatch. A lone peer confirms locally. Three to six holders chosen with an eye on usual hours, as in section 6, is a later aim.
 - **An indexer that was away** knows which chunks it has parsed by their hashes. It tries earlier indexers first, then archivers in rank order, for sealed chunks it missed. If all the tables of a segment are lost, questions about it wait for them to be rebuilt. The archive still holds the captures.
+
+### A second copy in another fleet
+
+**Decided 24 December 2026.** Peers in one fleet tend to stop together. After first place in the Archive and Dispatch rankings, the best-ranked peer from another fleet moves up to second. The others keep their order.
+
+- With one fleet on the board, the order does not change.
+- A peer with no weight for the job is not moved up.
+- Index does not follow the rule, because its tables can be rebuilt from the archive. Fetchers keep nothing.
+- `owc crawl status` says when every copy of a capture is in one fleet.
+
+Simulated with 5,000 sites and three archivers each:
+
+| Network | Every copy in one fleet, before and after | Copies that move | Most loaded archiver, against its share of storage |
+|---|---:|---:|---:|
+| One fleet of 3 | 100% and 100% | 0% | 1.0 times |
+| A fleet of 3 and 2 other peers, all equal | 9.9% and 0% | 3.3% | 1.1 times |
+| A fleet of 3 with 1,000 GiB each and a laptop with 100 GiB | 94.9% and 0% | 31.6% | 10.3 times |
+| The same fleet and 2 such laptops | 90.7% and 0% | 30.2% | 5.4 times |
+
+A small peer in the only other fleet fills early. It never keeps more than it offers, and it protects as much as it has room for. Putting all three copies in different fleets was simulated too. It asked about twice as much of each laptop in the last network.
 
 ### Checking the result
 

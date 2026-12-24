@@ -10,7 +10,7 @@ pub mod site;
 pub mod text;
 
 pub use address::{AddressCheck, PublicOnly};
-pub use capture::{Capture, Flag, RenderHint, RenderObservation};
+pub use capture::{Capture, Flag, RenderHint, RenderObservation, Transfer};
 pub use fetch::{Fetcher, Limits, USER_AGENT};
 pub use lookup::{Lookup, SystemLookup};
 pub use owc_parse::Format;

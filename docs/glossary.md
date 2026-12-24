@@ -54,7 +54,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports in memory, for three days by default.
 
-**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one.
 
 ## Keeping sites
 
@@ -98,7 +98,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Canary** — A periodic browser render triggered on a URL that the **method cache** would otherwise skip, used to confirm that plain HTTP is still sufficient for that **URL layout** and to detect site changes.
 
-**Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container or a stub that failed to load. Flagged as `empty_shell` and excluded from `pages`.
+**Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container, a stub that failed to load or a short page that only says it will send you elsewhere. Flagged as `empty_shell` and excluded from `pages`.
+
+**Transfer limit** — The most a page may load while the browser renders it: 20 MiB, counting everything it sends and receives. A page that passes it is flagged `transfer_limit` and excluded from `pages`, because it may be incomplete. The capture keeps what the page showed by then.
 
 **Takeover** — When a peer stops or cannot answer, the next available peer in the ranking takes over the work. For example, a dispatcher resumes unfinished crawls from saved checkpoints.
 

@@ -707,6 +707,60 @@ async fn transfer_cap_is_enforced_per_render() {
 }
 
 #[tokio::test]
+async fn a_capped_render_keeps_its_text_and_names_the_largest_downloads() {
+    let server = TestServer::start(Arc::new(|path| match path.split('?').next().unwrap() {
+        "/terms" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            Vec::new(),
+            r#"<!doctype html>
+<body>
+  <h1>Terms of use</h1>
+  <iframe></iframe>
+  <script>
+    document.querySelector('iframe').src = location.href.replace('127.0.0.1', 'localhost').replace('/terms', '/player');
+    fetch('/small.json');
+  </script>
+</body>"#
+                .to_owned(),
+        ),
+        "/player" => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            Vec::new(),
+            r#"<!doctype html><body><script>
+    fetch('/video?key=secret').then(r => r.arrayBuffer());
+  </script></body>"#
+                .to_owned(),
+        ),
+        "/video" => (
+            "200 OK",
+            "video/mp2t",
+            Vec::new(),
+            "S".repeat(64 * 1024 * 1024),
+        ),
+        _ => ("200 OK", "application/json", Vec::new(), "{}".to_owned()),
+    }))
+    .await;
+
+    let mut policy = fast_loopback_policy(AddressPolicy::AllowLoopback);
+    policy.max_transfer_bytes = 20 * 1024 * 1024;
+    let runner = BrowserRunner::new(installed_browsers(Vec::new()), policy);
+    let rendered = runner.render(&server.url("/terms")).await.unwrap();
+    runner.shutdown().await;
+
+    assert!(rendered.transfer_capped);
+    assert!(rendered.visible_text.contains("Terms of use"));
+    let downloads = &rendered.largest_downloads;
+    assert!((1..=5).contains(&downloads.len()), "{downloads:?}");
+    assert!(
+        downloads[0].0.starts_with("http://localhost:") && downloads[0].0.ends_with("/video"),
+        "{downloads:?}"
+    );
+    assert!(downloads[0].1 >= 10 * 1024 * 1024, "{downloads:?}");
+}
+
+#[tokio::test]
 async fn in_page_dom_size_cap_rejects_oversized_document_before_cdp_transfer() {
     let server = TestServer::start(Arc::new(|_| {
         (

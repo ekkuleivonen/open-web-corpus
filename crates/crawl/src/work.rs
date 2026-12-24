@@ -79,6 +79,7 @@ impl ResultPage {
             "refused"
                 | "network_error"
                 | "document_too_large"
+                | "transfer_limit"
                 | "not_text"
                 | "http_error"
                 | "blocked"
@@ -180,7 +181,13 @@ mod tests {
 
     #[test]
     fn result_page_round_trips_new_flags_and_render_observation() {
-        for flag in ["blocked", "login_wall", "paywall", "empty_shell"] {
+        for flag in [
+            "blocked",
+            "login_wall",
+            "paywall",
+            "empty_shell",
+            "transfer_limit",
+        ] {
             let report = CaptureReport {
                 crawl: "c".to_owned(),
                 attempt: 1,

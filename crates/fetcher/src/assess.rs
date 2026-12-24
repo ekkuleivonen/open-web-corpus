@@ -5,6 +5,9 @@ use url::Url;
 use crate::capture::Flag;
 use crate::html::{HtmlAnalysis, extract_title};
 
+const STEPPING_STONE_CHARS: usize = 500;
+const STEPPING_STONE_WORDS: &str = "if you are not redirected";
+
 pub fn assess_http(
     _url: &Url,
     status: Option<u16>,
@@ -38,6 +41,14 @@ pub fn assess_rendered(
     rendered: &RenderedPage,
     max_document_bytes: u64,
 ) -> Option<Flag> {
+    if rendered.document_too_large || rendered.html.len() as u64 > max_document_bytes {
+        return Some(Flag::DocumentTooLarge);
+    }
+
+    if rendered.transfer_capped {
+        return Some(Flag::TransferLimit);
+    }
+
     if rendered.navigation_error.is_some() || rendered.final_url.starts_with("chrome-error://") {
         if rendered.proxy_blocked_requests > 0
             && rendered.http_status.is_none_or(|status| status == 403)
@@ -46,13 +57,6 @@ pub fn assess_rendered(
             return Some(Flag::Refused);
         }
         return Some(Flag::NetworkError);
-    }
-
-    if rendered.document_too_large
-        || rendered.transfer_capped
-        || rendered.html.len() as u64 > max_document_bytes
-    {
-        return Some(Flag::DocumentTooLarge);
     }
 
     let title = extract_title(&rendered.html);
@@ -172,6 +176,14 @@ fn is_empty_shell(rendered: &RenderedPage) -> bool {
     if visible_chars == 0 {
         return true;
     }
+    if visible_chars < STEPPING_STONE_CHARS
+        && rendered
+            .visible_text
+            .to_lowercase()
+            .contains(STEPPING_STONE_WORDS)
+    {
+        return true;
+    }
     if rendered.has_loading_placeholders && stripped_chars < 200 {
         return true;
     }
@@ -212,6 +224,7 @@ mod tests {
             document_too_large: false,
             transfer_capped: false,
             bytes_transferred: html.len() as u64,
+            largest_downloads: Vec::new(),
             proxy_blocked_requests: 0,
             data_requests: Vec::new(),
             navigation_error: None,
@@ -402,6 +415,23 @@ mod tests {
             None
         );
 
+        for (padding, flag) in [(0, Some(Flag::EmptyShell)), (500, None)] {
+            let words = format!(
+                "Continue to external site\nIf you are not redirected automatically, click here{}",
+                " more".repeat(padding / 5)
+            );
+            let html = format!("<html><body><p>{words}</p></body></html>");
+            assert_eq!(
+                assess_rendered(
+                    &url("https://example.com/terms"),
+                    &base_rendered("https://example.com/terms", &html, &words),
+                    4096
+                ),
+                flag,
+                "{padding}"
+            );
+        }
+
         let short_cjk = base_rendered(
             "https://example.com/jp",
             "<html><body><p>東京天気</p></body></html>",
@@ -445,7 +475,7 @@ mod tests {
         capped.transfer_capped = true;
         assert_eq!(
             assess_rendered(&url("https://example.com/capped"), &capped, 1024 * 1024),
-            Some(Flag::DocumentTooLarge)
+            Some(Flag::TransferLimit)
         );
 
         let empty_html = base_rendered("https://example.com/empty", "   \n\t  ", "Some text");
