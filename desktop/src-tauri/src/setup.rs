@@ -46,11 +46,9 @@ pub async fn prepare_remote(
     generation: u64,
     request: Request,
 ) -> Result<Option<Connection>, String> {
-    let choices = state.snapshot();
-    if choices.generation != generation || choices.selected.is_some() {
-        return Err("The connection changed.".into());
-    }
-    if choices
+    state.check_generation(generation)?;
+    if state
+        .snapshot()
         .saved
         .iter()
         .any(|c| c.target.ssh.as_ref() == Some(&request.computer.ssh) && c.target.data.is_none())

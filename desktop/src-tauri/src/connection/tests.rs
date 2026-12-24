@@ -449,13 +449,19 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
     assert_ne!(before.pid, after.pid);
     assert_eq!(after.peer_id, saved.peer_id);
 
-    assert!(stopped.selected.is_none());
+    assert_eq!(stopped.selected, Some(Target::local()));
     assert!(
-        Connections::load(data.join("book"), data.into())
-            .unwrap()
+        state
             .active()
-            .is_err()
+            .unwrap()
+            .status()
+            .await
+            .unwrap()
+            .peer
+            .is_none()
     );
+    let reopened = Connections::load(data.join("book"), data.into()).unwrap();
+    assert_eq!(reopened.snapshot().selected, Some(Target::local()));
     assert!(
         crate::reads::local_peer(data).await.unwrap().unwrap().state
             == crate::reads::PeerState::Stopped
@@ -557,9 +563,24 @@ async fn first_launch_updates_an_older_peer_and_deleting_it_keeps_other_connecti
         },
         peer_id: "remote".into(),
     };
-    assert!(state.review_delete(updated.generation).await.is_err());
+    assert_eq!(updated.selected, Some(Target::local()));
     state
-        .replace(None, Some(remote.clone()), None, None, true)
+        .replace(
+            Some(remote.target.clone()),
+            Some(remote.clone()),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+    assert!(
+        state
+            .review_delete(state.snapshot().generation)
+            .await
+            .is_err()
+    );
+    state
+        .select(state.snapshot().generation, Some(Target::local()))
         .unwrap();
     let generation = state.snapshot().generation;
     let review = state.review_delete(generation).await.unwrap();

@@ -7,9 +7,12 @@ export function useChoices() {
   return useQuery({ queryKey: choicesKey, networkMode: "always", queryFn: control.savedConnections, staleTime: "static" });
 }
 
-export function useChangeConnection() {
+export const replacingPeer = ["replace-peer"] as const;
+
+export function useChangeConnection(mutationKey?: typeof replacingPeer) {
   const client = useQueryClient();
   return useMutation({
+    mutationKey,
     networkMode: "always",
     mutationFn: (change: () => Promise<Choices>) => change(),
     onSuccess: (choices) => client.setQueryData(choicesKey, choices),

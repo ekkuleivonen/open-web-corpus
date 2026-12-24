@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react";
+import { useIsMutating } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
@@ -17,7 +18,7 @@ import { ViewsScreen } from "@/features/views/views-screen";
 import { Finish } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
-import { useChoices, useChangeConnection } from "@/features/network/queries";
+import { replacingPeer, useChoices, useChangeConnection } from "@/features/network/queries";
 import { control, type BrowserCheck, type Scope } from "@/lib/control";
 import { useStore } from "@/lib/store";
 import { completedSetup } from "@/app/session";
@@ -37,6 +38,7 @@ export function Shell() {
   const [action, setAction] = useState<PeerAction | null>(null);
   const current = choices.data;
   const completion = useStore(completedSetup);
+  const replacing = useIsMutating({ mutationKey: replacingPeer }) > 0;
   function run(next: PeerAction) {
     if (!current?.selected || change.isPending) return;
     setAction(next);
@@ -59,7 +61,7 @@ export function Shell() {
                 </p>
                 <Button
                   onClick={() =>
-                    change.mutate(() => control.selectConnection(current.selected), {
+                    change.mutate(() => control.selectConnection(current.selected!), {
                       onSuccess: () => setAction(null),
                     })
                   }
@@ -74,7 +76,7 @@ export function Shell() {
             )}
           </div>
         </main>
-      ) : state === "workspace" && status.data?.peer ? (
+      ) : (state === "workspace" || replacing) && status.data?.peer ? (
         completion?.generation === status.data.generation ? (
           <Finish
             status={status.data}

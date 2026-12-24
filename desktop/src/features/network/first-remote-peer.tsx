@@ -11,10 +11,12 @@ type Props = {
   setPreparing: (busy: boolean) => void;
   ready: (connection: Connection) => void;
   fleet?: NetworkStatus;
+  ssh?: string;
+  back?: () => void;
 };
 
-export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
-  const [destination, setDestination] = useState("");
+export function FirstRemotePeer({ ready, setPreparing, fleet, ssh: given = "", back }: Props) {
+  const [destination, setDestination] = useState(given);
   const [name, setName] = useState(fleet?.network ?? "");
   const [ssh, setSsh] = useState("");
   const [limits, save] = useState<Limits>({});
@@ -74,7 +76,7 @@ export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
   if (setup.data)
     return (
       <>
-        <h1 className="text-xl font-semibold">Confirm the new peer on {ssh}</h1>
+        <p className="font-medium">Confirm the new peer on {ssh}</p>
         <p>{name} is set up. Check the peer ID, save this connection and choose Start peer.</p>
         <p className="font-mono text-xs break-all select-text">{setup.data.peerId}</p>
         <p>
@@ -86,7 +88,6 @@ export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
     );
   return (
     <>
-      {!fleet && <h1 className="text-xl font-semibold">Start a new network over SSH</h1>}
       {!ssh ? (
         <form
           className="space-y-3"
@@ -112,11 +113,15 @@ export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
               </label>
             </>
           )}
-          <label className="block space-y-1">
-            SSH alias or user@computer
-            <Input required value={destination} onChange={(e) => setDestination(e.target.value)} />
-          </label>
-          <p>Use a computer whose identity you’ve already checked in Terminal.</p>
+          {!given && (
+            <>
+              <label className="block space-y-1">
+                SSH alias or user@computer
+                <Input required value={destination} onChange={(e) => setDestination(e.target.value)} />
+              </label>
+              <p>Use a computer whose identity you’ve already checked in Terminal.</p>
+            </>
+          )}
           <Button disabled={!name.trim() || !destination.trim()}>Check computer</Button>
         </form>
       ) : check.isFetching ? (
@@ -176,11 +181,12 @@ export function FirstRemotePeer({ ready, setPreparing, fleet }: Props) {
           {ssh} · {String(error)}
         </p>
       )}
-      {ssh && (
+      {(ssh || back) && (
         <Button
           variant="outline"
           disabled={setup.isPending}
           onClick={() => {
+            if (!ssh) return back?.();
             setup.reset();
             setSsh("");
             save({});

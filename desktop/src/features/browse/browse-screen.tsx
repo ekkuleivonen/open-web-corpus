@@ -10,7 +10,8 @@ import {
   isBlankBrowse,
   researchElementId,
 } from "@/app/research-state";
-import { setupIntent } from "@/app/session";
+import { joiningIn } from "@/app/session";
+import { useChoices } from "@/features/network/queries";
 import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import {
   CorpusTelemetry,
@@ -21,8 +22,7 @@ import {
 } from "@/components/start-page-corpus";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { useChangeConnection } from "@/features/network/queries";
-import { control, type Scope } from "@/lib/control";
+import { type Scope } from "@/lib/control";
 import { isMac, shortcut } from "@/lib/native";
 import { detectUrlCandidate, formatCoverage } from "./history";
 import { OmniboxInput } from "./omnibox";
@@ -203,7 +203,7 @@ function BrowseContent({
   const toolbarInputRef = useRef<HTMLInputElement | null>(null);
   const corpus = useStartPageCorpus(scope, active && blank);
   const liveChips = buildBrowseCorpusChips(corpus);
-  const changeConnection = useChangeConnection();
+  const remote = !!useChoices().data?.selected?.ssh;
   const isSinglePeerNetwork = !corpus.solo && corpus.boardPeers !== null && corpus.boardPeers <= 1;
 
   useEffect(() => {
@@ -389,7 +389,7 @@ function BrowseContent({
                     {isSinglePeerNetwork && (
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
                         <UserPlus className="size-3.5 text-info-foreground" />
-                        <span>Running on this computer only.</span>
+                        <span>Running on one computer only.</span>
                         <button
                           type="button"
                           onClick={() => openOperational("network")}
@@ -397,17 +397,21 @@ function BrowseContent({
                         >
                           Add a peer for backups & faster crawls
                         </button>
-                        <span aria-hidden className="text-border">·</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setupIntent.set("join");
-                            changeConnection.mutate(() => control.selectConnection(null));
-                          }}
-                          className="hover:text-foreground hover:underline"
-                        >
-                          Have an invitation?
-                        </button>
+                        {!remote && (
+                          <>
+                            <span aria-hidden className="text-border">·</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                joiningIn.set(scope.generation);
+                                openOperational("network");
+                              }}
+                              className="hover:text-foreground hover:underline"
+                            >
+                              Have an invitation?
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>

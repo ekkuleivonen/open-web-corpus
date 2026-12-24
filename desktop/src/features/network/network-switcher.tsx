@@ -1,6 +1,7 @@
-import { ChevronsUpDown, Plus, Unplug } from "lucide-react";
+import { ChevronsUpDown, Mail, Plus, X } from "lucide-react";
+import { useState } from "react";
 import { useOptionalResearch } from "@/app/research";
-import { setupIntent } from "@/app/session";
+import { joiningIn, reportActionError } from "@/app/session";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -8,8 +9,16 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  ComputerLabel,
+  computerName,
+  computers,
+  ConnectComputer,
+  ForgetComputer,
+  openComputer,
+  sameComputer,
+} from "@/features/network/computers";
 import { useStatus } from "@/features/peer/queries";
-import { control } from "@/lib/control";
 import { useChoices, useChangeConnection } from "./queries";
 
 export function NetworkSwitcher() {
@@ -17,67 +26,71 @@ export function NetworkSwitcher() {
   const status = useStatus().data;
   const change = useChangeConnection();
   const research = useOptionalResearch();
+  const [dialog, show] = useState<"connect" | "forget" | null>(null);
   const selected = choices?.selected;
   if (!selected) return null;
-  const isSolo = Boolean(status?.peer?.solo);
-  const isLocalSolo = isSolo && !selected.ssh;
-  const label = selected.ssh ?? "This computer";
+  const connection = choices.saved.find(({ target }) => sameComputer(target, selected));
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className="flex h-5 max-w-44 shrink-0 cursor-default items-center gap-1 rounded px-1.5 text-[11px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50"
-          disabled={change.isPending}
-          title={selected.data ? `${label} · ${selected.data}` : label}
-        >
-          <span className="truncate">{label}</span>
-          <ChevronsUpDown className="size-3 shrink-0 opacity-70" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" align="end" className="max-w-sm min-w-52">
-        {isLocalSolo && research && (
-          <>
-            <DropdownMenuItem onSelect={() => research.openOperational("network")}>
-              <Plus />
-              Join a network…
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-          </>
-        )}
-        {choices.saved.map(({ target }) => (
-          <DropdownMenuItem
-            key={JSON.stringify(target)}
-            onSelect={() => change.mutate(() => control.selectConnection(target))}
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="flex h-5 max-w-44 shrink-0 cursor-default items-center gap-1 rounded px-1.5 text-[11px] font-medium whitespace-nowrap text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-50"
+            disabled={change.isPending}
+            title={computerName(selected)}
           >
-            <span className="wrap-anywhere">
-              {target.ssh ?? "This computer"}
-              {target.data && ` · ${target.data}`}
-            </span>
-          </DropdownMenuItem>
-        ))}
-        <DropdownMenuSeparator />
-        {!isLocalSolo && (
-          <DropdownMenuItem
-            onSelect={() => {
-              setupIntent.set("join");
-              change.mutate(() => control.selectConnection(null));
-            }}
-          >
+            <span className="truncate">{selected.ssh ?? "This computer"}</span>
+            <ChevronsUpDown className="size-3 shrink-0 opacity-70" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="top" align="end" className="w-72 max-w-[calc(100vw-2rem)]">
+          {computers(choices).map((target) => {
+            const current = sameComputer(selected, target);
+            return (
+              <DropdownMenuItem
+                key={computerName(target)}
+                aria-current={current || undefined}
+                className="aria-current:bg-selected"
+                onSelect={() => {
+                  if (!current)
+                    change.mutate(() => openComputer(choices, target), { onError: reportActionError });
+                }}
+              >
+                <ComputerLabel
+                  target={target}
+                  network={current && status?.peer ? (status.peer.solo ? "On your own" : status.network) : undefined}
+                />
+              </DropdownMenuItem>
+            );
+          })}
+          <DropdownMenuItem onSelect={() => show("connect")}>
             <Plus />
-            Join or switch network…
+            Connect to a computer over SSH…
           </DropdownMenuItem>
-        )}
-        <DropdownMenuItem
-          onSelect={() => {
-            setupIntent.set("welcome");
-            change.mutate(() => control.selectConnection(null));
-          }}
-        >
-          <Unplug />
-          Disconnect
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          <DropdownMenuSeparator />
+          {selected.ssh ? (
+            <DropdownMenuItem onSelect={() => show("forget")}>
+              <X />
+              Forget {computerName(selected)}…
+            </DropdownMenuItem>
+          ) : (
+            research && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  if (!status?.peer?.solo) joiningIn.set(choices.generation);
+                  research.openOperational("network");
+                }}
+              >
+                <Mail />
+                Join a network…
+              </DropdownMenuItem>
+            )
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {dialog === "connect" && <ConnectComputer saved={choices.saved} close={() => show(null)} />}
+      {dialog === "forget" && connection && <ForgetComputer connection={connection} close={() => show(null)} />}
+    </>
   );
 }

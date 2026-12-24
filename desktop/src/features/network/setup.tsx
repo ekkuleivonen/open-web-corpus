@@ -1,36 +1,26 @@
 import { useNavigate } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ArrowLeft, ArrowRight, Check, Laptop, Mail, Plus, Server } from "lucide-react";
+import { ArrowLeft, ArrowRight, Mail } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { completedSetup, type CompletedSetup } from "@/app/session";
+import { autoOpen, completedSetup, type CompletedSetup } from "@/app/session";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ContributionReview, confirmedLimits } from "@/features/network/contribution";
 import { InviteSomeone, Invitations } from "@/features/network/invitations";
 import { BrowserSandboxBanner } from "@/features/peer/browser-sandbox";
-import { useChangeConnection } from "@/features/network/queries";
+import { replacingPeer, useChangeConnection } from "@/features/network/queries";
 import { control, type Limits, type NetworkStatus, type Replaces, type SetupInput, type SetupReview } from "@/lib/control";
 import { amount, count } from "@/lib/text";
 
-type Props = {
-  generation: number;
-  connect: () => void;
-  saved: number;
-  remote: () => void;
-  initialPage?: "welcome" | "join" | "create";
-};
-
-function SetupPage({ step, children }: { step: number; children: React.ReactNode }) {
+export function SetupPage({ children }: { children: React.ReactNode }) {
   return (
     <main className="flex h-screen flex-col bg-background text-sm text-foreground">
-      <div data-tauri-drag-region className="flex h-16 shrink-0 items-center px-5 mac:pl-23">
-        <OwcLogo className="pointer-events-none h-4 w-auto" />
+      <div data-tauri-drag-region className="flex h-10 shrink-0 items-center px-3 mac:pl-24">
+        <OwcLogo className="pointer-events-none h-3.5 w-auto" />
       </div>
-      <div className="mx-auto w-full max-w-lg shrink-0 px-6 pt-[clamp(1rem,25vh-8rem,8rem)] pb-6">
-        <Steps step={step} />
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,20vh-4rem,9rem)]">
         <SetupColumn>{children}</SetupColumn>
       </div>
     </main>
@@ -45,96 +35,13 @@ export function SetupColumn({ children }: { children: React.ReactNode }) {
   );
 }
 
-function Steps({ step }: { step: number }) {
-  return (
-    <ol className="flex items-center gap-3 text-xs text-muted-foreground">
-      {["Welcome", "Network", "Finish"].map((label, index) => (
-        <li
-          key={label}
-          aria-current={step === index ? "step" : undefined}
-          className="flex items-center gap-2 not-last:flex-1 not-last:after:h-px not-last:after:flex-1 not-last:after:bg-border aria-[current=step]:font-semibold aria-[current=step]:text-foreground"
-        >
-          <span
-            className={`grid size-5 place-items-center rounded-full text-[11px] ${index <= step ? "bg-primary text-primary-foreground" : "border"}`}
-          >
-            {index < step ? <Check className="size-3" /> : index + 1}
-          </span>
-          {label}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 export function Heading({ children }: { children: React.ReactNode }) {
   return <h1 className="text-2xl font-semibold tracking-tight text-balance">{children}</h1>;
-}
-
-export function Setup({ generation, connect, remote, saved, initialPage = "welcome" }: Props) {
-  const [page, setPage] = useState(initialPage);
-  return (
-    <SetupPage step={page === "welcome" ? 0 : 1}>
-      {page === "welcome" ? (
-        <>
-        <Heading>Welcome to Open Web Corpus</Heading>
-        <p className="text-base text-muted-foreground">
-          Collect public pages together and explore how they change over time.
-        </p>
-        <div className="mt-6 grid gap-3">
-          <Button className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={() => setPage("join")}>
-            <Mail className="shrink-0" />
-            <span className="min-w-0">
-              <span className="block font-medium">Join a network</span>
-              <span className="block text-xs font-normal text-primary-foreground/75">Use an invitation from someone or another computer</span>
-            </span>
-            <ArrowRight className="ml-auto! shrink-0" />
-          </Button>
-          <Button
-            className="h-auto justify-start px-4 py-3 text-left text-sm"
-            variant="outline"
-            onClick={() => setPage("create")}
-          >
-            <Plus className="shrink-0" />
-            <span className="min-w-0">
-              <span className="block font-medium">Start a new network</span>
-              <span className="block text-xs font-normal text-muted-foreground">Create a new collection on this computer</span>
-            </span>
-          </Button>
-          <Button variant="outline" className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={connect}>
-            <Laptop className="shrink-0" />
-            <span className="min-w-0">
-              <span className="block font-medium">Connect to an existing peer</span>
-              <span className="block text-xs font-normal text-muted-foreground">Open a local or SSH peer already set up</span>
-            </span>
-          </Button>
-          {saved > 0 && (
-            <Button variant="link" onClick={connect}>
-              Saved connections ({saved})
-            </Button>
-          )}
-        </div>
-        </>
-      ) : (
-        <SetupFlow
-          key={page}
-          page={page}
-          generation={generation}
-          connect={connect}
-          remote={remote}
-          leave={() => setPage("welcome")}
-        >
-          <Heading>{page === "create" ? "Start a new network" : "Join a network"}</Heading>
-        </SetupFlow>
-      )}
-    </SetupPage>
-  );
 }
 
 export function SetupFlow({
   page,
   generation,
-  connect,
-  remote,
   leave,
   startOwn,
   initialName = "",
@@ -143,8 +50,6 @@ export function SetupFlow({
 }: {
   page: "join" | "create";
   generation: number;
-  connect?: () => void;
-  remote?: () => void;
   leave?: () => void;
   startOwn?: () => void;
   initialName?: string;
@@ -163,7 +68,7 @@ export function SetupFlow({
     },
     [],
   );
-  const change = useChangeConnection();
+  const change = useChangeConnection(replacingPeer);
   const busy = checking || change.isPending;
   function back() {
     if (!review) leave?.();
@@ -296,12 +201,6 @@ export function SetupFlow({
               <ArrowRight />
             </Button>
           </form>
-          {remote && (
-            <Button variant="outline" className="w-full" onClick={remote}>
-              <Server />
-              Start a new network on a remote computer
-            </Button>
-          )}
         </>
       ) : (
         <>
@@ -322,11 +221,6 @@ export function SetupFlow({
         <p role="alert" className="text-destructive-foreground select-text">
           {error || String(change.error)}
         </p>
-      )}
-      {change.error && connect && (
-        <Button variant="outline" onClick={connect}>
-          Check for an existing peer
-        </Button>
       )}
     </fieldset>
   );
@@ -425,7 +319,7 @@ export function Finish({
   const created = action === "create" || action === "promote";
   const browser = status.peer?.browser;
   return (
-    <SetupPage step={2}>
+    <SetupPage>
       <Heading>{status.network}</Heading>
       <p className="font-medium" role="status">
         {waiting ? (created ? "Network created" : "Looking for other peers") : "Connected to other peers"}
@@ -454,6 +348,7 @@ export function Finish({
         <Button
           className="w-full"
           size="lg"
+          variant="outline"
           onClick={() => {
             void navigate({ to: "/browse" });
             done();
@@ -464,7 +359,7 @@ export function Finish({
         </Button>
         <Button
           className="w-full"
-          variant="outline"
+          variant="ghost"
           onClick={() => {
             void navigate({ to: "/network" });
             done();
@@ -499,12 +394,61 @@ export function Replacing({ replaces }: { replaces: Replaces }) {
       {replaces.olderFolder && replaces.kind !== "older" && (
         <p>This also deletes the data from an older OWC version in {replaces.olderFolder}.</p>
       )}
-      {replaces.kind === "peer" && <p>If you haven’t yet, go back, connect to it and save its fleet secret from My fleet.</p>}
+      {replaces.kind === "peer" && <p>If you haven’t yet, go back and save its fleet secret from My fleet.</p>}
       <p>
         {replaces.archiveFolder
           ? `Its captures are ${count(replaces.archiveFiles, "standard WARC file")} (${amount("disk_bytes", replaces.archiveBytes)}) in ${replaces.archiveFolder}. Copy them first if you want to keep them.`
           : "It holds no captures."}
       </p>
     </div>
+  );
+}
+
+export function DeletePeer({ generation, close }: { generation: number; close: () => void }) {
+  const change = useChangeConnection(replacingPeer);
+  const review = useQuery({
+    queryKey: ["review-delete", generation],
+    queryFn: control.reviewDelete,
+    networkMode: "always",
+    retry: false,
+    gcTime: 0,
+  });
+  const found = review.data;
+  const error = change.error ?? review.error;
+  return (
+    <>
+      {review.isFetching ? (
+        <p role="status">Looking for a peer…</p>
+      ) : found ? (
+        <Replacing replaces={found} />
+      ) : (
+        !error && <p>No peer found on this computer.</p>
+      )}
+      {error && (
+        <p role="alert" className="text-destructive-foreground select-text">
+          {String(error)}
+        </p>
+      )}
+      <div className="flex gap-2">
+        {found && !review.isFetching && (
+          <Button
+            variant="destructive"
+            disabled={change.isPending}
+            onClick={() =>
+              change.mutate(async () => {
+                const choices = await control.deletePeer(found.fingerprint, generation);
+                autoOpen.set(false);
+                return choices;
+              })
+            }
+          >
+            {change.isPending ? "Deleting…" : "Delete peer"}
+          </Button>
+        )}
+        <Button variant="outline" disabled={change.isPending} onClick={close}>
+          Cancel
+        </Button>
+      </div>
+    </>
   );
 }

@@ -22,8 +22,8 @@ function MacMenuBar({ choices, state, blocked }: Props) {
     if (!choices || busy || generation !== connectionGeneration()) return;
     const [prefix, version, action] = id.split(":");
     if (prefix !== "tray" || version !== String(generation)) return;
-    const target = action === "disconnect" ? null : choices.saved[Number(action)]?.target;
-    if (target !== undefined) change.mutate(() => control.selectConnection(target));
+    const target = choices.saved[Number(action)]?.target;
+    if (target) change.mutate(() => control.selectConnection(target));
   });
   useEffect(() => {
     if (generation !== undefined) {

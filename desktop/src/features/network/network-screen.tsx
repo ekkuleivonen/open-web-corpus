@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { Copy, ShieldCheck, Users, Zap } from "lucide-react";
+import { Copy, Mail, ShieldCheck, Users, Zap } from "lucide-react";
 import { Select } from "@/components/ui/select";
 import { useState } from "react";
+import { joiningIn } from "@/app/session";
 import { Screen, EmptyState } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,6 +14,7 @@ import { Heading, RemoteSolo, SetupColumn, SetupFlow } from "@/features/network/
 import { useStatus } from "@/features/peer/queries";
 import { control, type NetworkStatus, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { copyText } from "@/lib/native";
+import { useStore } from "@/lib/store";
 import { amount, count, formatNumber, networkLabel } from "@/lib/text";
 import {
   byPlace, display, distribution, median, names, placeName, readings, resources, unknown, usage,
@@ -24,9 +26,11 @@ const heading = "text-[13px] font-semibold";
 
 export function NetworkScreen() {
   const status = useStatus();
+  const joining = useStore(joiningIn);
   if (!status.isSuccess || !status.data.peer) return null;
-  const { peer, generation, network } = status.data;
+  const { peer, generation, network, ssh } = status.data;
   if (peer.solo) return <SoloNetwork status={status.data} />;
+  if (joining === generation && !ssh) return <JoinAnother generation={generation} name={network} />;
   return (
     <Network
       key={`${generation}/${peer.networkId}`}
@@ -34,6 +38,7 @@ export function NetworkScreen() {
       name={network}
       fleetId={peer.fleetId}
       removed={peer.removed}
+      local={!ssh}
     />
   );
 }
@@ -63,16 +68,36 @@ function SoloNetwork({ status }: { status: NetworkStatus }) {
   );
 }
 
+function JoinAnother({ generation, name }: { generation: number; name: string }) {
+  return (
+    <Screen title="Network">
+      <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
+        <SetupColumn>
+          <SetupFlow page="join" generation={generation} leave={() => joiningIn.set(null)}>
+            <Heading>Join another network</Heading>
+            <p className="text-muted-foreground">
+              A computer is in one network at a time. Joining another deletes this computer’s peer in {name}. You’ll
+              see what goes before anything happens.
+            </p>
+          </SetupFlow>
+        </SetupColumn>
+      </div>
+    </Screen>
+  );
+}
+
 function Network({
   scope,
   name,
   fleetId,
   removed,
+  local,
 }: {
   scope: Scope;
   name: string;
   fleetId: string;
   removed: string[];
+  local: boolean;
 }) {
   const query = useQuery({
     queryKey: ["peer-reports", scope],
@@ -100,6 +125,18 @@ function Network({
         <Copy className="size-3" />
         Copy network ID
       </Button>
+      {local && (
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          onClick={() => joiningIn.set(scope.generation)}
+          className="text-muted-foreground hover:text-foreground"
+        >
+          <Mail className="size-3" />
+          Join another network…
+        </Button>
+      )}
       {!isSolo && <InviteSomeone />}
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
     </>}>

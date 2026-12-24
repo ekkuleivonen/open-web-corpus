@@ -4,9 +4,10 @@ const { act, createElement } = require("react");
 const { JSDOM } = require("jsdom");
 const loader = require("./loader.cjs");
 
+const { createStore } = loader({})("@/lib/store");
 const recommended = { cpu_millicores: 500, memory_bytes: 1024, disk_bytes: 2048 };
 
-function mount(t, { ssh = null, review = async () => assert.fail("nothing to review") } = {}) {
+function mount(t, { ssh = null, solo = true, review = async () => assert.fail("nothing to review") } = {}) {
   const { window } = new JSDOM("<main></main>");
   global.window = window;
   global.document = window.document;
@@ -24,17 +25,18 @@ function mount(t, { ssh = null, review = async () => assert.fail("nothing to rev
   const finished = [];
   const opened = [];
   const completed = [];
+  const joiningIn = createStore(null);
   const status = {
     generation: 3,
     ssh,
-    network: null,
-    peer: { peerId: "me", networkId: "solo", fleetId: "mine", fleetIds: { me: "mine" }, removed: [], neighbours: {}, solo: true },
+    network: solo ? null : "Old network",
+    peer: { peerId: "me", networkId: "solo", fleetId: "mine", fleetIds: { me: "mine" }, removed: [], neighbours: {}, solo },
   };
   const load = loader({
     "./resizable": {},
     "./reports": {},
     "@/app/research": { useOptionalResearch: () => ({ openOperational: (view) => opened.push(view) }) },
-    "@/app/session": { completedSetup: { set: (value) => completed.push(value) } },
+    "@/app/session": { completedSetup: { set: (value) => completed.push(value) }, autoOpen: createStore(true), joiningIn },
     "@/features/network/contribution": {
       ContributionReview: () => null,
       confirmedLimits: (_limits, { disk_bytes }) => ({ disk_bytes }),
@@ -91,7 +93,7 @@ function mount(t, { ssh = null, review = async () => assert.fail("nothing to rev
       return event;
     });
   const show = (id, name) => act(async () => root.render(createElement(load(id)[name])));
-  return { show, click, paste, reviewed, finished, opened, completed, text: () => document.body.textContent };
+  return { show, click, paste, reviewed, finished, opened, completed, joiningIn, text: () => document.body.textContent };
 }
 
 const joining = async () => ({
@@ -169,4 +171,25 @@ test("a remote solo peer is not offered setup from this computer", async (t) => 
     assert.match(ui.text(), /vps/);
     assert.equal(document.querySelector("main button, main input"), null);
   }
+});
+
+test("joining another network from Network deletes the old peer only after a review that names it", async (t) => {
+  const replaces = {
+    kind: "peer", network: "Old network", peerId: "me", olderFolder: null,
+    archiveFiles: 2, archiveBytes: 512, archiveFolder: "/private/archive",
+  };
+  const ui = mount(t, { solo: false, review: async () => ({ ...(await joining()), migratesSolo: null, replaces }) });
+  await act(async () => ui.joiningIn.set(3));
+  await ui.show("@/features/network/network-screen", "NetworkScreen");
+  await ui.paste(document.querySelector("input"), "invitation");
+  assert.match(ui.text(), /Old network/);
+  assert.match(ui.text(), /\/private\/archive/);
+  await ui.click("Back");
+  assert.equal(ui.finished.length, 0);
+  await ui.paste(document.querySelector("input"), "invitation");
+  await ui.click("Delete and join network");
+  assert.deepEqual(ui.finished[0].slice(1), ["abc", { disk_bytes: 2048 }, true, 3]);
+  await ui.click("Back");
+  await ui.click("Back");
+  assert.equal(ui.joiningIn.get(), null);
 });

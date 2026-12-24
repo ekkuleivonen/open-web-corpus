@@ -23,7 +23,7 @@ use crate::{
 };
 use zeroize::Zeroizing;
 
-const LOST: &str = "Setup interrupted. Use Connect to an existing peer to check this computer before trying again.";
+const LOST: &str = "Setup interrupted. Check this computer’s peer before trying again.";
 const REPLACE_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Deserialize)]
@@ -87,25 +87,12 @@ async fn invitation(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 impl Connections {
-    fn check_setup_generation(&self, generation: u64, allow_local: bool) -> Result<bool, String> {
+    fn check_setup_generation(&self, generation: u64) -> Result<(), String> {
         let choices = self.snapshot();
-        if choices.generation != generation {
+        if choices.generation != generation
+            || choices.selected.is_some_and(|t| t != Target::local())
+        {
             return Err(CHANGED.into());
-        }
-        match choices.selected.as_ref() {
-            None => Ok(false),
-            Some(target) if allow_local && target == &Target::local() => Ok(true),
-            Some(_) => Err(CHANGED.into()),
-        }
-    }
-
-    async fn check_setup_ready(&self, generation: u64, data_dir: &Path) -> Result<(), String> {
-        let selected_local = self.check_setup_generation(generation, true)?;
-        if selected_local {
-            let peer = reads::local_peer(data_dir).await.map_err(|_| CHANGED)?;
-            if !peer.is_some_and(|p| p.solo) {
-                return Err(CHANGED.into());
-            }
         }
         Ok(())
     }
@@ -127,7 +114,7 @@ impl Connections {
         input: Input,
         confirmation: Option<Confirmation>,
     ) -> Result<String, String> {
-        self.check_setup_ready(generation, data_dir).await?;
+        self.check_setup_generation(generation)?;
         let mut command = Command::new(bundled_owc()?);
         command.arg("--data").arg(data_dir);
         let bytes = match input.source {
@@ -162,7 +149,7 @@ impl Connections {
         } else {
             command.arg("--review");
         }
-        self.check_setup_generation(generation, true)?;
+        self.check_setup_generation(generation)?;
         let mut child = command
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -183,8 +170,7 @@ impl Connections {
             .await
             .map_err(|_| LOST)?
             .map_err(|_| LOST)?;
-        self.check_setup_generation(generation, true)
-            .map_err(|_| LOST)?;
+        self.check_setup_generation(generation).map_err(|_| LOST)?;
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(if message.is_empty() {
@@ -225,7 +211,7 @@ impl Connections {
     }
 
     pub(super) async fn review_delete(&self, generation: u64) -> Result<serde_json::Value, String> {
-        self.check_setup_generation(generation, false)?;
+        self.check_setup_generation(generation)?;
         let args = ["peer", "delete", "--review"];
         let text = crate::run_owc(&bundled_owc()?, &self.local_data, &args).await?;
         serde_json::from_str(&text).map_err(|_| "Could not read the peer review.".into())
@@ -236,7 +222,7 @@ impl Connections {
         generation: u64,
         fingerprint: &str,
     ) -> Result<Choices, String> {
-        self.check_setup_generation(generation, false)?;
+        self.check_setup_generation(generation)?;
         let owc = bundled_owc()?;
         let args = ["peer", "delete", "--reviewed", fingerprint];
         timeout(
@@ -253,9 +239,14 @@ impl Connections {
     }
 
     pub(crate) async fn quick_start(&self, generation: u64) -> Result<Choices, String> {
-        self.check_setup_generation(generation, false)?;
-        if !self.snapshot().saved.is_empty() {
-            return Err("Saved connections already exist.".into());
+        self.check_generation(generation)?;
+        if self
+            .snapshot()
+            .saved
+            .iter()
+            .any(|c| c.target == Target::local())
+        {
+            return Err("This computer already has a saved peer.".into());
         }
         let existing = reads::local_peer(&self.local_data).await?;
         let peer_id = match existing {
@@ -285,8 +276,7 @@ impl Connections {
                     .await
                     .map_err(|_| LOST)?
                     .map_err(|_| LOST)?;
-                self.check_setup_generation(generation, false)
-                    .map_err(|_| LOST)?;
+                self.check_generation(generation).map_err(|_| LOST)?;
                 if !output.status.success() {
                     let message = String::from_utf8_lossy(&output.stderr);
                     return Err(if message.trim().is_empty() {
@@ -971,19 +961,45 @@ mod tests {
         assert!(!after.is_solo());
         assert_eq!(after.name.as_deref(), Some("Team Archive"));
 
-        let refused = computer
+        let another = || Input {
+            source: Source::Create("Another".into()),
+            recovery: None,
+        };
+        let text = computer
             .1
-            .setup(
-                promoted.generation,
-                Input {
-                    source: Source::Create("Another".into()),
-                    recovery: None,
-                },
-                None,
-            )
+            .setup(promoted.generation, another(), None)
             .await
-            .unwrap_err();
-        assert_eq!(refused, CHANGED);
+            .unwrap();
+        let review: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(review["replaces"]["network"], "Team Archive");
+        let confirm = |replace| Confirmation {
+            fingerprint: review["fingerprint"].as_str().unwrap().into(),
+            limits: Limits {
+                cpu_millicores: Some(19),
+                disk_bytes: review["recommended"]["disk_bytes"]
+                    .as_u64()
+                    .map(|n| (n / 2).max(1)),
+                ..Default::default()
+            },
+            replace,
+        };
+        assert!(
+            computer
+                .1
+                .finish_setup(promoted.generation, another(), confirm(false))
+                .await
+                .is_err()
+        );
+        assert_eq!(computer.1.snapshot().generation, promoted.generation);
+        let moved = computer
+            .1
+            .finish_setup(promoted.generation, another(), confirm(true))
+            .await
+            .unwrap();
+        assert_eq!(moved.selected, Some(Target::local()));
+        assert_ne!(moved.saved[0].peer_id, solo_id);
+        let now = computer.1.active().unwrap().status().await.unwrap();
+        assert_eq!(now.network, "Another");
     }
 
     #[test]

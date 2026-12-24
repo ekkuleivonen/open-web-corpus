@@ -7,6 +7,7 @@ const loader = require("./loader.cjs");
 
 function screen(target, data, error, saved = []) {
   const modules = {
+    "@tanstack/react-query": { useIsMutating: () => 0, useQuery: () => ({}) },
     "@/features/network/queries": {
       useChoices: () => ({ data: { selected: target, saved, generation: 1 } }),
       useChangeConnection: () => ({}),
@@ -57,25 +58,22 @@ const verified = { peer: { peerId: "abc", activeCrawls: 0 }, generation: 1, netw
 
 function blocked(text) {
   assert.doesNotMatch(text, /workspace-screen|workspace-shortcuts/);
-  assert.match(text, /New connection/);
 }
 
 test("only a verified running peer opens the workspace and shortcuts", () => {
-  const welcome = screen(null, verified);
-  assert.doesNotMatch(welcome, /workspace-screen|workspace-shortcuts|Start peer/);
-  assert.match(welcome, /Welcome.*Network.*Finish.*Welcome to Open Web Corpus.*Join a network.*Start a new network.*Connect to an existing peer/);
-  assert.match(screen(null, null, null, [{ target: remote }]), /Saved connections/);
+  blocked(screen(null, verified));
+  blocked(screen(null, verified, null, [{ target: remote }]));
   blocked(screen(remote));
   const changed = screen(remote, { confirm: { target: remote, peerId: "different-peer" } });
   blocked(changed);
-  assert.match(changed, /different-peer.*Save and connect/);
+  assert.match(changed, /different-peer/);
   assert.match(screen(remote, verified), /workspace-screen.*workspace-shortcuts/);
 });
 
 test("a failed poll closes the workspace and never offers a local start for SSH", () => {
   const failed = screen(remote, verified, "SSH failed");
   blocked(failed);
-  assert.match(failed, /Peer state unknown.*Retry/);
+  assert.match(failed, /may still be running/);
   assert.doesNotMatch(failed, /Peer stopped|Start peer/);
   const stopped = screen(remote, { peer: null });
   blocked(stopped);
@@ -88,13 +86,13 @@ test("protocol mismatch directs the user to update only the older side", () => {
   const olderApp = screen(remote, verified, "control protocol mismatch: update this client");
   blocked(olderPeer);
   blocked(olderApp);
-  assert.match(olderPeer, /Update the peer.*Update remote owc/);
+  assert.match(olderPeer, /Update remote owc/);
   assert.match(olderApp, /Update the desktop app/);
   assert.doesNotMatch(olderApp, /install.sh|Update remote owc/);
   const local = screen({ ssh: null, data: null }, null, "control protocol mismatch: update owc");
   blocked(local);
-  assert.match(local, /Update the peer\s+Update peer\s+Disconnect/);
-  assert.doesNotMatch(local, /Retry|Update remote owc/);
+  assert.match(local, /Update peer/);
+  assert.doesNotMatch(local, /Update remote owc/);
   assert.doesNotMatch(olderPeer, /Update peer/);
 });
 
@@ -127,7 +125,7 @@ test("a lost update reply waits for fresh inspection without replaying the chang
   assert.deepEqual(events, [true, "apply", "inspect", false]);
 });
 
-test("menu switches use the shared selection, reject old menu events and disconnect without fallback", () => {
+test("menu switches use the shared selection, and reject old menu events", () => {
   let handle;
   let menu;
   let generation = 8;
@@ -159,8 +157,9 @@ test("menu switches use the shared selection, reject old menu events and disconn
   render("SSH failed");
   assert.equal(menu.status, "Disconnected");
   handle("tray:8:0");
-  handle("tray:9:disconnect");
-  assert.deepEqual(selections, [remote, null]);
+  handle("tray:9:7");
+  handle("tray:9:0");
+  assert.deepEqual(selections, [remote, local]);
 });
 
 test("restoring the measured contribution clears CPU and memory limits while keeping storage persisted", () => {

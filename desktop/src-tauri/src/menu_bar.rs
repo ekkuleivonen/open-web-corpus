@@ -62,11 +62,6 @@ fn menu(
             )?;
         }
     }
-    add(
-        &format!("tray:{generation}:disconnect"),
-        "Disconnect",
-        !busy && selected.is_some(),
-    )?;
     separator()?;
     add("owc-quit", "Quit Open Web Corpus", true)?;
     Ok(menu)

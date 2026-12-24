@@ -4,10 +4,12 @@ import { type ReactNode, useContext, useState } from "react";
 import { EmptyState, InspectorSection, PropertyList, Screen } from "@/components/layout/screen";
 import { StateLabel } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Timestamp } from "@/components/timestamp";
 import { useOptionalResearch } from "@/app/research";
 import { Invitations } from "@/features/network/invitations";
-import { Heading, RemoteSolo, SetupColumn, SetupFlow } from "@/features/network/setup";
+import { replacingPeer } from "@/features/network/queries";
+import { DeletePeer, Heading, RemoteSolo, SetupColumn, SetupFlow } from "@/features/network/setup";
 import { useBrowserSandbox } from "@/features/peer/browser-sandbox";
 import {
   control,
@@ -247,7 +249,7 @@ function Selected({ member, query, now, network, connected, local, browser }: Pr
           {edit.error && <p role="alert" className="text-destructive-foreground select-text">{String(edit.error)}</p>}
         </div>
         {connected && local ? (
-          <LocalControls />
+          <LocalControls generation={member.generation} />
         ) : (
           !local && (
             <RemoteControls
@@ -270,12 +272,13 @@ function Selected({ member, query, now, network, connected, local, browser }: Pr
   );
 }
 
-function LocalControls() {
+function LocalControls({ generation }: { generation: number }) {
   const run = useContext(RunPeerAction);
-  const [action, select] = useState<"stop" | "restart" | null>(null);
+  const deleting = useIsMutating({ mutationKey: replacingPeer }) > 0;
+  const [action, select] = useState<"stop" | "restart" | "delete" | null>(null);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      {action ? (
+      {action && action !== "delete" ? (
         <>
           <p>
             {action === "stop" ? "Stop" : "Restart"} the connected peer on this computer? This interrupts active
@@ -296,6 +299,17 @@ function LocalControls() {
           <Button variant="outline" size="sm" onClick={() => select("stop")}>
             Stop peer
           </Button>
+          <Button variant="outline" size="sm" onClick={() => select("delete")}>
+            Delete peer…
+          </Button>
+          <Dialog open={action === "delete"} onOpenChange={(open) => !open && !deleting && select(null)}>
+            <DialogContent showCloseButton={!deleting}>
+              <DialogHeader>
+                <DialogTitle>Delete this computer’s peer?</DialogTitle>
+              </DialogHeader>
+              <DeletePeer generation={generation} close={() => select(null)} />
+            </DialogContent>
+          </Dialog>
         </>
       )}
     </div>

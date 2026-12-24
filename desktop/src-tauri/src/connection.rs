@@ -430,7 +430,7 @@ impl Connections {
             .unwrap()
             .active
             .clone()
-            .ok_or_else(|| "Disconnected. Choose a connection.".into())
+            .ok_or_else(|| "Choose a computer first.".into())
     }
 
     pub fn session(&self, generation: u64) -> Result<Session, String> {
@@ -472,14 +472,6 @@ impl Connections {
         if let Some(old) = previous {
             let index = book.saved.iter().position(|c| c == old).ok_or(CHANGED)?;
             book.saved.remove(index);
-            if confirmed.is_some()
-                && book
-                    .saved
-                    .iter()
-                    .any(|c| Some(&c.target) == target.as_ref())
-            {
-                return Err("That connection already exists. Edit it instead.".into());
-            }
         }
         if let Some(c) = confirmed {
             book.saved.retain(|old| old.target != c.target);
@@ -514,12 +506,18 @@ impl Connections {
         Ok(())
     }
 
-    pub fn check_update(&self, generation: u64, ssh: &str) -> Result<(), String> {
-        let choices = self.snapshot();
-        if generation != choices.generation || choices.selected.is_some() {
-            return Err(CHANGED.into());
+    pub(crate) fn check_generation(&self, generation: u64) -> Result<(), String> {
+        if self.snapshot().generation == generation {
+            Ok(())
+        } else {
+            Err(CHANGED.into())
         }
-        if choices
+    }
+
+    pub fn check_update(&self, generation: u64, ssh: &str) -> Result<(), String> {
+        self.check_generation(generation)?;
+        if self
+            .snapshot()
             .saved
             .iter()
             .any(|c| c.target.ssh.as_deref() == Some(ssh) && c.target.data.is_some())
@@ -594,18 +592,11 @@ impl Connections {
                     session.call(true, None, Client::stop).await?;
                 }
             }
-            if matches!(action, PeerAction::Stop) {
-                self.replace(None, None, None, Some(generation), true)?;
-            } else {
+            if !matches!(action, PeerAction::Stop) {
                 session.until_closed(session.start(), UNKNOWN).await?;
-                self.replace(
-                    Some(session.target().clone()),
-                    None,
-                    None,
-                    Some(generation),
-                    false,
-                )?;
             }
+            let target = Some(session.target().clone());
+            self.replace(target, None, None, Some(generation), false)?;
             Ok(self.snapshot())
         };
         let limit = if matches!(action, PeerAction::Update) {
@@ -636,10 +627,10 @@ pub fn saved_connections(state: State<'_, Connections>) -> Choices {
 #[tauri::command]
 pub fn select_connection(
     state: State<'_, Connections>,
-    target: Option<Target>,
+    target: Target,
     generation: u64,
 ) -> Result<Choices, String> {
-    state.select(generation, target)?;
+    state.select(generation, Some(target))?;
     Ok(state.snapshot())
 }
 
@@ -658,7 +649,6 @@ pub async fn save_connection(
     state: State<'_, Connections>,
     generation: u64,
     connection: Connection,
-    previous: Option<Connection>,
 ) -> Result<Choices, String> {
     let target = &connection.target;
     let found = if target.ssh.is_none() {
@@ -676,7 +666,7 @@ pub async fn save_connection(
     state.replace(
         Some(target.clone()),
         Some(connection),
-        previous.as_ref(),
+        None,
         Some(generation),
         true,
     )?;

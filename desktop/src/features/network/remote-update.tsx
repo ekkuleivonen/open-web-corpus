@@ -43,7 +43,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
   const peer = installed?.peer;
   return (
     <>
-      <h1 className="text-2xl font-semibold tracking-tight">Update owc on {ssh}</h1>
+      <h1 className="text-lg font-semibold tracking-tight">Update owc on {ssh}</h1>
       {check.isFetching ? (
         <p>Checking the installation and the peer…</p>
       ) : update.isPending ? (
@@ -81,7 +81,7 @@ export function RemoteUpdate({ ssh, back, setPreparing }: Props) {
           </div>
           {before ? (
             <>
-              {verified && <p>Update verified. Use Find peer to reconnect.</p>}
+              {verified && <p>Update verified. Go back to reconnect.</p>}
               {update.isSuccess && !verified && (
                 <p role="alert" className="text-destructive-foreground select-text">The installation or peer state changed after the update.</p>
               )}

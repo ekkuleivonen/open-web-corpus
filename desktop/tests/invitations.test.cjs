@@ -192,7 +192,7 @@ test("clipboard backend failure reports an error without falling back to navigat
 
 test("join review for a fleet invitation covers cleared clipboard and deleted files", async (t) => {
   const { root } = setupDom(t);
-  const { Setup } = loader({
+  const { SetupFlow } = loader({
     "@tanstack/react-router": { useNavigate: () => () => {} },
     "@tauri-apps/api/window": {
       getCurrentWindow: () => ({ onDragDropEvent: async () => () => {} }),
@@ -216,16 +216,9 @@ test("join review for a fleet invitation covers cleared clipboard and deleted fi
 
   await act(async () =>
     root.render(
-      createElement(Setup, {
-        generation: 1,
-        connect: () => {},
-        saved: 0,
-        remote: () => {},
-        finish: () => {},
-      }),
+      createElement(SetupFlow, { page: "join", generation: 1 }),
     ),
   );
-  await clickButton("Join a network");
   await clickButton("Open invitation…");
 
   const text = document.querySelector("main").textContent;
@@ -357,82 +350,4 @@ test("failed Clear now during countdown shows alert immediately and after reopen
   await clickButton("Clear now");
   assert.ok(document.querySelector('[data-dialog="open"]').querySelector('[role="alert"]') === null);
   assert.match(document.querySelector('[data-dialog="open"]').textContent, /Clipboard cleared\./);
-});
-
-test("updating and deleting this computer’s peer each need their own confirmation", async (t) => {
-  const { root } = setupDom(t);
-  const calls = [];
-  const local = { ssh: null, data: null };
-  const peer = { networkId: "ef".repeat(32), name: "Nordic news", peerId: "previous-id", state: "incompatible" };
-  const review = {
-    kind: "peer", network: "Nordic news", peerId: "previous-id", olderFolder: null,
-    archiveFiles: 2, archiveBytes: 512, archiveFolder: "/private/archive", fingerprint: "reviewed",
-  };
-  let finishUpdate;
-  const control = {
-    peerAction: (...args) => {
-      calls.push(["peerAction", ...args]);
-      return new Promise((resolve) => (finishUpdate = resolve));
-    },
-    deletePeer: (...args) => calls.push(["deletePeer", ...args]),
-    selectConnection: () => {},
-  };
-  const { StartPage } = loader({
-    "@tanstack/react-query": {
-      useQuery: ({ queryKey }) => ({ data: queryKey[0] === "discover" ? peer : review, isFetching: false }),
-    },
-    "@/features/network/remote-update": { RemoteUpdate: () => null },
-    "@/features/network/first-remote-peer": { FirstRemotePeer: () => null },
-    "@/features/network/contribution": { ContributionReview: () => null },
-    "@/features/network/invitations": { InviteSomeone: () => null, Invitations: () => null },
-    "@/features/update/update-pill": { UpdatePill: () => null },
-    "@tanstack/react-router": { useNavigate: () => () => {} },
-    "@/features/network/queries": {
-      useChangeConnection: () => ({
-        isPending: false,
-        reset() {},
-        mutate: (change, options) => void Promise.resolve(change()).then(() => {
-          options?.onSuccess?.();
-          options?.onSettled?.();
-        }),
-      }),
-    },
-    "@/lib/control": { control },
-  })("@/features/network/start-page");
-  const saved = [{ target: local, peerId: "previous-id" }];
-  const show = (selected, state) =>
-    act(async () =>
-      root.render(
-        createElement(StartPage, {
-          choices: { data: { selected, saved, generation: 7 } },
-          status: {},
-          state,
-          finish: () => {},
-        }),
-      ),
-    );
-  const text = () => document.querySelector("main").textContent;
-  const clickExactly = (label) =>
-    act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === label).click());
-
-  await show(local, "update-peer");
-  await clickButton("Update peer");
-  assert.deepEqual(calls.splice(0), [["peerAction", "update", 7]]);
-  await show(local, "local-stopped");
-  assert.match(text(), /Updating the peer…/);
-  assert.doesNotMatch(text(), /Start peer/);
-  await act(async () => finishUpdate());
-
-  await clickButton("Disconnect");
-  await show(null, "choose");
-  await clickExactly("This computer");
-  assert.match(text(), /Different version/);
-  await clickButton("Delete peer…");
-  assert.match(text(), /Delete this peer\?.*Nordic news.*previous-id.*save its fleet secret.*2 standard WARC files.*\/private\/archive/);
-  await clickButton("Cancel");
-  assert.deepEqual(calls, []);
-  await clickButton("Delete peer…");
-  await clickExactly("Delete peer");
-  assert.deepEqual(calls, [["deletePeer", "reviewed", 7]]);
-  assert.match(text(), /Welcome to Open Web Corpus/);
 });

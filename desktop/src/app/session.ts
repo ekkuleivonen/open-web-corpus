@@ -8,8 +8,8 @@ import { createStore } from "@/lib/store";
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
 export const watchedCrawl = createStore<string | null>(null);
 export const selectedViewName = createStore<string | null>(null);
-export type SetupIntent = "auto" | "welcome" | "join" | "picker" | "remote";
-export const setupIntent = createStore<SetupIntent>("auto");
+export const autoOpen = createStore(true);
+export const joiningIn = createStore<number | null>(null);
 export type CompletedSetup = { generation: number; action: SetupReview["action"]; addComputer?: boolean };
 export const completedSetup = createStore<CompletedSetup | null>(null);
 
