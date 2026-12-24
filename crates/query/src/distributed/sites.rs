@@ -215,6 +215,14 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             "{sql}"
         );
     }
+    let named_like_ours = super::question(
+        "SELECT css('h2') FROM (VALUES ('0a', 5)) __css(capture_id, node_index)",
+        super::QueryLimits::of_this_machine().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(named_like_ours.reads_collection);
+    assert_eq!(named_like_ours.site_targets().await, None);
     let q = super::question(
         "SELECT * FROM captures WHERE site='example.com' AND url='https://example.com/terms'",
         super::QueryLimits::of_this_machine().unwrap(),

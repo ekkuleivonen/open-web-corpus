@@ -304,10 +304,7 @@ async fn a_selector_written_in_the_question_is_checked_before_any_indexer_is_ask
     for sql in [
         "SELECT 1 FROM dom WHERE css('a:hover')",
         "SELECT 1 FROM dom WHERE css('a:' || 'hover')",
-        "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
         "SELECT 1 FROM links WHERE css('a:hover')",
-        "SELECT count(*) FROM dom WHERE css((SELECT 'a:hover'))",
-        "SELECT 1 FROM dom CROSS JOIN (VALUES ('x0'), ('x1'), ('x2'), ('x3'), ('x4'), ('x5'), ('x6'), ('x7'), ('x8'), ('x9'), ('x10'), ('x11'), ('x12'), ('x13'), ('x14'), ('x15'), ('x16'), ('x17'), ('x18'), ('x19'), ('x20'), ('x21'), ('x22'), ('x23'), ('x24'), ('x25'), ('x26'), ('x27'), ('x28'), ('x29'), ('x30'), ('x31'), ('x32'), ('x33'), ('x34'), ('x35'), ('x36'), ('x37'), ('x38'), ('x39'), ('x40'), ('x41'), ('x42'), ('x43'), ('x44'), ('x45'), ('x46'), ('x47'), ('x48'), ('x49'), ('x50'), ('x51'), ('x52'), ('x53'), ('x54'), ('x55'), ('x56'), ('x57'), ('x58'), ('x59'), ('x60'), ('x61'), ('x62'), ('x63'), ('x64'), ('a:hover')) s(sel) WHERE css(s.sel)",
     ] {
         let error = question_with_views(sql, limits, &[]).await.err();
         assert!(
@@ -903,6 +900,82 @@ const SHAPES: &[(&str, Option<&str>)] = &[
         "SELECT css('h2') AS hit, count(*) FROM (SELECT d.capture_id, l.node_index FROM dom d JOIN links l ON l.capture_id = d.capture_id WHERE d.node_index = 0) x GROUP BY hit",
         Some("SELECT false AS hit, count(*) FROM links"),
     ),
+    (
+        "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel) AND css(d.node_index, s.sel)) AS n FROM (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title')) s",
+        Some(
+            "SELECT s.sel, (SELECT count(*) FROM dom d WHERE d.kind = 'element' AND d.name = s.sel) AS n FROM (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title')) s",
+        ),
+    ),
+    (
+        "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel) AND css(d.node_index, s.sel)) AS n FROM (VALUES ('h2'), ('title')) s(sel)",
+        Some(
+            "SELECT s.sel, (SELECT count(*) FROM dom d WHERE d.kind = 'element' AND d.name = s.sel) AS n FROM (VALUES ('h2'), ('title')) s(sel)",
+        ),
+    ),
+    (
+        "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel) AND css(d.node_index, s.sel || '') AND css(d.node_index, '*')) AS n FROM (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title')) s",
+        Some(
+            "SELECT s.sel, (SELECT count(*) FROM dom d WHERE d.kind = 'element' AND d.name = s.sel) AS n FROM (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title')) s",
+        ),
+    ),
+    (
+        "SELECT css(d.node_index + s.n, 'h2') AS hit, count(*) FROM dom d CROSS JOIN (VALUES ('none', 0)) s(capture_id, n) WHERE d.kind = 'element' GROUP BY hit",
+        Some(
+            "SELECT d.name = 'h2' AS hit, count(*) FROM dom d WHERE d.kind = 'element' GROUP BY hit",
+        ),
+    ),
+    (
+        "SELECT css(s.n + d.node_index, lower(coalesce(d.name, 'p'))) AS hit, count(*) FROM dom d CROSS JOIN (VALUES ('none', 0)) s(capture_id, n) WHERE d.name IN ('h2', 'a') GROUP BY hit",
+        Some("SELECT true AS hit, count(*) FROM dom d WHERE d.name IN ('h2', 'a')"),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN (VALUES (1)) s(v) WHERE css(d.node_index, 'h' || CAST(CAST(s.v AS boolean) AS varchar)) IS NULL",
+        Some("SELECT count(*) FROM dom WHERE 1 = 0"),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN (VALUES ('t')) s(v) WHERE css(d.node_index, CAST(CAST(s.v AS boolean) AS varchar)) IS NULL",
+        Some("SELECT count(*) FROM dom WHERE 1 = 0"),
+    ),
+    (
+        "SELECT css('h2') AS hit, count(*) FROM (SELECT capture_id, node_index FROM dom WHERE name = 'h2') __css GROUP BY hit",
+        Some("SELECT true AS hit, count(*) FROM dom WHERE name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d JOIN (VALUES (0)) s(n) ON css(d.node_index + s.n, 'h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d JOIN (VALUES (0)) s(n) ON css(d.node_index + s.n, lower(d.name)) AND d.name IN ('h2', 'a')",
+        Some("SELECT count(*) FROM dom WHERE name IN ('h2', 'a')"),
+    ),
+    (
+        "SELECT count(d.node_index), count(*) FROM (VALUES (0), (9999999)) s(n) LEFT JOIN dom d ON css(d.node_index + s.n, 'h2')",
+        Some("SELECT count(*), count(*) + 1 FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE EXISTS (SELECT 1 FROM (VALUES (0), (9999999)) s(n) WHERE css(d.node_index + s.n, 'h2'))",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM (VALUES (0), (9999999)) s(n) WHERE EXISTS (SELECT 1 FROM dom d WHERE css(d.node_index + s.n, 'h2'))",
+        Some("SELECT count(*) FROM (VALUES (1)) v"),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE s.sel = 'h2' AND css(d.node_index, s.sel)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE name = 'h2' AND css(CASE WHEN name = 'h2' THEN 'h2' ELSE 'a:hover' END)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT DISTINCT capture_id, node_index FROM dom WHERE name = 'h2') x CROSS JOIN (SELECT capture_id, node_index FROM links LIMIT 1) l WHERE css('h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, node_index FROM dom WHERE name = 'h2' GROUP BY capture_id, node_index) x CROSS JOIN (SELECT capture_id, node_index FROM links LIMIT 1) l WHERE css('h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1000,6 +1073,14 @@ async fn a_question_css_cannot_answer_says_why() {
         ("SELECT url FROM pages WHERE css('h2')", "do not have both"),
         (
             "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
+            "'a:hover': saved pages have no such state",
+        ),
+        (
+            "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel)) FROM (VALUES ('h2'), ('a:hover')) s(sel)",
+            "'a:hover': saved pages have no such state",
+        ),
+        (
+            "SELECT count(*) FROM dom WHERE css((SELECT 'a:hover'))",
             "'a:hover': saved pages have no such state",
         ),
         (

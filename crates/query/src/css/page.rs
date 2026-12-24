@@ -230,6 +230,11 @@ impl Page {
         }
     }
 
+    pub fn finish(&mut self) {
+        self.open = Vec::new();
+        self.elements.shrink_to_fit();
+    }
+
     pub fn matching(&self) -> Matching<'_> {
         Matching {
             page: self,

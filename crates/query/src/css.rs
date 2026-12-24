@@ -20,7 +20,6 @@ use datafusion::logical_expr::utils::split_conjunction;
 use datafusion::logical_expr::{
     ColumnarValue, Expr, GroupingSet, JoinType, LogicalPlan, LogicalPlanBuilder, Projection,
     ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, TableSource, Volatility, cast, lit,
-    when,
 };
 use datafusion::optimizer::AnalyzerRule;
 use datafusion::optimizer::simplify_expressions::ExprSimplifier;
@@ -30,7 +29,9 @@ use known::known;
 use live::Pages;
 pub(crate) use page::{NodeRows, Page, Selector, no_format};
 pub(crate) use target::strays;
-use target::{Extra, Keys, Target, expose, first_shown, has_columns, resolve};
+use target::{
+    Extra, PageOf, expose, find, first_shown, has_columns, is_outside, node_columns, resolve,
+};
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Css {
@@ -197,7 +198,7 @@ impl AnalyzerRule for CssRule {
         plan.apply_with_subqueries(|plan| {
             each_call(plan, &mut |expr| {
                 let call = Call::read(expr)?;
-                if text(&call.selector).is_none() || is_from_outside(expr) {
+                if text(&call.selector).is_none() || expr.contains_outer() {
                     return plan_err!("css({call}) cannot tell which node to test here");
                 }
                 Ok(())
@@ -298,14 +299,14 @@ impl Rewrite<'_> {
         let mut input = filter.input.as_ref().clone();
         let mut answers = Vec::new();
         for expr in split_conjunction(&filter.predicate) {
-            if !is_call(expr) {
+            if !is_call(expr) || answers.iter().any(|(known, _)| known == expr) {
                 continue;
             }
             let mut call = Call::read(expr)?;
             let selector = &call.selector;
-            if !is_from_outside(selector)
+            if !selector.contains_outer()
                 || !selector.column_refs().is_empty()
-                || call.node.as_ref().is_some_and(is_from_outside)
+                || call.node.as_ref().is_some_and(Expr::contains_outer)
             {
                 continue;
             }
@@ -315,7 +316,7 @@ impl Rewrite<'_> {
                 continue;
             };
             let (source, inside) = match &inside {
-                Expr::Column(column) => {
+                Expr::Column(column) if !reads_the_same_twice(source)? => {
                     let at = source.schema().index_of_column(column)?;
                     let (source, at) = first_shown(source, at);
                     let column = Column::from(source.schema().qualified_field(at));
@@ -355,26 +356,21 @@ impl Rewrite<'_> {
             }
             let mut call = Call::read(&expr)?;
             call.selector = self.simplified(call.selector)?;
+            if let Some(selector) = text(&call.selector) {
+                page::selector(selector).map_err(DataFusionError::Plan)?;
+                return Ok(Transformed::yes(call.with(selector)));
+            }
             let Some(mut known) = known(&call.selector, &near, outer) else {
                 return Ok(Transformed::no(expr));
             };
+            let usable = |selector: &String| page::selector(selector).is_ok();
             if call.may_be_unusable {
-                let usable = |selector: &String| page::selector(selector).is_ok();
-                known.selectors.retain(usable);
+                known.retain(usable);
             }
-            for selector in &known.selectors {
-                if let Err(error) = page::selector(selector) {
-                    return match known.all_used {
-                        true => plan_err!("{error}"),
-                        false => Ok(Transformed::no(expr)),
-                    };
-                }
+            if known.len() > MOST_KNOWN || !known.iter().all(usable) {
+                return Ok(Transformed::no(expr));
             }
-            let answer = match text(&call.selector) {
-                Some(selector) => call.with(selector),
-                None if known.selectors.len() > MOST_KNOWN => return Ok(Transformed::no(expr)),
-                None => one_of(&call, &known.selectors),
-            };
+            let answer = one_of(&call, &known);
             Ok(Transformed::yes(answer))
         };
         rebuilt(plan, near.clone(), |expr| {
@@ -394,13 +390,14 @@ impl Rewrite<'_> {
                     Ok(())
                 })?;
             }
-            let outside = call.node.as_ref().is_some_and(is_from_outside);
-            let here = match &call.node {
-                Some(node) if within => {
-                    let node = from_inside(node.clone())?;
-                    outside && inputs.iter().any(|input| has_columns(input, &node))
-                }
-                _ => !within && !outside,
+            let outside = call.node.as_ref().is_some_and(is_outside);
+            let reaches = |node: &Expr| {
+                let mut columns = node_columns(node, true).into_iter();
+                columns.all(|column| find(&inputs, &column).is_some())
+            };
+            let here = match within {
+                true => outside && call.node.as_ref().is_some_and(reaches),
+                false => !outside,
             };
             if here && !nested && !sites.iter().any(|site| site.written == *written) {
                 sites.push(Site {
@@ -442,108 +439,78 @@ impl Rewrite<'_> {
         let mut answers = Vec::new();
         let mut elsewhere = Vec::new();
         for site in sites {
-            let node = site.call.node.clone().map(from_inside).transpose()?;
-            let target = resolve(&here, node, &site.call, &self.names.prefix)?;
-            match (&target, text(&site.call.selector)) {
-                (Target::Row { input, path }, Some(selector)) => {
-                    let extra = Extra::Matches(selector);
-                    let (exposed, answer) =
-                        expose(&inputs[*input], path, extra, &self.names.next())?;
-                    inputs[*input] = exposed;
-                    answers.push((site, Expr::Column(answer)));
-                }
-                _ => elsewhere.push((site, target)),
-            }
-        }
-        let mut shown = Vec::new();
-        for (site, target) in elsewhere {
-            let keys = match target {
-                Target::Keys(keys) => *keys,
-                Target::Row { input, path } => {
-                    let mut key = |column| {
-                        let name = self.names.next();
-                        let extra = Extra::Column(column);
-                        let (exposed, key) = expose(&inputs[input], &path, extra, &name)?;
-                        inputs[input] = exposed;
-                        Ok::<_, DataFusionError>(Expr::Column(key))
-                    };
-                    Keys {
-                        input,
-                        capture: key("capture_id")?,
-                        node: key("node_index")?,
-                        in_the_corpus: true,
-                    }
-                }
-            };
-            shown.push((site, keys));
-        }
-        let mut pages: Vec<(usize, Expr, Expr)> = Vec::new();
-        for (site, mut keys) in shown {
-            let input = &mut inputs[keys.input];
-            let name = self.names.next();
-            let Some(selector) = text(&site.call.selector) else {
-                let known = pages
-                    .iter()
-                    .find(|(at, capture, _)| *at == keys.input && *capture == keys.capture);
-                let page = match known {
-                    Some((_, _, page)) => page.clone(),
-                    None => {
-                        let read = self.rule.pages.read(self.rule, &self.names, &name)?;
-                        *input = self.beside(input, read, &name, &[("capture", &keys.capture)])?;
-                        let page = self.column(&name, "page");
-                        pages.push((keys.input, keys.capture, page.clone()));
-                        page
-                    }
+            let target = resolve(&here, &site.call, site.within, &self.names.prefix)?;
+            let mut shown = |extra| {
+                let PageOf::Row(path) = &target.page else {
+                    return plan_err!("css lost the dom rows it tests");
                 };
-                let (page, node) = (
-                    placed(&site, page, &inputs)?,
-                    placed(&site, keys.node, &inputs)?,
-                );
-                let selector = site.call.selector.clone();
-                let unusable = site.call.may_be_unusable;
-                answers.push((
-                    site,
-                    self.rule.pages.matches(page, node, selector, unusable),
-                ));
-                continue;
+                let input = &mut inputs[target.input];
+                let (exposed, column) = expose(input, path, extra, &self.names.next())?;
+                *input = exposed;
+                Ok(column)
             };
-            if !matches!(keys.node, Expr::Column(_)) {
-                let node = self.names.next();
-                let mut exprs = columns(input.schema());
-                exprs.push(cast(keys.node, DataType::Int64).alias(node.as_str()));
-                *input = LogicalPlanBuilder::from(input.clone())
-                    .project(exprs)?
-                    .build()?;
-                keys.node = Expr::Column(Column::from_name(node));
-            }
-            let only_matches = keys.in_the_corpus || is_required(&plan, &site.written);
-            let read = self.lookup(selector, only_matches, &name)?;
-            let on = [("capture", &keys.capture), ("node", &keys.node)];
-            *input = self.beside(input, read, &name, &on)?;
-            let answer = match only_matches {
-                true => {
-                    let known = keys.capture.is_not_null().and(keys.node.is_not_null());
-                    when(known, self.column(&name, "capture").is_not_null()).end()?
+            let capture = match (&target.page, text(&site.call.selector)) {
+                (PageOf::Row(_), Some(selector)) => {
+                    answers.push((site.written.clone(), shown(Extra::Matches(selector))?));
+                    continue;
                 }
-                false => self.column(&name, "matches"),
+                (PageOf::Row(_), None) => shown(Extra::Column("capture_id"))?,
+                (PageOf::Capture(capture), _) => capture.clone(),
             };
-            answers.push((site, answer));
+            let node = match (&site.call.node, &target.node) {
+                (Some(node), _) => node.clone(),
+                (None, Some(node)) => Expr::Column(node.clone()),
+                (None, None) => Expr::Column(shown(Extra::Column("node_index"))?),
+            };
+            elsewhere.push((site, target, capture, node));
         }
-        let answers = answers
+        let mut answers = answers
             .into_iter()
-            .map(|(site, answer)| {
-                let answer = match text(&site.call.selector) {
-                    Some(_) => placed(&site, answer, &inputs)?,
-                    None => answer,
-                };
-                Ok((site.written, answer))
+            .map(|(written, column)| {
+                let within = written.contains_outer();
+                Ok((written, placed(within, column, &inputs)?))
             })
             .collect::<Result<Vec<_>>>()?;
+        let mut pages: Vec<(usize, Column, Column)> = Vec::new();
+        for (site, target, capture, node) in elsewhere {
+            let name = self.names.next();
+            let input = &mut inputs[target.input];
+            let column = target.node.filter(|node| input.schema().has_column(node));
+            if let (Some(selector), Some(column)) = (text(&site.call.selector), column) {
+                let read = self.lookup(selector, &name)?;
+                *input = self.beside(
+                    input,
+                    read,
+                    &name,
+                    &[("capture", capture), ("node", column)],
+                )?;
+                let matches = self.column(&name, "matches");
+                answers.push((site.written, placed(site.within, matches, &inputs)?));
+                continue;
+            }
+            let kept = pages
+                .iter()
+                .find(|(at, known, _)| *at == target.input && *known == capture);
+            let page = match kept {
+                Some((_, _, page)) => page.clone(),
+                None => {
+                    let read = self.rule.pages.read(self.rule, &self.names, &name)?;
+                    *input = self.beside(input, read, &name, &[("capture", capture.clone())])?;
+                    let page = self.column(&name, "page");
+                    pages.push((target.input, capture, page.clone()));
+                    page
+                }
+            };
+            let page = placed(site.within, page, &inputs)?;
+            let (selector, unusable) = (site.call.selector, site.call.may_be_unusable);
+            let matches = self.rule.pages.matches(page, node, selector, unusable);
+            answers.push((site.written, matches));
+        }
         replaced(plan, inputs, &answers)
     }
 
-    fn column(&self, relation: &str, what: &str) -> Expr {
-        Expr::Column(Column::new(Some(relation), self.names.of(what)))
+    fn column(&self, relation: &str, what: &str) -> Column {
+        Column::new(Some(relation), self.names.of(what))
     }
 
     fn beside(
@@ -551,14 +518,14 @@ impl Rewrite<'_> {
         input: &LogicalPlan,
         read: LogicalPlan,
         name: &str,
-        on: &[(&str, &Expr)],
+        on: &[(&str, Column)],
     ) -> Result<LogicalPlan> {
-        let on = on
+        let on: (Vec<Column>, Vec<Column>) = on
             .iter()
-            .map(|(what, key)| ((*key).clone(), self.column(name, what)))
+            .map(|(what, key)| (key.clone(), self.column(name, what)))
             .unzip();
         LogicalPlanBuilder::from(input.clone())
-            .join_with_expr_keys(read, JoinType::Left, on, None)?
+            .join(read, JoinType::Left, on, None)?
             .build()
     }
 
@@ -567,30 +534,23 @@ impl Rewrite<'_> {
         let context = SimplifyContext::builder()
             .with_config_options(config)
             .build();
-        if !selector.column_refs().is_empty() || is_from_outside(&selector) {
+        if !selector.column_refs().is_empty() || selector.contains_outer() {
             return Ok(selector);
         }
         ExprSimplifier::new(context).simplify(selector)
     }
 
-    fn lookup(&self, selector: &str, only_matches: bool, name: &str) -> Result<LogicalPlan> {
+    fn lookup(&self, selector: &str, name: &str) -> Result<LogicalPlan> {
         let dom = LogicalPlanBuilder::scan("dom", Arc::clone(&self.rule.dom), None)?.build()?;
         let (dom, matches) = expose(&dom, &[], Extra::Matches(selector), name)?;
-        let matches = Expr::Column(matches);
-        let keys = [
-            col("dom.capture_id").alias(self.names.of("capture")),
-            col("dom.node_index").alias(self.names.of("node")),
-        ];
-        let read = match only_matches {
-            true => LogicalPlanBuilder::from(dom)
-                .filter(matches)?
-                .project(keys)?,
-            false => {
-                let matches = matches.alias(self.names.of("matches"));
-                LogicalPlanBuilder::from(dom).project(keys.into_iter().chain([matches]))?
-            }
-        };
-        read.alias(name)?.build()
+        LogicalPlanBuilder::from(dom)
+            .project([
+                col("dom.capture_id").alias(self.names.of("capture")),
+                col("dom.node_index").alias(self.names.of("node")),
+                Expr::Column(matches).alias(self.names.of("matches")),
+            ])?
+            .alias(name)?
+            .build()
     }
 }
 
@@ -628,18 +588,10 @@ fn reads_the_same_twice(plan: &LogicalPlan) -> Result<bool> {
     plan.apply_with_subqueries(|plan| {
         let mut exprs = plan.expressions().into_iter();
         same &= !matches!(plan, LogicalPlan::Limit(_) | LogicalPlan::Window(_))
-            && !exprs.any(|expr| expr.is_volatile() || is_from_outside(&expr));
+            && !exprs.any(|expr| expr.is_volatile() || expr.contains_outer());
         Ok(TreeNodeRecursion::Continue)
     })?;
     Ok(same)
-}
-
-fn is_required(plan: &LogicalPlan, call: &Expr) -> bool {
-    matches!(plan, LogicalPlan::Filter(filter) if split_conjunction(&filter.predicate).contains(&call))
-}
-
-fn is_from_outside(expr: &Expr) -> bool {
-    expr.contains_outer()
 }
 
 fn from_inside(expr: Expr) -> Result<Expr> {
@@ -652,24 +604,15 @@ fn from_inside(expr: Expr) -> Result<Expr> {
     Ok(expr.data)
 }
 
-fn placed(site: &Site, expr: Expr, inputs: &[LogicalPlan]) -> Result<Expr> {
-    if !site.within {
-        return Ok(expr);
+fn placed(within: bool, column: Column, inputs: &[LogicalPlan]) -> Result<Expr> {
+    if !within {
+        return Ok(Expr::Column(column));
     }
-    let mut schema = DFSchema::empty();
-    for input in inputs {
-        schema.merge(input.schema());
-    }
-    let expr = expr.transform(|expr| {
-        Ok(match expr {
-            Expr::Column(column) => {
-                let (_, field) = schema.qualified_field_from_column(&column)?;
-                Transformed::yes(Expr::OuterReferenceColumn(Arc::clone(field), column))
-            }
-            expr => Transformed::no(expr),
-        })
-    })?;
-    Ok(expr.data)
+    let Some((input, at)) = find(inputs, &column) else {
+        return plan_err!("css lost the rows it tests");
+    };
+    let field = Arc::clone(&inputs[input].schema().fields()[at]);
+    Ok(Expr::OuterReferenceColumn(field, column))
 }
 
 fn replaced(
@@ -802,13 +745,13 @@ pub(crate) fn apart(plan: LogicalPlan) -> Result<Transformed<LogicalPlan>> {
     let mut answers = Vec::new();
     for written in calls {
         let call = Call::read(&written)?;
-        let target = resolve(&here, call.node.clone(), &call, &names.prefix)?;
-        let (Target::Row { input, path }, Some(selector)) = (target, text(&call.selector)) else {
+        let target = resolve(&here, &call, false, &names.prefix)?;
+        let (PageOf::Row(path), Some(selector)) = (target.page, text(&call.selector)) else {
             return plan_err!("css({call}) lost the dom rows it tests");
         };
-        let name = names.next();
-        let (exposed, answer) = expose(&inputs[input], &path, Extra::Matches(selector), &name)?;
-        inputs[input] = exposed;
+        let input = &mut inputs[target.input];
+        let (exposed, answer) = expose(input, &path, Extra::Matches(selector), &names.next())?;
+        *input = exposed;
         answers.push((written, Expr::Column(answer)));
     }
     let before = Arc::clone(plan.schema());

@@ -24,7 +24,7 @@ pub(super) struct Pages {
 }
 
 struct Kept {
-    pages: Vec<Arc<Page>>,
+    pages: Vec<(Arc<Page>, MemoryReservation)>,
     numbers: HashMap<String, usize>,
     memory: MemoryReservation,
 }
@@ -47,24 +47,23 @@ impl Pages {
     }
 
     fn keep(&self, capture_id: &str, xml: bool, nodes: &NodeRows) -> Result<usize> {
-        let mut kept = self.kept()?;
-        if let Some(&number) = kept.numbers.get(capture_id) {
+        if let Some(&number) = self.kept()?.numbers.get(capture_id) {
             return Ok(number);
         }
-        let room = nodes.bytes() + capture_id.len();
-        kept.memory.try_grow(room)?;
+        let memory = self.kept()?.memory.new_empty();
+        memory.try_grow(nodes.bytes() + capture_id.len())?;
         let mut page = Page::new(xml);
         for row in 0..nodes.node_index.len() {
             page.add(nodes, row);
         }
-        let used = page.bytes() + capture_id.len();
-        if used > room {
-            kept.memory.try_grow(used - room)?;
-        } else {
-            kept.memory.shrink(room - used);
+        page.finish();
+        memory.try_resize(page.bytes() + capture_id.len())?;
+        let mut kept = self.kept()?;
+        if let Some(&number) = kept.numbers.get(capture_id) {
+            return Ok(number);
         }
         let number = kept.pages.len();
-        kept.pages.push(Arc::new(page));
+        kept.pages.push((Arc::new(page), memory));
         kept.numbers.insert(capture_id.to_owned(), number);
         Ok(number)
     }
@@ -74,7 +73,7 @@ impl Pages {
         let page = usize::try_from(number)
             .ok()
             .and_then(|number| kept.pages.get(number));
-        page.cloned().ok_or_else(|| {
+        page.map(|(page, _)| Arc::clone(page)).ok_or_else(|| {
             DataFusionError::Execution("css was given a page it did not read".to_owned())
         })
     }
