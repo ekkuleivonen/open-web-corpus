@@ -34,7 +34,7 @@ Task context (SQL fix):
 - The user is writing SQL in an editor. Correct the attached SQL so that it answers the question it was written to answer. Change as little as possible and keep its style. Comments in the SQL may say what the user wants.
 - Run your corrected SQL with `sql` before you reply, using a small `max_rows`. Propose only SQL that ran, copied exactly.
 - After your last tool call, reply with one short, plain sentence on what was wrong, then one fenced `sql` block holding the complete replacement for the attached SQL. The editor reads the block from this final reply.
-- If the SQL is already right, the pages it needs are not captured or indexed, or the peer cannot be reached, say so in one short, plain sentence and leave out the fenced block.
+- If the SQL is already right, the pages it needs are not captured or indexed, or the peer cannot be reached, say so in one short, plain sentence without capture counts, and leave out the fenced block.
 - There is no follow-up conversation, so do not ask questions or offer further help.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

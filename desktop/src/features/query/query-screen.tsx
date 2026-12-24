@@ -23,9 +23,8 @@ import { useStore } from "@/lib/store";
 import { SqlFixPanel } from "@/features/query/sql-fix-panel";
 import {
   applySqlFix,
-  currentTarget,
+  failedTarget,
   type SqlFixTarget,
-  sqlFixRequest,
   selectedTarget,
 } from "@/features/query/sql-fix-state";
 import { useSqlFix } from "@/features/query/use-sql-fix";
@@ -136,15 +135,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
     editor.current?.focus();
   };
 
-  const fixSql = (target: SqlFixTarget) => {
-    if (!activeSqlState) return;
-    void sqlFix.start(target, sqlFixRequest(target, activeSqlState.run));
-  };
-
-  const failedTarget = () => {
-    const failed = activeSqlState?.run.status === "failed" ? activeSqlState.run.sql : undefined;
-    return currentTarget(sql, failed === ranSelection?.sql ? ranSelection : null);
-  };
+  const fixTarget = activeSqlState ? failedTarget(sql, activeSqlState.run, ranSelection) : null;
 
   const applyFix = (fixed: string) => {
     if (!research || !activeResearchId || !sqlFix.fix) return;
@@ -297,12 +288,8 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
                 <p className="font-medium text-destructive-foreground">SQL failed</p>
                 <p className="my-2 font-mono wrap-anywhere whitespace-pre-wrap select-text">{run.message}</p>
                 <div className="flex flex-wrap gap-2">
-                  {research && sqlFix.fix?.status !== "running" && (
-                    <Button
-                      size="xs"
-                      disabled={sql.trim() === ""}
-                      onClick={() => fixSql(failedTarget())}
-                    >
+                  {research && fixTarget && sqlFix.fix?.status !== "running" && (
+                    <Button size="xs" onClick={() => void sqlFix.start(fixTarget, run.message)}>
                       <WandSparkles />
                       Fix SQL
                     </Button>

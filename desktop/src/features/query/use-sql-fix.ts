@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { agentBridge, type AgentEventEnvelope, type SqlFixRequest } from "@/features/agent/bridge";
+import { agentBridge, type AgentEventEnvelope } from "@/features/agent/bridge";
 import { applyAgentEvent, chooseHarness, createAgentTab, startAgentTurn } from "@/features/agent/state";
 import {
   type SqlFixProposal,
@@ -34,7 +34,7 @@ export function useSqlFix(scope: Scope | null, preferredHarnessId: string | null
     [scope?.generation, scope?.networkId],
   );
 
-  const start = async (target: SqlFixTarget, request: SqlFixRequest) => {
+  const start = async (target: SqlFixTarget, error: string) => {
     if (!scope) return;
     stop();
     attempts += 1;
@@ -84,15 +84,18 @@ export function useSqlFix(scope: Scope | null, preferredHarnessId: string | null
       const stopListening = await agentBridge.listen(receive);
       if (stopped) return stopListening();
       unlisten = stopListening;
-      const started = await agentBridge.startSqlFix(
-        { tabId, generation: scope.generation, networkId: scope.networkId, harnessOverride: harness.id },
-        request,
-      );
+      const started = await agentBridge.startSqlFix({
+        tabId,
+        generation: scope.generation,
+        networkId: scope.networkId,
+        harnessOverride: harness.id,
+      });
       if (stopped) {
         void agentBridge.closeSession(started).catch(() => {});
         return;
       }
       sessionId = started;
+      await agentBridge.sendSqlFix(started, { sql: target.sql, error });
     } catch (error: unknown) {
       fail(error);
     }

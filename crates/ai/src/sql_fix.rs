@@ -6,8 +6,7 @@ use crate::context::{ContextItem, MAX_SQL_CONTEXT_BYTES, PromptTurn};
 #[serde(rename_all = "camelCase")]
 pub struct SqlFixRequest {
     pub sql: String,
-    #[serde(default)]
-    pub error: Option<String>,
+    pub error: String,
 }
 
 impl SqlFixRequest {
@@ -21,17 +20,12 @@ impl SqlFixRequest {
                 MAX_SQL_CONTEXT_BYTES / 1024
             ));
         }
-        let text = if self.error.is_some() {
-            "This SQL failed. Fix it."
-        } else {
-            "Check this SQL and fix any mistake in it."
-        };
         Ok(PromptTurn::new(
-            text,
+            "This SQL failed. Fix it.",
             vec![ContextItem::Sql {
                 sql: self.sql,
                 summary: None,
-                error: self.error,
+                error: Some(self.error),
             }],
         ))
     }
@@ -45,7 +39,7 @@ mod tests {
     fn sql_too_long_to_send_whole_is_refused_rather_than_cut_short() {
         let request = |sql: String| SqlFixRequest {
             sql,
-            error: Some("Schema error".into()),
+            error: "Schema error".into(),
         };
         let longest = "x".repeat(MAX_SQL_CONTEXT_BYTES);
         let sent = request(longest.clone())

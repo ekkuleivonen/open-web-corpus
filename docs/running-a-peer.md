@@ -168,9 +168,9 @@ From the terminal, attach OWC directly to an existing MCP client (such as Claude
 
 When SQL fails in the desktop **SQL** view, click **Fix SQL** beside the error. Your AI harness reads the SQL and its error, tries a correction and shows the change under the editor. If you ran a selection, only that part changes. To say what you want, write it as a comment in the SQL, such as `-- count by host`.
 
-- **Nothing changes until you click Apply.** Your draft stays under **Recent**. If you edit the SQL before applying a fix, you can only copy it.
-- **Not checked** means that exact SQL did not run without an error while the harness worked. A row count means it did. That does not prove it answers your question, so read the change.
-- **Read-only.** OWC lets the harness use only `sql`. It cannot request a crawl or change a fleet view. Each SQL fix is a new session, which closes when it finishes or you cancel it.
+- **Nothing changes until you click Apply.** Your draft stays under **Recent**. If you edit the SQL before applying a fix, you can only copy it. Run edited SQL again to get a new fix.
+- **Not checked** means that exact SQL did not run without an error while the harness worked. A row count means it did. For a large result, such as `5+ rows`, only the first rows were tried. That does not prove it answers your question, so read the change.
+- **Read-only.** The harness is asked to use only `sql`, and cannot use OWC to request a crawl or change a fleet view. Each SQL fix is a new session, which closes when it finishes or you cancel it.
 
 The harness’s model provider receives the SQL, its error, your fleet’s view names and descriptions, and rows returned while it checks the fix. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**. The limit is 4 KiB of SQL.
 

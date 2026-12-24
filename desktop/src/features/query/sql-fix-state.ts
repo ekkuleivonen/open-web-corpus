@@ -1,8 +1,6 @@
 import { marked } from "marked";
-import type { SqlFixRequest } from "@/features/agent/bridge";
 import type { AgentSqlItem, AgentTab } from "@/features/agent/state";
 import type { SqlRun } from "@/app/research-state";
-import { sameSql } from "@/lib/sql";
 
 export type SqlFixTarget = {
   editorSql: string;
@@ -25,31 +23,37 @@ export function selectedTarget(
   return { editorSql, from: selection.from + selection.text.indexOf(selected), sql: selected };
 }
 
-export function currentTarget(editorSql: string, previous: SqlFixTarget | null): SqlFixTarget {
-  return previous?.editorSql === editorSql ? previous : { editorSql, from: 0, sql: editorSql };
+export function failedTarget(
+  editorSql: string,
+  run: SqlRun,
+  ranSelection: SqlFixTarget | null,
+): SqlFixTarget | null {
+  if (run.status !== "failed" || run.sql === undefined) return null;
+  if (ranSelection?.sql === run.sql && ranSelection.editorSql === editorSql) return ranSelection;
+  return run.sql === editorSql ? { editorSql, from: 0, sql: editorSql } : null;
 }
 
-export function sqlFixRequest(target: SqlFixTarget, run: SqlRun): SqlFixRequest {
-  const failed = run.status === "failed" && run.sql?.trim() === target.sql.trim();
-  return failed ? { sql: target.sql, error: run.message } : { sql: target.sql };
+function withoutEnd(sql: string): string {
+  return sql.trim().replace(/[;\s]+$/, "");
 }
 
 export function readSqlFixProposal(tab: AgentTab): SqlFixProposal {
   const last = tab.items.at(-1);
   if (last?.kind !== "assistant") return { sql: null, explanation: "", check: null };
-  const tokens = marked.lexer(last.text, { gfm: true });
-  const block = tokens
-    .filter((token) => token.type === "code" && token.lang?.trim().toLowerCase() === "sql")
-    .at(-1);
+  const tokens = marked.lexer(last.text.trim(), { gfm: true });
+  const block = tokens.at(-1);
+  const sql: string = block?.type === "code" && block.lang?.trim().toLowerCase() === "sql" ? block.text.trim() : "";
+  if (!sql) return { sql: null, explanation: last.text.trim(), check: null };
   const explanation = tokens
-    .filter((token) => token !== block)
+    .slice(0, -1)
     .map((token) => token.raw)
     .join("")
     .trim();
-  const sql: string | null = block?.type === "code" ? block.text.trim() : null;
-  if (!sql) return { sql: null, explanation, check: null };
   const check = tab.items
-    .filter((item): item is AgentSqlItem => item.kind === "sql" && item.status === "done" && sameSql(item.query, sql))
+    .filter(
+      (item): item is AgentSqlItem =>
+        item.kind === "sql" && item.status === "done" && withoutEnd(item.query) === withoutEnd(sql),
+    )
     .at(-1);
   return { sql, explanation, check: check ?? null };
 }

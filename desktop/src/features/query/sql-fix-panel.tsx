@@ -67,7 +67,9 @@ export function SqlFixPanel({ fix, editorSql, onApply, onDismiss, onOpenUrl }: S
             )}
             {proposal.check ? (
               <span className="text-muted-foreground">
-                {typeof proposal.check.totalRows === "number" ? count(proposal.check.totalRows, "row") : "Checked"}
+                {typeof proposal.check.totalRows === "number"
+                  ? count(proposal.check.totalRows, "row")
+                  : `${proposal.check.returnedRows ?? 0}+ rows`}
               </span>
             ) : (
               <span className="text-warning-foreground">Not checked</span>

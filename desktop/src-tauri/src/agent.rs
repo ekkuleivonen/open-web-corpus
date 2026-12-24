@@ -378,7 +378,6 @@ pub async fn agent_start_session(
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn agent_start_sql_fix(
     app: AppHandle,
     connections: State<'_, Connections>,
@@ -387,9 +386,7 @@ pub async fn agent_start_sql_fix(
     generation: u64,
     network_id: String,
     harness_override: Option<String>,
-    request: SqlFixRequest,
 ) -> Result<String, String> {
-    let turn = request.into_turn()?;
     let session = connections.session(generation)?;
     session.verify_network(&network_id).await?;
     let views = session
@@ -416,7 +413,7 @@ pub async fn agent_start_sql_fix(
         instructions: compose_instructions(&prompt_spec),
         policy,
     };
-    let session_id = agents
+    agents
         .start_with_emitter(
             tab_id,
             proxy,
@@ -426,12 +423,16 @@ pub async fn agent_start_sql_fix(
                 let _ = app.emit(AGENT_EVENT, envelope);
             },
         )
-        .await?;
-    if let Err(error) = agents.prompt(&session_id, turn) {
-        agents.close_session(&session_id).await?;
-        return Err(error);
-    }
-    Ok(session_id)
+        .await
+}
+
+#[tauri::command]
+pub fn agent_send_sql_fix(
+    agents: State<'_, AgentSessions>,
+    session_id: String,
+    request: SqlFixRequest,
+) -> Result<(), String> {
+    agents.prompt(&session_id, request.into_turn()?)
 }
 
 #[tauri::command]

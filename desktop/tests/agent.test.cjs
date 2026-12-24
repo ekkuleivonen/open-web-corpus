@@ -77,6 +77,7 @@ function createMockAgentBridge(initialHarnesses) {
     harnessRefresh: [],
     startSession: [],
     startSqlFix: [],
+    sendSqlFix: [],
     prompt: [],
     respondPermission: [],
     cancelTurn: [],
@@ -96,11 +97,14 @@ function createMockAgentBridge(initialHarnesses) {
       calls.startSession.push({ ...args, sessionId });
       return sessionId;
     },
-    startSqlFix: async (args, request) => {
+    startSqlFix: async (args) => {
       sessionSeq += 1;
       const sessionId = `agent-${sessionSeq}`;
-      calls.startSqlFix.push({ ...args, request, sessionId });
+      calls.startSqlFix.push({ ...args, sessionId });
       return sessionId;
+    },
+    sendSqlFix: async (sessionId, request) => {
+      calls.sendSqlFix.push({ sessionId, ...request });
     },
     prompt: async (sessionId, prompt, contexts) => {
       calls.prompt.push({ sessionId, prompt, contexts: contexts ? [...contexts] : [] });
@@ -2847,11 +2851,11 @@ async function mountFailedSql(t, options = {}) {
     await act(async () => ui.mockAgent.emit({ sessionId: attempt.sessionId, tabId: attempt.tabId, event }));
     await flush();
   };
-  const reply = async (sql, { ranSql = sql, status = "completed" } = {}) => {
+  const reply = async (sql, { ranSql = sql, status = "completed", output = { total_rows: 3 }, after = "" } = {}) => {
     await emit({ type: "textDelta", text: "Let me test that." });
     await emit({ type: "toolCall", id: "t1", name: "mcp__owc__sql", rawInput: { query: ranSql } });
-    await emit({ type: "toolCallUpdate", id: "t1", status, outputText: JSON.stringify({ total_rows: 3 }) });
-    await emit({ type: "textDelta", text: `Group by \`site\`.\n\n\`\`\`sql\n${sql}\n\`\`\`` });
+    await emit({ type: "toolCallUpdate", id: "t1", status, outputText: JSON.stringify(output) });
+    await emit({ type: "textDelta", text: `Group by \`site\`.\n\n\`\`\`sql\n${sql}\n\`\`\`${after}` });
     await emit({ type: "turnDone", stopReason: "end_turn" });
   };
   const panel = () => document.querySelector('section[aria-label="SQL fix"]');
@@ -2866,8 +2870,10 @@ test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft i
   await ui.click("Fix SQL");
   const [attempt] = ui.mockAgent.calls.startSqlFix;
   assert.equal(attempt.harnessOverride, "claude");
-  assert.equal(attempt.request.sql, BROKEN_SQL);
-  assert.match(attempt.request.error, /GROUP BY/);
+  const [sent] = ui.mockAgent.calls.sendSqlFix;
+  assert.equal(sent.sessionId, attempt.sessionId);
+  assert.equal(sent.sql, BROKEN_SQL);
+  assert.match(sent.error, /GROUP BY/);
   await emit({ type: "textDelta", text: "someone else" }, { sessionId: "agent-9", tabId: "other" });
   assert.match(panel().textContent, /Fixing/);
 
@@ -2907,6 +2913,7 @@ test("a SQL fix says when it was not checked, when there is no fix, and cannot o
   await act(async () => ui.getResearch().setSqlText(researchId, edited));
   assert.equal(ui.findButton("Apply"), null);
   assert.match(ui.text(), /SQL failed/);
+  assert.equal(ui.findButton("Fix SQL"), null);
   await ui.click("Copy");
   assert.deepEqual(ui.copiedTexts, [FIXED_SQL]);
   await ui.click("Run");
@@ -2914,7 +2921,7 @@ test("a SQL fix says when it was not checked, when there is no fix, and cannot o
   assert.match(ui.text(), /SQL failed/);
 
   await ui.click("Fix SQL");
-  const retry = ui.mockAgent.calls.startSqlFix.at(-1).request;
+  const retry = ui.mockAgent.calls.sendSqlFix.at(-1);
   assert.equal(retry.sql, edited);
   assert.match(retry.error, /GROUP BY/);
   await emit({ type: "textDelta", text: "That site is not captured yet." });
@@ -2953,6 +2960,7 @@ test("cancelling, a harness error or a peer switch ends the SQL fix session and 
   await act(async () => finishStart());
   await flush();
   assert.deepEqual(closed, ["agent-1", "agent-2", "agent-3"]);
+  assert.ok(mockAgent.calls.sendSqlFix.every((sent) => sent.sessionId !== "agent-3"));
   assert.equal(panel(), null);
 
   mockAgent.bridge.startSqlFix = startSqlFix;
@@ -2972,19 +2980,36 @@ test("cancelling, a harness error or a peer switch ends the SQL fix session and 
 
 test("a SQL fix for a selection replaces only that range, and only while the editor is unchanged", () => {
   const load = loader({});
-  const { applySqlFix, currentTarget, selectedTarget } = load("@/features/query/sql-fix-state");
-  const { sameSql } = load("@/lib/sql");
+  const { applySqlFix, failedTarget, selectedTarget } = load("@/features/query/sql-fix-state");
   const editorSql = "SELECT 1;\nSELECT 1 FRM pages;\nSELECT 1";
   const from = editorSql.indexOf("\nSELECT 1 FRM");
   const target = selectedTarget(editorSql, { from, text: "\nSELECT 1 FRM pages" });
+  const failed = (sql) => ({ status: "failed", id: 1, message: "no", sql });
 
   assert.equal(target.sql, "SELECT 1 FRM pages");
   assert.equal(applySqlFix(editorSql, target, "SELECT 2"), "SELECT 1;\nSELECT 2;\nSELECT 1");
   assert.equal(applySqlFix(`${editorSql} `, target, "SELECT 2"), null);
-  assert.equal(currentTarget(editorSql, target), target);
-  assert.equal(currentTarget(`${editorSql} `, target).sql, `${editorSql} `);
+  assert.equal(failedTarget(editorSql, failed(target.sql), target), target);
+  assert.equal(failedTarget(`${editorSql} `, failed(target.sql), target), null);
+  assert.equal(failedTarget(editorSql, failed(editorSql), target).sql, editorSql);
+});
 
-  assert.ok(sameSql("SELECT  1\nFROM pages;", "SELECT 1 FROM pages"));
-  assert.ok(!sameSql("SELECT 'a  b'", "SELECT 'a b'"));
-  assert.ok(!sameSql("SELECT 1 -- x\nFROM pages", "SELECT 1 -- x FROM pages"));
+test("a SQL fix counts as checked only for that exact SQL, and only the closing block is a fix", async (t) => {
+  const { ui, reply, panel } = await mountFailedSql(t);
+  const proposed = `${FIXED_SQL} HAVING site <> $$a  b$$`;
+
+  await ui.click("Fix SQL");
+  await reply(proposed, { ranSql: proposed.replace("a  b", "a b") });
+  assert.match(panel().textContent, /Not checked/);
+  await ui.click("Dismiss fix");
+
+  await ui.click("Fix SQL");
+  await reply(proposed, { ranSql: `${proposed};`, output: { total_rows: null, returned_rows: 5, truncated: true } });
+  assert.match(panel().textContent, /5\+ rows$/);
+  await ui.click("Dismiss fix");
+
+  await ui.click("Fix SQL");
+  await reply(FIXED_SQL, { after: "\n\nThat is only an example." });
+  assert.equal(ui.findButton("Apply"), null);
+  assert.match(panel().textContent, /only an example/);
 });
