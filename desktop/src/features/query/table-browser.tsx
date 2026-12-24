@@ -3,7 +3,8 @@ import { useState } from "react";
 import { cn } from "cn";
 import type { TableInfo, ViewInfo } from "@/lib/control";
 import { formatDataType, quoteIdentifier } from "@/lib/sql";
-import { useTables } from "./queries";
+import type { SqlFunction } from "./sql-functions";
+import { useFunctions, useTables } from "./queries";
 
 const GROUPS: { title: string; tables: string[] }[] = [
   { title: "Corpus", tables: ["hosts", "pages", "captures", "documents"] },
@@ -43,6 +44,7 @@ export function TableBrowser({
   viewsError,
 }: TableBrowserProps) {
   const { data: tables = [], error } = useTables();
+  const { data: functions = [] } = useFunctions();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   function toggle(key: string) {
     setOpen((prev) => {
@@ -83,6 +85,21 @@ export function TableBrowser({
           ))}
         </section>
       ))}
+
+      {functions.length > 0 && (
+        <section>
+          <h2 className="type-label px-2 pt-1 pb-1.5">Functions</h2>
+          {functions.map((item) => (
+            <FunctionEntry
+              key={item.name}
+              item={item}
+              expanded={open.has(`function:${item.name}`)}
+              onToggle={() => toggle(`function:${item.name}`)}
+              onInsert={onInsert}
+            />
+          ))}
+        </section>
+      )}
 
       <section aria-label="Views" className="border-t pt-3">
         <h2 className="type-label px-2 pt-1 pb-1.5">Views</h2>
@@ -162,6 +179,52 @@ function TableEntry({ table, expanded, onToggle, onPreview, onInsert }: TableEnt
                 >
                   <span className="truncate font-mono">{column.name}</span>
                   <span className="ml-auto shrink-0 text-muted-foreground">{column.type}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function FunctionEntry({
+  item,
+  expanded,
+  onToggle,
+  onInsert,
+}: {
+  item: SqlFunction;
+  expanded: boolean;
+  onToggle: () => void;
+  onInsert: (text: string) => void;
+}) {
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        className="flex h-7 w-full items-center gap-1.5 rounded-md px-1.5 text-left font-mono text-xs hover:bg-foreground/5"
+      >
+        <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", expanded && "rotate-90")} />
+        <span className="truncate">{item.name}</span>
+        <span className="ml-auto font-sans text-[11px] text-muted-foreground">{item.type}</span>
+      </button>
+      {expanded && (
+        <div className="mb-2 ml-3.5 border-l pl-2.5">
+          <p className="px-1 pt-0.5 pb-1 text-[11px] text-muted-foreground">{item.hint}</p>
+          <ul className="py-1">
+            {item.examples.map((example) => (
+              <li key={example}>
+                <button
+                  type="button"
+                  onClick={() => onInsert(example)}
+                  title="Click to insert at the cursor"
+                  className="w-full rounded px-1 py-0.5 text-left font-mono text-[11px] wrap-anywhere hover:bg-foreground/5"
+                >
+                  {example}
                 </button>
               </li>
             ))}

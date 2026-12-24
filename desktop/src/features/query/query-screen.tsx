@@ -1,4 +1,4 @@
-import { AlignLeft, BookOpen, History, Layers, Play, Square, WandSparkles } from "lucide-react";
+import { AlignLeft, BookOpen, History, Layers, Play, Square, TextPen } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { DEFAULT_SQL, type SqlState } from "@/app/research-state";
@@ -306,7 +306,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
                     <>
                       {research && fixTarget && (
                         <Button size="xs" variant="outline" onClick={() => void sqlFix.start(fixTarget, run.message)}>
-                          <WandSparkles />
+                          <TextPen />
                           Fix SQL
                         </Button>
                       )}

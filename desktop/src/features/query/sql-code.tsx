@@ -6,6 +6,7 @@ import { highlightTree, tagHighlighter, tags } from "@lezer/highlight";
 import { cn } from "cn";
 import { Fragment, useMemo } from "react";
 import { CodeEditor } from "@/components/code-editor";
+import { SQL_FUNCTIONS } from "@/features/query/sql-functions";
 import { sqlHighlighting } from "@/features/query/sql-theme";
 import type { TableInfo, ViewInfo } from "@/lib/control";
 
@@ -101,7 +102,12 @@ export function createSqlExtensions(tables: TableInfo[], views: ViewInfo[] = NO_
     }),
     PostgreSQL.language.data.of({
       autocomplete: [
-        { label: "site_of", type: "function", detail: "registered site of host", apply: "site_of(" },
+        ...SQL_FUNCTIONS.map((item) => ({
+          label: item.name,
+          type: "function",
+          detail: item.hint,
+          apply: `${item.name}(`,
+        })),
         { label: "css", type: "function", detail: "node matches a CSS selector", apply: "css(" },
       ],
     }),

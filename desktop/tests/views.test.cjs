@@ -206,6 +206,7 @@ test("buildSqlSchema includes active views under views namespace and skips broke
 
 test("TableBrowser shows Views without column descriptions or extra insert row, and quotes column identifiers on click", async (t) => {
   const dom = setupDom(t);
+  const { SQL_FUNCTIONS } = loader({})("@/features/query/sql-functions");
   const { TableBrowser } = loader({
     "./queries": {
       useTables: () => ({
@@ -215,6 +216,7 @@ test("TableBrowser shows Views without column descriptions or extra insert row, 
         ],
         error: null,
       }),
+      useFunctions: () => ({ data: SQL_FUNCTIONS.filter((item) => item.name === "css") }),
     },
   })("@/features/query/table-browser");
 
@@ -261,13 +263,18 @@ test("TableBrowser shows Views without column descriptions or extra insert row, 
   );
 
   const sections = [...document.querySelectorAll("section")];
-  assert.equal(sections.length, 3);
+  assert.equal(sections.length, 4);
   assert.match(sections[0].textContent, /Corpus/);
   assert.match(sections[1].textContent, /Parsed/);
-  assert.match(sections[2].className, /border-t/);
-  assert.match(sections[2].textContent, /Views/);
-  assert.match(sections[2].textContent, /views\.products/);
-  assert.match(sections[2].textContent, /views\.broken_rollup/);
+  assert.match(sections[2].textContent, /^Functionscss/);
+  assert.match(sections[3].className, /border-t/);
+  assert.match(sections[3].textContent, /Views/);
+  assert.match(sections[3].textContent, /views\.products/);
+  assert.match(sections[3].textContent, /views\.broken_rollup/);
+  await act(async () => sections[2].querySelector("button").click());
+  const example = [...sections[2].querySelectorAll("li button")].find((btn) => btn.textContent === "css('article h2')");
+  await act(async () => example.click());
+  assert.deepEqual(inserted.splice(0), ["css('article h2')"]);
   assert.ok(document.querySelector('[aria-label="Broken view views.broken_rollup"]'));
 
   const productsToggle = [...document.querySelectorAll("button")].find((btn) =>
