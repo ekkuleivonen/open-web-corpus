@@ -3,96 +3,90 @@ const { readFileSync } = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
-const { destinations } = require("./loader.cjs")({})("@/app/navigation");
+const { litTiles } = require("./loader.cjs")({})("@/lib/tiles");
 
-function homepage(t) {
+function homepage(t, reducedMotion) {
   const read = (file) => readFileSync(path.join(__dirname, "../../site/public", file), "utf8");
-  const { window } = new JSDOM(read("index.html"), { runScripts: "outside-only", pretendToBeVisual: true });
+  const { window } = new JSDOM(read("index.html"), { runScripts: "outside-only" });
   t.after(() => window.close());
-  const motion = new window.EventTarget();
-  motion.matches = false;
-  window.matchMedia = () => motion;
-  window.ResizeObserver = window.IntersectionObserver = class { observe() {} disconnect() {} };
+  let enter = () => {};
+  let frames = [];
+  window.setTimeout = (...args) => setTimeout(...args);
+  window.clearTimeout = (timer) => clearTimeout(timer);
+  window.requestAnimationFrame = (frame) => frames.push(frame);
+  window.matchMedia = () => ({ matches: reducedMotion });
+  window.IntersectionObserver = class {
+    constructor(callback) {
+      enter = () => callback([{ isIntersecting: true }], this);
+    }
+    observe() {}
+    disconnect() {}
+  };
   const one = (selector) => window.document.querySelector(selector);
   const all = (selector) => Array.from(window.document.querySelectorAll(selector));
-  const click = (action) => one(`[data-action="${action}"]`).click();
   for (const script of all("script[src]")) window.eval(read(script.getAttribute("src")));
-  return { window, motion, one, all, click };
+  const finish = () => {
+    for (let now = 0; frames.length; now += 500) {
+      const due = frames;
+      frames = [];
+      for (const frame of due) frame(now);
+    }
+  };
+  const choose = (index) => {
+    one(".plot input").value = index;
+    one(".plot input").dispatchEvent(new window.Event("input"));
+  };
+  return { one, all, enter: () => enter(), finish, choose };
 }
 
-test("the homepage follows the desktop order, opens a linked site and waits for Run", (t) => {
-  const { one, all, click, window } = homepage(t);
-  const previewLabels = destinations
-    .filter((item) => item.command !== "go-agent" && item.command !== "go-views")
-    .map((item) => item.label);
-  for (const selector of ["#switch button", "#title option"]) {
-    assert.deepEqual(all(selector).map((item) => item.textContent), previewLabels);
+test("the homepage agent answers by itself, and Approve only starts the crawl sooner", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const approve of [false, true]) {
+    const { one, all, enter, finish } = homepage(t, false);
+    assert.equal(all("rect.lit").length, 0);
+    enter();
+    t.mock.timers.tick(700);
+    assert.match(one(".step.running b").textContent, /SQL/);
+    t.mock.timers.tick(1100);
+    assert.equal(one(".approve").hidden, false);
+    if (approve) {
+      one(".approve").click();
+      one(".approve").click();
+    } else {
+      t.mock.timers.tick(2400);
+    }
+    assert.equal(one(".approve").hidden, true);
+    assert.ok(one(".reply").classList.contains("waiting"));
+    assert.equal(all("rect.lit").length, 0);
+    t.mock.timers.tick(1000);
+    finish();
+    assert.equal(all(".waiting, .working, .running").length, 0);
+    assert.equal(one(".amount").textContent, "$19.99");
   }
-  assert.equal(one("#switch [aria-current]").textContent, "Browse");
-  one(".sites input").value = "missing.test";
-  one(".sites form").requestSubmit();
-  assert.match(one(".hint").textContent, /No matching/);
-  one(".suggestions button").click();
-  one(".linked").click();
-  click("city:0");
-  click("capture:3");
-  assert.match(one(".plane").textContent, /503.*No document was saved/s);
-  assert.ok(one(".tree") === null);
-  one("#workspace").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-  click("capture:0");
-  click("match");
-  assert.match(one(".sql").textContent, /c.site = 'openmaps.test'.*e.name = 'h1'/s);
-  assert.ok(one(".table-wrap") === null);
-  click("run");
-  assert.match(one(".table-wrap").textContent, /Helsinki on the map/);
-  click("return");
-  assert.match(one(".tree").textContent, /Helsinki on the map/);
-  click("go:crawls");
-  assert.match(one(".list").textContent, /Still collecting.*Limit reached.*Finished/s);
-  click("crawl:1");
-  assert.match(one(".aside").textContent, /openmaps.test/);
-  one(".chart").dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-  assert.deepEqual(all(".chart").map((chart) => chart.getAttribute("aria-valuenow")), ["26", "26"]);
 });
 
-test("the homepage only tilts on mouse movement, and settles on exit or reduced motion", (t) => {
-  const { window, motion, one } = homepage(t);
-  const root = one("#try-owc");
-  root.getBoundingClientRect = () => ({ left: 10, top: 20, width: 400, height: 300 });
-  const move = (pointerType, clientX, buttons = 0) => {
-    root.dispatchEvent(new window.PointerEvent("pointermove", { pointerType, clientX, clientY: 320, buttons }));
-    return one(".mini").style.transform;
-  };
-  assert.equal(move("touch", 10), "");
-  const tilt = move("mouse", 410);
-  assert.equal(tilt, "rotateX(2deg) rotateY(-2.8deg)");
-  assert.equal(move("mouse", 10, 1), tilt);
-  root.dispatchEvent(new window.PointerEvent("pointerleave"));
-  assert.equal(one(".mini").style.transform, "");
-  assert.notEqual(move("mouse", 10), tilt);
-  motion.matches = true;
-  motion.dispatchEvent(new window.Event("change"));
-  assert.equal(one(".mini").style.transform, "");
-  assert.equal(move("mouse", 410), "");
+test("every step of the homepage chart follows the last and shows a page with its price", (t) => {
+  const { one, all, choose } = homepage(t, true);
+  const steps = Number(one(".plot input").max) + 1;
+  const pages = new Set();
+  let previous = "$7.99";
+  for (let step = 0; step < steps; step++) {
+    choose(step);
+    const [, from, to] = one(".plot input").getAttribute("aria-valuetext").match(/(\$[\d.]+) to (\$[\d.]+)$/);
+    assert.equal(from, previous);
+    assert.equal(one(".amount").textContent, to);
+    assert.equal(all("rect.chosen").length, litTiles(Number(to.slice(1)), 1, 20));
+    const said = one(".article mark").textContent;
+    const rounded = `$${Math.round(Number(to.slice(1)))} `;
+    assert.ok(said.includes(to) || said.includes(rounded), `${said} does not give ${to}`);
+    pages.add(one(".where a").href);
+    previous = to;
+  }
+  assert.equal(pages.size, steps);
 });
 
 test("the homepage shows SQL the desktop peer can run", { skip: !process.env.OWC_TEST_PEER }, (t) => {
-  const { one, all, click } = homepage(t);
-  const owc = require("./peer.cjs")(t);
-  const check = () => owc("sql", require("./peer.cjs").empty(one(".sql").textContent));
-  one(".centre").click();
-  click("city:0");
-  click("capture:0");
-  click("match");
-  check();
-  click("return");
-  click("tree:1");
-  click("match");
-  check();
-  const actions = all(".qside button").map((button) => button.dataset.action);
-  assert.equal(actions.length, 8);
-  for (const action of actions) {
-    click(action);
-    check();
-  }
+  const { one } = homepage(t, true);
+  const peer = require("./peer.cjs");
+  peer(t)("sql", peer.empty(one(".step code").textContent));
 });
