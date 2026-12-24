@@ -5,11 +5,13 @@ use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{JoinType, Result};
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
-use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_plan::execution_plan::ChildrenPropertiesMode;
 use datafusion::physical_plan::joins::{
     CrossJoinExec, HashJoinExec, NestedLoopJoinExec, SortMergeJoinExec,
 };
+use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::statistics::{StatisticsArgs, StatisticsContext};
+use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties, ReplaceChildrenOptions};
 
 #[derive(Debug)]
 pub(crate) struct SpillLargeHashJoins {
@@ -106,11 +108,84 @@ impl PhysicalOptimizerRule for SpillLargeHashJoins {
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct SortForStackedJoins(pub Arc<dyn PhysicalOptimizerRule + Send + Sync>);
+
+impl PhysicalOptimizerRule for SortForStackedJoins {
+    fn optimize(
+        &self,
+        plan: Arc<dyn ExecutionPlan>,
+        config: &ConfigOptions,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let plan = self.0.optimize(plan, config)?;
+        let sorted = plan.transform_up(|node| {
+            if node.downcast_ref::<SortMergeJoinExec>().is_none() {
+                return Ok(Transformed::no(node));
+            }
+            let mut unsorted = false;
+            let needed = node.required_input_ordering().into_iter();
+            let inputs = node
+                .children()
+                .into_iter()
+                .zip(needed)
+                .map(|(input, needed)| {
+                    let Some(needed) = needed.map(|needed| needed.into_single()) else {
+                        return Ok(Arc::clone(input));
+                    };
+                    let order = input.equivalence_properties();
+                    if order.ordering_satisfy_requirement(needed.clone())? {
+                        return Ok(Arc::clone(input));
+                    }
+                    unsorted = true;
+                    let sort = SortExec::new(needed.into(), Arc::clone(input));
+                    Ok(Arc::new(sort.with_preserve_partitioning(true)) as _)
+                });
+            let inputs = inputs.collect::<Result<Vec<_>>>()?;
+            match unsorted {
+                true => node
+                    .replace_children(
+                        inputs,
+                        ReplaceChildrenOptions::new(ChildrenPropertiesMode::Recompute),
+                    )
+                    .map(Transformed::yes),
+                false => Ok(Transformed::no(node)),
+            }
+        })?;
+        Ok(sorted.data)
+    }
+
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn schema_check(&self) -> bool {
+        self.0.schema_check()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{QueryLimits, Value, ask_snapshot};
     use owc_store::Readers;
     use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn stacked_outer_joins_over_limited_groups_can_be_planned() {
+        let limits = QueryLimits::of_this_machine().unwrap();
+        let sql = "SELECT count(*), count(a.n), count(b.n) FROM (
+                SELECT l.capture_id, max(r.node_index) AS node_index
+                FROM dom l JOIN dom r ON r.node_index = l.node_index
+                GROUP BY l.capture_id ORDER BY capture_id, node_index LIMIT 60
+            ) x
+            LEFT JOIN (SELECT capture_id AS c, node_index AS n FROM dom) a
+                ON a.c = x.capture_id AND a.n = x.node_index
+            LEFT JOIN (SELECT capture_id AS c, node_index AS n FROM dom) b
+                ON b.c = x.capture_id AND b.n = x.node_index";
+        let deadline = Instant::now() + limits.time;
+        ask_snapshot(vec![], sql, limits, deadline, Readers::new().enter())
+            .await
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn null_aware_not_in_keeps_sql_semantics_under_tight_memory() {

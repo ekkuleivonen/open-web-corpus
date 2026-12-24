@@ -20,7 +20,7 @@ For a question that uses [`search`](#search), the first number counts captures t
 
 Use the same read-only SQL over OWC tables and views whether the captures are here or on another peer.
 
-Holders can select and compute columns, filter (including timestamps, `IN` lists up to 1,024 items, and pure expressions), join tables on `capture_id` (including extra join conditions such as DOM subtree ranges), compute partial `GROUP BY` / `DISTINCT` / `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` summaries, narrow `row_number() OVER (PARTITION BY url …) = 1` candidates (used by `pages`), and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, an `IN` list up to 1,024 items, and an ordered selection up to 16 sort keys and 100,000 candidates.
+Holders can select and compute columns, filter (including timestamps, `IN` lists up to 1,024 items, and pure expressions), join tables on `capture_id` (including extra join conditions such as DOM subtree ranges), match [CSS selectors](#pick-elements-with-css), compute partial `GROUP BY` / `DISTINCT` / `COUNT` / `SUM` / `MIN` / `MAX` / `AVG` summaries, narrow `row_number() OVER (PARTITION BY url …) = 1` candidates (used by `pages`), and send candidates for `ORDER BY … LIMIT`. For example, a holder can test `d.text LIKE '%silver lighthouse%'` in a join and send only the matching IDs and URLs. These operations have limits: a literal `LIKE` or `ILIKE` pattern can use up to 4,096 bytes on a holder, an `IN` list up to 1,024 items, and an ordered selection up to 16 sort keys and 100,000 candidates.
 
 If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a non-pushable condition can transfer whole columns, even for rows that don’t match. No archive chunks are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
 
@@ -316,6 +316,42 @@ JOIN links l
  AND l.node_index BETWEEN nav.node_index AND nav.subtree_end_index
 WHERE nav.capture_id = '…' AND nav.name = 'nav';
 ```
+
+### Pick elements with `css`
+
+`css` tests a node against a [CSS selector](glossary.md). It is true or false, so it goes wherever a condition does:
+
+```sql
+SELECT p.url, d.text
+FROM dom d
+JOIN pages p USING (capture_id)
+WHERE p.site = 'example.com' AND css('article h2');
+```
+
+With more than one `dom` in the question, name the node each selector tests. Every product beside its price, on pages that put both in one `.product`:
+
+```sql
+SELECT product.capture_id, name.text AS name, price.text AS price
+FROM dom product
+JOIN dom name
+  ON name.capture_id = product.capture_id
+ AND name.node_index BETWEEN product.node_index AND product.subtree_end_index
+JOIN dom price
+  ON price.capture_id = product.capture_id
+ AND price.node_index BETWEEN product.node_index AND product.subtree_end_index
+WHERE css(product.node_index, '.product')
+  AND css(name.node_index, '.product h3')
+  AND css(price.node_index, '.product .price');
+```
+
+- It tests the node that the row’s own `capture_id` and `node_index` name, whatever the question did to them, so `SELECT target_url FROM links WHERE css('nav a')` gives the links inside `<nav>`. It is `NULL` when either is, and when no such node exists.
+- The short form tests the only `dom` in the question. Beside a `dom`, name a link’s node with `css(l.node_index, …)`. When you name a node, its page comes from the `capture_id` of the same table.
+- If the rows no longer show both columns, it tests the `dom` row they came from, as long as there is only one it could be. After a `GROUP BY` that drops them there is none, and the question is an error.
+- The selector can be any text, such as a column with one selector for each site, and is worked out once for each row. A `NULL` selector gives `NULL`. An unusable selector written in `css` itself is refused before any indexer is asked. One from a list, a `CASE` or a column is an error only when a row uses it.
+- It knows the page as it was saved. Attributes, siblings, `:has()`, `:not()`, `:is()`, `:nth-child()` and `:empty` work. States and generated parts that need a live browser, such as `:hover` and `::before`, are errors, even inside `:not()` or `:is()`, and so are namespace prefixes. In SVG and XML, an attribute with a prefix, such as `xlink:href`, matches `[*|href]`. Names in XML pages keep their case. A selector never matches what sits in a `<template>`.
+- For a plain element name, `d.name = 'h2'` is faster: `css` reads every node of the pages it tests, because a match can depend on the nodes around it. Limit the question to the sites or captures you need.
+- Selectors written in the question, including a `VALUES` list of up to 64 usable ones, are matched by the indexers. Any other selector is matched on the asking peer. It receives the `dom` rows in question and keeps those pages in memory until the answer is complete, so a question over many pages can pass the memory limit.
+- A subquery that returns one value, such as `(SELECT count(*) …)`, can take its selector from a column of the outer question. A selector worked out there in another way can be refused, as `LIKE` is. Join the two instead.
 
 ### `json`
 

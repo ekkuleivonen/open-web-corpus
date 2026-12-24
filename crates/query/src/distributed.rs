@@ -36,6 +36,7 @@ pub const MAX_INPUTS: usize = 32;
 
 pub struct Question {
     pub reads_collection: bool,
+    strays: bool,
     original: LogicalPlan,
     plan: LogicalPlan,
     context: SessionContext,
@@ -56,13 +57,15 @@ pub async fn question_with_views(
         .sql_with_options(sql, only_questions())
         .await
         .map_err(|e| crate::views::broken_view_error(sql, &resolved_views, limits.said(&e)))?;
-    let reads_collection = scans_collection(frame.logical_plan(), true);
+    let strays = crate::css::strays(frame.logical_plan()).map_err(|e| limits.said(&e))?;
+    let reads_collection = strays || scans_collection(frame.logical_plan(), true);
     let plan = context
         .state()
         .optimize(frame.logical_plan())
         .map_err(|e| limits.said(&e))?;
     Ok(Question {
         reads_collection,
+        strays,
         original: frame.into_unoptimized_plan(),
         plan,
         context,
@@ -565,7 +568,7 @@ impl Question {
         } else {
             &self.plan
         };
-        if has_subquery(plan) {
+        if self.strays || has_subquery(plan) {
             None
         } else {
             restriction(plan)
@@ -604,7 +607,11 @@ impl Question {
         let mut fragments = Vec::new();
         let mut operations = Operations::new();
         let replace = |node: LogicalPlan| -> Result<Transformed<LogicalPlan>> {
-            assign(node, &mut fragments, &mut operations)
+            let node = assign(node, &mut fragments, &mut operations)?;
+            if node.transformed {
+                return Ok(node);
+            }
+            crate::css::apart(node.data)
         };
         let upper = self
             .plan

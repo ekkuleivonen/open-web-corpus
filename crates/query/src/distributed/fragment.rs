@@ -170,6 +170,10 @@ fn check_expr(expr: &Expr, total: &mut usize) -> Result<()> {
                 bad = Some("unbounded allocation function not allowed in remote SQL");
                 return Ok(TreeNodeRecursion::Stop);
             }
+            Expr::ScalarFunction(func) if func.name().starts_with("__css") => {
+                bad = Some("css selectors from collected data stay with the asker");
+                return Ok(TreeNodeRecursion::Stop);
+            }
             Expr::InList(list) if list.list.len() > MAX_IN_LIST => {
                 bad = Some("IN list too large in remote SQL");
                 return Ok(TreeNodeRecursion::Stop);

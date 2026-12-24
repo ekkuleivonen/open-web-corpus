@@ -382,3 +382,38 @@ async fn a_new_first_archiver_hides_no_page_and_reports_no_empty_segment_as_miss
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn search_and_css_agree_when_a_subquery_names_another_site() -> Result<()> {
+    let ([a, b, reader], stores) = peers().await?;
+    let holders = [&a, &b];
+    share(&[&a, &b, &reader], &holders);
+    for (peer, store) in holders.into_iter().zip(&stores) {
+        for n in 0..4 {
+            let html = format!("<h2>Plan {n}</h2><p>refund terms</p><h2 class='old'>Past</h2>");
+            for site in ["one.test", "two.test", "three.test"] {
+                add(store, &format!("https://{site}/{n}"), 1, &html)?;
+            }
+        }
+        build(peer, store, RowsPolicy::default()).await?;
+        build_text(peer, store)?;
+    }
+    let heading = |text: &str| vec![Value::Text(text.into())];
+    let plans: Vec<_> = (0..4).map(|n| heading(&format!("Plan {n}"))).collect();
+    let current = "SELECT d.text FROM search('refund') s JOIN dom d USING (capture_id) \
+                   WHERE s.site = 'one.test' AND css(d.node_index, 'h2:not(.old)') ORDER BY 1";
+    let also_two = "SELECT DISTINCT d.text FROM captures c JOIN dom d USING (capture_id) \
+                    WHERE c.site = 'one.test' AND d.text IN (\
+                        SELECT e.text FROM search('refund') s JOIN dom e USING (capture_id) \
+                        WHERE s.site = 'two.test' AND css(e.node_index, 'h2:not(.old)')) \
+                    ORDER BY 1";
+    for (sql, sites) in [(current, 1), (also_two, 2)] {
+        let run = start(&reader, sql).await?;
+        let QueryStatus::Holders { holders, .. } = run.status.clone() else {
+            panic!("the question read no site")
+        };
+        assert_eq!(holders.len(), sites, "{sql}");
+        assert_eq!(collect(run).await?.0, plans, "{sql}");
+    }
+    Ok(())
+}
