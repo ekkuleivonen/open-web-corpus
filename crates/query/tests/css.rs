@@ -427,6 +427,92 @@ const SHAPES: &[(&str, Option<&str>)] = &[
             "WITH RECURSIVE up AS (SELECT capture_id, node_index, parent_index, kind, name FROM dom WHERE kind = 'element' AND name = 'title' UNION ALL SELECT p.capture_id, p.node_index, p.parent_index, p.kind, p.name FROM up JOIN dom p ON p.capture_id = up.capture_id AND p.node_index = up.parent_index) SELECT capture_id, node_index FROM up WHERE NOT (kind = 'element' AND name = 'title')",
         ),
     ),
+    (
+        "SELECT s.sel, d.capture_id, d.node_index FROM dom d CROSS JOIN (VALUES ('h2'), ('title')) s(sel) WHERE css(d.node_index, s.sel)",
+        Some(
+            "SELECT s.sel, d.capture_id, d.node_index FROM dom d CROSS JOIN (VALUES ('h2'), ('title')) s(sel) WHERE d.kind = 'element' AND d.name = s.sel",
+        ),
+    ),
+    (
+        "SELECT c.url, d.node_index FROM dom d JOIN captures c USING (capture_id) JOIN (VALUES ('/', 'h2'), ('/news', 'title')) s(path, sel) ON s.path = c.path WHERE css(d.node_index, s.sel)",
+        Some(
+            "SELECT c.url, d.node_index FROM dom d JOIN captures c USING (capture_id) JOIN (VALUES ('/', 'h2'), ('/news', 'title')) s(path, sel) ON s.path = c.path WHERE d.kind = 'element' AND d.name = s.sel",
+        ),
+    ),
+    (
+        "SELECT s.sel, count(d.node_index) FROM (VALUES ('h2'), ('zzz')) s(sel) LEFT JOIN dom d ON css(d.node_index, s.sel) GROUP BY s.sel",
+        Some(
+            "SELECT s.sel, count(d.node_index) FROM (VALUES ('h2'), ('zzz')) s(sel) LEFT JOIN dom d ON d.kind = 'element' AND d.name = s.sel GROUP BY s.sel",
+        ),
+    ),
+    (
+        "SELECT s.sel, d.node_index FROM (VALUES ('h2'), ('zzz')) s(sel) JOIN dom d ON css(d.node_index, s.sel)",
+        Some(
+            "SELECT s.sel, d.node_index FROM (VALUES ('h2'), ('zzz')) s(sel) JOIN dom d ON d.kind = 'element' AND d.name = s.sel",
+        ),
+    ),
+    (
+        "SELECT d.node_index FROM dom d WHERE css(d.node_index, CASE WHEN d.depth < 9 THEN 'h2' ELSE 'title' END)",
+        Some(
+            "SELECT node_index FROM dom WHERE kind = 'element' AND name = CASE WHEN depth < 9 THEN 'h2' ELSE 'title' END",
+        ),
+    ),
+    (
+        "SELECT s.sel, count(*) FILTER (WHERE css(d.node_index, s.sel)), count(*) FILTER (WHERE NOT css(d.node_index, s.sel)) FROM dom d CROSS JOIN (VALUES ('h2'), ('title')) s(sel) WHERE d.kind = 'element' GROUP BY s.sel",
+        Some(
+            "SELECT s.sel, count(*) FILTER (WHERE d.name = s.sel), count(*) FILTER (WHERE d.name <> s.sel) FROM dom d CROSS JOIN (VALUES ('h2'), ('title')) s(sel) WHERE d.kind = 'element' GROUP BY s.sel",
+        ),
+    ),
+    (
+        "SELECT css(d.node_index, s.sel) AS hit, count(*) FROM dom d CROSS JOIN (VALUES ('h2'), (NULL)) s(sel) WHERE d.kind = 'element' GROUP BY hit",
+        Some(
+            "SELECT d.name = s.sel AS hit, count(*) FROM dom d CROSS JOIN (VALUES ('h2'), (NULL)) s(sel) WHERE d.kind = 'element' GROUP BY hit",
+        ),
+    ),
+    (
+        "SELECT l.target_url FROM links l CROSS JOIN (VALUES ('h2 a')) s(sel) WHERE css(l.node_index, s.sel)",
+        Some(LINKS_IN_HEADINGS),
+    ),
+    (
+        "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel)) AS n FROM (VALUES ('h2'), ('zzz')) s(sel)",
+        Some(
+            "SELECT s.sel, (SELECT count(*) FROM dom d WHERE d.kind = 'element' AND d.name = s.sel) AS n FROM (VALUES ('h2'), ('zzz')) s(sel)",
+        ),
+    ),
+    (
+        "SELECT s.sel FROM (VALUES ('h2'), ('zzz')) s(sel) WHERE NOT EXISTS (SELECT 1 FROM dom d WHERE css(d.node_index, s.sel))",
+        Some(
+            "SELECT s.sel FROM (VALUES ('h2'), ('zzz')) s(sel) WHERE NOT EXISTS (SELECT 1 FROM dom d WHERE d.kind = 'element' AND d.name = s.sel)",
+        ),
+    ),
+    (
+        "SELECT s.sel FROM (VALUES ('h2'), ('zzz')) s(sel) WHERE EXISTS (SELECT 1 FROM dom d WHERE css(d.node_index, s.sel) OR d.name = 'qqq')",
+        Some(
+            "SELECT s.sel FROM (VALUES ('h2'), ('zzz')) s(sel) WHERE EXISTS (SELECT 1 FROM dom d WHERE (d.kind = 'element' AND d.name = s.sel) OR d.name = 'qqq')",
+        ),
+    ),
+    (
+        "SELECT d.node_index FROM dom d WHERE EXISTS (SELECT 1 FROM (VALUES ('h2'), ('title')) s(sel) WHERE css(d.node_index, s.sel))",
+        Some(
+            "SELECT d.node_index FROM dom d WHERE EXISTS (SELECT 1 FROM (VALUES ('h2'), ('title')) s(sel) WHERE d.kind = 'element' AND d.name = s.sel)",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (VALUES ('h')) s(a) LEFT JOIN (SELECT d.*, '2' AS b FROM dom d) d ON css(d.node_index, s.a || d.b)",
+        Some(
+            "SELECT count(*) FROM (VALUES ('h')) s(a) LEFT JOIN (SELECT d.*, '2' AS b FROM dom d) d ON d.kind = 'element' AND d.name = s.a || d.b",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM dom d JOIN (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title')) s ON css(d.node_index, s.sel)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name IN ('h2', 'title')"),
+    ),
+    (
+        "SELECT (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel)) AS n FROM (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title')) s",
+        Some(
+            "SELECT count(*) AS n FROM dom WHERE kind = 'element' AND name IN ('h2', 'title') GROUP BY name",
+        ),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -467,6 +553,7 @@ async fn every_shape_of_question_agrees_with_plain_sql_alone_and_split_between_i
     });
     let mut wrong = Vec::new();
     for (sql, plain) in SHAPES {
+        let started = Instant::now();
         let plain = plain.map_or_else(|| without_css(sql), str::to_owned);
         assert!(*sql != plain || sql.contains("views.headings"), "{sql}");
         let expected = alone(&indexers, &plain, &plain_views).await.unwrap();
@@ -485,6 +572,7 @@ async fn every_shape_of_question_agrees_with_plain_sql_alone_and_split_between_i
                 Err(error) => wrong.push(format!("{how}: {error}: {sql}")),
             }
         }
+        println!("{:?} {sql}", started.elapsed());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -514,6 +602,10 @@ async fn a_question_css_cannot_answer_says_why() {
             "name one, as in css(d.node_index, 'h2')",
         ),
         ("SELECT url FROM pages WHERE css('h2')", "do not have both"),
+        (
+            "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
+            "'a:hover': saved pages have no such state",
+        ),
         (
             "SELECT 1 FROM (SELECT name, count(*) FROM dom GROUP BY name) WHERE css('h2')",
             "do not have both",
