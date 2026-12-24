@@ -95,8 +95,8 @@ function createMockAgentBridge(initialHarnesses) {
       calls.startSession.push({ ...args, sessionId });
       return sessionId;
     },
-    prompt: async (sessionId, prompt) => {
-      calls.prompt.push({ sessionId, prompt });
+    prompt: async (sessionId, prompt, contexts) => {
+      calls.prompt.push({ sessionId, prompt, contexts: contexts ? [...contexts] : [] });
       if (nextPromptError) {
         const err = nextPromptError;
         nextPromptError = null;
@@ -496,7 +496,7 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     buildBrowseContextChip,
     buildRowContextChip,
     buildSqlContextChip,
-    formatPromptWithContexts,
+    toPromptContexts,
     startAgentTurn,
     applyAgentEvent,
     updateAgentPermissionState,
@@ -533,12 +533,16 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
   assert.equal(isBlankAgentStartPage(handoff), false);
   assert.equal(agentTabTitle(handoff), "Agent · A Light in the Attic");
 
-  const formatted = formatPromptWithContexts("Compare prices", [pageChip, rowChip, sqlChip]);
-  assert.match(formatted, /Browse page: https:\/\/books\.example\/catalogue\/book-1 \(site: books\.example, capture: cap-9/);
-  assert.match(formatted, /Selected dom row: node_index=7, name=p, text=£51\.77/);
-  assert.match(formatted, /SQL query:/);
-  assert.match(formatted, /Result: 2 rows · 1\/1 indexers answered/);
-  assert.match(formatted, /Compare prices$/);
+  const structured = toPromptContexts([pageChip, rowChip, sqlChip]);
+  assert.equal(structured.length, 3);
+  assert.equal(structured[0].kind, "browse");
+  assert.equal(structured[0].url, "https://books.example/catalogue/book-1");
+  assert.equal(structured[0].captureId, "cap-9");
+  assert.equal(structured[1].kind, "browse");
+  assert.equal(structured[1].row.table, "dom");
+  assert.deepEqual(structured[1].row.fields, { node_index: "7", name: "p", text: "£51.77" });
+  assert.equal(structured[2].kind, "sql");
+  assert.equal(structured[2].summary, "2 rows · 1/1 indexers answered");
 
   let tab = startAgentTurn(
     handoff,
@@ -962,8 +966,12 @@ test("Browse PageView, Browse RowsView and SQL QueryScreen hand off context to A
   await ui.click("Send");
 
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
-  assert.match(ui.mockAgent.calls.prompt[0].prompt, /Browse page: https:\/\/acme\.example\/pricing/);
-  assert.match(ui.mockAgent.calls.prompt[0].prompt, /Explain this pricing page/);
+  assert.equal(ui.mockAgent.calls.prompt[0].prompt, "Explain this pricing page");
+  assert.equal(ui.mockAgent.calls.prompt[0].contexts.length, 2);
+  assert.equal(ui.mockAgent.calls.prompt[0].contexts[0].kind, "browse");
+  assert.equal(ui.mockAgent.calls.prompt[0].contexts[0].url, "https://acme.example/pricing");
+  assert.equal(ui.mockAgent.calls.prompt[0].contexts[1].kind, "browse");
+  assert.equal(ui.mockAgent.calls.prompt[0].contexts[1].row.table, "dom");
 });
 
 test("Agent streams text, renders SQL card, handles Crawl approval and live progress, renders VisualCard and Floating Outputs Island, and supports Stop", async (t) => {
@@ -2095,8 +2103,13 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   await flush();
 
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
-  assert.match(ui.mockAgent.calls.prompt[1].prompt, /books\.toscrape\.com\/k9f2a1 finished/);
-  assert.match(ui.mockAgent.calls.prompt[1].prompt, /20 indexed, 0 awaiting indexing/);
+  assert.equal(ui.mockAgent.calls.prompt[1].prompt, "");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts.length, 1);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].crawlKey, "books.toscrape.com/k9f2a1");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].outcome, "finished");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyCaptures, 20);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].awaitingIndexing, 0);
   assert.ok(document.querySelector('[data-crawl-wakeup="books.toscrape.com/k9f2a1"]') !== null);
   assert.ok(island.querySelector('button[aria-label*="watching crawl"]') === null);
 
@@ -2206,7 +2219,10 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   await flush();
 
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
-  assert.match(ui.mockAgent.calls.prompt[1].prompt, /site\.two\/c2 reached its page limit/);
+  assert.equal(ui.mockAgent.calls.prompt[1].prompt, "");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].crawlKey, "site.two/c2");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].outcome, "limitReached");
   assert.ok(document.querySelector('[data-crawl-wakeup="site.one/c1"]') === null);
   assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
 });
@@ -2260,8 +2276,9 @@ test("stalled indexing after end note wakes agent with partial-indexing note", a
   await flush();
 
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
-  assert.match(ui.mockAgent.calls.prompt[1].prompt, /3 awaiting indexing/);
-  assert.match(ui.mockAgent.calls.prompt[1].prompt, /Indexing has not progressed recently/);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].awaitingIndexing, 3);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].stalledIndexing, true);
 });
 
 test("inactive Agent tab shows watching dot while crawl runs and green dot when wake-up finishes, clearing on focus", async (t) => {
@@ -2823,6 +2840,8 @@ test("repeated Ask Agent from SQL updates attached SQL context chip before sendi
   });
   await ui.click("Send");
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
-  assert.match(ui.mockAgent.calls.prompt[0].prompt, /GROUP BY site/);
-  assert.doesNotMatch(ui.mockAgent.calls.prompt[0].prompt, /LIMIT 5/);
+  assert.equal(ui.mockAgent.calls.prompt[0].prompt, "Explain this query");
+  assert.equal(ui.mockAgent.calls.prompt[0].contexts[0].kind, "sql");
+  assert.match(ui.mockAgent.calls.prompt[0].contexts[0].sql, /GROUP BY site/);
+  assert.doesNotMatch(ui.mockAgent.calls.prompt[0].contexts[0].sql, /LIMIT 5/);
 });

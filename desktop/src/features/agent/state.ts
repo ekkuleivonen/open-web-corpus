@@ -1,4 +1,4 @@
-import type { AgentEvent } from "@/features/agent/bridge";
+import type { AgentEvent, AgentPromptContext, CrawlWakeupPromptContext } from "@/features/agent/bridge";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
 import type { Value } from "@/lib/control";
 
@@ -166,6 +166,7 @@ export type AgentQueuedPrompt = {
   crawlWakeup?: {
     crawlKey: string;
     summary: string;
+    context: CrawlWakeupPromptContext;
   };
 };
 
@@ -369,39 +370,26 @@ export function buildSqlContextChip(input: {
   };
 }
 
-export function formatPromptWithContexts(prompt: string, contexts: readonly AgentContextChip[]): string {
-  const trimmed = prompt.trim();
-  if (contexts.length === 0) return trimmed;
-
-  const lines: string[] = ["Context attached by the user:"];
-  for (const chip of contexts) {
+export function toPromptContexts(contexts: readonly AgentContextChip[]): AgentPromptContext[] {
+  return contexts.map((chip) => {
     if (chip.kind === "browse") {
-      const meta: string[] = [`site: ${chip.site}`];
-      if (chip.captureId) meta.push(`capture: ${chip.captureId}`);
-      if (chip.observedAt) meta.push(`observed: ${chip.observedAt}`);
-      lines.push(`- Browse page: ${chip.url} (${meta.join(", ")})`);
-      if (chip.row) {
-        const pairs = Object.entries(chip.row.fields)
-          .map(([key, value]) => `${key}=${value}`)
-          .join(", ");
-        lines.push(`  Selected ${chip.row.table} row: ${pairs || "(empty)"}`);
-      }
-    } else {
-      lines.push("- SQL query:");
-      for (const sqlLine of chip.sql.split("\n")) {
-        lines.push(`  ${sqlLine}`);
-      }
-      if (chip.error) {
-        lines.push(`  Error: ${chip.error}`);
-      } else if (chip.summary) {
-        lines.push(`  Result: ${chip.summary}`);
-      }
+      return {
+        kind: "browse",
+        url: chip.url,
+        site: chip.site,
+        title: chip.title ?? null,
+        captureId: chip.captureId ?? null,
+        observedAt: chip.observedAt ?? null,
+        row: chip.row ? { table: chip.row.table, fields: { ...chip.row.fields } } : null,
+      };
     }
-  }
-
-  lines.push("");
-  lines.push(trimmed);
-  return lines.join("\n");
+    return {
+      kind: "sql",
+      sql: chip.sql,
+      summary: chip.summary ?? null,
+      error: chip.error ?? null,
+    };
+  });
 }
 
 export function createAgentTab(
@@ -673,7 +661,7 @@ export function enqueueAgentCrawlWakeup(
   tab: AgentTab,
   crawlKey: string,
   summary: string,
-  text: string,
+  context: CrawlWakeupPromptContext,
 ): AgentTab {
   if (tab.queuedPrompts.some((entry) => entry.crawlWakeup?.crawlKey === crawlKey)) return tab;
   const seq = tab.nextItemSeq;
@@ -683,9 +671,9 @@ export function enqueueAgentCrawlWakeup(
       ...tab.queuedPrompts,
       {
         id: `agent-queue-${tab.id}-${seq}`,
-        text,
+        text: "",
         contexts: [],
-        crawlWakeup: { crawlKey, summary },
+        crawlWakeup: { crawlKey, summary, context },
       },
     ],
     nextItemSeq: seq + 1,

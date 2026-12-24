@@ -26,6 +26,7 @@ use crate::claude::{
 use crate::codex::{
     CodexDriverConfig, DEFAULT_STARTUP_TIMEOUT as CODEX_STARTUP_TIMEOUT, run_codex_driver,
 };
+use crate::context::PromptTurn;
 use crate::harness::{LaunchPlan, format_acp_error, plan_agent};
 use crate::policy::{SessionPolicy, ToolPolicy};
 use crate::shell_path::ensure_private_dir;
@@ -749,10 +750,15 @@ impl AgentSession {
     }
 
     pub fn send_prompt(&self, text: String) -> Result<(), String> {
+        self.send_turn(PromptTurn::text(text))
+    }
+
+    pub fn send_turn(&self, turn: PromptTurn) -> Result<(), String> {
+        let rendered = turn.render()?;
         let Some(tx) = &self.cmd_tx else {
             return Err("AI session is closed".into());
         };
-        tx.send(SessionCommand::Prompt(text))
+        tx.send(SessionCommand::Prompt(rendered))
             .map_err(|_| "AI session is closed".to_owned())
     }
 

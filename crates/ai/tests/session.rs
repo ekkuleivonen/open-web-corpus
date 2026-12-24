@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use owc_ai::{
     ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, HarnessCapabilities,
-    McpServerSpec, OVERRIDE_HARNESS_ID, SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent,
-    SessionPolicy, StopReason, ToolCallStatus, ToolPolicy, ai_instructions, detect_harnesses,
-    extract_output_text, format_acp_error, format_harness_error, schema_tables,
+    McpServerSpec, OVERRIDE_HARNESS_ID, PromptSpec, SCHEMA_RESOURCE_URI, SessionConfig,
+    SessionEvent, SessionPolicy, StopReason, ToolCallStatus, ToolPolicy, compose_instructions,
+    detect_harnesses, extract_output_text, format_acp_error, format_harness_error, schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -729,8 +729,15 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
 
 #[test]
 fn shared_instructions_include_schema_reference_and_tables() {
+    let policy = SessionPolicy::owc(
+        Path::new("/bin/owc").to_path_buf(),
+        vec!["mcp".into()],
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
     let tables = schema_tables();
+    let instructions = compose_instructions(&PromptSpec::chat(&policy));
     assert!(tables.starts_with("## Reading the tables"));
-    assert!(ai_instructions().contains(SCHEMA_RESOURCE_URI));
-    assert!(ai_instructions().contains(tables));
+    assert!(instructions.contains(SCHEMA_RESOURCE_URI));
+    assert!(instructions.contains(tables));
 }
