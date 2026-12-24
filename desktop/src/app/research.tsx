@@ -1064,7 +1064,7 @@ export function ResearchProvider({
       type: "agent-settle-crawl",
       id: researchId,
       itemId,
-      captured: status.captures,
+      captured: status.captures - status.redirects - status.flagged,
       capped: status.state === "LimitReached",
     });
 

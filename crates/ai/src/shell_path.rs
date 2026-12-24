@@ -1,0 +1,436 @@
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io::Read;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+const LOGIN_SHELL_TIMEOUT: Duration = Duration::from_secs(3);
+const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(2);
+const PATH_MARKER_START: &str = "__OWC_PATH_START__";
+const PATH_MARKER_END: &str = "__OWC_PATH_END__";
+const MAX_PROBE_BYTES: usize = 256 * 1024;
+
+#[derive(Default)]
+struct PathCacheState {
+    generation: u64,
+    value: Option<Option<OsString>>,
+}
+
+static CACHED_LOGIN_PATH: OnceLock<Mutex<PathCacheState>> = OnceLock::new();
+static PROBE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<PathCacheState> {
+    CACHED_LOGIN_PATH.get_or_init(|| Mutex::new(PathCacheState::default()))
+}
+
+fn probe_lock() -> &'static Mutex<()> {
+    PROBE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+}
+
+pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|error| format!("creating {}: {error}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+        .map_err(|error| format!("setting permissions on {}: {error}", path.display()))?;
+    Ok(())
+}
+
+fn run_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    stop_marker: Option<&str>,
+) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 4096];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(chunk[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let deadline = Instant::now() + timeout;
+    let mut buf = Vec::new();
+    let mut saw_eof = false;
+    let mut saw_marker = false;
+
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remaining) {
+            Ok(chunk) => {
+                let keep = MAX_PROBE_BYTES.saturating_sub(buf.len()).min(chunk.len());
+                buf.extend_from_slice(&chunk[..keep]);
+                if let Some(marker) = stop_marker
+                    && let Ok(text) = std::str::from_utf8(&buf)
+                    && text.contains(marker)
+                {
+                    saw_marker = true;
+                    break;
+                }
+                if buf.len() >= MAX_PROBE_BYTES {
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                saw_eof = true;
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                break;
+            }
+        }
+    }
+
+    let mut exited_ok = false;
+    let wait_deadline = Instant::now()
+        + Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now()));
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exited_ok = status.success();
+                break;
+            }
+            Ok(None) => {
+                if Instant::now() >= wait_deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    if !saw_marker && !(saw_eof && exited_ok) {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
+fn shell_capture_command(shell: &str) -> String {
+    let base = Path::new(shell)
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if base == "fish" {
+        format!(
+            "printf '%s\\n' '{PATH_MARKER_START}'; string join ':' $PATH; printf '%s\\n' '{PATH_MARKER_END}'"
+        )
+    } else if base.starts_with("nu") {
+        format!(
+            "print '{PATH_MARKER_START}'; print ($env.PATH | str join ':'); print '{PATH_MARKER_END}'"
+        )
+    } else {
+        format!(
+            "printf '%s\\n' '{PATH_MARKER_START}'; printf '%s\\n' \"$PATH\"; printf '%s\\n' '{PATH_MARKER_END}'"
+        )
+    }
+}
+
+fn extract_marked_path(output: &str) -> Option<OsString> {
+    let start = output.find(PATH_MARKER_START)? + PATH_MARKER_START.len();
+    let rest = &output[start..];
+    let rest = rest
+        .strip_prefix("\r\n")
+        .or_else(|| rest.strip_prefix('\n'))?;
+    let end = rest.find(PATH_MARKER_END)?;
+    let value = rest[..end].trim_end_matches(['\r', '\n']);
+    if value.is_empty() {
+        return None;
+    }
+    Some(OsString::from(value))
+}
+
+fn login_shell_candidates() -> Vec<String> {
+    let mut candidates = Vec::new();
+    if let Ok(shell) = std::env::var("SHELL") {
+        let trimmed = shell.trim();
+        if !trimmed.is_empty() {
+            candidates.push(trimmed.to_owned());
+        }
+    }
+    let fallback = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/bash"
+    };
+    if !candidates.iter().any(|c| c == fallback) {
+        candidates.push(fallback.to_owned());
+    }
+    candidates
+}
+
+fn probe_shell(shell: &str, timeout: Duration) -> Option<OsString> {
+    if !is_executable_file(Path::new(shell)) {
+        return None;
+    }
+    let command = shell_capture_command(shell);
+    let output = run_with_timeout(shell, &["-ilc", &command], timeout, Some(PATH_MARKER_END))?;
+    extract_marked_path(&output)
+}
+
+fn probe_login_shell_path() -> Option<OsString> {
+    if std::env::var_os("OWC_AI_NO_LOGIN_SHELL").is_some() {
+        return None;
+    }
+    for shell in login_shell_candidates() {
+        if let Some(path) = probe_shell(&shell, LOGIN_SHELL_TIMEOUT) {
+            return Some(path);
+        }
+    }
+    if cfg!(target_os = "macos")
+        && let Some(output) = run_with_timeout(
+            "/bin/launchctl",
+            &["getenv", "PATH"],
+            LAUNCHCTL_TIMEOUT,
+            None,
+        )
+    {
+        let trimmed = output.trim();
+        if !trimmed.is_empty() {
+            return Some(OsString::from(trimmed));
+        }
+    }
+    None
+}
+
+fn cached_login_path(force_refresh: bool) -> Option<OsString> {
+    if std::env::var_os("OWC_AI_NO_LOGIN_SHELL").is_some() {
+        return None;
+    }
+    if !force_refresh
+        && let Ok(guard) = cache().lock()
+        && let Some(value) = guard.value.as_ref()
+    {
+        return value.clone();
+    }
+    let _probe_guard = probe_lock().lock().ok();
+    let start_gen = {
+        let Ok(guard) = cache().lock() else {
+            return None;
+        };
+        if !force_refresh && let Some(value) = guard.value.as_ref() {
+            return value.clone();
+        }
+        guard.generation
+    };
+    let probed = probe_login_shell_path();
+    if let Ok(mut guard) = cache().lock()
+        && guard.generation == start_gen
+    {
+        guard.generation += 1;
+        guard.value = Some(probed.clone());
+    }
+    probed
+}
+
+fn standard_cli_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if cfg!(target_os = "macos") {
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/sbin"));
+    } else {
+        dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+    }
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    if let Some(home) = home {
+        for rel in [
+            ".local/bin",
+            ".claude/local",
+            ".codex/packages/standalone/current/bin",
+            ".antigravity/bin",
+            ".gemini/antigravity/bin",
+        ] {
+            dirs.push(home.join(rel));
+        }
+    }
+    dirs.into_iter().filter(|dir| dir.is_dir()).collect()
+}
+
+pub(crate) fn merge_paths(
+    inherited: Option<&OsStr>,
+    probed: Option<&OsStr>,
+    extra_dirs: &[PathBuf],
+) -> OsString {
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in [inherited, probed].into_iter().flatten() {
+        for dir in std::env::split_paths(raw) {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
+            if seen.insert(dir.clone()) {
+                entries.push(dir);
+            }
+        }
+    }
+    for dir in extra_dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if seen.insert(dir.clone()) {
+            entries.push(dir.clone());
+        }
+    }
+    std::env::join_paths(entries).unwrap_or_else(|_| inherited.unwrap_or_default().to_os_string())
+}
+
+pub fn warm_shell_path() {
+    let _ = cached_login_path(false);
+}
+
+pub fn refresh_shell_path() {
+    let _ = cached_login_path(true);
+}
+
+pub(crate) fn effective_path() -> OsString {
+    let inherited = std::env::var_os("PATH");
+    if std::env::var_os("OWC_AI_NO_LOGIN_SHELL").is_some() {
+        return inherited.unwrap_or_default();
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let probed = cached_login_path(false);
+    let extras = standard_cli_dirs(home.as_deref());
+    merge_paths(inherited.as_deref(), probed.as_deref(), &extras)
+}
+
+pub(crate) fn find_executable_in_path(name: &str, path_env: &OsStr) -> Option<PathBuf> {
+    for dir in std::env::split_paths(path_env) {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_marked_path_ignores_shell_banner_noise() {
+        let noisy = format!(
+            "Welcome to zsh\n{PATH_MARKER_START}\n/opt/homebrew/bin:/Users/test/.local/bin\n{PATH_MARKER_END}\nbye\n"
+        );
+        assert_eq!(
+            extract_marked_path(&noisy),
+            Some(OsString::from("/opt/homebrew/bin:/Users/test/.local/bin"))
+        );
+        assert_eq!(extract_marked_path("no markers here"), None);
+    }
+
+    #[test]
+    fn shell_capture_command_handles_posix_fish_and_nu() {
+        assert!(shell_capture_command("/bin/zsh").contains("\"$PATH\""));
+        assert!(shell_capture_command("/opt/homebrew/bin/fish").contains("string join ':' $PATH"));
+        assert!(shell_capture_command("/usr/local/bin/nu").contains("$env.PATH | str join ':'"));
+    }
+
+    #[test]
+    fn merge_paths_preserves_order_and_deduplicates() {
+        let merged = merge_paths(
+            Some(OsStr::new("/usr/bin:/bin")),
+            Some(OsStr::new(
+                "/opt/homebrew/bin:/usr/bin:/Users/test/.local/bin",
+            )),
+            &[
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ],
+        );
+        let dirs: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(
+            dirs,
+            vec![
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/Users/test/.local/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn find_executable_in_path_skips_relative_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("demo-cli");
+        fs::write(&bin, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(find_executable_in_path("demo-cli", OsStr::new(".")), None);
+        assert_eq!(
+            find_executable_in_path("demo-cli", dir.path().as_os_str()),
+            Some(bin)
+        );
+    }
+
+    #[test]
+    fn probe_shell_returns_fast_when_background_child_keeps_stdout_open_and_times_out_slow_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let bg_shell = dir.path().join("bg_shell");
+        fs::write(
+            &bg_shell,
+            format!(
+                "#!/bin/sh\nsleep 30 &\nprintf 'banner\\n{PATH_MARKER_START}\\n/custom/bin\\n{PATH_MARKER_END}\\n'\nexit 0\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&bg_shell, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let start = Instant::now();
+        let got = probe_shell(bg_shell.to_str().unwrap(), Duration::from_secs(2));
+        assert_eq!(got, Some(OsString::from("/custom/bin")));
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        let slow_shell = dir.path().join("slow_shell");
+        fs::write(&slow_shell, "#!/bin/sh\nsleep 10\n").unwrap();
+        fs::set_permissions(&slow_shell, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let slow_start = Instant::now();
+        let timed_out = probe_shell(slow_shell.to_str().unwrap(), Duration::from_millis(250));
+        assert_eq!(timed_out, None);
+        assert!(slow_start.elapsed() < Duration::from_secs(2));
+    }
+}

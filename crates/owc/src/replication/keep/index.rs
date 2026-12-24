@@ -118,7 +118,7 @@ impl Keep {
                         s.seal_site(&site)?;
                         return s.let_go(&site, &s.sealed_chunks(&site)?);
                     }
-                    if s.indexed(&site) {
+                    if s.has_tables(&site) {
                         s.discard_tables(&site)?;
                     }
                     Ok(0)

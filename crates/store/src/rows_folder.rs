@@ -225,6 +225,7 @@ static CAPTURES: LazyLock<SchemaRef> = LazyLock::new(|| {
         Field::new("query", DataType::Utf8, true),
         Field::new("requested_url", DataType::Utf8, true),
         Field::new("redirect_url", DataType::Utf8, true),
+        Field::new("follows", DataType::Utf8, true),
         Field::new(
             "observed_at",
             DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into())),
@@ -566,6 +567,11 @@ pub(crate) fn captures_batch(segment: &Segment, rows: &[&Stored]) -> io::Result<
             texts(urls.iter().map(|u| u.as_ref().and_then(Url::query))),
             texts(rows.iter().map(|s| Some(s.record.requested_url.as_str()))),
             texts(rows.iter().map(|s| s.record.redirect_url.as_deref())),
+            Arc::new(
+                rows.iter()
+                    .map(|s| s.record.follows.map(|id| crate::hex(&*id)))
+                    .collect::<StringArray>(),
+            ),
             Arc::new(observed_at),
             Arc::new(
                 rows.iter()

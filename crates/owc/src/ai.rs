@@ -6,9 +6,8 @@ use owc_ai::{AgentSession, SessionConfig, SessionEvent, StopReason, ToolCallStat
 use owc_control::{Client, peer_dir};
 
 pub use owc_ai::{
-    ANTIGRAVITY_ACP_VERSION, ArchiveKind, ArchiveSpec, CLAUDE_ACP_VERSION, CODEX_ACP_VERSION,
-    ToolKindDecision, antigravity_acp_spec, classify_tool, claude_acp_spec, ensure_cached_binary,
-    format_acp_error, normalize_owc_tool_name, safe_relative_path,
+    ToolKindDecision, classify_tool, format_acp_error, format_harness_error,
+    normalize_owc_tool_name,
 };
 
 use crate::format::format_client_error;

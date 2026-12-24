@@ -302,13 +302,14 @@ export function CrawlStatusCard({
               indexed={live.ready_captures}
               awaiting={live.awaiting_indexing}
               captured={live.captures}
+              places={live.places}
               limit={effectiveLimit}
               active={isActive}
               tiles={50}
               size="md"
             />
             <span className="type-telemetry text-[11px] text-muted-foreground">
-              <span className="font-medium text-foreground">{formatNumber(live.captures)}</span>
+              <span className="font-medium text-foreground">{formatNumber(effectiveLimit !== null ? live.places : live.captures)}</span>
               {effectiveLimit !== null ? ` / ${formatNumber(effectiveLimit)}` : " captured"}
             </span>
           </div>
@@ -331,7 +332,7 @@ export function CrawlStatusCard({
             {effectiveLimit !== null && (
               <span className="inline-flex items-center gap-1.5">
                 <CrawlTileSwatch kind="remaining" />
-                <span>{formatNumber(Math.max(0, effectiveLimit - live.captures))} remaining</span>
+                <span>{formatNumber(Math.max(0, effectiveLimit - live.places))} remaining</span>
               </span>
             )}
             {live.partial && (

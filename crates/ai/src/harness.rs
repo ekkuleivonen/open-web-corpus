@@ -1,19 +1,16 @@
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use serde::Serialize;
 
-use crate::archive::{
-    ANTIGRAVITY_ACP_VERSION, ArchiveSpec, CLAUDE_ACP_VERSION, antigravity_acp_spec,
-    claude_acp_spec, ensure_cached_binary, is_executable_file, is_verified_cached_binary,
-};
+use crate::shell_path::{effective_path, find_executable_in_path, is_executable_file};
 
 pub const CLAUDE_HARNESS_ID: &str = "claude";
 pub const CODEX_HARNESS_ID: &str = "codex";
 pub const ANTIGRAVITY_HARNESS_ID: &str = "antigravity";
 pub const OVERRIDE_HARNESS_ID: &str = "override";
-pub const CODEX_ACP_VERSION: &str = "2.16.1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,206 +18,37 @@ pub struct HarnessInfo {
     pub id: String,
     pub display_name: String,
     pub available: bool,
-    pub needs_download: bool,
     pub is_claude: bool,
     pub detail: String,
 }
 
-pub(crate) struct ResolvedAgent {
-    pub harness_id: String,
-    pub display_name: String,
-    pub agent: AcpAgent,
-    pub is_claude: bool,
-}
-
 pub(crate) enum LaunchPlan {
-    Ready(ResolvedAgent),
-    DownloadClaude {
-        cache_dir: PathBuf,
-        spec: ArchiveSpec,
+    Claude {
         cli: PathBuf,
+        path_env: OsString,
     },
-    StartCodexNpx {
-        npx: PathBuf,
+    Codex {
         cli: PathBuf,
+        path_env: OsString,
     },
-    DownloadAntigravity {
-        cache_dir: PathBuf,
-        spec: ArchiveSpec,
+    Acp {
+        harness_id: String,
+        display_name: String,
+        agent: AcpAgent,
     },
 }
 
-impl LaunchPlan {
-    pub fn harness_id(&self) -> &str {
-        match self {
-            Self::Ready(resolved) => &resolved.harness_id,
-            Self::DownloadClaude { .. } => CLAUDE_HARNESS_ID,
-            Self::StartCodexNpx { .. } => CODEX_HARNESS_ID,
-            Self::DownloadAntigravity { .. } => ANTIGRAVITY_HARNESS_ID,
-        }
-    }
-
-    pub fn display_name(&self) -> &str {
-        match self {
-            Self::Ready(resolved) => &resolved.display_name,
-            Self::DownloadClaude { .. } => "Claude Code",
-            Self::StartCodexNpx { .. } => "Codex",
-            Self::DownloadAntigravity { .. } => "Antigravity",
-        }
-    }
-
-    pub fn is_claude(&self) -> bool {
-        match self {
-            Self::Ready(resolved) => resolved.is_claude,
-            Self::DownloadClaude { .. } => true,
-            Self::StartCodexNpx { .. } | Self::DownloadAntigravity { .. } => false,
-        }
-    }
-
-    pub async fn resolve<F>(self, on_status: F) -> Result<ResolvedAgent, String>
-    where
-        F: FnOnce(String),
-    {
-        match self {
-            Self::Ready(resolved) => Ok(resolved),
-            Self::DownloadClaude {
-                cache_dir,
-                spec,
-                cli,
-            } => {
-                on_status("Setting up Claude Code (one-time download, ~190 MB)…".into());
-                let bin = ensure_cached_binary(&cache_dir, &spec).await?;
-                let cfg = AcpAgentConfig::new(bin)
-                    .env("CLAUDE_CODE_EXECUTABLE", cli.display().to_string());
-                Ok(ResolvedAgent {
-                    harness_id: CLAUDE_HARNESS_ID.to_owned(),
-                    display_name: "Claude Code".to_owned(),
-                    agent: AcpAgent::new(cfg),
-                    is_claude: true,
-                })
-            }
-            Self::StartCodexNpx { npx, cli } => {
-                on_status("Starting Codex…".into());
-                let pkg = format!("@agentclientprotocol/codex-acp@{CODEX_ACP_VERSION}");
-                let cfg = AcpAgentConfig::new(npx)
-                    .args(["-y", &pkg])
-                    .env("CODEX_PATH", cli.display().to_string());
-                Ok(ResolvedAgent {
-                    harness_id: CODEX_HARNESS_ID.to_owned(),
-                    display_name: "Codex".to_owned(),
-                    agent: AcpAgent::new(cfg),
-                    is_claude: false,
-                })
-            }
-            Self::DownloadAntigravity { cache_dir, spec } => {
-                on_status("Setting up Antigravity (one-time download, ~130 MB)…".into());
-                let bin = ensure_cached_binary(&cache_dir, &spec).await?;
-                let cfg = AcpAgentConfig::new(bin).args(["acp", "--process-per-session"]);
-                Ok(ResolvedAgent {
-                    harness_id: ANTIGRAVITY_HARNESS_ID.to_owned(),
-                    display_name: "Antigravity".to_owned(),
-                    agent: AcpAgent::new(cfg),
-                    is_claude: false,
-                })
-            }
-        }
-    }
+fn find_claude_cli(path_env: &OsString) -> Option<PathBuf> {
+    find_executable_in_path("claude", path_env)
 }
 
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
+fn find_codex_cli(path_env: &OsString) -> Option<PathBuf> {
+    find_executable_in_path("codex", path_env)
 }
 
-fn find_home_executable(rel_paths: &[&str]) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    for rel in rel_paths {
-        let candidate = home.join(rel);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn find_claude_cli() -> Option<PathBuf> {
-    find_in_path("claude")
-        .or_else(|| find_home_executable(&[".local/bin/claude", ".claude/local/claude"]))
-}
-
-fn claude_acp_cache_dir(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("agents")
-        .join("claude-agent-acp")
-        .join(CLAUDE_ACP_VERSION)
-}
-
-fn find_codex_cli() -> Option<PathBuf> {
-    find_in_path("codex").or_else(|| {
-        find_home_executable(&[
-            ".local/bin/codex",
-            ".codex/packages/standalone/current/bin/codex",
-        ])
-    })
-}
-
-fn find_codex_acp() -> Option<PathBuf> {
-    find_in_path("codex-acp").or_else(|| find_home_executable(&[".local/bin/codex-acp"]))
-}
-
-fn find_npx() -> Option<PathBuf> {
-    find_in_path("npx")
-}
-
-fn antigravity_acp_cache_dir(data_dir: &Path) -> PathBuf {
-    data_dir
-        .join("agents")
-        .join("antigravity-acp")
-        .join(ANTIGRAVITY_ACP_VERSION)
-}
-
-fn find_antigravity_cli(data_dir: &Path) -> Option<PathBuf> {
-    if let Some(found) = find_in_path("agy").or_else(|| {
-        find_home_executable(&[
-            ".local/bin/agy",
-            ".antigravity/bin/agy",
-            ".gemini/antigravity/bin/agy",
-        ])
-    }) {
-        return Some(found);
-    }
-    if let Some(found) = find_in_path("antigravity").or_else(|| {
-        find_home_executable(&[".local/bin/antigravity", ".antigravity/bin/antigravity"])
-    }) {
-        return Some(found);
-    }
-    let cached = antigravity_acp_cache_dir(data_dir).join("antigravity");
-    if is_verified_cached_binary(&cached) {
-        return Some(cached);
-    }
-    None
-}
-
-fn has_antigravity_account() -> bool {
-    if std::env::var("GEMINI_API_KEY")
-        .ok()
-        .is_some_and(|v| !v.trim().is_empty())
-    {
-        return true;
-    }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
-        && (home.join(".gemini/antigravity").exists()
-            || home.join(".gemini/antigravity-cli").exists())
-    {
-        return true;
-    }
-    false
+fn find_antigravity_cli(path_env: &OsString) -> Option<PathBuf> {
+    find_executable_in_path("agy", path_env)
+        .or_else(|| find_executable_in_path("antigravity", path_env))
 }
 
 fn safe_override_label(raw: &str) -> (String, String, bool) {
@@ -253,12 +81,38 @@ fn safe_override_label(raw: &str) -> (String, String, bool) {
     }
 }
 
-pub fn detect_harnesses(data_dir: &Path, agent_override: Option<&str>) -> Vec<HarnessInfo> {
+fn override_executable_available(cfg: &AcpAgentConfig, path_env: &OsString) -> bool {
+    let cmd = cfg.command();
+    if cmd.components().count() > 1 || cmd.is_absolute() {
+        return is_executable_file(cmd);
+    }
+    let Some(name) = cmd.to_str() else {
+        return false;
+    };
+    if let Some(explicit_path) = cfg.environment().get("PATH") {
+        return find_executable_in_path(name, &OsString::from(explicit_path)).is_some();
+    }
+    find_executable_in_path(name, path_env).is_some()
+}
+
+pub fn detect_harnesses(_data_dir: &Path, agent_override: Option<&str>) -> Vec<HarnessInfo> {
+    let path_env = effective_path();
+    detect_harnesses_in_path(&path_env, agent_override, true)
+}
+
+pub(crate) fn detect_harnesses_in_path(
+    path_env: &OsString,
+    agent_override: Option<&str>,
+    read_env_override: bool,
+) -> Vec<HarnessInfo> {
     let mut harnesses = Vec::new();
     let explicit = agent_override
         .filter(|v| !v.trim().is_empty())
         .map(|v| (v.to_owned(), "Configured via agent override"))
         .or_else(|| {
+            if !read_env_override {
+                return None;
+            }
             std::env::var("OWC_AI_AGENT")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
@@ -267,248 +121,134 @@ pub fn detect_harnesses(data_dir: &Path, agent_override: Option<&str>) -> Vec<Ha
 
     if let Some((command, source_detail)) = explicit {
         let (display_name, _, is_claude) = safe_override_label(&command);
-        let available = AcpAgent::from_str(&command).is_ok();
-        let detail = if available {
-            source_detail.to_owned()
-        } else {
-            format!("Invalid agent command for '{display_name}'")
+        let (available, detail) = match AcpAgent::from_str(&command) {
+            Ok(agent) => {
+                let cfg = agent.into_config();
+                if override_executable_available(&cfg, path_env) {
+                    (true, source_detail.to_owned())
+                } else {
+                    (false, format!("Executable not found for '{display_name}'"))
+                }
+            }
+            Err(_) => (false, format!("Invalid agent command for '{display_name}'")),
         };
         harnesses.push(HarnessInfo {
             id: OVERRIDE_HARNESS_ID.to_owned(),
             display_name,
             available,
-            needs_download: false,
             is_claude,
             detail,
         });
     }
 
-    let claude_cli = find_claude_cli();
-    let cache_dir = claude_acp_cache_dir(data_dir);
-    let cached_binary = cache_dir.join("claude-agent-acp");
-    let has_cached = is_verified_cached_binary(&cached_binary);
-    if has_cached {
+    if find_claude_cli(path_env).is_some() {
         harnesses.push(HarnessInfo {
             id: CLAUDE_HARNESS_ID.to_owned(),
             display_name: "Claude Code".to_owned(),
             available: true,
-            needs_download: false,
             is_claude: true,
             detail: "Ready".to_owned(),
         });
-    } else if claude_cli.is_some() {
-        if claude_acp_spec().is_some() {
-            harnesses.push(HarnessInfo {
-                id: CLAUDE_HARNESS_ID.to_owned(),
-                display_name: "Claude Code".to_owned(),
-                available: true,
-                needs_download: true,
-                is_claude: true,
-                detail: "One-time bridge download required (~190 MB)".to_owned(),
-            });
-        } else {
-            harnesses.push(HarnessInfo {
-                id: CLAUDE_HARNESS_ID.to_owned(),
-                display_name: "Claude Code".to_owned(),
-                available: false,
-                needs_download: false,
-                is_claude: true,
-                detail: format!(
-                    "No prebuilt Claude Code bridge for {}/{}",
-                    std::env::consts::OS,
-                    std::env::consts::ARCH
-                ),
-            });
-        }
     } else {
         harnesses.push(HarnessInfo {
             id: CLAUDE_HARNESS_ID.to_owned(),
             display_name: "Claude Code".to_owned(),
             available: false,
-            needs_download: false,
             is_claude: true,
             detail: "Install Claude Code (`claude`) and sign in".to_owned(),
         });
     }
 
-    let codex_acp = find_codex_acp();
-    let codex_cli = find_codex_cli();
-    let npx = find_npx();
-    if codex_acp.is_some() {
+    if find_codex_cli(path_env).is_some() {
         harnesses.push(HarnessInfo {
             id: CODEX_HARNESS_ID.to_owned(),
             display_name: "Codex".to_owned(),
             available: true,
-            needs_download: false,
             is_claude: false,
             detail: "Ready".to_owned(),
-        });
-    } else if codex_cli.is_some() && npx.is_some() {
-        harnesses.push(HarnessInfo {
-            id: CODEX_HARNESS_ID.to_owned(),
-            display_name: "Codex".to_owned(),
-            available: true,
-            needs_download: false,
-            is_claude: false,
-            detail: "Ready (via npx)".to_owned(),
-        });
-    } else if codex_cli.is_some() {
-        harnesses.push(HarnessInfo {
-            id: CODEX_HARNESS_ID.to_owned(),
-            display_name: "Codex".to_owned(),
-            available: false,
-            needs_download: false,
-            is_claude: false,
-            detail: "Install Node.js (npx) or codex-acp to connect Codex".to_owned(),
         });
     } else {
         harnesses.push(HarnessInfo {
             id: CODEX_HARNESS_ID.to_owned(),
             display_name: "Codex".to_owned(),
             available: false,
-            needs_download: false,
             is_claude: false,
-            detail: "Not found on PATH — install Codex CLI and sign in".to_owned(),
+            detail: "Install Codex (`codex`) and sign in".to_owned(),
         });
     }
 
-    if find_antigravity_cli(data_dir).is_some() {
+    if find_antigravity_cli(path_env).is_some() {
         harnesses.push(HarnessInfo {
             id: ANTIGRAVITY_HARNESS_ID.to_owned(),
             display_name: "Antigravity".to_owned(),
             available: true,
-            needs_download: false,
             is_claude: false,
             detail: "Ready".to_owned(),
-        });
-    } else if has_antigravity_account() && antigravity_acp_spec().is_some() {
-        harnesses.push(HarnessInfo {
-            id: ANTIGRAVITY_HARNESS_ID.to_owned(),
-            display_name: "Antigravity".to_owned(),
-            available: true,
-            needs_download: true,
-            is_claude: false,
-            detail: "One-time bridge download required (~130 MB)".to_owned(),
         });
     } else {
         harnesses.push(HarnessInfo {
             id: ANTIGRAVITY_HARNESS_ID.to_owned(),
             display_name: "Antigravity".to_owned(),
             available: false,
-            needs_download: false,
             is_claude: false,
-            detail: "Not found on PATH — install Antigravity CLI (agy) and sign in".to_owned(),
+            detail: "Install Antigravity CLI (`agy`) and sign in".to_owned(),
         });
     }
 
     harnesses
 }
 
-fn plan_claude(data_dir: &Path) -> Result<LaunchPlan, String> {
-    let claude_cli = find_claude_cli();
-    let cache_dir = claude_acp_cache_dir(data_dir);
-    let cached_binary = cache_dir.join("claude-agent-acp");
-    if is_verified_cached_binary(&cached_binary) {
-        let mut cfg = AcpAgentConfig::new(cached_binary);
-        if let Some(cli) = claude_cli {
-            cfg = cfg.env("CLAUDE_CODE_EXECUTABLE", cli.display().to_string());
-        }
-        return Ok(LaunchPlan::Ready(ResolvedAgent {
-            harness_id: CLAUDE_HARNESS_ID.to_owned(),
-            display_name: "Claude Code".to_owned(),
-            agent: AcpAgent::new(cfg),
-            is_claude: true,
-        }));
-    }
-
-    if let Some(cli) = claude_cli {
-        let spec = claude_acp_spec().ok_or_else(|| {
-            format!(
-                "no prebuilt Claude Code bridge for {}/{}; pass --agent <command>",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            )
-        })?;
-        return Ok(LaunchPlan::DownloadClaude {
-            cache_dir,
-            spec,
+fn plan_claude(path_env: &OsString) -> Result<LaunchPlan, String> {
+    if let Some(cli) = find_claude_cli(path_env) {
+        return Ok(LaunchPlan::Claude {
             cli,
+            path_env: path_env.clone(),
         });
     }
-
     Err("Claude Code (`claude`) not found; install Claude Code and sign in".into())
 }
 
-fn plan_codex() -> Result<LaunchPlan, String> {
-    let codex_cli = find_codex_cli();
-    if let Some(codex_acp) = find_codex_acp() {
-        let mut cfg = AcpAgentConfig::new(codex_acp);
-        if let Some(cli) = codex_cli {
-            cfg = cfg.env("CODEX_PATH", cli.display().to_string());
-        }
-        return Ok(LaunchPlan::Ready(ResolvedAgent {
-            harness_id: CODEX_HARNESS_ID.to_owned(),
-            display_name: "Codex".to_owned(),
-            agent: AcpAgent::new(cfg),
-            is_claude: false,
-        }));
+fn plan_codex(path_env: &OsString) -> Result<LaunchPlan, String> {
+    if let Some(cli) = find_codex_cli(path_env) {
+        return Ok(LaunchPlan::Codex {
+            cli,
+            path_env: path_env.clone(),
+        });
     }
-
-    if let Some(cli) = codex_cli {
-        let Some(npx) = find_npx() else {
-            return Err("Install Node.js (npx) or codex-acp to connect Codex".into());
-        };
-        return Ok(LaunchPlan::StartCodexNpx { npx, cli });
-    }
-
     Err("Codex (`codex`) not found; install Codex CLI and sign in".into())
 }
 
-fn plan_antigravity(data_dir: &Path) -> Result<LaunchPlan, String> {
-    if let Some(bin) = find_antigravity_cli(data_dir) {
-        let cfg = AcpAgentConfig::new(bin).args(["acp", "--process-per-session"]);
-        return Ok(LaunchPlan::Ready(ResolvedAgent {
+fn plan_antigravity(path_env: &OsString) -> Result<LaunchPlan, String> {
+    if let Some(bin) = find_antigravity_cli(path_env) {
+        let mut cfg = AcpAgentConfig::new(bin).args(["acp", "--process-per-session"]);
+        let path_str = path_env.to_string_lossy().into_owned();
+        if !path_str.is_empty() {
+            cfg = cfg.env("PATH", path_str);
+        }
+        return Ok(LaunchPlan::Acp {
             harness_id: ANTIGRAVITY_HARNESS_ID.to_owned(),
             display_name: "Antigravity".to_owned(),
             agent: AcpAgent::new(cfg),
-            is_claude: false,
-        }));
-    }
-
-    if has_antigravity_account() {
-        let spec = antigravity_acp_spec().ok_or_else(|| {
-            format!(
-                "no prebuilt Antigravity bridge for {}/{}; pass --agent <command>",
-                std::env::consts::OS,
-                std::env::consts::ARCH
-            )
-        })?;
-        return Ok(LaunchPlan::DownloadAntigravity {
-            cache_dir: antigravity_acp_cache_dir(data_dir),
-            spec,
         });
     }
-
     Err("Antigravity (`agy`) not found; install Antigravity CLI and sign in".into())
 }
 
-pub(crate) fn plan_agent(
-    data_dir: &Path,
-    agent_override: Option<&str>,
-) -> Result<LaunchPlan, String> {
+pub(crate) fn plan_agent(agent_override: Option<&str>) -> Result<LaunchPlan, String> {
+    let path_env = effective_path();
     let trimmed = agent_override.map(str::trim).filter(|v| !v.is_empty());
     match trimmed {
-        Some(CLAUDE_HARNESS_ID) => return plan_claude(data_dir),
-        Some(CODEX_HARNESS_ID) => return plan_codex(),
-        Some(ANTIGRAVITY_HARNESS_ID) => return plan_antigravity(data_dir),
+        Some(CLAUDE_HARNESS_ID) => return plan_claude(&path_env),
+        Some(CODEX_HARNESS_ID) => return plan_codex(&path_env),
+        Some(ANTIGRAVITY_HARNESS_ID) => return plan_antigravity(&path_env),
         Some(OVERRIDE_HARNESS_ID) => {
             let command = std::env::var("OWC_AI_AGENT")
                 .ok()
                 .filter(|v| !v.trim().is_empty())
                 .ok_or_else(|| "OWC_AI_AGENT is not set".to_owned())?;
-            return plan_custom(&command);
+            return plan_custom(&command, &path_env);
         }
-        Some(command) => return plan_custom(command),
+        Some(command) => return plan_custom(command, &path_env),
         None => {}
     }
 
@@ -516,42 +256,113 @@ pub(crate) fn plan_agent(
         .ok()
         .filter(|v| !v.trim().is_empty())
     {
-        return plan_custom(&command);
+        return plan_custom(&command, &path_env);
     }
 
-    if let Ok(plan) = plan_claude(data_dir) {
+    if let Ok(plan) = plan_claude(&path_env) {
         return Ok(plan);
     }
-    if let Ok(plan) = plan_codex() {
+    if let Ok(plan) = plan_codex(&path_env) {
         return Ok(plan);
     }
-    if let Ok(plan) = plan_antigravity(data_dir) {
+    if let Ok(plan) = plan_antigravity(&path_env) {
         return Ok(plan);
     }
 
     Err("no supported AI harness found; install Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) and sign in, or pass --agent <command>".into())
 }
 
-fn plan_custom(command: &str) -> Result<LaunchPlan, String> {
-    let (display_name, harness_id, is_claude) = safe_override_label(command);
-    let agent = AcpAgent::from_str(command)
-        .map_err(|_| format!("invalid agent command for '{display_name}'"))?;
-    Ok(LaunchPlan::Ready(ResolvedAgent {
+fn plan_custom(command: &str, path_env: &OsString) -> Result<LaunchPlan, String> {
+    let (display_name, harness_id, _) = safe_override_label(command);
+    let mut cfg = AcpAgent::from_str(command)
+        .map_err(|_| format!("invalid agent command for '{display_name}'"))?
+        .into_config();
+    if !cfg.environment().contains_key("PATH") {
+        let path_str = path_env.to_string_lossy().into_owned();
+        if !path_str.is_empty() {
+            cfg = cfg.env("PATH", path_str);
+        }
+    }
+    Ok(LaunchPlan::Acp {
         harness_id,
         display_name,
-        agent,
-        is_claude,
-    }))
+        agent: AcpAgent::new(cfg),
+    })
 }
 
-pub fn format_acp_error(error: &agent_client_protocol::Error, harness_id: &str) -> String {
-    let text = error.to_string();
+fn is_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+' | '/' | '=')
+}
+
+pub(crate) fn redact_secrets(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut matched = false;
+        for prefix in ["sk-ant-", "sk-proj-", "sk-", "AIza", "ghp_", "gho_"] {
+            if let Some(after) = rest.strip_prefix(prefix) {
+                let len = after
+                    .char_indices()
+                    .take_while(|&(_, c)| is_token_char(c))
+                    .last()
+                    .map(|(i, c)| i + c.len_utf8())
+                    .unwrap_or(0);
+                if len >= 8 {
+                    out.push_str("[REDACTED]");
+                    rest = &after[len..];
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if matched {
+            continue;
+        }
+        for key_prefix in [
+            "ANTHROPIC_API_KEY=",
+            "OPENAI_API_KEY=",
+            "GEMINI_API_KEY=",
+            "GOOGLE_API_KEY=",
+            "Bearer ",
+            "bearer ",
+        ] {
+            if let Some(after) = rest.strip_prefix(key_prefix) {
+                let len = after
+                    .char_indices()
+                    .take_while(|&(_, c)| is_token_char(c))
+                    .last()
+                    .map(|(i, c)| i + c.len_utf8())
+                    .unwrap_or(0);
+                if len >= 4 {
+                    out.push_str(key_prefix);
+                    out.push_str("[REDACTED]");
+                    rest = &after[len..];
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if matched {
+            continue;
+        }
+        let mut chars = rest.chars();
+        if let Some(ch) = chars.next() {
+            out.push(ch);
+            rest = chars.as_str();
+        }
+    }
+    out
+}
+
+pub fn format_harness_error(text: &str, harness_id: &str) -> String {
     let lower = text.to_ascii_lowercase();
-    if i32::from(error.code) == -32000
-        || lower.contains("authentication required")
+    if lower.contains("authentication required")
+        || lower.contains("authentication_failed")
         || lower.contains("not logged in")
         || lower.contains("unauthenticated")
         || lower.contains("login required")
+        || lower.contains("invalid api key")
+        || lower.contains("please run /login")
     {
         return match harness_id {
             CLAUDE_HARNESS_ID => {
@@ -563,8 +374,86 @@ pub fn format_acp_error(error: &agent_client_protocol::Error, harness_id: &str) 
             ANTIGRAVITY_HARNESS_ID => {
                 "Antigravity isn’t signed in. Run `agy login` (or set GEMINI_API_KEY), then try again.".into()
             }
-            _ => format!("AI harness requires sign-in: {text}"),
+            _ => format!("AI harness requires sign-in: {}", redact_secrets(text)),
         };
     }
-    text
+    redact_secrets(text)
+}
+
+pub fn format_acp_error(error: &agent_client_protocol::Error, harness_id: &str) -> String {
+    let text = error.to_string();
+    if i32::from(error.code) == -32000 {
+        return format_harness_error("authentication required", harness_id);
+    }
+    format_harness_error(&text, harness_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn write_exe(dir: &Path, name: &str) {
+        let path = dir.join(name);
+        fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn detect_harnesses_in_path_finds_installed_clis_without_node_or_downloads() {
+        let bin = tempfile::tempdir().unwrap();
+        write_exe(bin.path(), "claude");
+        write_exe(bin.path(), "codex");
+        write_exe(bin.path(), "agy");
+
+        let found = detect_harnesses_in_path(&bin.path().as_os_str().to_os_string(), None, false);
+        assert_eq!(found.len(), 3);
+        assert!(found.iter().all(|h| h.available && h.detail == "Ready"));
+        assert_eq!(found[0].id, CLAUDE_HARNESS_ID);
+        assert_eq!(found[1].id, CODEX_HARNESS_ID);
+        assert_eq!(found[2].id, ANTIGRAVITY_HARNESS_ID);
+
+        let empty = tempfile::tempdir().unwrap();
+        let none = detect_harnesses_in_path(&empty.path().as_os_str().to_os_string(), None, false);
+        assert_eq!(none.len(), 3);
+        assert!(none.iter().all(|h| !h.available));
+        assert!(none[1].detail.contains("codex"));
+        assert!(!none[1].detail.contains("npx"));
+    }
+
+    #[test]
+    fn custom_override_checks_executable_and_injects_hydrated_path() {
+        let bin = tempfile::tempdir().unwrap();
+        write_exe(bin.path(), "my-acp");
+        let path_env = bin.path().as_os_str().to_os_string();
+
+        let found = detect_harnesses_in_path(&path_env, Some("my-acp --flag"), false);
+        assert!(found[0].available);
+
+        let missing = detect_harnesses_in_path(&path_env, Some("missing-acp"), false);
+        assert!(!missing[0].available);
+        assert!(missing[0].detail.contains("Executable not found"));
+
+        let LaunchPlan::Acp { agent, .. } = plan_custom("my-acp", &path_env).unwrap() else {
+            panic!("expected Acp plan");
+        };
+        assert_eq!(
+            agent.config().environment().get("PATH").map(String::as_str),
+            bin.path().to_str()
+        );
+    }
+
+    #[test]
+    fn format_harness_error_redacts_secrets_in_diagnostics() {
+        let msg = format_harness_error(
+            "request failed with Bearer tok_secret12345 and sk-ant-api03-secretvalue999 and OPENAI_API_KEY=abc123xyz",
+            CODEX_HARNESS_ID,
+        );
+        assert!(!msg.contains("tok_secret12345"), "{msg}");
+        assert!(!msg.contains("secretvalue999"), "{msg}");
+        assert!(!msg.contains("abc123xyz"), "{msg}");
+        assert!(msg.contains("[REDACTED]"), "{msg}");
+    }
 }

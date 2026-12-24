@@ -12,7 +12,7 @@ use crate::Pattern;
 
 pub const MAX_REPORT: usize = 1 << 20;
 pub const MAX_LINKS: usize = 8 << 20;
-const MAX_URL: usize = 64 << 10;
+pub(crate) const MAX_URL: usize = 64 << 10;
 const MAX_COUNT: usize = 100_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +46,7 @@ pub struct CaptureReport {
     pub flag: Option<String>,
     pub id: Option<[u8; 32]>,
     pub archive: Archive,
+    pub redirect: Option<String>,
     pub(crate) count: usize,
     pub truncated: bool,
     #[serde(default)]
@@ -197,6 +198,7 @@ mod tests {
                 flag: Some(flag.to_owned()),
                 id: None,
                 archive: Archive::NotKept,
+                redirect: None,
                 count: 0,
                 truncated: false,
                 render: Some(RenderObservation {

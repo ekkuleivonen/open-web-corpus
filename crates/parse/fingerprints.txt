@@ -1,4 +1,4 @@
-parser-version 5
+parser-version 6
 toolchain rustc 1.100.1 (20ddd0171 2026-11-25)
 library bitflags 2.13.2
 library cfg-if 1.0.5
