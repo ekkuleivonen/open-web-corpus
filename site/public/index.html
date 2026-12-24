@@ -560,20 +560,20 @@
           <div class="sides">
             <div class="ask">
               <pre class="query" tabindex="0" aria-label="SQL query">SELECT left(j.string_value, 10) AS published,
-       max(CAST(regexp_match(d.text,
-         '[Ss]tandard.{0,80}?(?:to|cost you) \$([\d.]+\d)'
-       )[1] AS DOUBLE)) AS price,
+       max(regexp_match(d.text,
+         '(?i)standard.*?(?:to|you) \$([\d.]+)'
+       )[1]::double) AS price,
        min(c.url) AS url
 FROM captures c
 JOIN dom d USING (capture_id)
 JOIN json j USING (capture_id)
 WHERE c.url LIKE '%netflix%'
   AND d.name IN ('p', 'li')
-  AND d.text ~ '[Ss]tandard.{0,80}?(to|cost you) \$\d'
-  AND j.path LIKE '%"datePublished"]'
+  AND j.path LIKE '%datePublished%'
 GROUP BY published
+HAVING price &gt; 0
 ORDER BY published</pre>
-              <div class="status"><span class="busy">Running…</span><span class="done">7 rows · 0.2 s · 78 of 78 captures checked</span></div>
+              <div class="status"><span class="busy">Running…</span><span class="done">7 rows · 0.1 s · 78 of 78 captures checked</span></div>
               <table class="rows">
                 <thead><tr><th>published</th><th>price</th><th>url</th></tr></thead>
                 <tbody></tbody>
@@ -599,18 +599,19 @@ ORDER BY published</pre>
     <div class="way">
       <h2>Write the query yourself</h2>
       <p>The corpus is fully deterministic. No AI reads, sorts or sums up your pages. The same saved pages and the same query give the same rows, every time.</p>
-      <pre class="shell" tabindex="0" aria-label="The same query run twice"><b>$</b> owc sql --format csv --file netflix.sql | sha256sum
+      <pre class="shell" tabindex="0" aria-label="The same query run twice"><b>$</b> owc sql --format csv "SELECT … FROM …" | sha256sum
 <i>caeaf60ff89b…</i>
-<b>$</b> owc sql --format csv --file netflix.sql | sha256sum
+<b>$</b> owc sql --format csv "SELECT … FROM …" | sha256sum
 <i>caeaf60ff89b…</i></pre>
       <p class="more"><a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/schema.md">See the tables and example queries ↗</a></p>
     </div>
     <div class="way">
       <h2>Or let your agent write it</h2>
       <p>On the open web, agents read one page at a time too. Here, yours can query every saved page at once, including versions a site has since changed. You can check every query it runs.</p>
-      <pre class="shell wrap" tabindex="0" aria-label="An agent answering from saved articles"><b>$</b> owc ai 'What do our saved news articles say about the Netflix subscription price?'
+      <pre class="shell" tabindex="0" aria-label="An agent answering from saved articles"><b>$</b> owc ai "What do our saved news articles say …"
 <i>7 SQL queries · 15 saved pages</i>
-The saved articles tell one story: US Netflix prices go up every year or two.</pre>
+The saved articles tell one story: US Netflix
+prices go up every year or two.</pre>
       <p class="more"><a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/running-a-peer.md#ask-with-an-ai-harness">Works with Claude Code, Codex and other agents ↗</a></p>
     </div>
   </section>

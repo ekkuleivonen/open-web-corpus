@@ -61,7 +61,7 @@
   let shown = columns;
 
   query.innerHTML = query.innerHTML.replace(
-    /'[^']*'|\b(?:SELECT|FROM|JOIN|USING|WHERE|LIKE|AND|IN|AS|GROUP BY|ORDER BY|DOUBLE)\b/g,
+    /'[^']*'|\b(?:SELECT|FROM|JOIN|USING|WHERE|LIKE|AND|IN|AS|GROUP BY|HAVING|ORDER BY)\b/g,
     (part) => (part.startsWith("'") ? `<i>${part}</i>` : `<b>${part}</b>`),
   );
   chart.setAttribute("viewBox", `0 0 ${columns * pitch - pitch + size} ${height * pitch - pitch + size}`);
