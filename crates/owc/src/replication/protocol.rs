@@ -806,9 +806,7 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
-            Request::Segments(key, action) => {
-                Reply::Segments(self.receive_segments(peer, &key, action).await?)
-            }
+            Request::Segments(key, action) => self.answer_segments(peer, &key, action).await?,
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest => self.board_digest(peer, None)?,

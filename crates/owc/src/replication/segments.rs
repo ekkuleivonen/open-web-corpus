@@ -142,12 +142,50 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
 
 impl Replication {
     pub(super) async fn segment_count(&self, site: &str) -> Result<u32> {
-        Ok(self.route_segments(site, Action::Read).await?.count)
+        Ok(self.read_segments(site).await?.count)
     }
 
     pub(super) async fn saved_segment_count(&self, site: &str) -> Result<Option<u32>> {
-        let record = self.route_segments(site, Action::Read).await?;
+        let record = self.read_segments(site).await?;
         Ok((!record.witnesses.is_empty()).then_some(record.count))
+    }
+
+    async fn read_segments(&self, key: &str) -> Result<SegmentRecord> {
+        let own = self.endpoint.id();
+        let mut unknown = None;
+        for id in self.keep.archivers(root(key)?.0) {
+            let reply = if id == own {
+                self.answer_segments(own, key, Action::Read).await
+            } else {
+                self.ask_about_segments(id, key, Action::Read).await
+            };
+            match reply {
+                Ok(Reply::Segments(record)) => return Ok(record),
+                Ok(Reply::Missing) => unknown = Some(SegmentRecord::new(1)),
+                _ => {}
+            }
+        }
+        unknown.with_context(|| format!("no root archiver confirmed the segment count for {key}"))
+    }
+
+    pub(super) async fn answer_segments(
+        &self,
+        sender: EndpointId,
+        key: &str,
+        action: Action,
+    ) -> Result<Reply> {
+        let reading = matches!(action, Action::Read);
+        let record = self.receive_segments(sender, key, action).await?;
+        let site = root(key)?.0;
+        let archives = || {
+            self.archive_writer().is_ok_and(|writer| {
+                writer.with_store(|store| store.has_site(site) && !store.transient(site))
+            })
+        };
+        if reading && record.witnesses.is_empty() && !archives() {
+            return Ok(Reply::Missing);
+        }
+        Ok(Reply::Segments(record))
     }
 
     pub(super) async fn raise_segment_count(&self, site: &str, min_count: u32) -> Result<u32> {
@@ -181,15 +219,24 @@ impl Replication {
         key: &str,
         action: Action,
     ) -> Result<SegmentRecord> {
+        match self.ask_about_segments(id, key, action).await? {
+            Reply::Segments(record) => Ok(record),
+            _ => Ok(SegmentRecord::new(1)),
+        }
+    }
+
+    async fn ask_about_segments(&self, id: EndpointId, key: &str, action: Action) -> Result<Reply> {
         let min = match &action {
             Action::Read => 1,
             Action::Raise(n) => *n,
             Action::Copy(record) | Action::Handover(record) => record.count,
         };
+        let reading = matches!(action, Action::Read);
         let raise = matches!(action, Action::Raise(_));
         let request = Request::Segments(key.to_owned(), action);
         let mut record = match self.ask(self.address(id).await, request).await? {
             Reply::Segments(record) => record,
+            Reply::Missing if reading => return Ok(Reply::Missing),
             _ => bail!("unexpected segment count reply"),
         };
         ensure!(!self.fleets.removed(id));
@@ -199,7 +246,7 @@ impl Replication {
             ensure!(record.signed_by(id));
         }
         ensure!(record.count >= min && (!raise || record.witnesses.len() >= 2));
-        Ok(record)
+        Ok(Reply::Segments(record))
     }
 
     async fn load_segments(&self, site: &str) -> Result<Stored> {
@@ -429,9 +476,9 @@ impl Replication {
         if ranks.last() == Some(&own)
             && !local.witnesses.iter().any(|w| self.fleets.removed(w.peer))
             && self
-                .segment_count(site)
+                .route_segments(site, Action::Read)
                 .await
-                .is_ok_and(|n| n == local.count)
+                .is_ok_and(|first| first.count == local.count)
         {
             return;
         }

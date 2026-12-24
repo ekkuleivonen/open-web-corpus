@@ -453,3 +453,33 @@ async fn a_displaced_archiver_keeps_the_only_signed_count_until_every_rank_has_i
     assert_eq!(used(&a), before - bytes);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_first_archiver_that_holds_nothing_yet_does_not_hide_the_other_segments() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let [first, second, third, other] = ranked(&net, &lookup).await;
+    let _stores = [first.attach()?, second.attach()?, other.attach()?];
+    first.service.raise_segment_count(SITE, 4).await?;
+    let board = offers(&[other.id(), first.id(), second.id()]);
+    for peer in [&first, &second, &third, &other] {
+        peer.service.keep.refresh(board.clone());
+    }
+    assert_eq!(third.service.keep.archivers(SITE)[0], other.id());
+    assert_eq!(local(&other).await?, 1);
+    for asker in [&third, &other] {
+        assert_eq!(asker.service.segment_count(SITE).await?, 4);
+        assert_eq!(asker.service.segment_count("new.org").await?, 1);
+    }
+    let last = third.service.keep.archivers(SITE)[2];
+    let (middle, last) = if last == second.id() {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    middle.router.shutdown().await?;
+    last.service.repair_segments(SITE, None).await;
+    assert_eq!(local(&other).await?, 4);
+    Ok(())
+}
