@@ -102,6 +102,7 @@ export function createSqlExtensions(tables: TableInfo[], views: ViewInfo[] = NO_
     PostgreSQL.language.data.of({
       autocomplete: [
         { label: "site_of", type: "function", detail: "registered site of host", apply: "site_of(" },
+        { label: "css", type: "function", detail: "node matches a CSS selector", apply: "css(" },
       ],
     }),
     keymap.of([...closeBracketsKeymap, ...completionKeymap]),

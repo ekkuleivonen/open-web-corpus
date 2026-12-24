@@ -354,7 +354,8 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
           report.peer_id.toLowerCase().includes(query) ||
           report.fleet_id.toLowerCase().includes(query) ||
           (report.contribution.ip_country ?? "").toLowerCase().includes(query) ||
-          (report.software_version ?? "").toLowerCase().includes(query),
+          (report.software_version ?? "").toLowerCase().includes(query) ||
+          (report.connection ?? "not known yet").includes(query),
       )
     : reports;
   return (
@@ -368,7 +369,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
             <Input
               type="search"
               aria-label="Filter peers on the board"
-              placeholder="Filter by peer ID, fleet, country or version…"
+              placeholder="Filter by peer ID, fleet, country, version or connection…"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
               className="h-7 max-w-sm text-xs"
@@ -396,6 +397,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
                 <th className="pl-4 text-left">Fleet</th>
                 <th className="pl-4 text-left">Country</th>
                 <th className="pl-4 text-left">Version</th>
+                <th className="pl-4 text-left">Connection</th>
                 <th>CPU</th>
                 <th>Memory</th>
                 <th>Storage</th>
@@ -435,6 +437,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
                   </td>
                   <td className="text-left">{report.contribution.ip_country ?? "—"}</td>
                   <td className="text-left font-mono text-muted-foreground">{report.software_version ?? "—"}</td>
+                  <td className="text-left first-letter:uppercase">{report.connection ?? "Not known yet"}</td>
                   <td>{amount("cpu_millicores", report.contribution.cpu_millicores)}</td>
                   <td>{amount("memory_bytes", report.contribution.memory_bytes)}</td>
                   <td>{amount("disk_bytes", report.contribution.disk_bytes)}</td>

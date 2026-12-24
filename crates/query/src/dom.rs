@@ -1,17 +1,20 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use datafusion::arrow::array::{
-    Array, AsArray, BooleanArray, RecordBatch, RecordBatchOptions, StringBuilder, UInt32Array,
+    Array, AsArray, BooleanArray, BooleanBufferBuilder, RecordBatch, RecordBatchOptions,
+    StringArray, StringBuilder, UInt32Array,
 };
+use datafusion::arrow::buffer::BooleanBuffer;
 use datafusion::arrow::compute::{filter_record_batch, take_record_batch};
-use datafusion::arrow::datatypes::{Int64Type, SchemaRef};
+use datafusion::arrow::datatypes::{DataType, Field, Int64Type, Schema, SchemaRef};
 use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
-use datafusion::common::{Column, DFSchema, Statistics};
+use datafusion::common::{Column, DFSchema, Statistics, exec_err};
 use datafusion::error::{DataFusionError, Result};
+use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::{Expr, TableProviderFilterPushDown, TableType};
 use datafusion::physical_expr::{EquivalenceProperties, PhysicalExpr};
@@ -26,6 +29,7 @@ use futures::stream::BoxStream;
 use owc_store::{ReaderGuard, RowsFile, RowsTable, read_rows_batches_in_groups};
 use tokio::sync::mpsc::Sender;
 
+use crate::css::{NodeRows, Page as CssPage, Selector, no_format};
 use crate::pruning::{build_pruning_predicate, plan_file_groups, statistics_of};
 
 const MAX_OPEN_CHUNKS: usize = 4;
@@ -41,17 +45,130 @@ pub fn schema() -> SchemaRef {
 #[derive(Debug)]
 pub struct DomTable {
     schema: SchemaRef,
-    files: Vec<RowsFile>,
+    selectors: Vec<Selector>,
+    files: Vec<DomFile>,
     guard: Arc<ReaderGuard>,
 }
 
 impl DomTable {
-    pub fn new(files: Vec<RowsFile>, guard: &Arc<ReaderGuard>) -> DomTable {
+    pub fn new(files: Vec<DomFile>, guard: &Arc<ReaderGuard>) -> DomTable {
         DomTable {
             schema: schema(),
+            selectors: Vec::new(),
             files,
             guard: Arc::clone(guard),
         }
+    }
+
+    pub(crate) fn with_selector(&self, name: &str, selector: Selector) -> DomTable {
+        let mut fields = self.schema.fields().to_vec();
+        fields.push(Arc::new(Field::new(name, DataType::Boolean, true)));
+        let mut selectors = self.selectors.clone();
+        selectors.push(selector);
+        DomTable {
+            schema: Arc::new(Schema::new(fields)),
+            selectors,
+            files: self.files.clone(),
+            guard: Arc::clone(&self.guard),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DomFile {
+    file: RowsFile,
+    formats: Arc<Formats>,
+}
+
+impl DomFile {
+    pub fn in_range(files: &[RowsFile]) -> Vec<DomFile> {
+        let of = |table| {
+            files
+                .iter()
+                .filter(move |file| file.table == table)
+                .cloned()
+        };
+        let formats = Arc::new(Formats {
+            captures: of(RowsTable::Captures).collect(),
+            known: Mutex::new(None),
+        });
+        of(RowsTable::Dom)
+            .map(|file| DomFile {
+                file,
+                formats: Arc::clone(&formats),
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+struct Formats {
+    captures: Vec<RowsFile>,
+    known: Mutex<Option<Arc<KnownFormats>>>,
+}
+
+#[derive(Debug)]
+struct KnownFormats {
+    xml: HashMap<String, bool>,
+    _memory: MemoryReservation,
+}
+
+impl KnownFormats {
+    fn is_xml(&self, capture_id: &str) -> Result<bool> {
+        let xml = self.xml.get(capture_id).copied();
+        xml.ok_or_else(|| DataFusionError::Execution(no_format(capture_id)))
+    }
+}
+
+impl Formats {
+    fn read(
+        &self,
+        memory: &MemoryReservation,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Arc<KnownFormats>> {
+        let mut known = self
+            .known
+            .lock()
+            .map_err(|_| DataFusionError::Execution("reading page formats failed".to_owned()))?;
+        if let Some(known) = known.as_ref() {
+            return Ok(Arc::clone(known));
+        }
+        let memory = memory.new_empty();
+        let schema = RowsTable::Captures.schema();
+        let mut columns = [schema.index_of("capture_id")?, schema.index_of("format")?];
+        columns.sort_unstable();
+        let external = |error: std::io::Error| DataFusionError::External(Box::new(error));
+        let mut xml = HashMap::new();
+        for file in &self.captures {
+            let malformed =
+                || DataFusionError::Execution(format!("{} is malformed", file.path.display()));
+            let batches =
+                read_rows_batches_in_groups(file, Some(&columns), None, 8192).map_err(external)?;
+            for batch in batches {
+                if stop() {
+                    return exec_err!("the question was stopped");
+                }
+                let batch = batch.map_err(external)?;
+                let text = |name: &str| {
+                    let column = batch.column_by_name(name);
+                    let column = column.and_then(|column| column.as_string_opt::<i32>());
+                    column.ok_or_else(malformed)
+                };
+                let (captures, formats) = (text("capture_id")?, text("format")?);
+                let entry = 2 * size_of::<(String, bool)>();
+                memory.try_grow(captures.values().len() + captures.len() * entry)?;
+                for (capture_id, format) in captures.iter().zip(formats) {
+                    let capture_id = capture_id.ok_or_else(malformed)?;
+                    xml.insert(capture_id.to_owned(), format == Some("xml"));
+                }
+            }
+        }
+        let read = Arc::new(KnownFormats {
+            xml,
+            _memory: memory,
+        });
+        *known = Some(Arc::clone(&read));
+        Ok(read)
     }
 }
 
@@ -129,6 +246,15 @@ impl TableProvider for DomTable {
                 read.insert(index(name)?);
             }
         }
+        let stored = schema();
+        let selectors: Vec<Selector> = read
+            .range(stored.fields().len()..)
+            .map(|at| self.selectors[at - stored.fields().len()].clone())
+            .collect();
+        let whole_pages = slices || !selectors.is_empty();
+        if !selectors.is_empty() {
+            read.insert(index("node_index")?);
+        }
         let read: Vec<usize> = read.into_iter().collect();
         let read_schema = Arc::new(self.schema.project(&read)?);
         let known = DFSchema::try_from(Arc::clone(&read_schema))?;
@@ -147,7 +273,7 @@ impl TableProvider for DomTable {
         let pruning_filters: Vec<Expr> = filters
             .iter()
             .filter(|filter| {
-                !slices
+                !whole_pages
                     || filter
                         .column_refs()
                         .iter()
@@ -155,13 +281,13 @@ impl TableProvider for DomTable {
             })
             .filter_map(|filter| unqualified(filter).ok())
             .collect();
-        let pruning_predicate = build_pruning_predicate(&self.schema, &pruning_filters, state);
+        let pruning_predicate = build_pruning_predicate(&stored, &pruning_filters, state);
         let mut planned = Vec::new();
         let mut total_rows = 0usize;
         let mut total_bytes = 0usize;
         let mut exact_rows = filters.is_empty();
         for file in &self.files {
-            if let Some(info) = plan_file_groups(file, &self.schema, pruning_predicate.as_ref())? {
+            if let Some(info) = plan_file_groups(&file.file, &stored, pruning_predicate.as_ref())? {
                 if !info.exact_rows {
                     exact_rows = false;
                 }
@@ -181,7 +307,11 @@ impl TableProvider for DomTable {
             partitions,
             guard: Arc::clone(&self.guard),
             text_at: read_schema.index_of("text").ok(),
-            stored: read,
+            stored: read
+                .into_iter()
+                .filter(|&at| at < stored.fields().len())
+                .collect(),
+            selectors,
             read: read_schema,
             output: Arc::clone(&output),
             positions,
@@ -204,9 +334,10 @@ impl TableProvider for DomTable {
 
 #[derive(Debug)]
 struct Scan {
-    partitions: Vec<Vec<(RowsFile, Option<Vec<usize>>)>>,
+    partitions: Vec<Vec<(DomFile, Option<Vec<usize>>)>>,
     guard: Arc<ReaderGuard>,
     stored: Vec<usize>,
+    selectors: Vec<Selector>,
     read: SchemaRef,
     output: SchemaRef,
     positions: Vec<usize>,
@@ -289,7 +420,10 @@ impl ExecutionPlan for DomExec {
         let batch_size = context.session_config().batch_size().max(1);
         let scan = Arc::clone(&self.scan);
         let batches = futures::stream::iter(files)
-            .map(move |(file, row_groups)| chunk(Arc::clone(&scan), file, row_groups, batch_size))
+            .map(move |(file, row_groups)| {
+                let memory = MemoryConsumer::new("css").register(context.memory_pool());
+                chunk(Arc::clone(&scan), file, row_groups, batch_size, memory)
+            })
             .flatten();
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             Arc::clone(&self.scan.output),
@@ -300,19 +434,22 @@ impl ExecutionPlan for DomExec {
 
 fn chunk(
     scan: Arc<Scan>,
-    file: RowsFile,
+    file: DomFile,
     row_groups: Option<Vec<usize>>,
     batch_size: usize,
+    memory: MemoryReservation,
 ) -> BoxStream<'static, Result<RecordBatch>> {
     let (sender, receiver) = tokio::sync::mpsc::channel(BATCHES_WAITING);
     let reading = tokio::task::spawn_blocking(move || {
         scan.guard.readers().wait_while_paused();
         let mut reading = Reading {
             scan: &scan,
-            file: &file,
+            file: &file.file,
+            formats: &file.formats,
             row_groups,
             sender: &sender,
             batch_size,
+            memory,
             page: None,
         };
         if let Err(error) = reading.all() {
@@ -372,6 +509,68 @@ impl Page {
     }
 }
 
+struct Matched<'a> {
+    selectors: &'a [Selector],
+    formats: &'a KnownFormats,
+    stop: &'a dyn Fn() -> bool,
+    memory: &'a mut MemoryReservation,
+    rows: Vec<BooleanBufferBuilder>,
+    page: Option<(String, usize, CssPage)>,
+}
+
+impl Matched<'_> {
+    fn account(&mut self) -> Result<()> {
+        let rows: usize = self.rows.iter().map(|rows| rows.capacity() / 8).sum();
+        let page = self.page.as_ref().map_or(0, |(_, _, page)| page.bytes());
+        self.memory.try_resize(rows + page)
+    }
+
+    fn read(&mut self, captures: &StringArray, nodes: &NodeRows) -> Result<()> {
+        let before = self.rows.first().map_or(0, BooleanBufferBuilder::len);
+        for rows in &mut self.rows {
+            rows.append_n(captures.len(), false);
+        }
+        for row in 0..captures.len() {
+            let capture_id = captures.value(row);
+            if nodes.node_index.value(row) == 0 {
+                self.end_page()?;
+                let page = CssPage::new(self.formats.is_xml(capture_id)?);
+                self.page = Some((capture_id.to_owned(), before + row, page));
+            }
+            let whole = |(page, first, _): &(String, usize, _)| {
+                page == capture_id && first + nodes.node_index.value(row) as usize == before + row
+            };
+            if !self.page.as_ref().is_some_and(whole) {
+                self.page = None;
+            }
+            if let Some((_, _, elements)) = &mut self.page {
+                elements.add(nodes, row);
+            }
+        }
+        self.account()
+    }
+
+    fn end_page(&mut self) -> Result<()> {
+        self.account()?;
+        let Some((_, first, page)) = self.page.take() else {
+            return Ok(());
+        };
+        for (selector, rows) in self.selectors.iter().zip(&mut self.rows) {
+            for node_index in page.matches(selector, self.stop) {
+                rows.set_bit(first + node_index as usize, true);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<BooleanBuffer>> {
+        self.end_page()?;
+        self.account()?;
+        let rows = self.rows.iter_mut();
+        Ok(rows.map(BooleanBufferBuilder::finish).collect())
+    }
+}
+
 enum PageState {
     Deferred { capture_id: String, text: String },
     Ready(Page),
@@ -380,9 +579,11 @@ enum PageState {
 struct Reading<'a> {
     scan: &'a Scan,
     file: &'a RowsFile,
+    formats: &'a Formats,
     row_groups: Option<Vec<usize>>,
     sender: &'a Sender<Result<RecordBatch>>,
     batch_size: usize,
+    memory: MemoryReservation,
     page: Option<PageState>,
 }
 
@@ -403,6 +604,8 @@ impl Reading<'_> {
             self.batch_size,
         )
         .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let matched = self.matched()?;
+        let mut first = 0;
         loop {
             if self.sender.is_closed() {
                 break;
@@ -411,6 +614,8 @@ impl Reading<'_> {
                 break;
             };
             let batch = batch.map_err(|error| DataFusionError::External(Box::new(error)))?;
+            let batch = self.with_matches(batch, &matched, first)?;
+            first += batch.num_rows();
             let keep = self.keep(&batch)?;
             let going = if self.scan.slices {
                 self.sliced(&batch, keep.as_deref())?
@@ -427,6 +632,84 @@ impl Reading<'_> {
             }
         }
         Ok(())
+    }
+
+    fn matched(&mut self) -> Result<Vec<BooleanBuffer>> {
+        if self.scan.selectors.is_empty() {
+            return Ok(Vec::new());
+        }
+        let columns = std::iter::once("capture_id")
+            .chain(NodeRows::COLUMNS)
+            .map(|name| Ok(RowsTable::Dom.schema().index_of(name)?))
+            .collect::<Result<Vec<_>>>()?;
+        let mut sorted = columns.clone();
+        sorted.sort_unstable();
+        let batches = read_rows_batches_in_groups(
+            self.file,
+            Some(&sorted),
+            self.row_groups.clone(),
+            self.batch_size,
+        )
+        .map_err(|error| DataFusionError::External(Box::new(error)))?;
+        let sender = self.sender;
+        let stop = || sender.is_closed();
+        let formats = self.formats.read(&self.memory, &stop)?;
+        let selectors = &self.scan.selectors;
+        let file = self.file;
+        let malformed =
+            || DataFusionError::Execution(format!("{} is malformed", file.path.display()));
+        let mut matched = Matched {
+            selectors,
+            formats: &formats,
+            stop: &stop,
+            memory: &mut self.memory,
+            rows: selectors
+                .iter()
+                .map(|_| BooleanBufferBuilder::new(0))
+                .collect(),
+            page: None,
+        };
+        for batch in batches {
+            if stop() {
+                break;
+            }
+            let batch = batch.map_err(|error| DataFusionError::External(Box::new(error)))?;
+            let column = |name: &str| batch.column_by_name(name).cloned();
+            let nodes = NodeRows::COLUMNS
+                .iter()
+                .map(|name| column(name))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|columns| NodeRows::new(&columns));
+            let captures = column("capture_id");
+            let (Some(nodes), Some(captures)) = (
+                nodes,
+                captures.as_ref().and_then(|ids| ids.as_string_opt::<i32>()),
+            ) else {
+                return Err(malformed());
+            };
+            matched.read(captures, &nodes)?;
+        }
+        matched.finish()
+    }
+
+    fn with_matches(
+        &self,
+        batch: RecordBatch,
+        matched: &[BooleanBuffer],
+        first: usize,
+    ) -> Result<RecordBatch> {
+        if matched.is_empty() {
+            return Ok(batch);
+        }
+        let mut columns = batch.columns().to_vec();
+        for rows in matched {
+            if first + batch.num_rows() > rows.len() {
+                return Err(self.malformed());
+            }
+            let rows = rows.slice(first, batch.num_rows());
+            columns.push(Arc::new(BooleanArray::from(rows)));
+        }
+        Ok(RecordBatch::try_new(Arc::clone(&self.scan.read), columns)?)
     }
 
     fn keep(&self, batch: &RecordBatch) -> Result<Option<Vec<bool>>> {

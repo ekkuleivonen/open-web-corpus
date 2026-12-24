@@ -12,12 +12,15 @@ workspace = true
 
 [dependencies]
 async-trait = "0.1.92"
+cssparser = "0.38.0"
 datafusion = { version = "56.0.0", default-features = false, features = ["sql", "string_expressions", "datetime_expressions", "regex_expressions", "unicode_expressions", "nested_expressions"] }
 datafusion-distributed = { version = "=6.0.0", default-features = false, features = ["grpc", "sql"] }
 datafusion-proto = { version = "56.0.0", default-features = false }
 datafusion-proto-common = "56.0.0"
 uuid = { version = "1", features = ["v4"] }
+precomputed-hash = "0.1.1"
 prost = "0.14"
+selectors = "0.44.0"
 serde = { version = "1", features = ["derive"] }
 futures = "0.3"
 owc-address = { path = "../address" }
@@ -32,6 +35,9 @@ url = "2.5.9"
 owc-crawl = { path = "../crawl" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
+hyper-util = "0.1"
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "column_decltype"] }
 tempfile = "3.27.0"
+tonic = "0.14"
+tower = "0.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

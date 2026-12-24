@@ -1,3 +1,4 @@
+pub(crate) mod connection;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -11,7 +12,7 @@ use anyhow::{Result, ensure};
 use iroh::{EndpointId, SecretKey, Signature};
 use owc_control::{
     Contribution,
-    reports::{NetworkView, PeerReport, Usage},
+    reports::{Connection, NetworkView, PeerReport, Usage},
 };
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,7 @@ fn now() -> u64 {
 }
 
 const RENDERS_PAGES: &str = "renders_pages";
+const CONNECTION: &str = "connection";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
@@ -83,6 +85,18 @@ fn message(
     .unwrap()
 }
 
+fn fields(renders_pages: bool, connection: Option<Connection>) -> BTreeMap<String, String> {
+    let mut fields =
+        BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
+    if renders_pages {
+        fields.insert(RENDERS_PAGES.into(), "yes".into());
+    }
+    if let Some(connection) = connection {
+        fields.insert(CONNECTION.into(), connection.as_str().into());
+    }
+    fields
+}
+
 impl Signed {
     fn new(
         key: &SecretKey,
@@ -91,13 +105,8 @@ impl Signed {
         published: u64,
         contribution: Contribution,
         usage: Usage,
-        renders_pages: bool,
+        fields: BTreeMap<String, String>,
     ) -> Self {
-        let mut fields =
-            BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
-        if renders_pages {
-            fields.insert(RENDERS_PAGES.into(), "yes".into());
-        }
         let signature = key.sign(&message(
             &author,
             counter,
@@ -119,6 +128,11 @@ impl Signed {
 
     fn renders_pages(&self) -> bool {
         self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
+    }
+
+    fn connection(&self) -> Option<Connection> {
+        let value = self.fields.get(CONNECTION)?;
+        Connection::ALL.into_iter().find(|c| c.as_str() == value)
     }
 
     fn same_version(&self) -> bool {
@@ -178,7 +192,9 @@ pub(super) struct Reports {
     repair_from: BTreeMap<EndpointId, blake3::Hash>,
     board_digest_only: BTreeMap<EndpointId, Instant>,
     revised: bool,
+    connection_known: bool,
     counter: u64,
+    checks: connection::Checks,
     #[cfg(test)]
     time: Option<u64>,
 }
@@ -273,7 +289,7 @@ impl Replication {
         self.neighbours
             .lock()
             .unwrap()
-            .direct_ids()
+            .ids()
             .map(|id| {
                 let contribution = reports.latest.get(&id).map(|r| r.contribution.clone());
                 (id.to_string(), contribution)
@@ -291,7 +307,7 @@ impl Replication {
                 .neighbours
                 .lock()
                 .unwrap()
-                .direct_ids()
+                .ids()
                 .any(|id| !self.fleets.removed(id));
         let reports = self.current_reports(self.report_time());
         NetworkView {
@@ -311,6 +327,7 @@ impl Replication {
                     usage: report.usage.clone(),
                     software_version: report.fields.get("software_version").cloned(),
                     renders_pages: report.renders_pages(),
+                    connection: report.connection(),
                 })
                 .collect(),
         }
@@ -351,6 +368,15 @@ impl Replication {
         best.map(|version| version.to_string())
     }
 
+    pub(crate) fn check_connections(&self, active: &[iroh::EndpointAddr]) {
+        let mut reports = self.peer_reports.lock().unwrap();
+        reports.checks.add(active);
+        if reports.checks.first_known() {
+            reports.connection_known = true;
+            self.report_changed.notify_one();
+        }
+    }
+
     pub(crate) fn revise_report(&self) {
         self.peer_reports.lock().unwrap().revised = true;
         self.report_changed.notify_one();
@@ -387,6 +413,8 @@ impl Replication {
                 return;
             }
         };
+        let period = self.report_period();
+        let connection = self.peer_reports.lock().unwrap().checks.take(at, period);
         let signed = Signed::new(
             self.endpoint.secret_key(),
             self.fleets.own,
@@ -394,7 +422,7 @@ impl Replication {
             at,
             contribution,
             usage,
-            self.renders_pages(),
+            fields(self.renders_pages(), connection),
         );
         if signed
             .verify(self.fleets.own.binding.network_id, at, self.stay_up())
@@ -428,7 +456,7 @@ impl Replication {
     }
 
     pub(super) fn report_neighbour(&self, peer: EndpointId) -> bool {
-        self.neighbours.lock().unwrap().direct(&peer)
+        self.neighbours.lock().unwrap().contains(&peer)
             && !self.fleets.removed(peer)
             && !self.fleets.removed(self.endpoint.id())
     }
@@ -510,14 +538,14 @@ impl Replication {
                 >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
             {
                 let neighbours = self.neighbours.lock().unwrap();
-                if !neighbours.direct(&id) {
+                if !neighbours.contains(&id) {
                     continue;
                 }
                 let oldest = reports
                     .latest
                     .iter()
                     .filter(|(author, _)| {
-                        **author != self.endpoint.id() && !neighbours.direct(author)
+                        **author != self.endpoint.id() && !neighbours.contains(author)
                     })
                     .min_by_key(|(_, r)| r.published)
                     .map(|(&id, _)| id);
@@ -772,7 +800,7 @@ impl Replication {
                         }
                         reports.board_digest_only.clone()
                     };
-                    for peer in self.neighbours.lock().unwrap().direct_ids() {
+                    for peer in self.neighbours.lock().unwrap().ids() {
                         if periodic && self.endpoint.id() > peer && !older.contains_key(&peer) {
                             continue;
                         }
@@ -822,19 +850,21 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
-            let (published, due) = {
+            let (published, due, same_offer) = {
                 let mut reports = replication.peer_reports.lock().unwrap();
-                let published = reports
-                    .latest
-                    .get(&replication.endpoint.id())
-                    .map(|r| r.published);
-                let due = published.is_none_or(|time| {
+                let own = reports.latest.get(&replication.endpoint.id());
+                let published = own.map(|r| r.published);
+                let renew = published.is_none_or(|time| {
                     at < time || at >= next(time, offset, period) || reports.revised
-                }) && !replication.fleets.removed(replication.endpoint.id());
+                });
+                let same_offer = own.filter(|_| !renew).map(|r| r.contribution.clone());
+                let due = (renew || reports.connection_known)
+                    && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;
+                    reports.connection_known = false;
                 }
-                (published, due)
+                (published, due, same_offer)
             };
             if due || wake || at >= sample {
                 let contribution = self.contribution();
@@ -851,7 +881,7 @@ impl Discovery {
                 sample = at + 60;
                 if due {
                     let usage = totals.take(replication.used());
-                    replication.publish(at, contribution, usage);
+                    replication.publish(at, same_offer.unwrap_or(contribution), usage);
                 }
             }
             if wake {

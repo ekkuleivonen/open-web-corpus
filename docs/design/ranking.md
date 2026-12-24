@@ -68,7 +68,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 - **Changes** is how often the fact moves. A fact every peer must agree on has to move slowly.
 - **Others can check** says whether another peer can observe the fact for itself, or has to take the peer’s word.
 
-[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known and software version. Section 2 explains when reports are posted and renewed. The tables below also include ideas that are not in the report.
+[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known, software version and connection. Section 2 explains when reports are posted and renewed. The tables below also include ideas that are not in the report.
 
 ### Capacity
 
@@ -155,10 +155,11 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 ### When a peer writes
 
 - At startup.
-- When a fact in its peer report changes.
+- When its contribution or IP country changes, or its browser first renders a page.
+- Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no ranking.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
-Figures that drift, such as bytes stored, are refreshed only at the repeat.
+Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
 
 A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. How long it stays up is a network setting, as section 10 sets out. The repeat comes four times within that time, and at least every six hours.
 
@@ -199,7 +200,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 | That the peer is known | A report is kept only from a peer whose fleet binding has arrived and that has no removal |
 | That it is not from the future | A report dated ahead of the reader’s clock is refused |
 | That it is newer | Its counter is higher than the one held |
-| That only admitted peers take part | Broadcasts travel over connections that passed admission, and a peer compares only with direct neighbours |
+| That only admitted peers take part | Broadcasts travel over connections that passed admission, and a peer compares only with neighbours |
 
 ### What "matched" means
 
@@ -256,6 +257,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | IP country | As in the glossary | Where a fetch comes from, and where copies sit |
 | Software version | The one version of the program | It tells others how this peer behaves. See section 4 |
 | CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can dispatch and fetch at once. Rendering pages in a browser needs both |
+| Connection | Whether the peer mostly reaches its neighbours directly or through a relay. Added 24 December 2026 | It shows how much a network depends on relays. No ranking uses it |
 | Renders pages | Whether the peer’s browser for its release has rendered a real page since the peer started. Added 20 December 2026 | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
 
 The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not current report fields. Section 6 describes the proposed use of fullness and running hours.

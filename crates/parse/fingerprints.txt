@@ -39,9 +39,6 @@ library quote 1.0.47
 library redox_syscall 0.5.18
 library rustversion 1.0.23
 library scopeguard 1.2.0
-library serde 1.0.229
-library serde_core 1.0.229
-library serde_derive 1.0.229
 library simdutf8 0.1.5
 library siphasher 1.0.4
 library smallvec 1.16.6

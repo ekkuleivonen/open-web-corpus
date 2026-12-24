@@ -100,7 +100,7 @@ impl super::Question {
     }
 
     pub async fn site_targets(&self) -> Option<SiteTargets> {
-        if super::has_subquery(&self.original) {
+        if self.strays || super::has_subquery(&self.original) {
             return None;
         }
         if let Some(names) = targets(&self.original, &[]) {
@@ -167,6 +167,26 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             vec!["a.test"],
         ),
         (
+            "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='a.test' AND css(d.node_index, 'h2')",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT l.target_url FROM pages p JOIN links l USING(capture_id) WHERE p.site='a.test' AND css(l.node_index, 'nav a')",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT css(d.node_index, 'h2') FROM (SELECT capture_id, node_index FROM links GROUP BY capture_id, node_index) d JOIN captures c USING(capture_id) WHERE c.site='a.test'",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT css(d.node_index, 'h2') FROM (SELECT '0a' AS capture_id, node_index FROM links WHERE capture_id IS NOT NULL) d CROSS JOIN captures c WHERE c.site='a.test'",
+            vec![],
+        ),
+        (
+            "SELECT css(x.node_index, 'h2') FROM (SELECT lower(capture_id) AS capture_id, 1 AS node_index FROM captures WHERE site='a.test') x",
+            vec![],
+        ),
+        (
             "SELECT * FROM captures WHERE site='a.test' OR http_status=404",
             vec![],
         ),
@@ -195,6 +215,14 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             "{sql}"
         );
     }
+    let named_like_ours = super::question(
+        "SELECT css('h2') FROM (VALUES ('0a', 5)) __css(capture_id, node_index)",
+        super::QueryLimits::of_this_machine().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(named_like_ours.reads_collection);
+    assert_eq!(named_like_ours.site_targets().await, None);
     let q = super::question(
         "SELECT * FROM captures WHERE site='example.com' AND url='https://example.com/terms'",
         super::QueryLimits::of_this_machine().unwrap(),
