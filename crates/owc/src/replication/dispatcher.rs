@@ -874,24 +874,9 @@ impl Replication {
                                         && page.capture.id.is_some() == keep
                                 );
                                 if keep {
-                                    let Archive::Saved {
-                                        holder,
-                                        segments,
-                                        copies,
-                                    } = page.capture.archive
-                                    else {
-                                        anyhow::bail!("missing archive receipt");
-                                    };
                                     ensure!(
-                                        copies > 0
-                                            && self
-                                                .confirms_capture(
-                                                    &name,
-                                                    job.address.as_str(),
-                                                    holder,
-                                                    segments
-                                                )
-                                                .await?
+                                        matches!(page.capture.archive, Archive::Saved { copies, .. } if copies > 0),
+                                        "missing archive receipt"
                                     );
                                 }
                                 clock.fetch_max(
@@ -936,6 +921,13 @@ impl Replication {
                         return Ok((page, outcome));
                     }
                     Err(e) => {
+                        tracing::debug!(
+                            site = %name,
+                            address = %job.address,
+                            fetcher = %id,
+                            error = format!("{e:#}"),
+                            "a loan failed"
+                        );
                         last = e;
                         slot.lost();
                         failed_peers.insert(id);

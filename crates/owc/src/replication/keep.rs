@@ -105,6 +105,7 @@ struct Announcements {
     cleanup: Queue<BTreeSet<String>>,
     split: Queue<BTreeSet<String>>,
     start_index: Mutex<BTreeSet<String>>,
+    unforwarded: Mutex<BTreeSet<String>>,
     archive: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
     index: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
 }
@@ -227,6 +228,7 @@ pub(super) struct Keep {
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
     unconfirmed: Mutex<BTreeSet<(EndpointId, String)>>,
+    warned: Mutex<BTreeSet<(EndpointId, String)>>,
     unanswered: Mutex<BTreeMap<EndpointId, Instant>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
@@ -289,6 +291,7 @@ impl Keep {
             submissions: Mutex::new(Some(submissions)),
             announcements: Arc::default(),
             unconfirmed: Mutex::default(),
+            warned: Mutex::default(),
             unanswered: Mutex::default(),
             send,
             receive: Mutex::new(Some(receive)),
@@ -367,6 +370,7 @@ impl Keep {
             old.board = view;
             true
         }) {
+            self.warned.lock().unwrap().clear();
             self.dispatch_changed.notify_one();
         }
     }
@@ -520,19 +524,16 @@ impl Keep {
             Ok::<_, anyhow::Error>(())
         }
         .await;
-        let first_failure = !handover || {
-            let offer = (id, site.to_owned());
-            let mut unconfirmed = self.unconfirmed.lock().unwrap();
-            if reply.is_ok() {
-                unconfirmed.remove(&offer);
-                false
-            } else {
-                unconfirmed.insert(offer)
-            }
-        };
+        let offer = (id, site.to_owned());
+        if reply.is_ok() {
+            self.unconfirmed.lock().unwrap().remove(&offer);
+            self.warned.lock().unwrap().remove(&offer);
+        } else if handover {
+            self.unconfirmed.lock().unwrap().insert(offer.clone());
+        }
         if let Err(error) = &reply
             && displaced
-            && first_failure
+            && self.warned.lock().unwrap().insert(offer)
         {
             tracing::warn!(
                 %site,
@@ -550,7 +551,10 @@ impl Keep {
         unanswered.contains_key(&id)
     }
 
-    async fn repeat_offer(&self, peer: &Replication, id: EndpointId, site: &str) {
+    async fn repeat_offer(&self, peer: &Replication, id: Option<EndpointId>, site: &str) {
+        let Some(id) = id else {
+            return self.tell_index(peer, site, false, None).await;
+        };
         let ranks = self.archivers(site);
         if !ranks.contains(&id)
             || ranks.contains(&peer.endpoint.id())
@@ -576,7 +580,12 @@ impl Keep {
         loop {
             tokio::select! {
                 Some(offer) = active.next() => { repeating.remove(&offer); }
-                _ = retry.tick() => pending.extend(self.unconfirmed.lock().unwrap().iter().cloned()),
+                _ = retry.tick() => {
+                    let unforwarded = self.announcements.unforwarded.lock().unwrap().clone();
+                    pending.extend(unforwarded.into_iter().map(|site| (None, site)));
+                    let unconfirmed = self.unconfirmed.lock().unwrap().clone();
+                    pending.extend(unconfirmed.into_iter().map(|(id, site)| (Some(id), site)));
+                }
             }
             while active.len() < super::routes::MAX_ROOTS
                 && let Some(offer) = pending.pop_first()

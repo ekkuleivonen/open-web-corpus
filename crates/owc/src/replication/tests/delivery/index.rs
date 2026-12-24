@@ -972,3 +972,58 @@ async fn status_names_captures_with_every_copy_in_one_fleet_beside_a_single_copy
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_indexer_lets_go_of_every_input_soon_after_the_next_indexer_recovers() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (nodes, board) = separate(&net, &lookup).await?;
+    let last = &nodes[5];
+    let keep = &last.peer.service.keep;
+    let sites: Vec<_> = (0..)
+        .map(|i| format!("site-{i}.test"))
+        .filter(|site| keep.indexers(site)[1..] == [nodes[4].id(), last.id()])
+        .take(6)
+        .collect();
+    let without: Vec<_> = board
+        .iter()
+        .filter(|offer| offer.id != last.id().to_string())
+        .cloned()
+        .collect();
+    keep.refresh(without);
+    for site in &sites {
+        let first = keep.archivers(site)[0];
+        let archive = nodes.iter().find(|node| node.id() == first).unwrap();
+        let capture = prepare_capture(&archive.store, &format!("https://{site}/"), 1);
+        archive.store.with_store(|s| s.archive_group(&[capture]))?;
+        archive.store.with_store(|s| s.seal_site(site))?;
+        archive.peer.service.archive_sealed(Some(site));
+    }
+    let kept = || {
+        nodes[3..5]
+            .iter()
+            .flat_map(|node| {
+                sites.iter().filter(|site| {
+                    node.store.with_store(|s| {
+                        s.has_site(site) && !s.sealed_chunks(site).unwrap().is_empty()
+                    })
+                })
+            })
+            .count()
+    };
+    timeout(Duration::from_secs(10), async {
+        while kept() < sites.len() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    tokio::time::sleep(protocol::HANDSHAKE * 3).await;
+    keep.refresh(board);
+    timeout(Duration::from_secs(20), async {
+        while kept() > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("{} inputs left", kept()))
+}

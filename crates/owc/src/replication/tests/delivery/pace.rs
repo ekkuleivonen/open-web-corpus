@@ -689,3 +689,55 @@ async fn refused_peer_is_not_polled_repeatedly_while_another_peer_is_busy() -> R
         result = timeout(Duration::from_secs(20), check) => result?,
     }
 }
+
+#[tokio::test]
+async fn a_page_saved_by_an_archiver_the_dispatcher_does_not_know_yet_is_not_fetched_again()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let fetcher = Peer::new(&net, &lookup).await;
+    let archiver = Peer::new(&net, &lookup).await;
+    for peer in [&dispatcher, &fetcher] {
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
+    }
+    let _stores = [dispatcher.attach()?, fetcher.attach()?];
+    let archive = archiver.attach()?;
+    let without = offers(&[dispatcher.id(), fetcher.id()]);
+    let with = offers(&[archiver.id(), dispatcher.id(), fetcher.id()]);
+    archiver.service.keep.refresh(with.clone());
+    fetcher.service.keep.refresh(with.clone());
+    dispatcher.service.keep.refresh(without);
+    let site = "other.test";
+    assert_eq!(fetcher.service.keep.archivers(site)[0], archiver.id());
+    let url = (0..)
+        .map(|i| server.url(&format!("{site}/{i}")))
+        .find(|url| {
+            dispatcher
+                .service
+                .keep
+                .fetch_ranking(url.as_str().as_bytes())[0]
+                == fetcher.id()
+        })
+        .unwrap();
+    let job = owc_crawl::work::Job {
+        address: url.clone(),
+        linked: url,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+        render_hint: None,
+    };
+    let lending = Default::default();
+    let visit = dispatcher.service.visit(job, true, &lending);
+    let (page, _) = tokio::select! {
+        _ = archiver.service.keep.run(&archiver.service) => unreachable!(),
+        page = timeout(Duration::from_secs(20), visit) => page??,
+    };
+    assert_eq!(server.log().await.len(), 1);
+    let saved = archive.with_store(|s| s.captures(&Segment::from_key(site)))?;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].capture_id, page.capture.id.unwrap());
+    Ok(())
+}

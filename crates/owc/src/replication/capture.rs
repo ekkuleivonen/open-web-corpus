@@ -71,27 +71,6 @@ impl Replication {
         Ok(self.remember_count(site, self.segment_count(site).await?))
     }
 
-    pub(super) async fn confirms_capture(
-        &self,
-        site: &str,
-        url: &str,
-        holder: EndpointId,
-        saved: u32,
-    ) -> Result<bool> {
-        if !is_valid_segment_count(saved) {
-            return Ok(false);
-        }
-        let mut current = self.delivery_count(site).await?;
-        if saved > current {
-            current = self.remember_count(site, self.segment_count(site).await?);
-        }
-        if saved > current {
-            return Ok(false);
-        }
-        let key = segment_key(site, segment_of_address(url, saved));
-        Ok(self.keep.archivers(&key).contains(&holder))
-    }
-
     pub(crate) async fn deliver_capture(
         &self,
         capture: &SignedCapture,

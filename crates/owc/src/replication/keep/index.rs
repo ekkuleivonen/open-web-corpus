@@ -89,6 +89,7 @@ impl Keep {
                 let indexes = board.indexes(&site);
                 let archive = archives.contains(&own);
                 let result = writer.with_store(|s| {
+                    announcements.unforwarded.lock().unwrap().remove(&site);
                     if archive {
                         s.select_storage(&site, true)?;
                     }
@@ -107,8 +108,16 @@ impl Keep {
                                     .get(&(count, f.hash))
                                     .is_some_and(|id| rest.contains(id))
                         })?;
+                        let kept = s.sealed_chunks(&site)?;
+                        if !rest.is_empty() && !kept.is_empty() {
+                            announcements
+                                .unforwarded
+                                .lock()
+                                .unwrap()
+                                .insert(site.clone());
+                        }
                         if bytes > 0 {
-                            for file in s.sealed_chunks(&site)? {
+                            for file in kept {
                                 forwarded.remove(&(count, file.hash));
                             }
                         }
