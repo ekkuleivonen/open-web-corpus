@@ -226,6 +226,8 @@ pub(super) struct Keep {
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
+    unconfirmed: Mutex<BTreeSet<(EndpointId, String)>>,
+    unanswered: Mutex<BTreeMap<EndpointId, Instant>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
 }
@@ -286,6 +288,8 @@ impl Keep {
             submit,
             submissions: Mutex::new(Some(submissions)),
             announcements: Arc::default(),
+            unconfirmed: Mutex::default(),
+            unanswered: Mutex::default(),
             send,
             receive: Mutex::new(Some(receive)),
         }
@@ -482,27 +486,82 @@ impl Keep {
         site: &str,
         request: FrontierRequest,
     ) -> Result<()> {
+        let displaced = !self.archivers(site).contains(&peer.endpoint.id());
+        let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
         let _place = peer.requests.place(id, Place::Offer).await;
         let reply = async {
-            let (_conn, mut rx) = peer
-                .frontier_request(peer.address(id).await, request)
-                .await?;
+            let (_conn, mut rx) = if handover {
+                let _turn = peer.requests.place(id, Place::Handover).await;
+                ensure!(!self.unanswered(id), "holder did not answer another offer");
+                peer.frontier_request(peer.address(id).await, request)
+                    .await
+                    .inspect_err(|_| {
+                        self.unanswered.lock().unwrap().insert(id, Instant::now());
+                    })?
+            } else {
+                peer.frontier_request(peer.address(id).await, request)
+                    .await?
+            };
             let mut answer = [0];
             timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
             ensure!(answer[0] != 0, "holder refused offer");
             timeout(TRANSFER, rx.read_to_end(0)).await??;
             Ok::<_, anyhow::Error>(())
-        };
-        reply.await.inspect_err(|error| {
-            if !self.archivers(site).contains(&peer.endpoint.id()) {
-                tracing::warn!(
-                    %site,
-                    holder = %id,
-                    reason = %error,
-                    "keeping site until holder confirms"
-                );
+        }
+        .await;
+        let first_failure = !handover || {
+            let offer = (id, site.to_owned());
+            let mut unconfirmed = self.unconfirmed.lock().unwrap();
+            if reply.is_ok() {
+                unconfirmed.remove(&offer);
+                false
+            } else {
+                unconfirmed.insert(offer)
             }
-        })
+        };
+        if let Err(error) = &reply
+            && displaced
+            && first_failure
+        {
+            tracing::warn!(
+                %site,
+                holder = %id,
+                reason = %error,
+                "keeping site until holder confirms"
+            );
+        }
+        reply
+    }
+
+    fn unanswered(&self, id: EndpointId) -> bool {
+        let mut unanswered = self.unanswered.lock().unwrap();
+        unanswered.retain(|_, failed| failed.elapsed() < HANDSHAKE);
+        unanswered.contains_key(&id)
+    }
+
+    async fn repeat_offers(&self, peer: &Replication) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            let Ok(writer) = peer.archive_writer() else {
+                continue;
+            };
+            let offers: Vec<_> = {
+                let mut unconfirmed = self.unconfirmed.lock().unwrap();
+                unconfirmed.retain(|(id, site)| {
+                    let ranks = self.archivers(site);
+                    ranks.contains(id)
+                        && !ranks.contains(&peer.endpoint.id())
+                        && writer.with_store(|s| s.has_site(site) && !s.transient(site))
+                });
+                unconfirmed.iter().cloned().collect()
+            };
+            drop(writer);
+            stream::iter(offers)
+                .for_each_concurrent(8, |(id, site)| async move {
+                    let _ = self.offer_sealed(peer, id, &site).await;
+                })
+                .await;
+        }
     }
 
     async fn enqueue(
@@ -749,6 +808,7 @@ impl Keep {
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().direct_ids().collect();
                     for id in current.difference(&connected) {
+                        self.unanswered.lock().unwrap().remove(id);
                         self.dispatch_changed.notify_one();
                         work.push(self.reconcile(peer,Some(*id)));
                     }
@@ -855,6 +915,7 @@ impl Keep {
             self.splits(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
+            self.repeat_offers(peer),
             self.repair_segment_counts(peer),
             self.cleanup_indexes(peer),
         );
