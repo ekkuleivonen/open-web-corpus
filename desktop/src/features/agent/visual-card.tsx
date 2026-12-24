@@ -1,8 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Copy, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { Loader } from "vega";
-import type { VisualizationSpec } from "vega-embed";
+import { ArrowUpRight, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
 import { CoverageStamp, parseCoverageMetrics } from "@/components/tile-meters";
@@ -10,13 +8,14 @@ import { Button } from "@/components/ui/button";
 import { WorldMap, isKnownCountryCode, regionName } from "@/components/world-map";
 import { control, type QueryResult, type Scope, type Value } from "@/lib/control";
 import { toCsv } from "@/lib/csv";
-import { copyText, exportCsv } from "@/lib/native";
+import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
-import { barMeasure, drawTiles, fitCounts } from "@/features/agent/chart-tiles";
+import type { ChartRow, DrawnChart } from "@/features/agent/charts";
 import {
-  buildVegaLiteSpec,
-  chartInk,
+  type ChartKind,
+  type ChartSpec,
   detectUrlColumn,
+  isChart,
   isHttpUrl,
   rowsToObjects,
   type MapVisualSpec,
@@ -31,63 +30,10 @@ export type VisualCardProps = {
   onOpenSql: (sql: string, newResearch?: boolean) => void;
   onOpenUrl: (url: string, newResearch?: boolean) => void;
   onResolved?: (summary: { rows: number; coverage: string; uncertain: boolean }) => void;
-  chartRenderer?: (props: { spec: Record<string, unknown>; rows: Record<string, Value>[] }) => ReactNode;
 };
 
-type ViewMode = "chart" | "map" | "table" | "spec";
 type SortState = { column: number; direction: "ascending" | "descending" } | null;
 type IndexedRow = { index: number; values: Value[] };
-
-const DISABLED_LOADER: Loader = {
-  load: () => Promise.reject(new Error("External loading is disabled")),
-  sanitize: () => Promise.reject(new Error("External loading is disabled")),
-  http: () => Promise.reject(new Error("External loading is disabled")),
-  file: () => Promise.reject(new Error("External loading is disabled")),
-};
-
-export const VEGA_EMBED_OPTIONS = {
-  mode: "vega-lite" as const,
-  renderer: "svg" as const,
-  actions: false as const,
-  ast: true as const,
-  loader: DISABLED_LOADER,
-};
-
-function readDarkTheme(): boolean {
-  if (typeof document !== "undefined" && document.documentElement.classList.contains("dark")) {
-    return true;
-  }
-  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  }
-  return false;
-}
-
-function useDarkTheme(): boolean {
-  const [dark, setDark] = useState<boolean>(readDarkTheme);
-
-  useEffect(() => {
-    const sync = () => setDark(readDarkTheme());
-    const media = typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(prefers-color-scheme: dark)")
-      : null;
-    media?.addEventListener?.("change", sync);
-
-    let observer: MutationObserver | null = null;
-    if (typeof MutationObserver !== "undefined" && typeof document !== "undefined") {
-      observer = new MutationObserver(sync);
-      observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-    }
-
-    sync();
-    return () => {
-      media?.removeEventListener?.("change", sync);
-      observer?.disconnect();
-    };
-  }, []);
-
-  return dark;
-}
 
 function compareValues(a: Value, b: Value): number {
   if (a === b) return 0;
@@ -175,16 +121,15 @@ export function VisualCard({
   onOpenSql,
   onOpenUrl,
   onResolved,
-  chartRenderer,
 }: VisualCardProps) {
-  const [view, setView] = useState<ViewMode>(visual.kind);
+  const [view, setView] = useState<"drawn" | "table">("drawn");
+  const [undrawable, setUndrawable] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [selectedCountry, setSelectedCountry] = useState<string | null>(null);
   const [sort, setSort] = useState<SortState>(null);
-  const dark = useDarkTheme();
 
   useEffect(() => {
-    setView(visual.kind);
+    setView("drawn");
     setSelectedCountry(null);
     setSort(null);
   }, [visual.kind, visual.sql]);
@@ -214,21 +159,9 @@ export function VisualCard({
     () => (result ? parseCoverageMetrics(result.coverage, result.indexingUncertain) : null),
     [result],
   );
+  useEffect(() => setUndrawable(null), [visual, result]);
+  const chart = isChart(visual) ? visual : null;
   const rowObjects = useMemo(() => (result ? rowsToObjects(result) : []), [result]);
-
-  const chartSpecResult = useMemo<{ spec: Record<string, unknown> | null; error: string | null }>(() => {
-    if (visual.kind !== "chart" || !result) return { spec: null, error: null };
-    try {
-      const built = buildVegaLiteSpec(visual.spec, rowObjects, dark);
-      if (expanded) {
-        const baseHeight = typeof built.height === "number" ? built.height : 240;
-        built.height = Math.max(420, baseHeight);
-      }
-      return { spec: built, error: null };
-    } catch (error: unknown) {
-      return { spec: null, error: error instanceof Error ? error.message : String(error) };
-    }
-  }, [visual, result, rowObjects, dark, expanded]);
 
   const mapData = useMemo(() => {
     if (visual.kind !== "map" || !result) return null;
@@ -252,7 +185,7 @@ export function VisualCard({
   const isCountryFiltered = Boolean(visual.kind === "map" && selectedCountry && (mapData?.countryColumnIndex ?? -1) >= 0);
 
   const sqlTag = sqlNumber !== undefined ? `SQL #${sqlNumber}` : "SQL";
-  const primaryLabel = visual.kind === "chart" ? "Chart" : visual.kind === "map" ? "Map" : null;
+  const primaryLabel = chart ? (undrawable ? null : "Chart") : visual.kind === "map" ? "Map" : null;
 
   return (
     <section
@@ -269,8 +202,8 @@ export function VisualCard({
                 type="button"
                 size="xs"
                 variant="segment"
-                aria-pressed={view === visual.kind}
-                onClick={() => setView(visual.kind)}
+                aria-pressed={view === "drawn"}
+                onClick={() => setView("drawn")}
                 className="h-5"
               >
                 {primaryLabel}
@@ -285,18 +218,6 @@ export function VisualCard({
               >
                 Table
               </Button>
-              {visual.kind === "chart" && (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="segment"
-                  aria-pressed={view === "spec"}
-                  onClick={() => setView("spec")}
-                  className="h-5"
-                >
-                  Spec
-                </Button>
-              )}
             </div>
           )}
           <Button
@@ -375,7 +296,7 @@ export function VisualCard({
           <div
             role="status"
             className={
-              visual.kind === "chart" || visual.kind === "map"
+              chart || visual.kind === "map"
                 ? "flex min-h-[260px] items-center justify-center gap-2 px-4 py-10 text-xs text-muted-foreground"
                 : "flex items-center justify-center gap-2 px-4 py-10 text-xs text-muted-foreground"
             }
@@ -392,26 +313,16 @@ export function VisualCard({
                 : "No matches in the rows covered by this query."}
             </p>
           </div>
-        ) : view === "chart" && visual.kind === "chart" ? (
-          <div className="px-3 py-2.5">
-            {chartSpecResult.error || !chartSpecResult.spec ? (
-              <ChartFallback
-                message={chartSpecResult.error ?? "Invalid chart specification."}
-                onSwitchToTable={() => setView("table")}
-                onOpenSql={() => onOpenSql(visual.sql)}
-              />
-            ) : chartRenderer ? (
-              chartRenderer({ spec: chartSpecResult.spec, rows: rowObjects })
-            ) : (
-              <VegaChart
-                spec={chartSpecResult.spec}
-                dark={dark}
-                onSwitchToTable={() => setView("table")}
-                onOpenSql={() => onOpenSql(visual.sql)}
-              />
-            )}
-          </div>
-        ) : view === "map" && visual.kind === "map" && mapData ? (
+        ) : view === "drawn" && chart && !undrawable ? (
+          <Chart
+            title={chart.title}
+            kind={chart.kind}
+            spec={chart.spec}
+            rows={rowObjects}
+            expanded={expanded}
+            onUndrawable={setUndrawable}
+          />
+        ) : view === "drawn" && visual.kind === "map" && mapData ? (
           <div className="space-y-2 p-3">
             {mapData.missingColumn ? (
               <div role="alert" className="space-y-2 text-xs">
@@ -459,39 +370,24 @@ export function VisualCard({
               </>
             )}
           </div>
-        ) : view === "spec" && visual.kind === "chart" ? (
-          <div className="space-y-2 p-3">
-            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-              <span>Vega-Lite specification</span>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => copyText(JSON.stringify(visual.spec, null, 2))}
-              >
-                <Copy />
-                Copy spec
-              </Button>
-            </div>
-            <pre className="max-h-72 overflow-auto rounded-md border bg-panel p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap select-text">
-              {JSON.stringify(visual.spec, null, 2)}
-            </pre>
-          </div>
         ) : (
-          <VisualTable
-            result={result}
-            visual={visual}
-            expanded={expanded}
-            sort={sort}
-            onSortChange={setSort}
-            selectedCountry={visual.kind === "map" ? selectedCountry : null}
-            countryColumnIndex={mapData?.countryColumnIndex ?? -1}
-            countryLabel={
-              selectedCountry ? (mapData?.labels.get(selectedCountry) ?? regionName(selectedCountry)) : null
-            }
-            onClearCountry={() => setSelectedCountry(null)}
-            onOpenUrl={onOpenUrl}
-          />
+          <>
+            {undrawable && <p className="border-b px-3.5 py-2 text-xs text-muted-foreground">{undrawable}</p>}
+            <VisualTable
+              result={result}
+              visual={visual}
+              expanded={expanded}
+              sort={sort}
+              onSortChange={setSort}
+              selectedCountry={visual.kind === "map" ? selectedCountry : null}
+              countryColumnIndex={mapData?.countryColumnIndex ?? -1}
+              countryLabel={
+                selectedCountry ? (mapData?.labels.get(selectedCountry) ?? regionName(selectedCountry)) : null
+              }
+              onClearCountry={() => setSelectedCountry(null)}
+              onOpenUrl={onOpenUrl}
+            />
+          </>
         )}
       </div>
 
@@ -530,103 +426,66 @@ export function VisualCard({
   );
 }
 
-function ChartFallback({
-  message,
-  onSwitchToTable,
-  onOpenSql,
-}: {
-  message: string;
-  onSwitchToTable: () => void;
-  onOpenSql: () => void;
-}) {
-  return (
-    <div role="alert" className="space-y-2 rounded-md border bg-muted/30 p-3 text-xs">
-      <p className="text-destructive-foreground">Could not render chart. {message}</p>
-      <p className="text-muted-foreground">You can inspect the underlying rows in the table view or open the SQL query.</p>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button" size="xs" variant="outline" onClick={onSwitchToTable}>
-          View table
-        </Button>
-        <Button type="button" size="xs" variant="outline" onClick={onOpenSql}>
-          SQL
-          <ArrowUpRight />
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-export function VegaChart({
+function Chart({
+  title,
+  kind,
   spec,
-  dark,
-  onSwitchToTable,
-  onOpenSql,
+  rows,
+  expanded,
+  onUndrawable,
 }: {
-  spec: Record<string, unknown>;
-  dark: boolean;
-  onSwitchToTable: () => void;
-  onOpenSql: () => void;
+  title: string;
+  kind: ChartKind;
+  spec: ChartSpec;
+  rows: ChartRow[];
+  expanded: boolean;
+  onUndrawable: (reason: string) => void;
 }) {
-  const [tileNote, setTileNote] = useState<string | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [renderError, setRenderError] = useState<string | null>(null);
-  const [rendered, setRendered] = useState(false);
+  const holder = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [drawn, setDrawn] = useState<Pick<DrawnChart, "note" | "legend"> | null>(null);
 
   useEffect(() => {
+    const target = holder.current;
+    if (!target) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry.contentRect.width)));
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (width === 0) return;
     let cancelled = false;
-    let finalize: (() => void) | null = null;
-    setRenderError(null);
-    setRendered(false);
-    setTileNote(null);
-
-    const mount = async () => {
-      const target = containerRef.current;
-      if (!target) return;
-      try {
-        const mod = await import("vega-embed");
+    import("@/features/agent/charts")
+      .then(({ drawChart }) => {
         if (cancelled) return;
-        const embed = mod.default;
-        const embedded = await embed(target, spec as VisualizationSpec, VEGA_EMBED_OPTIONS);
-        if (cancelled) {
-          embedded.finalize();
-          return;
-        }
-        finalize = embedded.finalize;
-        const measure = barMeasure(spec);
-        if (measure) {
-          const { view } = embedded;
-          const draw = () => {
-            if (!cancelled) setTileNote(drawTiles(view, target, measure, chartInk(dark)));
-          };
-          await fitCounts(view, spec, measure);
-          draw();
-          for (const signal of ["width", "height"]) view.addSignalListener(signal, () => view.runAfter(draw));
-        }
-        setRendered(true);
-      } catch (error: unknown) {
-        if (!cancelled) {
-          setRenderError(error instanceof Error ? error.message : String(error));
-        }
-      }
-    };
-
-    void mount();
-
+        const { node, note, legend } = drawChart(kind, { spec, rows, width: Math.max(240, width), expanded });
+        holder.current?.replaceChildren(node);
+        setDrawn({ note, legend });
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) onUndrawable(error instanceof Error ? error.message : String(error));
+      });
     return () => {
       cancelled = true;
-      finalize?.();
     };
-  }, [spec, dark]);
-
-  if (renderError) {
-    return <ChartFallback message={renderError} onSwitchToTable={onSwitchToTable} onOpenSql={onOpenSql} />;
-  }
+  }, [kind, spec, rows, width, expanded, onUndrawable]);
 
   return (
-    <>
-      <div ref={containerRef} className={rendered ? "w-full overflow-x-auto" : "min-h-[240px] w-full overflow-x-auto"} />
-      {tileNote && <p className="type-telemetry pt-1.5 text-[10.5px] text-muted-foreground">{tileNote}</p>}
-    </>
+    <div className="space-y-2 px-3.5 py-3">
+      <div ref={holder} role="img" aria-label={title} className={drawn ? "overflow-x-auto" : "min-h-[240px]"} />
+      {drawn && drawn.legend.length > 0 && (
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
+          {drawn.legend.map(({ name, colour }) => (
+            <li key={name} className="flex min-w-0 items-center gap-1.5">
+              <span aria-hidden="true" className="size-[7px] shrink-0 rounded-[1.5px]" style={{ background: colour }} />
+              <span className="truncate">{name}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {drawn?.note && <p className="type-telemetry text-[10.5px] text-muted-foreground">{drawn.note}</p>}
+    </div>
   );
 }
 

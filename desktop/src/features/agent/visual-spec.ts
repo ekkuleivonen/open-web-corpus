@@ -1,7 +1,22 @@
 import type { QueryResult, Value } from "@/lib/control";
-import { defaultChartHeight } from "@/features/agent/chart-tiles";
 
-export type VisualKind = "chart" | "map" | "table";
+const CHART_KINDS = ["bars", "count_over_time", "value_over_time", "grid", "dots"] as const;
+const PERIODS = ["minute", "hour", "day", "week", "month", "quarter", "year"] as const;
+
+export type ChartKind = (typeof CHART_KINDS)[number];
+export type Period = (typeof PERIODS)[number];
+
+export type ChartSpec = {
+  label_column?: string;
+  value_column?: string;
+  time_column?: string;
+  count_column?: string;
+  split_column?: string;
+  x_column?: string;
+  y_column?: string;
+  unit?: string;
+  period?: Period;
+};
 
 export type MapVisualSpec = {
   country_column: string;
@@ -12,8 +27,6 @@ export type MapVisualSpec = {
 
 export type TableVisualSpec = {
   url_column?: string;
-  capture_column?: string;
-  site_column?: string;
 };
 
 export type VisualCoverage =
@@ -40,11 +53,13 @@ type VisualBase = {
 };
 
 export type VisualDefinition =
-  | (VisualBase & { kind: "chart"; spec: Record<string, unknown> })
+  | (VisualBase & { kind: ChartKind; spec: ChartSpec })
   | (VisualBase & { kind: "map"; spec: MapVisualSpec })
   | (VisualBase & { kind: "table"; spec: TableVisualSpec });
 
-const CHART_SPEC_KEYS = ["mark", "layer", "vconcat", "hconcat", "concat", "facet", "repeat", "spec"] as const;
+export type VisualKind = VisualDefinition["kind"];
+
+const CHART_FIELDS = ["label_column", "value_column", "time_column", "count_column", "split_column", "x_column", "y_column", "unit"] as const;
 const URL_COLUMN_NAMES = new Set([
   "url",
   "page_url",
@@ -58,6 +73,14 @@ const URL_COLUMN_NAMES = new Set([
   "canonical_url",
 ]);
 const HTTP_URL_PATTERN = /^https?:\/\/\S+$/i;
+
+function isChartKind(kind: unknown): kind is ChartKind {
+  return CHART_KINDS.some((name) => name === kind);
+}
+
+export function isChart(visual: VisualDefinition): visual is Extract<VisualDefinition, { kind: ChartKind }> {
+  return isChartKind(visual.kind);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -167,11 +190,17 @@ export function parseVisualizeOutput(raw: unknown): VisualDefinition | null {
     ...(coverage !== undefined ? { coverage } : {}),
   };
 
-  if (kind === "chart") {
-    const spec = candidate.spec;
-    if (!isRecord(spec)) return null;
-    if (!CHART_SPEC_KEYS.some((key) => key in spec)) return null;
-    return { ...base, kind: "chart", spec };
+  if (isChartKind(kind)) {
+    const rawSpec = candidate.spec;
+    if (!isRecord(rawSpec)) return null;
+    const spec: ChartSpec = {};
+    for (const field of CHART_FIELDS) {
+      const value = optionalNonEmptyString(rawSpec, field);
+      if (value === null) return null;
+      if (value !== undefined) spec[field] = value;
+    }
+    const period = PERIODS.find((name) => name === rawSpec.period);
+    return { ...base, kind, spec: period ? { ...spec, period } : spec };
   }
 
   if (kind === "map") {
@@ -202,18 +231,8 @@ export function parseVisualizeOutput(raw: unknown): VisualDefinition | null {
     }
     if (!isRecord(rawSpec)) return null;
     const url_column = optionalNonEmptyString(rawSpec, "url_column");
-    const capture_column = optionalNonEmptyString(rawSpec, "capture_column");
-    const site_column = optionalNonEmptyString(rawSpec, "site_column");
-    if (url_column === null || capture_column === null || site_column === null) return null;
-    return {
-      ...base,
-      kind: "table",
-      spec: {
-        ...(url_column !== undefined ? { url_column } : {}),
-        ...(capture_column !== undefined ? { capture_column } : {}),
-        ...(site_column !== undefined ? { site_column } : {}),
-      },
-    };
+    if (url_column === null) return null;
+    return { ...base, kind: "table", spec: url_column !== undefined ? { url_column } : {} };
   }
 
   return null;
@@ -264,170 +283,4 @@ export function detectUrlColumn(columns: string[], rows: Value[][], explicit?: s
   }
 
   return null;
-}
-
-function sanitizeSpecValue(value: unknown, isRoot: boolean, inData: boolean): unknown {
-  if (Array.isArray(value)) {
-    return value.map((item) => sanitizeSpecValue(item, false, inData));
-  }
-  if (!isRecord(value)) return value;
-
-  const out: Record<string, unknown> = {};
-  for (const [key, nested] of Object.entries(value)) {
-    if (key.toLowerCase() === "url") {
-      throw new Error("Chart spec must not contain 'url' keys; data comes from the SQL query.");
-    }
-    if (isRoot && (key === "data" || key === "datasets")) {
-      sanitizeSpecValue(nested, false, true);
-      continue;
-    }
-    if (key === "data") {
-      sanitizeSpecValue(nested, false, true);
-      continue;
-    }
-    if (inData && key === "values") {
-      continue;
-    }
-    out[key] = sanitizeSpecValue(nested, false, inData);
-  }
-  return out;
-}
-
-function mergeConfig(base: Record<string, unknown>, override: unknown): Record<string, unknown> {
-  if (!isRecord(override)) return base;
-  const merged: Record<string, unknown> = { ...base };
-  for (const [key, value] of Object.entries(override)) {
-    const existing = merged[key];
-    if (isRecord(existing) && isRecord(value)) {
-      merged[key] = mergeConfig(existing, value);
-    } else {
-      merged[key] = value;
-    }
-  }
-  return merged;
-}
-
-const GREYS = {
-  light: ["#8f8f96", "#6d6d74", "#4a4a50", "#121214"],
-  dark: ["#70707a", "#92929b", "#b9b9c1", "#ececef"],
-};
-
-function greys(dark: boolean, series: number) {
-  const [light, middle, strong, ink] = GREYS[dark ? "dark" : "light"];
-  return [[ink], [light, ink], [light, strong, ink], [light, middle, strong, ink]][series - 1];
-}
-
-export function chartInk(dark: boolean) {
-  return GREYS[dark ? "dark" : "light"][3];
-}
-
-function greySeries(spec: Record<string, unknown>, rows: Record<string, Value>[]): number | null {
-  const views = [spec, ...(Array.isArray(spec.layer) ? spec.layer.filter(isRecord) : [])];
-  const fields = views.flatMap(({ encoding }) =>
-    isRecord(encoding)
-      ? [encoding.color, encoding.fill, encoding.stroke].flatMap((channel) => (isRecord(channel) && typeof channel.field === "string" ? channel.field : []))
-      : [],
-  );
-  const counts = fields.map((field) => (rows.some((row) => field in row) ? new Set(rows.map((row) => row[field])).size : Infinity));
-  const most = Math.max(1, ...counts);
-  return most <= GREYS.light.length ? most : null;
-}
-
-function themeConfig(dark: boolean, series: number | null): Record<string, unknown> {
-  const foreground = dark ? "#f5f5f5" : "#121214";
-  const muted = dark ? "#afafaf" : "#59595f";
-  const grid = dark ? "#2e2e32" : "#dedee1";
-  const ink = chartInk(dark);
-  const ramp = [dark ? "#2a2a2e" : "#e4e4e7", ink];
-  const category = series !== null
-    ? greys(dark, series)
-    : dark
-    ? ["#60a5fa", "#34d399", "#fbbf24", "#f87171", "#a78bfa", "#22d3ee", "#f472b6", "#a3e635"]
-    : ["#2563eb", "#059669", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
-
-  const sansFont = "'Inter Variable', 'Inter', 'IBM Plex Sans', 'Liberation Sans', sans-serif";
-  const monoFont = "'JetBrains Mono', 'IBM Plex Mono', 'SF Mono', 'Noto Sans Mono', 'Liberation Mono', monospace";
-
-  return {
-    background: "transparent",
-    view: { stroke: "transparent" },
-    font: sansFont,
-    axis: {
-      labelColor: muted,
-      titleColor: foreground,
-      domainColor: grid,
-      tickColor: grid,
-      gridColor: grid,
-      labelFont: monoFont,
-      labelFontSize: 10.5,
-      titleFont: sansFont,
-      titleFontSize: 10.5,
-      titleFontWeight: 500,
-      titlePadding: 10,
-    },
-    axisX: {
-      labelAngle: 0,
-      labelLimit: 120,
-      labelFont: sansFont,
-      labelFontSize: 11,
-    },
-    rect: {
-      cornerRadius: 1.5,
-    },
-    point: {
-      shape: "square",
-      filled: true,
-    },
-    scale: {
-      bandPaddingInner: 0.3,
-      rectBandPaddingInner: 0.12,
-    },
-    legend: {
-      symbolType: "square",
-      labelColor: muted,
-      titleColor: foreground,
-      labelFont: sansFont,
-      labelFontSize: 11,
-      titleFont: sansFont,
-      titleFontSize: 10.5,
-    },
-    header: {
-      labelColor: muted,
-      titleColor: foreground,
-    },
-    title: {
-      color: foreground,
-      subtitleColor: muted,
-    },
-    mark: {
-      color: ink,
-      tooltip: true,
-    },
-    range: {
-      category,
-      ramp,
-      heatmap: ramp,
-    },
-  };
-}
-
-export function buildVegaLiteSpec(
-  spec: Record<string, unknown>,
-  rows: Record<string, Value>[],
-  dark: boolean,
-): Record<string, unknown> {
-  const sanitized = sanitizeSpecValue(spec, true, false) as Record<string, unknown>;
-  const height =
-    typeof sanitized.height === "number" && Number.isFinite(sanitized.height) && sanitized.height > 0
-      ? sanitized.height
-      : defaultChartHeight;
-
-  return {
-    ...sanitized,
-    data: { values: rows },
-    width: "container",
-    height,
-    background: "transparent",
-    config: mergeConfig(themeConfig(dark, greySeries(sanitized, rows)), sanitized.config),
-  };
 }

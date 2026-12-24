@@ -1,6 +1,4 @@
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
-const path = require("node:path");
 const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
 const { act, createElement } = require("react");
@@ -19,8 +17,11 @@ function loadVisualModules(overrides = {}) {
   const visualSpec = load("@/features/agent/visual-spec");
   map["./visual-spec"] = visualSpec;
   map["@/features/agent/visual-spec"] = visualSpec;
+  const charts = load("@/features/agent/charts");
+  map["@/features/agent/charts"] = charts;
   const visualCard = load("@/features/agent/visual-card");
   return {
+    charts,
     visualSpec,
     worldMap: map["@/components/world-map"],
     visualCard,
@@ -31,7 +32,14 @@ function setupDom(t) {
   const { window } = new JSDOM("<main></main>");
   global.window = window;
   global.document = window.document;
-  global.MutationObserver = window.MutationObserver;
+  let resize;
+  global.ResizeObserver = class {
+    constructor(callback) {
+      resize = (width) => callback([{ contentRect: { width } }]);
+    }
+    observe() {}
+    disconnect() {}
+  };
   global.IS_REACT_ACT_ENVIRONMENT = true;
   const { createRoot } = require("react-dom/client");
   const { notifyManager, QueryClient, QueryClientProvider } = require("@tanstack/react-query");
@@ -44,25 +52,29 @@ function setupDom(t) {
     window.close();
     delete global.window;
     delete global.document;
-    delete global.MutationObserver;
+    delete global.ResizeObserver;
     delete global.IS_REACT_ACT_ENVIRONMENT;
   });
   return {
     window,
     client,
+    resize: (width) => act(async () => {
+      resize(width);
+      await new Promise((done) => setTimeout(done, 20));
+    }),
     render: (element) => act(async () => root.render(createElement(QueryClientProvider, { client }, element))),
   };
 }
 
-test("parseVisualizeOutput parses chart, map, and table payloads and rejects invalid inputs", () => {
+test("parseVisualizeOutput parses charts, maps and tables and rejects invalid inputs", () => {
   const { visualSpec } = loadVisualModules();
   const { parseVisualizeOutput } = visualSpec;
 
   const chartPayload = {
     title: "Pages by site",
-    kind: "chart",
+    kind: "bars",
     sql: "SELECT site, COUNT(*) AS pages FROM pages GROUP BY site",
-    spec: { mark: "bar", encoding: { x: { field: "site" }, y: { field: "pages", type: "quantitative" } } },
+    spec: { label_column: "site", value_column: "pages", split_column: null, mark: "bar" },
     columns: ["site", "pages"],
     total_rows: 2,
     sample_rows: [["example.com", 12]],
@@ -80,7 +92,8 @@ test("parseVisualizeOutput parses chart, map, and table payloads and rejects inv
   };
   const parsedChart = parseVisualizeOutput(JSON.stringify(chartPayload));
   assert.ok(parsedChart !== null);
-  assert.equal(parsedChart.kind, "chart");
+  assert.equal(parsedChart.kind, "bars");
+  assert.deepEqual(parsedChart.spec, { label_column: "site", value_column: "pages" });
   assert.equal(parsedChart.title, "Pages by site");
   assert.equal(parsedChart.total_rows, 2);
   assert.deepEqual(parsedChart.columns, ["site", "pages"]);
@@ -128,86 +141,146 @@ test("parseVisualizeOutput parses chart, map, and table payloads and rejects inv
   assert.equal(parseVisualizeOutput(null), null);
   assert.equal(parseVisualizeOutput({ title: "", kind: "table", sql: "SELECT 1" }), null);
   assert.equal(parseVisualizeOutput({ title: "Bad kind", kind: "pie", sql: "SELECT 1", spec: {} }), null);
-  assert.equal(parseVisualizeOutput({ title: "No mark", kind: "chart", sql: "SELECT 1", spec: { encoding: {} } }), null);
+  assert.equal(parseVisualizeOutput({ title: "Bad column", kind: "bars", sql: "SELECT 1", spec: { label_column: 3 } }), null);
   assert.equal(parseVisualizeOutput({ title: "Bad map", kind: "map", sql: "SELECT 1", spec: { country_column: "c" } }), null);
   assert.equal(parseVisualizeOutput({ title: "Bad table spec", kind: "table", sql: "SELECT 1", spec: "bad" }), null);
 });
 
-test("buildVegaLiteSpec rejects url keys, strips inline data, injects SQL rows, and themes light and dark modes", () => {
-  const { visualSpec } = loadVisualModules();
-  const { buildVegaLiteSpec, rowsToObjects, detectUrlColumn } = visualSpec;
-
-  const rows = rowsToObjects({
-    columns: ["site", "pages"],
-    rows: [
-      ["example.com", 42],
-      ["news.test", 19],
-    ],
-  });
-  assert.deepEqual(rows, [
+test("rows become objects and only real addresses become links", () => {
+  const { rowsToObjects, detectUrlColumn } = loadVisualModules().visualSpec;
+  assert.deepEqual(rowsToObjects({ columns: ["site", "pages"], rows: [["example.com", 42], ["news.test"]] }), [
     { site: "example.com", pages: 42 },
-    { site: "news.test", pages: 19 },
+    { site: "news.test", pages: null },
   ]);
-
-  assert.throws(
-    () => buildVegaLiteSpec({ mark: "bar", data: { url: "https://evil.test/data.json" } }, rows, false),
-    /url/i,
-  );
-  assert.throws(
-    () => buildVegaLiteSpec({ layer: [{ mark: "line", data: { URL: "https://evil.test/x.csv" } }] }, rows, false),
-    /url/i,
-  );
-  assert.throws(
-    () =>
-      buildVegaLiteSpec(
-        {
-          mark: "bar",
-          transform: [{ lookup: "id", from: { data: { url: "https://evil.test/lookup.json" }, key: "id" } }],
-        },
-        rows,
-        false,
-      ),
-    /url/i,
-  );
-
-  const rawSpec = {
-    mark: "bar",
-    data: { values: [{ site: "spoofed.test", pages: 999 }] },
-    datasets: { extra: [{ site: "spoofed.test", pages: 999 }] },
-    encoding: { x: { field: "site" }, y: { field: "pages", type: "quantitative" } },
-  };
-  const light = buildVegaLiteSpec(rawSpec, rows, false);
-  assert.deepEqual(light.data, { values: rows });
-  assert.equal("datasets" in light, false);
-  assert.equal(light.width, "container");
-  assert.equal(light.height, 240);
-  assert.equal(light.background, "transparent");
-  assert.equal(light.config.axis.labelColor, "#59595f");
-  assert.equal(light.config.axisX.labelAngle, 0);
-  assert.equal(light.config.axisX.labelLimit, 120);
-  assert.deepEqual(light.config.range.category, ["#121214"]);
-  const series = (values) => buildVegaLiteSpec(
-    { mark: "line", encoding: { color: { field: "site" } } }, values.map((site) => ({ site })), false,
-  ).config.range.category;
-  assert.equal(new Set(series(["a", "b", "c", "d", "a"])).size, 4);
-  assert.equal(series(["a", "b", "c", "d", "e"]).length, 8);
-  assert.equal(light.config.scale.bandPaddingInner, 0.3);
-  assert.equal(rawSpec.data.values[0].site, "spoofed.test");
-
-  const darkTall = buildVegaLiteSpec(
-    { mark: "line", height: 320, config: { axisX: { labelAngle: -30 } } },
-    rows,
-    true,
-  );
-  assert.equal(darkTall.height, 320);
-  assert.equal(darkTall.config.axis.labelColor, "#afafaf");
-  assert.equal(darkTall.config.axis.titleColor, "#f5f5f5");
-  assert.equal(darkTall.config.axisX.labelAngle, -30);
-  assert.equal(darkTall.config.axisX.labelLimit, 120);
-
   assert.equal(detectUrlColumn(["title", "page_url", "count"], [["Hi", "https://example.com/a", 3]]), 1);
   assert.equal(detectUrlColumn(["title", "target"], [["Hi", "https://example.com/b"]], "target"), 1);
   assert.equal(detectUrlColumn(["title", "target"], [["Hi", "javascript:alert(1)"]]), null);
+});
+
+function drawer(t) {
+  setupDom(t);
+  const { drawChart } = loadVisualModules().charts;
+  return (kind, spec, rows, options = {}) => {
+    const { node, note, legend } = drawChart(kind, { spec, rows, width: 700, expanded: false, ...options });
+    const words = [...node.querySelectorAll("text")].map((text) => text.textContent);
+    return { node, note, legend, words };
+  };
+}
+
+test("tileAmount fits the highest amount and always finishes", (t) => {
+  setupDom(t);
+  const { tileAmount } = loadVisualModules().charts;
+  for (const [highest, slots, whole] of [[995, 171, true], [3, 40, true], [0.7, 30, false], [62112, 12, true], [1e12, 9, true]]) {
+    const amount = tileAmount(highest, slots, whole);
+    assert.ok(highest / amount <= slots + 1e-6, `${highest} in ${slots}`);
+    assert.ok(!whole || Number.isInteger(amount));
+  }
+  for (const [highest, slots] of [[10, 0], [10, -63], [0, 10], [Number.NaN, 10], [10, Number.NaN]]) assert.equal(tileAmount(highest, slots, true), 1);
+});
+
+test("Bars state every total, fold small groups together and hold back rows until expanded", (t) => {
+  const draw = drawer(t);
+  const rows = Array.from({ length: 30 }, (_, index) => ({ site: `s${index}`, pages: 1000 - index }));
+  const spec = { label_column: "site", value_column: "pages", unit: "pages" };
+  const collapsed = draw("bars", spec, rows);
+  assert.ok(collapsed.words.includes("s11") && !collapsed.words.includes("s12"));
+  assert.ok(collapsed.words.includes("1,000") && collapsed.words.includes("989"));
+  assert.match(collapsed.note, /12 of 30/);
+  const all = draw("bars", spec, rows, { expanded: true });
+  assert.ok(all.words.includes("s29"));
+  assert.doesNotMatch(all.note, /of 30/);
+
+  const split = ["a", "b"].flatMap((site, index) => [50, 40, 30, 5, 4].map((pages, kind) => ({ site, kind: `k${kind}`, pages: pages * (index + 1) })));
+  const grouped = draw("bars", { ...spec, split_column: "kind" }, [...split.filter((_, index) => index % 2), ...split.filter((_, index) => index % 2 === 0)]);
+  assert.deepEqual(grouped.legend.map(({ name }) => name), ["k0", "k1", "k2", "Other"]);
+  assert.equal(new Set(grouped.legend.map(({ colour }) => colour)).size, 4);
+  assert.ok(grouped.words.indexOf("b") < grouped.words.indexOf("a"));
+  assert.ok(grouped.words.includes("129") && grouped.words.includes("258"));
+  assert.throws(() => draw("bars", spec, [{ site: "a", pages: -1 }]), /below zero/);
+  assert.throws(() => draw("bars", { label_column: "site" }, rows), /value column/);
+});
+
+test("Count over time counts rows or adds counted rows, and keeps empty periods", (t) => {
+  const draw = drawer(t);
+  const each = ["2026-01-01T10:00:00Z", "2026-01-01T10:10:00Z", "2026-01-01T10:20:00Z", "2026-01-20T10:00:00Z", null].map((time) => ({ time }));
+  const counted = draw("count_over_time", { time_column: "time", unit: "captures" }, each);
+  assert.ok(counted.words.includes("3"));
+  assert.match(counted.note, /each stack = 1 day/);
+  const weekly = draw("count_over_time", { time_column: "time", period: "week" }, each);
+  assert.match(weekly.note, /each stack = 1 week/);
+  const months = Array.from({ length: 24 }, (_, index) => ({ month: new Date(Date.UTC(2025, index, 1)).toISOString(), n: index === 7 ? 1533 : 60 }));
+  const monthly = draw("count_over_time", { time_column: "month", count_column: "n" }, months);
+  assert.ok(monthly.words.includes("1,533"));
+  assert.match(monthly.note, /each stack = 1 month/);
+  assert.ok(monthly.words.some((text) => text.startsWith("Jan")));
+  assert.throws(() => draw("count_over_time", { time_column: "time" }, [{ time: "soon" }]), /no times/);
+});
+
+test("Value over time marks what stayed the same, what changed and where nothing was captured", (t) => {
+  const draw = drawer(t);
+  const days = (values) => values.flatMap((price, index) => (price === null ? [] : [{ day: new Date(Date.UTC(2026, 0, index + 1)).toISOString(), price, shop: "a" }]));
+  const spec = { time_column: "day", value_column: "price", unit: "£" };
+  const joins = ({ node }) => [...node.querySelectorAll("g[aria-label='link']")].map((group) => group.querySelectorAll("path, line").length);
+  const steady = draw("value_over_time", spec, days([9.5, 9.5, 9.5, 12, 12]));
+  assert.deepEqual(joins(steady).sort(), [1, 3]);
+  assert.ok(steady.words.includes("£9.50") && steady.words.includes("£12"));
+  const gap = draw("value_over_time", spec, days([9.5, 9.5, 9.5, null, null, null, 9.5, 9.5]));
+  assert.deepEqual(joins(gap), [3]);
+  assert.equal(gap.node.querySelectorAll("g[aria-label='dot'] path").length, 5);
+
+  const evening = draw("value_over_time", spec, [18, 20, 22].map((hour) => ({ day: new Date(2026, 0, 1, hour).toISOString(), price: 1 })));
+  assert.ok(evening.words.some((text) => text.startsWith("22:00")));
+  const shops = ["a", "b", "c", "d", "e"].flatMap((shop) => days([1, 2]).map((row) => ({ ...row, shop })));
+  const panels = draw("value_over_time", { ...spec, split_column: "shop" }, shops);
+  assert.ok(["a", "b", "c", "d"].every((shop) => panels.words.includes(shop)) && !panels.words.includes("e"));
+  assert.match(panels.note, /4 of 5/);
+  assert.equal(draw("value_over_time", { ...spec, split_column: "shop" }, shops, { expanded: true }).note, null);
+});
+
+test("Grid adds repeated pairs and Dots keeps both numbers readable", (t) => {
+  const draw = drawer(t);
+  const spec = { x_column: "tag", y_column: "site", value_column: "n" };
+  const grid = draw("grid", spec, [["a", "x", 2], ["a", "x", 3], ["b", "y", 90]].map(([tag, site, n]) => ({ tag, site, n })));
+  assert.equal(grid.node.querySelectorAll("g[aria-label='cell'] rect").length, 4);
+  assert.ok(grid.words.includes("5") && grid.words.includes("90"));
+  assert.throws(() => draw("grid", spec, [{ tag: "a", site: "x", n: -3 }]), /below zero/);
+  const heads = draw("grid", spec, ["h1", "h2"].map((tag) => ({ tag, site: "x", n: 1 })));
+  assert.ok(heads.words.includes("h1") && heads.words.includes("h2"));
+  const days = draw("grid", spec, [["2026-01-01T09:00:00Z", 2], ["2026-01-02T09:00:00Z", 4], ["2026-01-05T09:00:00Z", 1]].map(([tag, n]) => ({ tag, site: "x", n })));
+  assert.equal(days.node.querySelectorAll("g[aria-label='cell'] rect").length, 5);
+  assert.match(days.note, /each column = 1 day/);
+  assert.ok(!days.words.some((text) => text.includes("T09")));
+
+  const shops = ["login", "help"].map((end) => ({ page: `https://account.shop.example/a/long/way/to/${end}`, at: "2026-01-01T00:00:00Z", n: 1 }));
+  const names = draw("value_over_time", { time_column: "at", value_column: "n", split_column: "page" }, shops).words;
+  assert.equal(new Set(names.filter((name) => name.startsWith("account"))).size, 2);
+
+  const dots = draw("dots", { x_column: "size", y_column: "wait", label_column: "url" }, [
+    { size: 10, wait: 5, url: "https://a.test/" }, { size: 90000, wait: 7, url: "https://b.test/" }, { size: null, wait: 7, url: "https://c.test/" },
+  ]);
+  assert.equal(dots.node.querySelectorAll("g[aria-label='dot'] path").length, 2);
+  assert.ok(dots.words.includes("b.test/"));
+  const empty = draw("dots", { x_column: "size", y_column: "wait" }, [0, 10, 1000, 90000].map((size) => ({ size, wait: 5 })));
+  assert.equal(empty.node.querySelectorAll("g[aria-label='dot'] path").length, 4);
+  assert.ok(["0", "10", "1K", "10K"].every((tick) => empty.words.includes(tick)));
+  assert.ok(dots.words.some((text) => /^Size .*×10/.test(text)) && dots.words.some((text) => /^Wait/.test(text) && !/×10/.test(text)));
+});
+
+test("Every chart survives a narrow card, one row and rows it cannot draw", (t) => {
+  const draw = drawer(t);
+  const row = { name: "a very long name that needs shortening", n: 1, m: 2, time: "2026-01-01T00:00:00Z" };
+  const specs = {
+    bars: { label_column: "name", value_column: "n" },
+    count_over_time: { time_column: "time" },
+    value_over_time: { time_column: "time", value_column: "n" },
+    grid: { x_column: "name", y_column: "name", value_column: "n" },
+    dots: { x_column: "n", y_column: "m", label_column: "name" },
+  };
+  for (const [kind, spec] of Object.entries(specs)) {
+    for (const width of [240, 1100]) assert.equal(draw(kind, spec, [row], { width }).node.querySelectorAll("[d*='NaN'], [transform*='NaN'], [x*='NaN']").length, 0, kind);
+    assert.throws(() => draw(kind, spec, []), Error, kind);
+    if (kind !== "count_over_time" && kind !== "grid" && kind !== "bars") assert.throws(() => draw(kind, spec, [{ ...row, n: "words" }]), Error, kind);
+  }
 });
 
 test("WorldMap gives every mapped country its own tiles, selects the smallest and tells zero from missing readings", async (t) => {
@@ -243,7 +316,7 @@ test("WorldMap gives every mapped country its own tiles, selects the smallest an
 });
 
 test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, and reports partial coverage", async (t) => {
-  const { render } = setupDom(t);
+  const { render, resize } = setupDom(t);
   const sqlCalls = [];
   let responseIndex = 0;
   const responses = [
@@ -276,13 +349,12 @@ test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, 
 
   const openedSql = [];
   const resolved = [];
-  const renderedCharts = [];
   const scope = { generation: 1, networkId: "net-1" };
   const visual = {
     title: "Pages per site",
-    kind: "chart",
+    kind: "bars",
     sql: "SELECT site, COUNT(*) AS pages FROM pages GROUP BY site",
-    spec: { mark: "bar", encoding: { x: { field: "site" }, y: { field: "pages", type: "quantitative" } } },
+    spec: { label_column: "site", value_column: "pages" },
     columns: ["site", "pages"],
     total_rows: 2,
     sample_rows: [],
@@ -297,16 +369,21 @@ test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, 
       onOpenSql: (sql) => openedSql.push(sql),
       onOpenUrl: () => {},
       onResolved: (summary) => resolved.push(summary),
-      chartRenderer: ({ spec, rows }) => {
-        renderedCharts.push({ spec, rows });
-        return createElement("div", { "data-testid": "mock-chart" }, `Chart:${rows.length}:${spec.height}`);
-      },
     }),
   );
 
   assert.equal(sqlCalls.length, 1);
   assert.deepEqual(sqlCalls[0], { query: visual.sql, scope });
-  assert.equal(document.querySelector("[data-testid='mock-chart']")?.textContent, "Chart:2:240");
+  const drawn = () => document.querySelector("[role='img'][aria-label='Pages per site'] svg");
+  assert.equal(drawn(), null);
+  await resize(0);
+  assert.equal(drawn(), null);
+  await resize(600);
+  assert.equal(drawn().getAttribute("width"), "600");
+  assert.match(drawn().textContent, /example\.com.*news\.test/);
+  await resize(420);
+  assert.equal(drawn().getAttribute("width"), "420");
+  assert.equal(document.querySelectorAll("[role='img'] svg").length, 1);
   assert.match(document.body.textContent, /SQL #3.*2 rows.*10\/10.*2\/2 peers/);
   assert.equal(resolved.length, 1);
   assert.deepEqual(resolved[0], {
@@ -318,17 +395,17 @@ test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, 
   const expandBtn = document.querySelector("button[aria-label='Expand visualisation']");
   assert.ok(expandBtn !== null);
   await act(async () => expandBtn.click());
-  assert.equal(document.querySelector("[data-testid='mock-chart']")?.textContent, "Chart:2:420");
 
   const tableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Table");
   assert.ok(tableBtn !== null);
   await act(async () => tableBtn.click());
-  assert.ok(document.querySelector("[data-testid='mock-chart']") === null);
+  assert.equal(drawn(), null);
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /example\.com.*10.*news\.test.*4/);
 
   const chartBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Chart");
   await act(async () => chartBtn.click());
-  assert.equal(document.querySelector("[data-testid='mock-chart']")?.textContent, "Chart:2:420");
+  await resize(420);
+  assert.ok(drawn() !== null);
 
   const refreshBtn = document.querySelector("button[aria-label='Refresh visualisation']");
   assert.ok(refreshBtn !== null);
@@ -473,8 +550,8 @@ test("VisualCard renders evidence table with clickable Browse actions and handle
   assert.match(document.body.textContent, /Partial.*3\/10.*1\/2 peers/);
 });
 
-test("VisualCard disables external Vega loaders and falls back cleanly on unsafe chart specs and SQL errors", async (t) => {
-  const { render } = setupDom(t);
+test("VisualCard reports SQL errors and shows rows it cannot draw as a table", async (t) => {
+  const { render, resize } = setupDom(t);
   let failSql = true;
   const control = {
     sql: async () => {
@@ -483,33 +560,21 @@ test("VisualCard disables external Vega loaders and falls back cleanly on unsafe
         indexingUncertain: false,
         coverage: "1 of 1 expected replies answered.",
         columns: ["x", "y"],
-        rows: [["a", 1]],
+        rows: [["a", -1]],
         elapsedMs: 5,
       };
     },
   };
   const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
-  const { VisualCard, VEGA_EMBED_OPTIONS } = visualCard;
-
-  assert.equal(VEGA_EMBED_OPTIONS.mode, "vega-lite");
-  assert.equal(VEGA_EMBED_OPTIONS.actions, false);
-  assert.equal(VEGA_EMBED_OPTIONS.renderer, "svg");
-  assert.equal(VEGA_EMBED_OPTIONS.ast, true);
-  await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.load("https://evil.test/x"), /External loading is disabled/);
-  await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.http("https://evil.test/x", {}), /External loading is disabled/);
-  await assert.rejects(() => VEGA_EMBED_OPTIONS.loader.file("/etc/passwd"), /External loading is disabled/);
-  await assert.rejects(
-    () => VEGA_EMBED_OPTIONS.loader.sanitize("https://evil.test/x", { context: "data" }),
-    /External loading is disabled/,
-  );
+  const { VisualCard } = visualCard;
 
   await render(
     createElement(VisualCard, {
       visual: {
-        title: "Unsafe chart",
-        kind: "chart",
+        title: "Falling",
+        kind: "bars",
         sql: "SELECT x, y FROM t",
-        spec: { mark: "bar", data: { url: "https://evil.test/data.json" } },
+        spec: { label_column: "x", value_column: "y" },
         columns: ["x", "y"],
         total_rows: 1,
         sample_rows: [],
@@ -528,12 +593,9 @@ test("VisualCard disables external Vega loaders and falls back cleanly on unsafe
   assert.ok(retryBtn !== null);
   await act(async () => retryBtn.click());
 
-  assert.match(document.querySelector("[role='alert']")?.textContent ?? "", /Could not render chart.*url/i);
-
-  const viewTableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "View table");
-  assert.ok(viewTableBtn !== null);
-  await act(async () => viewTableBtn.click());
-  assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*1/);
+  await resize(500);
+  assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*-1/);
+  assert.equal(document.querySelector("[role='img']"), null);
 });
 
 test("VisualCard reserves chart loading height, expands URL cells, and restricts monospace to numeric and URL columns", async (t) => {
@@ -552,9 +614,9 @@ test("VisualCard reserves chart loading height, expands URL cells, and restricts
     createElement(VisualCard, {
       visual: {
         title: "Pending chart",
-        kind: "chart",
+        kind: "bars",
         sql: "SELECT site, pages FROM stats",
-        spec: { mark: "bar" },
+        spec: { label_column: "company", value_column: "pages" },
         columns: ["site", "pages"],
         total_rows: 1,
         sample_rows: [],
@@ -590,126 +652,4 @@ test("VisualCard reserves chart loading height, expands URL cells, and restricts
   assert.match(cells[1].getAttribute("class") ?? "", /font-mono/);
   assert.match(cells[1].getAttribute("class") ?? "", /w-full/);
   assert.match(cells[2].getAttribute("class") ?? "", /font-mono/);
-});
-
-test("VisualCard renders Vega-Lite charts without dynamic code evaluation under strict CSP", () => {
-  const { visualSpec, visualCard } = loadVisualModules();
-  const { buildVegaLiteSpec } = visualSpec;
-  const { VEGA_EMBED_OPTIONS } = visualCard;
-
-  const spec = buildVegaLiteSpec(
-    {
-      mark: { type: "bar", tooltip: true },
-      usermeta: { embedOptions: { ast: false } },
-      encoding: {
-        x: { field: "category", type: "nominal", sort: "-y" },
-        y: { field: "avg_price", type: "quantitative" },
-      },
-    },
-    [
-      { category: "Travel", avg_price: 39.79 },
-      { category: "Mystery", avg_price: 31.72 },
-    ],
-    true,
-  );
-
-  const serializableOptions = Object.fromEntries(
-    Object.entries(VEGA_EMBED_OPTIONS).filter(([, value]) => typeof value !== "function" && (typeof value !== "object" || value === null)),
-  );
-
-  const script = `
-import { JSDOM } from "jsdom";
-import embed from "vega-embed";
-
-const { spec, options } = JSON.parse(process.argv[1]);
-const dom = new JSDOM("<!doctype html><html><head></head><body><div id='vis'></div></body></html>");
-for (const key of ["window", "document", "ShadowRoot", "Node", "Element", "HTMLElement", "SVGElement", "CSSStyleSheet", "getComputedStyle"]) {
-  globalThis[key] = dom.window[key];
-}
-
-const el = dom.window.document.getElementById("vis");
-const disabledLoader = {
-  load: () => Promise.reject(new Error("External loading is disabled")),
-  sanitize: () => Promise.reject(new Error("External loading is disabled")),
-  http: () => Promise.reject(new Error("External loading is disabled")),
-  file: () => Promise.reject(new Error("External loading is disabled")),
-};
-const result = await embed(el, spec, { ...options, loader: disabledLoader });
-const svgCount = el.querySelectorAll("svg").length;
-result.finalize();
-process.stdout.write(JSON.stringify({ svgCount }));
-`;
-
-  const raw = execFileSync(
-    process.execPath,
-    ["--disallow-code-generation-from-strings", "--input-type=module", "-e", script, JSON.stringify({ spec, options: serializableOptions })],
-    {
-      cwd: path.join(__dirname, ".."),
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  const parsed = JSON.parse(raw);
-  assert.equal(parsed.svgCount, 1);
-});
-
-test("Agent bars become tiles that keep Vega's values, survive resizing and leave unsuitable charts alone", async (t) => {
-  setupDom(t);
-  for (const name of ["Node", "Element", "HTMLElement", "SVGElement", "ShadowRoot", "CSSStyleSheet", "getComputedStyle"]) {
-    const before = global[name];
-    global[name] = window[name];
-    t.after(() => { global[name] = before; });
-  }
-  const { default: embed } = await import("vega-embed");
-  const { visualSpec, visualCard } = loadVisualModules();
-  const { barMeasure, drawTiles, fitCounts } = loader({})("@/features/agent/chart-tiles");
-  const finalizers = [];
-  async function chart(spec, rows) {
-    const target = document.createElement("div");
-    document.body.append(target);
-    const built = { ...visualSpec.buildVegaLiteSpec(spec, rows, false), width: 260 };
-    const { view, finalize } = await embed(target, built, visualCard.VEGA_EMBED_OPTIONS);
-    finalizers.push(finalize);
-    const measure = barMeasure(built);
-    if (measure) await fitCounts(view, built, measure);
-    const draw = () => measure && drawTiles(view, target, measure, "#121214");
-    const lit = () => [...target.querySelectorAll("[data-lit]")].map((bar) => [Number(bar.dataset.lit), bar.__data__.datum]);
-    return { target, view, draw, lit };
-  }
-  const encoding = { y: { field: "site", type: "nominal", sort: null }, x: { field: "pages", type: "quantitative", title: "Pages" } };
-  const sites = [["a", 1240], ["b", 610], ["c", 3], ["d", 0]].map(([site, pages]) => ({ site, pages }));
-
-  const across = await chart({ mark: "bar", encoding }, sites);
-  assert.match(across.draw(), /^Each column of tiles = 50 \(Pages\)$/);
-  assert.deepEqual(across.lit().map(([count, row]) => [count, row.pages]), [[25, 1240], [12, 610], [1, 3]]);
-  assert.match(across.target.querySelector(".mark-rect.role-mark").getAttribute("style"), /opacity:0/);
-  await across.view.width(700).runAsync();
-  assert.match(across.draw(), /= 20 /);
-  assert.equal(across.lit()[0][0], 62);
-  assert.equal(across.target.querySelectorAll("[data-chart-tiles]").length, 1);
-
-  const counts = [["old", 2025, 11], ["new", 2025, 6], ["old", 2026, 3], ["new", 2026, 8]].map(([way, year, n]) => ({ way, year, n }));
-  const upright = { x: { field: "way", type: "nominal" }, y: { field: "n", type: "quantitative" }, color: { field: "year", type: "nominal" } };
-  const grouped = await chart({ mark: "bar", encoding: { ...upright, xOffset: { field: "year" } } }, counts);
-  assert.match(grouped.draw(), /^Each row of tiles = 1 \(n\)$/);
-  assert.ok(grouped.lit().length === 4 && grouped.lit().every(([count, row]) => count === row.n));
-  const stacked = await chart({ mark: "bar", encoding: upright }, counts);
-  assert.match(stacked.draw(), /= 1 /);
-  assert.ok(stacked.lit().length === 4 && stacked.lit().every(([count, row]) => count === row.n));
-
-  const signed = await chart({ mark: "bar", encoding }, [{ site: "a", pages: -40 }, { site: "b", pages: 80 }]);
-  assert.ok(signed.draw());
-  const [[fall], [rise]] = signed.lit();
-  assert.equal(rise, fall * 2);
-
-  for (const spec of [
-    { mark: "line", encoding },
-    { mark: "bar", encoding: { ...encoding, x: { ...encoding.x, scale: { type: "log" } } } },
-    { mark: "bar", encoding: { x: { field: "pages", type: "quantitative", bin: true }, y: { field: "pages", type: "quantitative", bin: true } } },
-    { mark: "bar", encoding: { ...encoding, row: { field: "site" } } },
-  ]) assert.equal(barMeasure(spec), null);
-  const crowded = await chart({ mark: "bar", height: 60, encoding }, Array.from({ length: 40 }, (_, i) => ({ site: `s${i}`, pages: i })));
-  assert.equal(crowded.draw(), null);
-  assert.equal(crowded.target.querySelector(".mark-rect.role-mark").getAttribute("style"), null);
-  for (const finalize of finalizers) finalize();
 });
