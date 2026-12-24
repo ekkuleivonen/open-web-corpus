@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use futures::future::BoxFuture;
 use iroh::{EndpointAddr, EndpointId};
@@ -79,6 +79,20 @@ impl Replication {
             }
             let elapsed = search.next(self)?.await;
             search.spent += elapsed;
+        }
+    }
+
+    pub(crate) async fn learn_addresses(self: Arc<Self>, neighbour: EndpointId) {
+        let mut remaining = MAX_REPLY;
+        let reply = self
+            .ask_bounded(neighbour.into(), Request::Recommend, &mut remaining)
+            .await;
+        if let Ok(Reply::Recommendations(list)) = reply
+            && list.len() <= SHORTLIST
+        {
+            for hint in list {
+                self.requests.hint(hint.addr);
+            }
         }
     }
 

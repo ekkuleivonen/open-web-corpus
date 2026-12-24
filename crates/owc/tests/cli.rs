@@ -146,7 +146,6 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     assert!(!after.status.success());
 }
 
-#[cfg(target_os = "linux")]
 fn store_with_failed_fetches(peer_dir: &Path) {
     let mut store = Store::open(peer_dir).unwrap();
     let segment = Segment::from_key("example.com");

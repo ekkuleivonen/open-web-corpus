@@ -1742,3 +1742,39 @@ async fn posting_the_first_known_connection_repeats_the_offer_so_no_ranking_chan
     };
     tokio::select! { _ = local.reporting() => unreachable!(), () = check => Ok(()) }
 }
+
+#[tokio::test]
+async fn at_most_four_of_a_hundred_known_peers_are_asked_and_none_before_their_reports_are_overdue()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut network = Network::new(None).unwrap();
+    network.protection.report_stay_up_seconds = 20.try_into()?;
+    let local = peer(dir.path(), network).await;
+    let service = &local.replication;
+    let fleet = FleetSecret::load(dir.path())?;
+    let keys: Vec<_> = (0..100).map(|_| SecretKey::generate()).collect();
+    let bindings: Vec<_> = keys
+        .iter()
+        .map(|key| SignedFleetBinding::new(key, &fleet).into())
+        .collect();
+    for batch in bindings.chunks(BATCH) {
+        service.fleets.learn(batch, true)?;
+    }
+    let asked_at = |time| {
+        service.peer_reports.lock().unwrap().time = Some(time);
+        service.overdue_peers().len()
+    };
+    for key in &keys {
+        let report = make(key, &fleet, 100, Contribution::default());
+        let latest = &mut service.peer_reports.lock().unwrap().latest;
+        latest.insert(key.public(), report);
+    }
+    assert_eq!(asked_at(110), 0);
+    assert_eq!(asked_at(111), 4);
+    assert_eq!(asked_at(120), 4);
+    for key in &keys {
+        service.neighbours.lock().unwrap().connected(key.public());
+    }
+    assert_eq!(asked_at(120), 0);
+    Ok(())
+}
