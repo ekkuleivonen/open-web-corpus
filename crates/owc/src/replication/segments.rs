@@ -188,8 +188,13 @@ impl Replication {
             }
         }
         ensure!(
-            whole > 0 || (unknown > 0 && failed == 0),
-            "no holder could be read for {site}: no root archiver confirmed the segment count"
+            whole + unknown > 0,
+            "no root archiver confirmed the segment count for {site}"
+        );
+        ensure!(
+            whole > 0 || failed == 0,
+            "some archivers did not answer and the others hold nothing; \
+             no holder could be read for {site}"
         );
         Ok(SegmentRecord::new(1))
     }
