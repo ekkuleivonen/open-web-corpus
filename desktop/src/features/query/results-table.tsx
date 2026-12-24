@@ -1,10 +1,10 @@
 import { Copy, Download, Filter, X } from "lucide-react";
+import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { extractSqlTable } from "@/app/research-state";
 import { type Column, DataTable } from "@/components/data-table";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import type { QueryResult, Value } from "@/lib/control";
 import { toCsv, toTsv, tsvRow } from "@/lib/csv";
 import { copyText, exportCsv, showContextMenu } from "@/lib/native";
@@ -55,7 +55,6 @@ export function ResultsTable({
   const [selected, setSelected] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
-  const [filterText, setFilterText] = useState("");
   const [columnFilter, setColumnFilter] = useState<ColumnFilter | null>(null);
   const [sort, setSort] = useState<SortState>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
@@ -63,22 +62,18 @@ export function ResultsTable({
   useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
 
   const allRows = useMemo<ResultRow[]>(() => result.rows.map((values, index) => ({ index, values })), [result]);
-  const isFiltered = Boolean(filterText.trim() || columnFilter);
+  const isFiltered = columnFilter !== null;
   const rows = useMemo<ResultRow[]>(() => {
     let list = allRows;
     if (columnFilter) {
       list = list.filter((row) => row.values[columnFilter.columnIndex] === columnFilter.value);
-    }
-    const query = filterText.trim().toLowerCase();
-    if (query) {
-      list = list.filter((row) => row.values.some((cell) => cell !== null && String(cell).toLowerCase().includes(query)));
     }
     if (sort) {
       const sign = sort.direction === "ascending" ? 1 : -1;
       list = [...list].sort((a, b) => sign * compareValues(a.values[sort.column] ?? null, b.values[sort.column] ?? null));
     }
     return list;
-  }, [allRows, columnFilter, filterText, sort]);
+  }, [allRows, columnFilter, sort]);
 
   const columns = useMemo<Column<ResultRow>[]>(
     () =>
@@ -158,7 +153,7 @@ export function ResultsTable({
 
   return (
     <>
-      <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-2 border-b py-1 pr-2 pl-4 text-[11px] text-muted-foreground">
+      <div className="flex min-h-8 shrink-0 items-center gap-2 border-b py-1 pr-2 pl-4 text-[11px] text-muted-foreground">
         <span className="shrink-0 tabular-nums">
           {isFiltered
             ? `${formatNumber(rows.length)} of ${count(result.rows.length, "row")} loaded`
@@ -166,13 +161,16 @@ export function ResultsTable({
           in {formatElapsed(result.elapsedMs)}
           {sort ? " · sorted loaded" : ""}
         </span>
+        <span role="status" className={cn("-ml-1 min-w-0", result.indexingUncertain && "text-warning-foreground")}>
+          · {result.coverage}
+        </span>
         {sqlChanged && onRerun && (
-          <Button type="button" size="xs" variant="outline" onClick={onRerun} className="h-5 px-2 text-[11px]">
+          <Button type="button" size="xs" variant="outline" onClick={onRerun} className="h-5 shrink-0 px-2 text-[11px]">
             SQL changed · Run again
           </Button>
         )}
         {columnFilter && (
-          <span className="inline-flex items-center gap-1 rounded-full border bg-accent px-2 py-0.5 font-mono text-[11px] text-foreground">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border bg-accent px-2 py-0.5 font-mono text-[11px] text-foreground">
             <span>
               {columnFilter.columnName} = {String(columnFilter.value)}
             </span>
@@ -185,16 +183,6 @@ export function ResultsTable({
               <X className="size-3" />
             </button>
           </span>
-        )}
-        {result.rows.length > 0 && (
-          <Input
-            type="search"
-            aria-label="Search loaded rows"
-            placeholder="Search loaded rows…"
-            value={filterText}
-            onChange={(event) => setFilterText(event.target.value)}
-            className="h-6 w-44 text-[11px]"
-          />
         )}
         {exportError && <span className="ml-2 truncate text-destructive-foreground">{exportError}</span>}
         {result.rows.length > 0 && (
@@ -215,25 +203,8 @@ export function ResultsTable({
           </span>
         )}
       </div>
-      <p role="status" className={`shrink-0 border-b px-4 py-1 text-[11px] ${result.indexingUncertain ? "text-warning-foreground" : "text-muted-foreground"}`}>
-        {result.coverage}
-      </p>
       {result.rows.length === 0 ? (
         <NoRows incomplete={result.indexingUncertain} />
-      ) : rows.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
-          <p className="text-[13px]">No matching rows</p>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              setFilterText("");
-              setColumnFilter(null);
-            }}
-          >
-            Clear filters
-          </Button>
-        </div>
       ) : (
         <DataTable
           label="SQL results"

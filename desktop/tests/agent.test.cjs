@@ -2875,7 +2875,8 @@ test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft i
   assert.equal(sent.sql, BROKEN_SQL);
   assert.match(sent.error, /GROUP BY/);
   await emit({ type: "textDelta", text: "someone else" }, { sessionId: "agent-9", tabId: "other" });
-  assert.match(panel().textContent, /Fixing/);
+  assert.ok(ui.findButton("Fixing…"));
+  assert.equal(ui.findButton("Fix SQL"), null);
 
   await reply(FIXED_SQL);
   assert.equal(ui.getResearch().active.view, "sql");
@@ -2926,7 +2927,7 @@ test("a SQL fix says when it was not checked, when there is no fix, and cannot o
   assert.match(retry.error, /GROUP BY/);
   await emit({ type: "textDelta", text: "That site is not captured yet." });
   await emit({ type: "turnDone", stopReason: "end_turn" });
-  assert.match(panel().textContent, /not captured yet/);
+  assert.match(ui.text(), /not captured yet/);
   assert.equal(ui.findButton("Apply"), null);
   assert.equal(sqlState().sql, edited);
 });
@@ -2938,13 +2939,13 @@ test("cancelling, a harness error or a peer switch ends the SQL fix session and 
 
   await ui.click("Fix SQL");
   await emit({ type: "toolCall", id: "t1", name: "mcp__owc__sql", rawInput: { query: FIXED_SQL } });
-  await ui.click("Cancel fix");
+  await ui.click("Cancel");
   assert.equal(panel(), null);
   assert.deepEqual(closed, ["agent-1"]);
 
   await ui.click("Fix SQL");
   await emit({ type: "turnError", message: "Sign in to Claude Code first." });
-  assert.match(panel().querySelector('[role="alert"]').textContent, /Sign in to Claude Code first/);
+  assert.match(ui.text(), /Sign in to Claude Code first/);
   assert.deepEqual(closed, ["agent-1", "agent-2"]);
 
   const { startSqlFix } = mockAgent.bridge;
@@ -2956,7 +2957,7 @@ test("cancelling, a harness error or a peer switch ends the SQL fix session and 
     return startSqlFix(...args);
   };
   await ui.click("Fix SQL");
-  await ui.click("Cancel fix");
+  await ui.click("Cancel");
   await act(async () => finishStart());
   await flush();
   assert.deepEqual(closed, ["agent-1", "agent-2", "agent-3"]);
@@ -2974,7 +2975,7 @@ test("cancelling, a harness error or a peer switch ends the SQL fix session and 
   ui.queryClient.clear();
   await act(async () => ui.getResearch().setSqlText(ui.getResearch().activeResearchId, BROKEN_SQL));
   await ui.click("Fix SQL");
-  assert.match(panel().textContent, /No AI harness found/);
+  assert.match(ui.text(), /No AI harness found/);
   assert.equal(mockAgent.calls.startSqlFix.length, 4);
 });
 
@@ -3011,5 +3012,5 @@ test("a SQL fix counts as checked only for that exact SQL, and only the closing 
   await ui.click("Fix SQL");
   await reply(FIXED_SQL, { after: "\n\nThat is only an example." });
   assert.equal(ui.findButton("Apply"), null);
-  assert.match(panel().textContent, /only an example/);
+  assert.match(ui.text(), /only an example/);
 });

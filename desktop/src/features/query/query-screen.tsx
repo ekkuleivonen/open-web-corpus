@@ -1,11 +1,12 @@
 import { AlignLeft, BookOpen, History, Layers, Play, Square, WandSparkles } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { DEFAULT_SQL, type SqlState } from "@/app/research-state";
 import { queryDraft, selectedViewName } from "@/app/session";
 import type { CodeEditorHandle } from "@/components/code-editor";
 import { Inspector, InspectorButton } from "@/components/layout/screen";
 import { useStartPageCorpus } from "@/components/start-page-corpus";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -20,7 +21,7 @@ import type { TableInfo, ViewInfo } from "@/lib/control";
 import { shortcut } from "@/lib/native";
 import { formatSql } from "@/lib/sql";
 import { useStore } from "@/lib/store";
-import { SqlFixPanel } from "@/features/query/sql-fix-panel";
+import { SqlFixMessage, SqlFixPanel } from "@/features/query/sql-fix-panel";
 import {
   applySqlFix,
   failedTarget,
@@ -95,8 +96,10 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
   const proposed =
     sqlFix.fix?.status === "ready" && sqlFix.fix.proposal.sql !== null && sqlFix.fix.target.editorSql === sql;
 
+  const dismissFix = useEffectEvent(sqlFix.dismiss);
+  useEffect(() => dismissFix(), [run]);
+
   const submit = () => {
-    sqlFix.dismiss();
     const selection = selectedTarget(sql, editor.current?.getSelection?.());
     setRanSelection(selection);
     if (selection) {
@@ -142,7 +145,6 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
     const next = applySqlFix(sql, sqlFix.fix.target, fixed);
     if (next === null) return;
     research.restoreSqlHistory(activeResearchId, next);
-    sqlFix.dismiss();
     editor.current?.focus();
   };
 
@@ -155,7 +157,6 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
   };
 
   const clear = () => {
-    sqlFix.dismiss();
     if (research && activeResearchId) {
       research.clearSql(activeResearchId);
     } else {
@@ -229,7 +230,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
           {viewScope && (
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
               disabled={sql.trim() === ""}
               onClick={() => setSaveDialogOpen(true)}
@@ -250,8 +251,8 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
               <Kbd>esc</Kbd>
             </Button>
           ) : (
-            <Button size="sm" onClick={submit} disabled={sql.trim() === ""}>
-              <Play />
+            <Button size="sm" variant="outline" onClick={submit} disabled={sql.trim() === ""}>
+              <Play className="fill-current" />
               {hasSelection ? "Run selection" : "Run"}
               <Kbd>{shortcut("↩")}</Kbd>
             </Button>
@@ -287,16 +288,33 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
               <div role="alert" className="overflow-auto border-b bg-panel px-4 py-3 text-xs">
                 <p className="font-medium text-destructive-foreground">SQL failed</p>
                 <p className="my-2 font-mono wrap-anywhere whitespace-pre-wrap select-text">{run.message}</p>
+                {research && sqlFix.fix && (
+                  <SqlFixMessage fix={sqlFix.fix} onOpenUrl={(url, newResearch) => research.openBrowse(url, { newResearch })} />
+                )}
                 <div className="flex flex-wrap gap-2">
-                  {research && fixTarget && sqlFix.fix?.status !== "running" && (
-                    <Button size="xs" onClick={() => void sqlFix.start(fixTarget, run.message)}>
-                      <WandSparkles />
-                      Fix SQL
-                    </Button>
+                  {sqlFix.fix?.status === "running" ? (
+                    <>
+                      <Button size="xs" variant="outline" aria-busy="true" className="pointer-events-none">
+                        <LoadingTiles />
+                        Fixing…
+                      </Button>
+                      <Button size="xs" variant="ghost" onClick={sqlFix.dismiss}>
+                        Cancel
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      {research && fixTarget && (
+                        <Button size="xs" variant="outline" onClick={() => void sqlFix.start(fixTarget, run.message)}>
+                          <WandSparkles />
+                          Fix SQL
+                        </Button>
+                      )}
+                      <Button size="xs" variant="ghost" onClick={() => editor.current?.focus()}>
+                        Edit SQL
+                      </Button>
+                    </>
                   )}
-                  <Button size="xs" variant="outline" onClick={() => editor.current?.focus()}>
-                    Edit SQL
-                  </Button>
                 </div>
               </div>
             )
