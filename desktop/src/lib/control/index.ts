@@ -3,6 +3,7 @@ import { formatDataType, quoteIdentifier } from "@/lib/sql";
 import type {
   AppUpdateStatus,
   BrowserCheck,
+  DeleteReview,
   DeleteViewRequest,
   FirstPeer,
   Member,
@@ -172,6 +173,8 @@ export const control = {
   finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, replace: boolean, generation: number) =>
     choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace } }),
   quickStart: (generation: number) => choices("quick_start", { generation }),
+  reviewDelete: () => workspace<DeleteReview | null>("review_delete"),
+  deletePeer: (fingerprint: string, generation: number) => choices("delete_peer", { fingerprint, generation }),
   networkInvitation: () => workspace<string>("network_invitation"),
   savePrivateFile: (kind: "invite" | "backup") => workspace<boolean>("save_private_file", { kind }),
   copyPrivateInvitation: () => workspace<ClipboardStatus>("copy_private_invitation"),
@@ -180,7 +183,7 @@ export const control = {
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target | null) => choices("select_connection", { target, generation }),
   confirmConnection: (connection: Connection) => choices("confirm_connection", { generation, connection }),
-  peerAction: (action: "start" | "stop" | "restart", generation: number) => choices("peer_action", { action, generation }),
+  peerAction: (action: "start" | "stop" | "restart" | "update", generation: number) => choices("peer_action", { action, generation }),
   inspectUpdate: (ssh: string) => invoke<UpdateReview>("inspect_update", { ssh }),
   updateRemote: (installed: UpdateReview["installed"]) => workspace<void>("update_remote", { installed }),
   checkRemote: (ssh: string) => invoke<RemoteCheck>("check_remote", { ssh }),

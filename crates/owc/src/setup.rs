@@ -23,7 +23,6 @@ use owc::solo_import::{SoloImportManifest, seal_solo_store, staged_dir, write_ma
 
 use super::replace::{self, Found};
 
-const DUPLICATE: &str = "another peer appeared in this folder during setup; check `owc status`";
 const TERMINAL: &str = "review requires a terminal; for unattended setup use --yes and supply invitations with --stdin";
 
 #[derive(clap::Args)]
@@ -202,7 +201,7 @@ fn ask_text(message: &str, theme: &Theme) -> Result<String, String> {
         .map_err(map_inquire_error)
 }
 
-fn ask_confirm(message: &str, theme: &Theme) -> Result<bool, String> {
+pub(super) fn ask_confirm(message: &str, theme: &Theme) -> Result<bool, String> {
     if !io::stderr().is_terminal() {
         return Err(TERMINAL.into());
     }
@@ -577,10 +576,7 @@ impl Start {
             check_socket_path(&folder).map_err(|e| e.to_string())?;
         }
         let setup_lock = replace::lock_setup(data)?;
-        let lock = replace::stop_and_lock(&folder).await?;
-        if replace::found_locked(data)?.map(|now| now.key()) != Some(found.key()) {
-            return Err("the data folder changed since the review; review again".into());
-        }
+        let lock = replace::stop_and_lock(data, found).await?;
         saved.promote(&folder, name)?;
         if self.limits != existing_limits && self.limits != Limits::default() {
             self.limits.replace(&folder).map_err(|e| e.to_string())?;
@@ -860,16 +856,13 @@ impl Start {
                         .into(),
                 );
             }
-            let lock = replace::stop_and_lock(&folder).await?;
-            if replace::found_locked(data)?.map(|now| now.key()) != Some(found.key()) {
-                return Err("the data folder changed since the review; review again".into());
-            }
+            let lock = replace::stop_and_lock(data, found).await?;
             let (source_saved, _) = Membership::load(&folder)?;
             if !source_saved.solo {
                 return Err("the data folder changed since the review; review again".into());
             }
             let stage = tempfile::Builder::new()
-                .prefix(replace::SOLO_STAGE_PREFIX)
+                .prefix(replace::STAGE_PREFIX)
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(data)
                 .map_err(|e| e.to_string())?;
@@ -915,10 +908,8 @@ impl Start {
             target_saved
         } else {
             let setup_lock = replace::lock_setup(data)?;
-            if let Some(found) = &existing {
-                replace::delete_locked(data, found).await?;
-            }
             let stage = tempfile::Builder::new()
+                .prefix(replace::STAGE_PREFIX)
                 .permissions(fs::Permissions::from_mode(0o700))
                 .tempdir_in(data)
                 .map_err(|e| e.to_string())?;
@@ -929,18 +920,7 @@ impl Start {
                 None => network.initialise(stage.path()),
             }
             .map_err(|e| e.to_string())?;
-            renameat_with(CWD, stage.path(), CWD, &folder, RenameFlags::NOREPLACE).map_err(
-                |e| {
-                    if folder.exists() {
-                        DUPLICATE.to_owned()
-                    } else {
-                        e.to_string()
-                    }
-                },
-            )?;
-            File::open(data)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|e| format!("peer created; check `owc status` before continuing: {e}"))?;
+            replace::install(data, existing.as_ref(), Some(stage)).await?;
             drop(setup_lock);
             saved
         };
@@ -1003,6 +983,45 @@ impl Start {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failing_to_prepare_the_new_peer_leaves_the_old_one_in_place() {
+        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let folder = peer_dir(data.path());
+        fs::create_dir(&folder).unwrap();
+        let old = Network::create(None, Protection::default())
+            .unwrap()
+            .initialise(&folder)
+            .unwrap();
+        let start = Start {
+            yes: true,
+            replace: true,
+            no_start: true,
+            limits: Limits::default(),
+            review: false,
+            reviewed: None,
+        };
+        let joined = Joined {
+            network: Network::create(None, Protection::default()).unwrap(),
+            fleet: Some(FleetSecret::generate([0; 32])),
+        };
+        let existing = replace::found(data.path()).unwrap();
+        let error = start
+            .finish(
+                data.path(),
+                None,
+                joined,
+                "fleet",
+                blake3::hash(b"test"),
+                existing,
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("different network"), "{error}");
+        assert_eq!(Membership::load(&folder).unwrap().0.peer, old.peer);
+        assert_eq!(fs::read_dir(data.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn contribution_edits_accept_decimal_human_units_retry_above_recommendation_and_restore_at_max()

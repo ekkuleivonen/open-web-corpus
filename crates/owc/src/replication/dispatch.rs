@@ -6,10 +6,16 @@ use iroh::{EndpointId, Signature};
 use owc_crawl::frontier::Tally;
 use owc_store::{EndNote, SavedCrawl};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 pub(super) use store::{Store, inventory};
 pub(super) use transfer::SNAPSHOT;
 use url::Url;
+
+const FIRST_RETRY: Duration = Duration::from_secs(3);
+const ROUND: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub(super) struct RankingChanged;
@@ -538,6 +544,7 @@ impl Replication {
             self.dispatch.track(site.to_owned(), name.to_owned(), false);
             return Ok(());
         };
+        let mut higher_has_it = rank == 0;
         for neighbours in [&ranks[rank + 1..], &ranks[..rank]] {
             for &id in neighbours {
                 match self.dispatch_head(id, site, name).await {
@@ -554,6 +561,7 @@ impl Replication {
                                 .await?
                                 .context("missing dispatcher copy")?;
                             self.accept_dispatch(id, newer, staged).await?;
+                            higher_has_it |= ranks[..rank].contains(&id);
                             break;
                         }
                     }
@@ -565,6 +573,7 @@ impl Replication {
                     }
                     _ => continue,
                 }
+                higher_has_it |= ranks[..rank].contains(&id);
                 if super::keep::downstream(&ranks, own, id)
                     && self.keep.dispatchers(site) == ranks
                     && let Some(confirmation) = self
@@ -585,6 +594,7 @@ impl Replication {
                 break;
             }
         }
+        ensure!(higher_has_it, "no higher dispatcher has the checkpoint");
         Ok(())
     }
 
@@ -596,8 +606,8 @@ impl Replication {
         use futures::{StreamExt, stream::FuturesUnordered};
         let mut active = FuturesUnordered::new();
         let mut retry = tokio::time::interval(Duration::from_secs(3));
-        let mut pending = std::collections::BTreeSet::new();
-        let mut checking = std::collections::BTreeSet::new();
+        let mut pending = BTreeSet::new();
+        let mut checking = BTreeSet::new();
         loop {
             tokio::select! {
                 Some(key) = active.next() => { checking.remove(&key); }
@@ -630,26 +640,49 @@ impl Replication {
     }
 
     async fn reconcile_dispatch(&self) {
-        let mut retry = tokio::time::interval(Duration::from_secs(30));
+        let mut round = tokio::time::interval(ROUND);
+        let mut failed = BTreeSet::new();
+        let mut delay = FIRST_RETRY;
+        let mut retry = tokio::time::Instant::now();
         loop {
-            let scan = tokio::select! {
-                _ = self.dispatch.changed.notified() => false,
-                _ = retry.tick() => true,
-                _ = self.keep.dispatch_changed.notified() => true,
+            let (scan, due) = tokio::select! {
+                _ = self.dispatch.changed.notified() => (false, false),
+                _ = tokio::time::sleep_until(retry), if !failed.is_empty() => (false, true),
+                _ = round.tick() => (true, true),
+                _ = self.keep.dispatch_changed.notified() => {
+                    delay = FIRST_RETRY;
+                    (true, true)
+                }
             };
             let mut keys = std::mem::take(&mut *self.dispatch.dirty.lock().unwrap());
+            if due {
+                keys.append(&mut failed);
+            }
+            let schedule = failed.is_empty();
             if scan && let Ok(all) = self.dispatch_keys().await {
                 keys.extend(all);
             }
-            for (site, name) in keys {
-                if let Err(error) = self.repair_dispatch(&site, &name, scan).await {
-                    tracing::debug!(
-                        %site,
-                        crawl = %name,
-                        error = format!("{error:#}"),
-                        "repairing a crawl's dispatch failed"
-                    );
+            for key in keys {
+                let (site, name) = &key;
+                let Err(error) = self.repair_dispatch(site, name, scan).await else {
+                    failed.remove(&key);
+                    continue;
+                };
+                tracing::debug!(
+                    %site,
+                    crawl = %name,
+                    error = format!("{error:#}"),
+                    "repairing a crawl's dispatch failed"
+                );
+                if self.dispatch.unfinished.lock().unwrap().contains(&key) {
+                    failed.insert(key);
                 }
+            }
+            if failed.is_empty() {
+                delay = FIRST_RETRY;
+            } else if schedule {
+                retry = tokio::time::Instant::now() + delay;
+                delay = ROUND.min(delay * 2);
             }
         }
     }

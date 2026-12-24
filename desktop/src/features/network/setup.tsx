@@ -485,7 +485,7 @@ export function RemoteSolo({ ssh }: { ssh: string }) {
   );
 }
 
-function Replacing({ replaces }: { replaces: Replaces }) {
+export function Replacing({ replaces }: { replaces: Replaces }) {
   return (
     <div role="alert" className="space-y-2 rounded-lg border border-destructive/35 p-3 text-sm select-text">
       <p className="font-medium text-destructive-foreground">
@@ -495,6 +495,10 @@ function Replacing({ replaces }: { replaces: Replaces }) {
             ? "This computer has data from an older OWC version that this build can’t use. Continuing deletes it."
             : "This computer has a peer this build can’t read. It is damaged or from an older build. Continuing deletes it."}
       </p>
+      {replaces.peerId && <p className="font-mono text-xs break-all">{replaces.peerId}</p>}
+      {replaces.olderFolder && replaces.kind !== "older" && (
+        <p>This also deletes the data from an older OWC version in {replaces.olderFolder}.</p>
+      )}
       {replaces.kind === "peer" && <p>If you haven’t yet, go back, connect to it and save its fleet secret from My fleet.</p>}
       <p>
         {replaces.archiveFolder

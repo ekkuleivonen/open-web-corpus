@@ -30,6 +30,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Manage fleet views | [`owc view list`](#share-a-fleet-view), `owc view show <name>`, `owc view save <name> <sql>`, `owc view delete <name>` |
 | Expose your peer as a stdio MCP server | [`owc mcp`](#ask-with-an-ai-harness) (add `--read-only`, `--no-crawl` or `--no-views` to restrict write tools) |
 | Stop without deleting data | `owc peer stop` |
+| Delete this computer’s peer and its captures | [`owc peer delete`](#reinstall-change-network-or-uninstall) in a terminal |
 | Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
 | Install this release’s browser | `owc browser install`. The installers already do this. |
 | Check for or install an OWC update | `owc update --check` or `owc update` (add `--json` for structured output) |
@@ -340,6 +341,18 @@ For a remote **connection**, first connect in Terminal and verify the computer�
 **Start a new network on a remote computer** is for a separate new network on Linux, **not** for adding a computer to your fleet. After checking the installation, the app shows the recommendation measured on that computer. Review the limits before creating a stopped peer. Check its ID, save the connection and choose **Start peer**. If the destination changes or SSH fails, check it in Terminal and use **Find peer** before retrying.
 
 Remote control doesn’t copy pages home. The connected peer coordinates queries. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
+
+### Reinstall, change network or uninstall
+
+This describes builds of `main`. v0.1.26 and earlier can’t update an older running peer or delete one from the app.
+
+**Removing the app doesn’t stop the peer or delete its data.** After you reinstall, the older peer may still be running.
+
+- **Keep the peer.** If the app shows **Update the peer**, choose **Update peer**. It checks that the running peer, network and fleet match this computer’s data folder, stops that peer and starts it again with the app’s version. Its peer ID, fleet and captures stay the same. In a terminal, run `owc peer stop`, then `owc peer start`. `desktop-install.sh` does this for a running peer, even if the old app is gone.
+- **Change network.** Choose **Disconnect**, **Back to Welcome** and **Join a network**. The review names the old peer and shows where its WARC files are. Save its fleet secret and copy the files you want first. **Delete and join network** prepares the new peer, then stops the old one and swaps them. If preparing fails, the old peer stays as it was.
+- **Uninstall or start again.** Choose **Disconnect**, **This computer** and **Delete peer…**. Check the peer and its captures, then choose **Delete peer**, or run `owc peer delete` in a terminal. This also deletes data from an older OWC version in the same folder. It doesn’t change other computers or saved connections to them, and leaves the installed browser. To uninstall, quit the app without setting up a new peer, then move it to the Bin.
+
+OWC never forces a peer to stop. If a peer doesn’t answer, can’t be verified or is older than v0.1.14, nothing is deleted. Stop it with the version that started it, then try again. If the peer is newer than the app, update the app. `owc status` shows **incompatible** when the running peer uses another control protocol and **unresponsive** when it doesn’t answer.
 
 ### Read the board
 
