@@ -140,6 +140,7 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo
 
   const scope = { generation: 5, networkId: "atlas" };
   let menuListener = () => {};
+  let contextMenu = null;
   const controlWithDefaults = {
     sql: async () => ({
       columns: [],
@@ -172,6 +173,9 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo
       shortcut: (key) => `Ctrl+${key}`,
       useMenuEvents: (listener) => {
         menuListener = listener;
+      },
+      showContextMenu: async (items) => {
+        contextMenu = items;
       },
     },
     "@/components/ui/dropdown-menu": createDropdownMenuStub(),
@@ -264,26 +268,13 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo
     );
   }
 
-  let onboardingOpened = 0;
-  let setSuspendedExternal = null;
-
   function Root() {
-    const [suspended, setSuspended] = useState(false);
-    setSuspendedExternal = setSuspended;
     return createElement(
       QueryClientProvider,
       { client },
       createElement(
         ResearchProvider,
-        {
-          scope,
-          solo,
-          suspended,
-          onOpenSoloOnboarding: () => {
-            onboardingOpened += 1;
-            setSuspended(true);
-          },
-        },
+        { scope },
         createElement(Harness),
       ),
     );
@@ -335,14 +326,13 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo
     scope,
     session,
     api: () => api,
+    contextMenu: () => contextMenu,
     button,
     click,
     keydown,
     submitBrowse,
     menu: (id) => act(async () => menuListener(id)),
     visible,
-    onboardingOpened: () => onboardingOpened,
-    setSuspended: (next) => act(async () => setSuspendedExternal(next)),
   };
 }
 
@@ -467,6 +457,63 @@ test("auto-hiding sidebar reveals on left-edge hover, pins via localStorage, and
   assert.ok(backdrop !== null);
   await act(async () => backdrop.click());
   assert.ok(document.querySelector('aside[aria-label="Researches and navigation"]') === null);
+});
+
+test("the SQL view stops editing a saved view when other SQL is opened or restored, but not when a fix is applied", () => {
+  const rs = loader({})("@/app/research-state");
+  const reduce = (state, action) => rs.researchReducer(state, { id: "r1", ...action });
+  const first = rs.createResearch("r1");
+  const start = { researches: [first], activeResearchId: "r1", operationalView: null };
+  const view = (state) => rs.activeResearch(state).sql.view;
+  const sql = "select   site from pages";
+  const editing = reduce(start, { type: "open-sql-in-research", sql, view: "prices" });
+
+  assert.equal(view(editing), "prices");
+  assert.equal(rs.activeResearch(editing).sql.sql, sql);
+  assert.equal(view(reduce(editing, { type: "sql-set-text", sql: "SELECT 1" })), "prices");
+  assert.equal(view(reduce(editing, { type: "restore-sql-history", sql: "SELECT 2", view: "prices" })), "prices");
+  assert.equal(view(reduce(editing, { type: "restore-sql-history", sql: "SELECT 2" })), undefined);
+  assert.equal(view(reduce(editing, { type: "open-sql-in-research", sql: "SELECT 3" })), undefined);
+});
+
+test("right-clicking a research renames it, an empty name brings back the automatic one, and Escape changes nothing", async (t) => {
+  const ui = await mountWorkspace(t);
+  await ui.keydown({ key: "\\", ctrlKey: true });
+  const item = () => document.querySelector('[role="listitem"]');
+  const field = () => document.querySelector('input[aria-label="Research name"]');
+  const rename = async () => {
+    await act(async () => item().dispatchEvent(new window.MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    assert.deepEqual(ui.contextMenu().map(({ label }) => label), ["Rename", "Close"]);
+    await act(async () => ui.contextMenu()[0].action());
+  };
+  const type = (value) => act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(field(), value);
+    field().dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  const press = (key) => act(async () => field().dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true })));
+
+  await rename();
+  assert.equal(field().value, "New research");
+  const overlay = document.querySelector('[data-sidebar-overlay="true"]');
+  await act(async () => {
+    overlay.dispatchEvent(new window.MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+    await new Promise((resolve) => setTimeout(resolve, 260));
+  });
+  assert.ok(field());
+  await type("  Terms   of service ");
+  await press("Enter");
+  assert.equal(field(), null);
+  assert.match(item().textContent, /^Terms of service/);
+
+  await rename();
+  await type("Something else");
+  await press("Escape");
+  assert.match(item().textContent, /^Terms of service/);
+
+  await rename();
+  await type("");
+  await press("Enter");
+  assert.match(item().textContent, /^New research/);
 });
 
 test("Open in SQL from Browse Rows switches to SQL inside the same Research without clobbering prior SQL", async (t) => {
@@ -716,48 +763,16 @@ test("formatSql breaks single-line clauses and long WHERE conditions while prese
   );
 });
 
-test("SQL inspector open/closed state persists via localStorage", () => {
-  const store = new Map();
-  const prevWindow = global.window;
-  global.window = {
-    localStorage: {
-      getItem: (key) => (store.has(key) ? store.get(key) : null),
-      setItem: (key, value) => store.set(key, String(value)),
-    },
-  };
-  try {
-    const rs = loader({})("@/app/research-state");
-    assert.equal(rs.loadSqlInspectorOpen(), true);
-    rs.saveSqlInspectorOpen(false);
-    assert.equal(rs.loadSqlInspectorOpen(), false);
-    assert.equal(rs.createSqlState().inspectorOpen, false);
-    rs.saveSqlInspectorOpen(true);
-    assert.equal(rs.createSqlState().inspectorOpen, true);
-  } finally {
-    if (prevWindow === undefined) delete global.window;
-    else global.window = prevWindow;
-  }
-});
-
-test("solo mode gates Network and My fleet behind onboarding and suspends workspace shortcuts while open", async (t) => {
+test("My fleet and Network open in solo mode and the status bar leads to Network", async (t) => {
   const ui = await mountWorkspace(t, {}, { solo: true });
-  await ui.keydown({ key: "t", ctrlKey: true });
-  assert.equal(ui.api().researches.length, 2);
-
-  await ui.keydown({ key: "\\", ctrlKey: true });
-  const nav = document.querySelector('nav[aria-label="Peer and network"]');
-  assert.ok(nav !== null);
-  const netBtn = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes("Network"));
-  assert.ok(netBtn !== undefined);
-  await act(async () => netBtn.click());
-  assert.equal(ui.onboardingOpened(), 1);
-  assert.equal(ui.api().operationalView, null);
-  assert.equal(ui.api().researches.length, 2);
-
-  await ui.keydown({ key: "w", ctrlKey: true });
-  assert.equal(ui.api().researches.length, 2);
-
-  await ui.setSuspended(false);
-  await ui.keydown({ key: "w", ctrlKey: true });
-  assert.equal(ui.api().researches.length, 1);
+  for (const [label, view] of [["My fleet", "peer"], ["Network", "network"]]) {
+    await ui.keydown({ key: "\\", ctrlKey: true });
+    const nav = document.querySelector('nav[aria-label="Peer and network"]');
+    const button = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes(label));
+    await act(async () => button.click());
+    assert.equal(ui.api().operationalView, view);
+  }
+  await act(async () => ui.api().closeOperational());
+  await ui.click("Join a network");
+  assert.equal(ui.api().operationalView, "network");
 });

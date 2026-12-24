@@ -1,5 +1,5 @@
 import { buildViewContextChip, type ViewContextChip } from "@/features/agent/state";
-import type { ViewInfo } from "@/lib/control";
+import type { ViewColumn, ViewInfo } from "@/lib/control";
 import { formatDataType } from "@/lib/sql";
 
 export const VIEW_NAME_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
@@ -76,4 +76,8 @@ export function buildViewAgentContext(view: ViewInfo): ViewContextChip {
     sql: view.sql,
     description: parts.length > 0 ? parts.join(" · ") : null,
   });
+}
+
+export function columnNotes(columns: ViewColumn[]): Record<string, string> {
+  return Object.fromEntries(columns.flatMap((column) => (column.description ? [[column.name, column.description]] : [])));
 }

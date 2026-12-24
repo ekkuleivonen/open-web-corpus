@@ -705,6 +705,7 @@ struct OfflinePeer<'a> {
     fleet: &'a str,
     peer: &'a str,
     state: &'a str,
+    newer: bool,
     solo: bool,
     data: Option<&'a Path>,
 }
@@ -737,10 +738,16 @@ fn describe_offline(
         format!("  Peer:     {}", display_id(offline.peer, full)),
     ]);
     let peer_section = peer_lines.join("\n");
-    let footer = if offline.state == "stopped" {
-        format!("Start it with `{}`.", start_command_hint(offline.data))
-    } else {
-        "The peer’s control socket is unresponsive.".to_owned()
+    let footer = match offline.state {
+        "stopped" => format!("Start it with `{}`.", start_command_hint(offline.data)),
+        "incompatible" if offline.newer => {
+            "The running peer is newer than this owc. Update owc.".to_owned()
+        }
+        "incompatible" => {
+            "The running peer is older than this owc. Run `owc peer stop`, then `owc peer start`."
+                .to_owned()
+        }
+        _ => "The peer’s control socket is unresponsive.".to_owned(),
     };
     format!("{heading}\n\n{peer_section}\n\n{footer}")
 }
@@ -771,6 +778,7 @@ pub async fn status(
     let (saved, _) = Membership::load(folder)?;
     let peer = saved.peer.to_string();
     let network = saved.network.id();
+    let mut newer = false;
     let (state, status) = match probe_status(folder, PROBE_TIMEOUT).await {
         Ok(info)
             if info.peer_id == peer
@@ -780,6 +788,10 @@ pub async fn status(
             ("running", Some(info))
         }
         Err(ProbeError::NotRunning) => ("stopped", None),
+        Err(ProbeError::Failed(owc_control::ClientError::Incompatible(version))) => {
+            newer = version > owc_control::PROTOCOL_VERSION;
+            ("incompatible", None)
+        }
         Err(ProbeError::Failed(owc_control::ClientError::Io(e)))
             if e.kind() == io::ErrorKind::PermissionDenied =>
         {
@@ -815,6 +827,7 @@ pub async fn status(
                 fleet: &fleet,
                 peer: &peer,
                 state,
+                newer,
                 solo: saved.solo,
                 data,
             },
@@ -1354,6 +1367,7 @@ mod tests {
                 fleet: &hex_id(2),
                 peer: &hex_id(3),
                 state: "stopped",
+                newer: false,
                 solo: false,
                 data: None,
             },

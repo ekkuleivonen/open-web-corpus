@@ -3,7 +3,7 @@ import { Laptop, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { setupIntent } from "@/app/session";
 import { RemoteUpdate } from "@/features/network/remote-update";
-import { Setup, type Completion } from "@/features/network/setup";
+import { Replacing, Setup } from "@/features/network/setup";
 import { FirstRemotePeer } from "@/features/network/first-remote-peer";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { LoadingTiles } from "@/components/loading-progress";
@@ -19,7 +19,6 @@ import { useStore } from "@/lib/store";
 import { UpdatePill } from "@/features/update/update-pill";
 
 type Props = {
-  finish: (done: Completion) => void;
   choices: ReturnType<typeof useChoices>;
   status: ReturnType<typeof useStatus>;
   state: ReturnType<typeof connectionState>;
@@ -31,13 +30,14 @@ function name(target: Target) {
   return `${target.ssh ?? "This computer"}${target.data ? ` · ${target.data}` : ""}`;
 }
 
-export function StartPage({ choices, status, state, finish }: Props) {
+export function StartPage({ choices, status, state }: Props) {
   const intent = useStore(setupIntent);
   const [picker, setPicker] = useState(intent === "picker");
   const [remote, setRemote] = useState(intent === "remote");
   const [editor, setEditor] = useState<Editor | null>(null);
   const [preparing, setPreparing] = useState(false);
   const [forget, setForget] = useState<Connection | null>(null);
+  const [updating, setUpdating] = useState(false);
   const [startingSolo, setStartingSolo] = useState(false);
   const autoStartedGeneration = useRef<number | null>(null);
   const change = useChangeConnection();
@@ -141,7 +141,6 @@ export function StartPage({ choices, status, state, finish }: Props) {
         initialPage={intent === "join" ? "join" : "welcome"}
         connect={() => setPicker(true)}
         remote={() => setRemote(true)}
-        finish={finish}
       />
     );
   }
@@ -257,14 +256,24 @@ export function StartPage({ choices, status, state, finish }: Props) {
             ) : selected ? (
               <>
                 <p className="font-medium">{name(selected)}</p>
-                <Recovery
-                  key={choices.data?.generation}
-                  target={selected}
-                  state={state}
-                  status={status}
-                  retry={() => connect(selected)}
-                  confirm={(c) => change.mutate(() => control.confirmConnection(c))}
-                />
+                {updating ? (
+                  <Heading>Updating the peer…</Heading>
+                ) : (
+                  <Recovery
+                    key={choices.data?.generation}
+                    target={selected}
+                    state={state}
+                    status={status}
+                    retry={() => connect(selected)}
+                    update={() => {
+                      setUpdating(true);
+                      change.mutate(() => control.peerAction("update", choices.data!.generation), {
+                        onSettled: () => setUpdating(false),
+                      });
+                    }}
+                    confirm={(c) => change.mutate(() => control.confirmConnection(c))}
+                  />
+                )}
                 {state === "update-peer" && selected.ssh && !selected.data && (
                   <Button
                     onClick={() =>
@@ -287,6 +296,14 @@ export function StartPage({ choices, status, state, finish }: Props) {
                 key={JSON.stringify(editor)}
                 {...editor}
                 setPreparing={setPreparing}
+                remove={(fingerprint) =>
+                  change.mutate(() => control.deletePeer(fingerprint, choices.data!.generation), {
+                    onSuccess: () => {
+                      setEditor(null);
+                      setPicker(false);
+                    },
+                  })
+                }
                 save={(c) =>
                   change.mutate(() => control.saveConnection(c, editor.previous), {
                     onSuccess: () => setEditor(null),
@@ -317,7 +334,7 @@ export function StartPage({ choices, status, state, finish }: Props) {
                 </Button>
               </>
             )}
-            {change.isPending && <p className="text-muted-foreground">Checking connection…</p>}
+            {change.isPending && !updating && <p className="text-muted-foreground">Checking connection…</p>}
           </fieldset>
           {error && <div className="mt-3 flex w-full max-w-md flex-wrap items-center gap-2 wrap-anywhere" role="alert">
             <p className="text-destructive-foreground select-text">{String(error)}</p>
@@ -368,10 +385,13 @@ function Discover({
   previous,
   setPreparing,
   save,
+  remove,
 }: Editor & {
   setPreparing: (busy: boolean) => void;
   save: (c: Connection) => void;
+  remove: (fingerprint: string) => void;
 }) {
+  const [deleting, setDeleting] = useState(false);
   const [updating, setUpdating] = useState(!!update);
   const [alias, setAlias] = useState(previous?.target.ssh ?? "");
   const [folder, setFolder] = useState(previous?.target.data ?? "");
@@ -389,6 +409,7 @@ function Discover({
   const peer = discovery.data;
   if (updating && ssh)
     return <RemoteUpdate ssh={ssh} back={() => setUpdating(false)} setPreparing={setPreparing} />;
+  if (deleting) return <DeletePeer cancel={() => setDeleting(false)} remove={remove} />;
   if (candidate)
     return (
       <>
@@ -480,11 +501,53 @@ function Discover({
             >
               <span className="min-w-0 font-medium">{peer.name ?? peer.networkId.slice(0, 12)}</span>
               <span className="shrink-0 text-xs text-muted-foreground">
-                Peer {peer.state === "unresponsive" ? "not answering" : peer.state}
+                {peer.state === "incompatible"
+                  ? "Different version"
+                  : `Peer ${peer.state === "unresponsive" ? "not answering" : peer.state}`}
               </span>
             </button>
           </div>
         ))}
+      {!remote && !discovery.isFetching && (peer || discovery.isError) && (
+        <Button variant="ghost" onClick={() => setDeleting(true)}>
+          Delete peer…
+        </Button>
+      )}
+    </>
+  );
+}
+
+function DeletePeer({ cancel, remove }: { cancel: () => void; remove: (fingerprint: string) => void }) {
+  const review = useQuery({
+    queryKey: ["review-delete"],
+    queryFn: control.reviewDelete,
+    networkMode: "always",
+    retry: false,
+    gcTime: 0,
+  });
+  const found = review.data;
+  return (
+    <>
+      <Heading>Delete this peer?</Heading>
+      {review.isError ? (
+        <p role="alert" className="text-destructive-foreground select-text">
+          {String(review.error)}
+        </p>
+      ) : review.isFetching ? (
+        <p>Looking for a peer…</p>
+      ) : !found ? (
+        <p>No peer found on this computer.</p>
+      ) : (
+        <>
+          <Replacing replaces={found} />
+          <Button variant="destructive" onClick={() => remove(found.fingerprint)}>
+            Delete peer
+          </Button>
+        </>
+      )}
+      <Button variant="outline" onClick={cancel}>
+        Cancel
+      </Button>
     </>
   );
 }
@@ -494,8 +557,14 @@ function Recovery({
   status,
   state,
   retry,
+  update,
   confirm,
-}: Pick<Props, "status" | "state"> & { target: Target; retry: () => void; confirm: (c: Connection) => void }) {
+}: Pick<Props, "status" | "state"> & {
+  target: Target;
+  retry: () => void;
+  update: () => void;
+  confirm: (c: Connection) => void;
+}) {
   const run = useContext(RunPeerAction);
   if (state === "connecting") return <Heading>Checking the peer…</Heading>;
   if (state === "confirm" && status.data?.confirm)
@@ -515,6 +584,13 @@ function Recovery({
         <Button onClick={() => run("start")}>Start peer</Button>
       </>
     );
+  if (state === "update-peer" && !target.ssh)
+    return (
+      <>
+        <Heading>Update the peer</Heading>
+        <Button onClick={update}>Update peer</Button>
+      </>
+    );
   return (
     <>
       {state === "update-app" ? (
@@ -528,16 +604,13 @@ function Recovery({
       ) : state === "update-peer" ? (
         <>
           <Heading>Update the peer</Heading>
-          {target.ssh && !target.data ? (
+          {!target.data ? (
             <p>Check the peer and any custom data folders before updating this installation.</p>
           ) : (
-            <>
-              <p>
-                Stop the older peer on {target.ssh ?? "this computer"} and install a matching build of owc there.
-                Keep older collections with the version that created them.
-              </p>
-              <p>On macOS, restart the peer with the current app’s bundled owc.</p>
-            </>
+            <p>
+              Stop the older peer on {target.ssh} and install a matching build of owc there. Keep older collections
+              with the version that created them.
+            </p>
           )}
         </>
       ) : (
@@ -553,7 +626,7 @@ function Recovery({
           </p>
         </>
       )}
-      <Button variant={state === "update-peer" && target.ssh && !target.data ? "outline" : "default"} onClick={retry}>Retry</Button>
+      <Button variant={state === "update-peer" && !target.data ? "outline" : "default"} onClick={retry}>Retry</Button>
     </>
   );
 }

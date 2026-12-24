@@ -462,6 +462,123 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
     );
 }
 
+async fn answer_as_older(listener: ControlListener, peer: crate::reads::Peer) {
+    loop {
+        let mut stream = listener.accept().await.unwrap();
+        while let Some(request) = read_frame::<_, Request>(&mut stream).await.unwrap() {
+            let stop = request
+                == Request {
+                    version: 21,
+                    ..Request::stop()
+                };
+            let mut response = if request.version != 21 {
+                Response::error(owc_control::ErrorCode::IncompatibleVersion, "older")
+            } else if stop {
+                Response::stopped()
+            } else {
+                let mut response = status(&peer.peer_id);
+                let info = response.status.as_mut().unwrap();
+                info.network_id = peer.network_id.clone();
+                info.fleet_id = peer.fleet_id.clone().unwrap();
+                response
+            };
+            response.version = 21;
+            write_frame(&mut stream, &response).await.unwrap();
+            if stop {
+                return;
+            }
+            if request.version != 21 {
+                break;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn first_launch_updates_an_older_peer_and_deleting_it_keeps_other_connections() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let data = dir.path();
+    let owc = crate::bundled_owc().unwrap();
+    let state = Connections::load(data.join("book"), data.into()).unwrap();
+    crate::run_owc(&owc, data, &["network", "create", "--yes", "--no-start"])
+        .await
+        .unwrap();
+    let peer = crate::reads::local_peer(data).await.unwrap().unwrap();
+    let listener = ControlListener::bind(&peer_dir(data)).unwrap();
+    let older = tokio::spawn(answer_as_older(listener, peer.clone()));
+
+    let found = state
+        .quick_start(state.snapshot().generation)
+        .await
+        .unwrap();
+    assert_eq!(found.selected, Some(Target::local()));
+    assert_eq!(found.saved[0].peer_id, peer.peer_id);
+    let mismatch = state.active().unwrap().status().await.err().unwrap();
+    assert!(mismatch.contains("update owc"), "{mismatch}");
+    let another = Connection {
+        peer_id: "another".into(),
+        ..found.saved[0].clone()
+    };
+    for (saved, refused) in [(another, true), (found.saved[0].clone(), false)] {
+        state
+            .replace(Some(Target::local()), Some(saved), None, None, true)
+            .unwrap();
+        if refused {
+            let error = state
+                .perform(state.snapshot().generation, PeerAction::Update)
+                .await
+                .err();
+            assert_eq!(error.as_deref(), Some(MISMATCH));
+            assert!(!older.is_finished());
+        }
+    }
+    let updated = state
+        .perform(state.snapshot().generation, PeerAction::Update)
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), older)
+        .await
+        .unwrap()
+        .unwrap();
+    let running = state
+        .active()
+        .unwrap()
+        .inspect(true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(running.1.peer_id, peer.peer_id);
+    assert_eq!(running.1.network_id, peer.network_id);
+
+    let remote = Connection {
+        target: Target {
+            ssh: Some("vps".into()),
+            data: None,
+        },
+        peer_id: "remote".into(),
+    };
+    assert!(state.review_delete(updated.generation).await.is_err());
+    state
+        .replace(None, Some(remote.clone()), None, None, true)
+        .unwrap();
+    let generation = state.snapshot().generation;
+    let review = state.review_delete(generation).await.unwrap();
+    assert_eq!(review["peerId"], peer.peer_id);
+    let fingerprint = review["fingerprint"].as_str().unwrap();
+    assert!(
+        state
+            .delete_peer(generation - 1, fingerprint)
+            .await
+            .is_err()
+    );
+    assert!(state.delete_peer(generation, "another").await.is_err());
+    assert!(peer_dir(data).exists());
+    let left = state.delete_peer(generation, fingerprint).await.unwrap();
+    assert!(!peer_dir(data).exists());
+    assert_eq!(left.saved, [remote]);
+    assert_eq!(left.selected, None);
+}
+
 #[tokio::test]
 async fn saved_menu_selection_rechecks_identity_and_cannot_undo_a_later_disconnect() {
     let fixture = Fixture::confirmed().await;

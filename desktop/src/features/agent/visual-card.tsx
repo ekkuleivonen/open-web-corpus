@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { type Column, DataTable } from "@/components/data-table";
+import { hourAndMinute } from "@/components/timestamp";
 import { LoadingTiles } from "@/components/loading-progress";
 import { CoverageStamp, parseCoverageMetrics } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
@@ -411,10 +412,7 @@ export function VisualCard({
                 <span aria-hidden="true">·</span>
                 <span>
                   ran{" "}
-                  {new Date(query.dataUpdatedAt).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+                  {hourAndMinute(query.dataUpdatedAt)}
                 </span>
               </>
             )}

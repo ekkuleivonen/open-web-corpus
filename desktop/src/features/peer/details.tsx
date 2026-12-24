@@ -18,13 +18,13 @@ import type { Operation, PeerDetails, PeerIcon, Profile } from "@/lib/control";
 
 const icons = { Laptop, Desktop: Monitor, Server, "Cloud VM": Cloud, Other: Computer };
 
-export function PeerLabel({ profile, id }: { profile?: Profile; id: string }) {
+export function PeerLabel({ profile, id, local = false }: { profile?: Profile; id: string; local?: boolean }) {
   const Icon = icons[profile?.icon ?? "Other"];
   return (
     <span className="flex min-w-0 items-center gap-2 font-medium">
       <Icon className="size-4 shrink-0" />
       <span className="truncate" title={profile?.name || id}>
-        {profile?.name || `${id.slice(0, 10)}…`}
+        {profile?.name || (local ? "This computer" : `${id.slice(0, 10)}…`)}
       </span>
     </span>
   );
@@ -51,7 +51,7 @@ export function Rename({ profile, save }: { profile: Profile; save?: Save }) {
         <DialogHeader>
           <DialogTitle>Edit name and icon</DialogTitle>
           <DialogDescription>
-            Saved on this peer and visible only to your fleet. Leave the name blank to show the peer ID.
+            Saved on this peer and visible only to your fleet.
           </DialogDescription>
         </DialogHeader>
         <form

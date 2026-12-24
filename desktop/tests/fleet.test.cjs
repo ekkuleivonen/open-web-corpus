@@ -23,7 +23,7 @@ function show(client, status, fleet, queries, result) {
     },
     "./queries": { useStatus: () => ({ data: status, isSuccess: true, dataUpdatedAt: 61000 }) },
     "./fleet": fleet,
-    "./details": { PeerLabel: ({ id }) => id, Details: () => null, Rename: () => null },
+    "./details": { PeerLabel: ({ id, local }) => (local ? "This computer" : id), Details: () => null, Rename: () => null },
     "./peer-action": { RunPeerAction: createContext(null) },
     "./remote": { RemoteControls: ({ mode }) => mode },
     "@/lib/control": { control: {} },
@@ -52,7 +52,7 @@ test("opening My fleet with 100 more peers inspects just the connected peer, not
   const html = show(client, status, fleet, queries, { isPending: true });
   assert.deepEqual(queries, [fleet.fleetKey(laptop)]);
   assert.equal(html.match(/aria-current=/g).length, 101);
-  assert.match(html, /laptop.*Connected peer.*computer-7<span[^>]+><span[^>]+>This computer/);
+  assert.match(html, /laptop.*Connected peer.*computer-6<.*This computer<span[^>]+>No recent details.*computer-8</);
   assert.doesNotMatch(html, /alice|gone/);
   assert.deepEqual(fleet.members({ ...peer, removed: ["laptop"] }), []);
   client.clear();

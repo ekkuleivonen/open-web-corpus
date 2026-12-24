@@ -10,7 +10,13 @@ export const editorTheme = EditorView.theme({
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.65", overflow: "auto" },
   ".cm-content": { padding: "12px 0", caretColor: "var(--foreground)" },
-  ".cm-line": { padding: "0 16px" },
+  ".cm-line": { padding: "0 16px 0 8px" },
+  ".cm-gutters": {
+    backgroundColor: "transparent",
+    borderRight: "none",
+    color: "color-mix(in srgb, var(--muted-foreground) 60%, transparent)",
+  },
+  ".cm-lineNumbers .cm-gutterElement": { minWidth: "32px", padding: "0 8px 0 16px" },
   ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--foreground) 3%, transparent)" },
   ".cm-cursor, .cm-dropCursor": {
     borderLeft: "none",

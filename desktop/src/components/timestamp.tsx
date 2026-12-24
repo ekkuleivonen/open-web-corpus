@@ -1,10 +1,9 @@
 const date = { day: "numeric", month: "short", year: "numeric" } as const;
 const clock = { hour: "2-digit", minute: "2-digit", second: "2-digit" } as const;
 const local = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, timeZoneName: "short" });
-const timeOnly = new Intl.DateTimeFormat("en-GB", { ...clock, timeZoneName: "short" });
+const plain = new Intl.DateTimeFormat("en-GB", { ...date, ...clock });
 const precise = new Intl.DateTimeFormat("en-GB", { ...date, ...clock, fractionalSecondDigits: 3, timeZoneName: "short" });
 const brief = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } as const;
-const shortDate = new Intl.DateTimeFormat("en-GB", { ...brief, timeZoneName: "short" });
 const dayAndTime = new Intl.DateTimeFormat("en-GB", brief);
 const hours = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 const seconds = new Intl.DateTimeFormat("en-GB", clock);
@@ -30,12 +29,16 @@ export function Timestamp({ value, now, short, exact }: { value: string; now?: n
   const withFraction = (format: Intl.DateTimeFormat) => format.formatToParts(at)
     .map((part) => part.type === "second" ? part.value + fraction : part.value).join("");
   const title = withFraction(local);
-  const text = exact ? (short ? withFraction(timeOnly) : title) : (short ? shortDate : local).format(at);
+  const text = exact ? (short ? seconds.format(at) : title) : (short ? dayAndTime : plain).format(at);
   return (
     <time dateTime={value} title={title} className="type-telemetry text-[11px] break-normal">
       {now !== undefined ? relativeTime((at - now) / 1000) : keepZone(text)}
     </time>
   );
+}
+
+export function hourAndMinute(at: number) {
+  return hours.format(at);
 }
 
 export function axisTime(first: number, span: number) {
@@ -46,5 +49,5 @@ export function axisTime(first: number, span: number) {
 
 export function intervalLabel(start: number, width: number) {
   const title = precise.formatRange(start, start + width);
-  return { title, text: keepZone(width < 1000 ? title : local.formatRange(start, start + width)) };
+  return { title, text: keepZone(width < 1000 ? title : plain.formatRange(start, start + width)) };
 }

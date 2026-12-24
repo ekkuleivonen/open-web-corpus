@@ -8,11 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Timestamp } from "@/components/timestamp";
 import { TileBar } from "@/components/tile-meters";
 import { WorldMap } from "@/components/world-map";
-import { Invitations, InviteSomeone } from "@/features/network/invitations";
+import { InviteSomeone } from "@/features/network/invitations";
+import { Heading, RemoteSolo, SetupColumn, SetupFlow } from "@/features/network/setup";
 import { useStatus } from "@/features/peer/queries";
 import { control, type NetworkStatus, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { copyText } from "@/lib/native";
-import { amount, count, formatNumber } from "@/lib/text";
+import { amount, count, formatNumber, networkLabel } from "@/lib/text";
 import {
   byPlace, display, distribution, median, names, placeName, readings, resources, unknown, usage,
   type Metric, type Resource,
@@ -25,11 +26,11 @@ export function NetworkScreen() {
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
   const { peer, generation, network } = status.data;
+  if (peer.solo) return <SoloNetwork status={status.data} />;
   return (
     <Network
       key={`${generation}/${peer.networkId}`}
       scope={{ generation, networkId: peer.networkId }}
-      status={status.data}
       name={network}
       fleetId={peer.fleetId}
       removed={peer.removed}
@@ -37,15 +38,38 @@ export function NetworkScreen() {
   );
 }
 
+function SoloNetwork({ status }: { status: NetworkStatus }) {
+  const [page, open] = useState<"join" | "create">("join");
+  return (
+    <Screen title="Network">
+      {status.ssh ? (
+        <RemoteSolo ssh={status.ssh} />
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
+          <SetupColumn>
+            <SetupFlow
+              key={page}
+              page={page}
+              generation={status.generation}
+              leave={page === "create" ? () => open("join") : undefined}
+              startOwn={() => open("create")}
+            >
+              <Heading>{page === "create" ? "Start your own network" : "You’re on your own. Join a network."}</Heading>
+            </SetupFlow>
+          </SetupColumn>
+        </div>
+      )}
+    </Screen>
+  );
+}
+
 function Network({
   scope,
-  status,
   name,
   fleetId,
   removed,
 }: {
   scope: Scope;
-  status: NetworkStatus;
   name: string;
   fleetId: string;
   removed: string[];
@@ -64,24 +88,24 @@ function Network({
     : null;
   const isSolo = Boolean(query.data && !query.data.neighbours && filteredReports && filteredReports.length <= 1);
   return (
-    <Screen title="Network" subtitle={name} actions={<>
+    <Screen title="Network" subtitle={networkLabel(name, scope.networkId)} actions={<>
       <Button
         type="button"
         size="xs"
         variant="ghost"
         title={`Copy network ID (${scope.networkId})`}
         onClick={() => copyText(scope.networkId)}
-        className="font-mono text-muted-foreground hover:text-foreground"
+        className="text-muted-foreground hover:text-foreground"
       >
-        {scope.networkId.slice(0, 12)}
         <Copy className="size-3" />
+        Copy network ID
       </Button>
       {!isSolo && <InviteSomeone />}
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
     </>}>
       {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
         : !query.data || !filteredReports ? <EmptyState>Reading peer reports…</EmptyState>
-        : <Overview view={{ ...query.data, reports: filteredReports }} fleetId={fleetId} status={status} />}
+        : <Overview view={{ ...query.data, reports: filteredReports }} fleetId={fleetId} />}
     </Screen>
   );
 }
@@ -90,13 +114,13 @@ function statement(reports: Report[]) {
   return `${count(reports.length, "peer")} from ${count(new Set(reports.map((r) => r.fleet_id)).size, "fleet")}`;
 }
 
-function GrowNetworkCard({ status }: { status: NetworkStatus }) {
+function GrowNetworkCard() {
   return (
     <section className="space-y-4 rounded-xl border bg-panel/60 p-5">
       <div className="space-y-1">
         <h2 className="text-base font-semibold tracking-tight text-foreground">Running on this computer only</h2>
         <p className="text-xs text-muted-foreground">
-          Add another computer of your own or invite someone to turn this into a shared, resilient network.
+          Invite someone, or add your own computers from My fleet.
         </p>
       </div>
       <div className="grid gap-3 @xl:grid-cols-3">
@@ -130,13 +154,12 @@ function GrowNetworkCard({ status }: { status: NetworkStatus }) {
       </div>
       <div className="flex flex-wrap items-start gap-2 pt-1">
         <InviteSomeone />
-        <Invitations status={status} showBackup={false} />
       </div>
     </section>
   );
 }
 
-function Overview({ view, fleetId, status }: { view: NetworkView; fleetId: string; status: NetworkStatus }) {
+function Overview({ view, fleetId }: { view: NetworkView; fleetId: string }) {
   const [metric, map] = useState<Metric>("peers");
   const [continents, group] = useState(false);
   const [place, choose] = useState("");
@@ -152,7 +175,7 @@ function Overview({ view, fleetId, status }: { view: NetworkView; fleetId: strin
     <>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold">
-          {reports.length ? `${statement(reports)} reported on the board` : "No peer reports yet"}
+          {reports.length ? statement(reports) : "No peer reports yet"}
         </h2>
         <p className={note} role="status">
           {!view.neighbours && "Looking for other peers. "}
@@ -227,10 +250,10 @@ function Overview({ view, fleetId, status }: { view: NetworkView; fleetId: strin
       <div className="@container space-y-4 px-5 py-4">
         {isSolo ? (
           <>
-            <GrowNetworkCard status={status} />
+            <GrowNetworkCard />
             <details className="space-y-3 rounded-lg border px-4 py-3">
               <summary className="cursor-default text-xs font-medium text-muted-foreground hover:text-foreground">
-                This computer’s board report
+                This computer’s report
               </summary>
               <div className="space-y-3 pt-2">{boardBody}</div>
             </details>
@@ -361,14 +384,14 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
   return (
     <details className="border-t pt-3 pb-5">
       <summary className={`${heading} cursor-default`}>
-        Peers on the board ({query ? `${visible.length} of ${reports.length}` : reports.length})
+        Peers ({query ? `${visible.length} of ${reports.length}` : reports.length})
       </summary>
       <div className="mt-3 space-y-2.5">
         {(reports.length > 5 || filter !== "") && (
           <div className="flex items-center gap-2">
             <Input
               type="search"
-              aria-label="Filter peers on the board"
+              aria-label="Filter peers"
               placeholder="Filter by peer ID, fleet, country, version or connection…"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}

@@ -8,8 +8,8 @@ import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
-import { count } from "@/lib/text";
-import { lastActionError, openSoloOnboarding } from "@/app/session";
+import { count, networkLabel } from "@/lib/text";
+import { lastActionError } from "@/app/session";
 
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
@@ -22,7 +22,6 @@ export function StatusBar() {
   const isLocalSolo = isSolo && !choices?.selected?.ssh;
   const soloImport = peer?.soloImport ?? null;
   const skippedViews = soloImport?.skippedViews ?? [];
-  const shortNetworkId = peer ? peer.networkId.slice(0, 12) : null;
   const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
 
   const sandboxBlocked = isBrowserSandboxBlocked(peer?.browser);
@@ -83,15 +82,15 @@ export function StatusBar() {
           {isSolo ? (
             <span className="flex min-w-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-              {isLocalSolo ? (
+              {isLocalSolo && research ? (
                 <button
                   type="button"
-                  onClick={() => openSoloOnboarding("welcome")}
+                  onClick={() => research.openOperational("network")}
                   className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
                 >
                   <UserPlus className="size-3 text-info-foreground" />
                   <span className="font-sans font-medium tracking-normal text-info-foreground">
-                    Start or join a network
+                    Join a network
                   </span>
                 </button>
               ) : (
@@ -101,19 +100,13 @@ export function StatusBar() {
               )}
             </span>
           ) : (
-            network && shortNetworkId && (
+            network && (
               <span className="flex min-w-0 items-center gap-2.5">
                 <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
                 <span className="flex min-w-0 items-center gap-1.5 truncate">
-                  {network !== shortNetworkId && (
-                    <>
-                      <span className="truncate font-sans text-[11px] font-medium tracking-normal text-foreground/85">
-                        {network}
-                      </span>
-                      <span aria-hidden className="text-muted-foreground/50">·</span>
-                    </>
-                  )}
-                  <span className="shrink-0 text-muted-foreground/85">{shortNetworkId}</span>
+                  <span className="truncate font-sans text-[11px] font-medium tracking-normal text-foreground/85" title={peer.networkId}>
+                    {networkLabel(network, peer.networkId)}
+                  </span>
                   <span aria-hidden className="text-muted-foreground/50">·</span>
                   {research ? (
                     <button
@@ -127,11 +120,11 @@ export function StatusBar() {
                           <span className="font-sans font-medium tracking-normal text-info-foreground">Invite a peer</span>
                         </>
                       ) : (
-                        <span>{count(peer.boardPeers, "peer")} on the board</span>
+                        <span>{count(peer.boardPeers, "peer")}</span>
                       )}
                     </button>
                   ) : (
-                    <span className="shrink-0">{count(peer.boardPeers, "peer")} on the board</span>
+                    <span className="shrink-0">{count(peer.boardPeers, "peer")}</span>
                   )}
                 </span>
               </span>

@@ -116,7 +116,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
 
-**AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex or Antigravity) that the desktop **Agent** view connects to OWC over MCP using your own account or API key.
+**AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex or Antigravity) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
 
 **Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 
@@ -130,6 +130,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Selector** — A CSS pattern, such as `article h2`, that picks elements of a saved page. In SQL, `css('article h2')` is true when the row’s node matches it. What sits in a `<template>` never matches. Selectors that need a live browser, such as `a:hover`, are errors.
 
+**SQL fix** — A proposed correction to SQL that failed in the desktop **SQL** view, made by a local **AI harness** that cannot use OWC to request a crawl or change a fleet **view**. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made, though a large result is checked only on its first rows. Distinct from **Agent**.
+
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 
 **Browse** — The desktop web data browser view for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Capture now** to record a fresh version through the ranking.
@@ -140,7 +142,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Chart** — A drawing of SQL rows made by the **Agent**. There are five kinds. **Bars** compare named things. A **count over time** adds up how many fall in each period. A **value over time** shows each reading of a number and joins readings that stayed the same with a strong line. A **grid** compares two categories, or one category over time, darker for more in light mode and lighter for more in dark mode. **Dots** place each row by two numbers. Maps and evidence tables are visualisations but not charts.
 
-**Tile** — A small square the desktop app uses to draw amounts and progress. In a chart, each tile, row or column of tiles stands for a stated amount or share, and an amount above zero always lights at least one. On the world map, each country has one or more tiles, shaded by its value. A tile pulses only while work is unfinished.
+**Tile** — A small square the desktop app uses to draw amounts and progress. In a chart, each tile, row or column of tiles stands for a stated amount or share, and an amount above zero always lights at least one. On the world map, each country has one or more tiles, shaded by its value. A tile pulses only while work is unfinished. The pattern behind the logo on the **Start Page** is decoration, not tiles, so its slow shimmer means nothing.
 
 **Log level** — How serious a log entry is: `error`, `warn`, `info`, `debug` or `trace`, from most to least serious. `owc logs --level` and the level picker on **Logs** show entries at the chosen level and above.
 

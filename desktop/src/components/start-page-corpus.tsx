@@ -3,7 +3,7 @@ import { useId } from "react";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { useStatus } from "@/features/peer/queries";
 import { control, type Scope, type Value } from "@/lib/control";
-import { count, formatNumber } from "@/lib/text";
+import { count, formatNumber, networkLabel } from "@/lib/text";
 
 export const HOSTS_OVERVIEW_SQL =
   "SELECT site, host, pages, captures, last_observed_at\nFROM hosts\nORDER BY pages DESC\nLIMIT 20";
@@ -135,7 +135,7 @@ export function useStartPageCorpus(scope: Scope, enabled: boolean): StartPageCor
   const pageCount = hosts && hosts.sites.length > 0 ? hosts.totalPages : null;
 
   return {
-    network: status.data?.network ?? null,
+    network: status.data?.network && peer ? networkLabel(status.data.network, peer.networkId) : null,
     boardPeers: peer?.boardPeers ?? null,
     solo: Boolean(peer?.solo),
     hosts,
@@ -201,6 +201,19 @@ export function buildAgentCorpusChips(corpus: StartPageCorpus): AgentCorpusChip[
   return chips.slice(0, 3);
 }
 
+const SHIMMER_LAYERS = Array.from({ length: 16 }, (_, layer) => ({
+  seconds: 3.5 + ((layer * 7) % 16) * 0.31,
+  head: ((layer * 5) % 16) * 0.93,
+  cells: MATRIX_CELLS.flatMap((cell, index) => {
+    if (((index * 4481 + 53) % 101) % 16 !== layer) return [];
+    const column = (index % MATRIX_COLS) - (MATRIX_COLS - 1) / 2;
+    const row = Math.floor(index / MATRIX_COLS) - (MATRIX_ROWS - 1) / 2;
+    const fade = Math.max(0, 1 - (column / (MATRIX_COLS / 2)) ** 2 - (row / (MATRIX_ROWS / 2 + 0.3)) ** 2);
+    const scatter = ((index * 7919 + 131) % 97) / 97;
+    return [{ x: cell.x, y: cell.y, opacity: fade * (0.06 + scatter * 0.26) }];
+  }),
+}));
+
 export function StartPageMark() {
   const id = useId();
   const gradientId = `${id}-fade`;
@@ -239,6 +252,30 @@ export function StartPageMark() {
           ))}
         </g>
       </svg>
+      {SHIMMER_LAYERS.map(({ seconds, head, cells }, layer) => (
+        <svg
+          key={layer}
+          aria-hidden="true"
+          viewBox={`0 0 ${MATRIX_WIDTH} ${MATRIX_HEIGHT}`}
+          width={MATRIX_WIDTH}
+          height={MATRIX_HEIGHT}
+          fill="currentColor"
+          className="start-page-shimmer pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 text-foreground select-none"
+          style={{ animationDuration: `${seconds}s`, animationDelay: `${-head}s` }}
+        >
+          {cells.map((cell) => (
+            <rect
+              key={`${cell.x}:${cell.y}`}
+              x={cell.x}
+              y={cell.y}
+              width={MATRIX_CELL}
+              height={MATRIX_CELL}
+              rx={0.85}
+              opacity={cell.opacity}
+            />
+          ))}
+        </svg>
+      ))}
       <OwcLogo className="relative h-7 w-auto text-foreground" />
     </div>
   );
@@ -277,7 +314,7 @@ export function CorpusTelemetry({
               title="Open Network"
               className="inline-flex cursor-default items-center gap-1.5 font-sans text-[11.5px] tracking-normal text-muted-foreground transition-colors hover:text-foreground"
             >
-              <span aria-hidden="true" className="inline-block size-1.5 shrink-0 rounded-[1.5px] bg-success opacity-85" />
+              <span aria-hidden="true" className="relative top-[0.5px] inline-block size-1.5 shrink-0 rounded-[1.5px] bg-success opacity-85" />
               <span>{corpus.network}</span>
             </button>
           )}
@@ -288,10 +325,10 @@ export function CorpusTelemetry({
               <button
                 type="button"
                 onClick={onOpenNetwork}
-                title={`${count(corpus.boardPeers, "peer")} on the board — open Network`}
+                title="Open Network"
                 className="inline-flex cursor-default items-center text-muted-foreground transition-colors hover:text-foreground"
               >
-                {count(corpus.boardPeers, "peer")} on the board
+                {count(corpus.boardPeers, "peer")}
               </button>
             </>
           )}

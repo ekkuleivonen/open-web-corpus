@@ -1,4 +1,5 @@
-import { type Ref, useMemo } from "react";
+import { EditorView } from "@codemirror/view";
+import { type ReactNode, type Ref, useMemo } from "react";
 import { CodeEditor, type CodeEditorHandle } from "@/components/code-editor";
 import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import { buildSqlSchema, createSqlExtensions } from "@/features/query/sql-code";
@@ -8,6 +9,7 @@ export { buildSqlSchema };
 
 const EDITOR_HEIGHT = { initial: 204, min: 72, max: 640 };
 const NO_VIEWS: ViewInfo[] = [];
+const roomForAction = EditorView.theme({ ".cm-content": { paddingBottom: "48px" } });
 
 type SqlEditorProps = {
   ref?: Ref<CodeEditorHandle>;
@@ -17,12 +19,22 @@ type SqlEditorProps = {
   onSelectionChange?: (hasSelection: boolean) => void;
   tables: TableInfo[];
   views?: ViewInfo[];
+  children?: ReactNode;
 };
 
-export function SqlEditor({ ref, value, onChange, onRun, onSelectionChange, tables, views = NO_VIEWS }: SqlEditorProps) {
+export function SqlEditor({
+  ref,
+  value,
+  onChange,
+  onRun,
+  onSelectionChange,
+  tables,
+  views = NO_VIEWS,
+  children,
+}: SqlEditorProps) {
   const { size: height, resize, commit, reset } = useResizableSize("sql-editor", EDITOR_HEIGHT);
 
-  const extensions = useMemo(() => createSqlExtensions(tables, views), [tables, views]);
+  const extensions = useMemo(() => [...createSqlExtensions(tables, views), roomForAction], [tables, views]);
 
   return (
     <div style={{ height }} className="relative max-h-[65%] shrink-0 border-b">
@@ -38,6 +50,7 @@ export function SqlEditor({ ref, value, onChange, onRun, onSelectionChange, tabl
         autoFocus
         className="h-full"
       />
+      <div className="absolute right-4 bottom-3 z-10">{children}</div>
       <ResizeHandle edge="bottom" size={height} onResize={resize} onCommit={commit} onReset={reset} label="Resize editor" />
     </div>
   );

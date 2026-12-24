@@ -51,9 +51,11 @@ impl Installation {
         if self
             .peer
             .as_ref()
-            .is_some_and(|n| n.state == PeerState::Unresponsive)
+            .is_some_and(|n| matches!(n.state, PeerState::Unresponsive | PeerState::Incompatible))
         {
-            return Err(format!("A peer is not answering. {MANUAL}"));
+            return Err(format!(
+                "A peer is not answering or runs a different version. {MANUAL}"
+            ));
         }
         Ok(())
     }
@@ -163,7 +165,10 @@ async fn apply(command: Command, confirmed: &Installation) -> Result<(), String>
         .is_some_and(|p| p.state == PeerState::Running);
     if running
         && let Some(peer) = &mut staged.peer
-        && peer.state == PeerState::Unresponsive
+        && matches!(
+            peer.state,
+            PeerState::Unresponsive | PeerState::Incompatible
+        )
     {
         peer.state = PeerState::Running;
     }
@@ -247,7 +252,10 @@ fn target(installation: &Installation, member: &Member) -> Result<(), String> {
     {
         return Err("This is not the selected peer, network and fleet. Nothing changed.".into());
     }
-    if peer.state == PeerState::Unresponsive {
+    if matches!(
+        peer.state,
+        PeerState::Unresponsive | PeerState::Incompatible
+    ) {
         return Err("SSH reached the computer, but OWC could not verify the running peer. Check owc status on that computer. Nothing changed.".into());
     }
     Ok(())

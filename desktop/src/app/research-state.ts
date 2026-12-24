@@ -75,7 +75,7 @@ export type SqlRun =
   | { status: "idle" }
   | { status: "running"; id: number; startedAt: number }
   | { status: "done"; id: number; result: QueryResult; sql?: string }
-  | { status: "failed"; id: number; message: string };
+  | { status: "failed"; id: number; message: string; sql?: string };
 
 export type BrowseRollback = {
   history: BrowseHistory;
@@ -98,8 +98,8 @@ export type SqlState = {
   sql: string;
   history: string[];
   run: SqlRun;
-  inspectorOpen: boolean;
   prefilled: boolean;
+  view?: string;
 };
 
 export type Research = {
@@ -108,6 +108,7 @@ export type Research = {
   browse: BrowseState;
   sql: SqlState;
   agent: AgentTab;
+  name?: string;
 };
 
 export type ResearchWorkspaceState = {
@@ -121,6 +122,7 @@ export { createAgentTab };
 
 export type ResearchAction =
   | { type: "select-research"; id: string }
+  | { type: "rename-research"; id: string; name: string }
   | { type: "set-view"; id: string; view: ResearchView }
   | {
       type: "new-research";
@@ -134,8 +136,9 @@ export type ResearchAction =
   | { type: "close-research"; id: string; replacementId: string }
   | { type: "open-operational"; view: OperationalView }
   | { type: "close-operational" }
-  | { type: "open-sql-in-research"; id: string; sql: string }
-  | { type: "restore-sql-history"; id: string; sql: string }
+  | { type: "open-sql-in-research"; id: string; sql: string; view?: string }
+  | { type: "restore-sql-history"; id: string; sql: string; view?: string }
+  | { type: "sql-set-view"; id: string; view?: string }
   | { type: "open-agent-in-research"; id: string; contexts?: AgentContextChip[]; draft?: string }
   | { type: "browse-set-draft"; id: string; draft: string }
   | { type: "browse-start-submit"; id: string; input: string }
@@ -155,7 +158,6 @@ export type ResearchAction =
   | { type: "browse-go-forward"; id: string }
   | { type: "sql-set-text"; id: string; sql: string }
   | { type: "sql-set-run"; id: string; run: SqlRun }
-  | { type: "sql-toggle-inspector"; id: string }
   | { type: "agent-set-draft"; id: string; draft: string }
   | { type: "agent-set-harness"; id: string; harnessId: string | null }
   | { type: "agent-add-context"; id: string; context: AgentContextChip }
@@ -213,7 +215,6 @@ export type ResearchAction =
     };
 
 export const DEFAULT_SQL = starterQueries[0].sql;
-export const SQL_INSPECTOR_STORAGE_KEY = "owc:sql:inspector-open";
 export const SIDEBAR_PINNED_STORAGE_KEY = "owc:sidebar:pinned";
 const MAX_SQL_HISTORY = 20;
 
@@ -223,23 +224,6 @@ function safeStorage(): Storage | null {
     return window.localStorage ?? null;
   } catch {
     return null;
-  }
-}
-
-export function loadSqlInspectorOpen(): boolean {
-  try {
-    const stored = safeStorage()?.getItem(SQL_INSPECTOR_STORAGE_KEY);
-    if (stored === "false") return false;
-    return true;
-  } catch {
-    return true;
-  }
-}
-
-export function saveSqlInspectorOpen(open: boolean): void {
-  try {
-    safeStorage()?.setItem(SQL_INSPECTOR_STORAGE_KEY, open ? "true" : "false");
-  } catch {
   }
 }
 
@@ -291,7 +275,6 @@ export function createSqlState(initialSql?: string): SqlState {
     sql: formatted ?? DEFAULT_SQL,
     history: [],
     run: { status: "idle" },
-    inspectorOpen: loadSqlInspectorOpen(),
     prefilled: formatted !== undefined && formatted !== DEFAULT_SQL,
   };
 }
@@ -398,6 +381,8 @@ export function browseTitle(browse: BrowseState): string | null {
 }
 
 export function researchTitle(research: Research): string {
+  if (research.name) return research.name;
+
   const firstUser = research.agent.items.find((item) => item.kind === "user");
   if (firstUser && firstUser.kind === "user" && firstUser.text.trim().length > 0) {
     return firstUser.text.replace(/\s+/g, " ").trim();
@@ -476,6 +461,10 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       }
       return { ...next, activeResearchId: action.id, operationalView: null };
     }
+    case "rename-research": {
+      const name = action.name.replace(/\s+/g, " ").trim();
+      return updateResearch(state, action.id, (item) => ({ ...item, name: name || undefined }));
+    }
     case "set-view": {
       if (!state.researches.some((item) => item.id === action.id)) return state;
       const next = updateResearch(state, action.id, (item) => {
@@ -543,7 +532,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       return { ...next, operationalView: null };
     }
     case "open-sql-in-research": {
-      const formatted = formatSql(action.sql);
+      const formatted = action.view ? action.sql : formatSql(action.sql);
       const next = updateResearch(state, action.id, (item) => {
         const shouldSavePrev = hasCustomSql(item.sql) && item.sql.sql.trim() !== formatted.trim();
         const history = shouldSavePrev
@@ -559,6 +548,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
             history,
             run: sqlChanged || item.sql.run.status === "running" ? { status: "idle" } : item.sql.run,
             prefilled: formatted !== DEFAULT_SQL,
+            view: action.view,
           },
         };
       });
@@ -583,6 +573,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
             history,
             run: { status: "idle" },
             prefilled: restored.trim() !== DEFAULT_SQL.trim(),
+            view: action.view,
           },
         };
       });
@@ -761,6 +752,9 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
         };
       });
     }
+    case "sql-set-view": {
+      return updateResearch(state, action.id, (item) => ({ ...item, sql: { ...item.sql, view: action.view } }));
+    }
     case "sql-set-text": {
       return updateResearch(state, action.id, (item) =>
         item.sql.sql === action.sql ? item : { ...item, sql: { ...item.sql, sql: action.sql } },
@@ -770,12 +764,6 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       return updateResearch(state, action.id, (item) => ({
         ...item,
         sql: { ...item.sql, run: action.run },
-      }));
-    }
-    case "sql-toggle-inspector": {
-      return updateResearch(state, action.id, (item) => ({
-        ...item,
-        sql: { ...item.sql, inspectorOpen: !item.sql.inspectorOpen },
       }));
     }
     case "agent-set-draft": {

@@ -30,6 +30,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version. See
 | Manage fleet views | [`owc view list`](#share-a-fleet-view), `owc view show <name>`, `owc view save <name> <sql>`, `owc view delete <name>` |
 | Expose your peer as a stdio MCP server | [`owc mcp`](#ask-with-an-ai-harness) (add `--read-only`, `--no-crawl` or `--no-views` to restrict write tools) |
 | Stop without deleting data | `owc peer stop` |
+| Delete this computer’s peer and its captures | [`owc peer delete`](#reinstall-change-network-or-uninstall) in a terminal |
 | Check that the collection is healthy | `owc doctor` on the running peer, or `owc doctor --json` |
 | Install this release’s browser | `owc browser install`. The installers already do this. |
 | Check for or install an OWC update | `owc update --check` or `owc update` (add `--json` for structured output) |
@@ -91,7 +92,7 @@ owc crawl watch example.com/<id>
 
 `owc crawl list` shows crawls started or watched by your fleet, newest first. Use `watch` to add a `site/<id>` someone gave you, even if no holder can answer yet. Neither command visits the site. Add `--json` to `list` or `status` for structured results. Each entry includes the saved details and a live `status` (null if unavailable).
 
-In the desktop app, open **Crawls** (Ctrl+4 or Cmd+4, or from the left sidebar) to see your fleet’s crawl list. Choose **New crawl** or paste a `site/<id>` into **Watch crawl**. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request.
+In the desktop app, open **Crawls** (Ctrl+4 or Cmd+4, or from the left sidebar) to see your fleet’s crawl list. Choose **New crawl**, or **Watch a crawl by its key** there to add a `site/<id>`. Select a row for holder replies, indexed activity, HTTP outcomes and recent captures. **Starter logs** opens Logs for the connected starter or reads recent logs from another current fleet member. **Crawl again** fills in a new request.
 
 **Progress unavailable** means the lookup failed. **Progress unknown** means the crawl or its archive counts couldn’t be confirmed. **Indexing unknown** means no indexer replied. The activity chart has up to 40 columns of tiles, one for each equal interval, and states what one tile is worth. The last column pulses while the crawl is still collecting. The chart and **Open in SQL** match the pattern on the starting site from the start through the known end, inclusive. Without an end note there’s no upper bound. Overlapping requests can match the same captures. Check the SQL coverage as well as the saved counts.
 
@@ -140,7 +141,7 @@ owc view delete product_prices --cascade
 
 Saved [views](glossary.md) appear under the `views.*` schema on every peer in your fleet and store no extra rows. `owc view save` refuses to overwrite an existing view unless you pass `--replace`. Use `--dry-run` with `owc view save` to validate SQL, check dependent views and inspect inferred columns without saving, `--file` to read SQL from a file and `--description-file` for longer Markdown documentation. `owc view show` and `owc view delete` accept either `<name>` or `views.<name>`. Deleting a view refuses if another view depends on it unless you pass `--cascade`.
 
-In the desktop app, open **Views** (Ctrl+8 or Cmd+8, or from the left sidebar) to explore, validate, edit and delete fleet views, or expand the **Views** section below the separator in the **SQL** sidebar and use **Save as view** from the SQL toolbar.
+In the desktop app, open **Views** (Ctrl+8 or Cmd+8, or from the left sidebar) to read and delete fleet views and add notes to their columns. Write and change them in **SQL**, where you can run them first: use **Save as view** for a new one, or **Edit** on the **Views** screen to open one there. The toolbar shows which view you are editing. Opening other SQL ends that, so saving can’t replace the view by accident. The **SQL** sidebar lists your views under the tables.
 
 Your peer stores fleet views in `peer/fleet-views.json` (up to 256 active and deleted entries or 512 KiB total) and exchanges updates privately with peers in your fleet when they meet or change. A full fleet view list refuses additions rather than deleting older entries and logs a warning in `owc logs`. Other fleets cannot list or sync your views, and removed fleet peers are refused. See [fleet views](schema.md#fleet-views) in the SQL reference for query and conflict rules.
 
@@ -148,7 +149,7 @@ Your peer stores fleet views in `peer/fleet-views.json` (up to 256 active and de
 
 If you have Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) installed and signed in, you can investigate your connected peer in a desktop **Research**’s **Agent** view, or attach OWC to your own MCP client over stdio with `owc mcp`.
 
-In the desktop app, switch to **Agent** in the top bar (Ctrl+3 or Cmd+3), or click **Ask Agent** from a **Browse** page, an inspected row in **Rows**, or **SQL** to switch to the research’s **Agent** view with that page, row or query attached as context:
+In the desktop app, switch to **Agent** in the top bar (Ctrl+3 or Cmd+3), or click **Ask Agent** from a **Browse** page or an inspected row in **Rows** to switch to the research’s **Agent** view with that page or row attached as context. To discuss an open page, SQL or one of your fleet views, choose **Context**, or type `@` in the message and pick it from the list. Picking a view with `@` also leaves its name in your message.
 
 - **Corpus-first and adaptive:** the agent checks what the network already holds with `sql`, sees your fleet’s saved `views.*` names, column metadata and descriptions in its instructions and `owc://schema` (documentation and columns, not raw SQL), surfaces coverage and gaps, and turns broad questions into concrete data checks before proposing new crawls.
 - **Explicit approval for mutations:** any `crawl`, `save_view` or `delete_view` call pauses for your approval or decline decision in the chat before requesting a crawl or modifying a fleet view.
@@ -163,6 +164,16 @@ Each desktop **Agent** session detects your installed harness (Claude Code, Code
 - **Provider independence:** OWC does not read or store your provider credentials; your installed harness handles sign-in and billing under your provider’s own terms.
 
 From the terminal, attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop) by configuring it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status`, `visualize` and (unless restricted) `crawl`, `save_view` and `delete_view` over standard input and output, plus the `owc://schema` resource (including active `views.*` documentation and columns, not raw SQL). Pass `--read-only` to disable `crawl`, `save_view` and `delete_view`, `--no-crawl` to disable only `crawl`, or `--no-views` to disable only `save_view` and `delete_view`. Pass `--socket /path/to/control.sock` to connect directly to a peer control Unix socket.
+
+### Fix SQL
+
+When SQL fails in the desktop **SQL** view, click **Fix SQL** beside the error. Your AI harness reads the SQL and its error, tries a correction and shows the change under the editor. If you ran a selection, only that part changes. To say what you want, write it as a comment in the SQL, such as `-- count by host`.
+
+- **Nothing changes until you click Apply.** Your draft stays under **Recent**. If you edit the SQL before applying a fix, you can only copy it. Run edited SQL again to get a new fix.
+- **Not checked** means that exact SQL did not run without an error while the harness worked. A row count means it did. For a large result, such as `5+ rows`, only the first rows were tried. That does not prove it answers your question, so read the change.
+- **Read-only.** The harness is asked to use only `sql`, and cannot use OWC to request a crawl or change a fleet view. Each SQL fix is a new session, which closes when it finishes or you cancel it.
+
+The harness’s model provider receives the SQL, its error, your fleet’s view names and descriptions, and rows returned while it checks the fix. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**. The limit is 4 KiB of SQL.
 
 ## Read headings while a crawl runs
 
@@ -251,7 +262,7 @@ If both computers are unavailable, ask Alice for a fresh **network invitation**.
 A relayed connection is usually slower than a direct one. If copying is slow, look for **relayed**:
 
 - **`owc status`** shows each of this peer’s neighbours as it is now. In `owc status --json`, `peer.connections` maps peer IDs to `direct` or `relayed`. A neighbour that isn’t listed there is not known yet.
-- **`owc board`** and **Network → Peers on the board** show one word for each peer. A peer checks its neighbours about once a minute. It reports **direct** if at least 90% of the checks were direct, **relayed** if 10% or fewer were, and **mixed** otherwise.
+- **`owc board`** and **Network → Peers** show one word for each peer. A peer checks its neighbours about once a minute. It reports **direct** if at least 90% of the checks were direct, **relayed** if 10% or fewer were, and **mixed** otherwise.
 
 A peer needs ten checks before it can say. That takes about ten minutes with one neighbour, and less with more. Until then the connection is not known yet: **—** in the terminal and `null` in JSON. The peer posts its first answer after starting straight away. Later changes wait for its next report, which can take six hours. If a report goes out before ten new checks, for example because you changed a setting, it repeats the last answer. A peer that has gone hours without enough checks, perhaps because it has no neighbours, goes back to not known yet.
 
@@ -315,10 +326,12 @@ When a peer starts, it opens `https://www.wikipedia.org/` in the browser, or `ht
 
 ## Use the desktop app
 
-On first launch with no saved connections, the desktop app starts this computer’s peer in [solo mode](glossary.md) so you can browse, crawl, run SQL, save views and use agents straight away. **My fleet** and **Network** stay disabled until you start or join a network; selecting either or choosing **Start or join a network** opens the network setup without closing your open tabs.
+On first launch with no saved connections, the desktop app starts this computer’s peer in [solo mode](glossary.md) so you can browse, crawl, run SQL, save views and use agents straight away. To work with other peers, open **Network**, or choose **Join a network** in the status bar.
 
-1. At **Start or join a network** (or **Welcome**), choose **Join a network** and paste, drop or open an invitation. Or choose **Start your own network** (or **Start a new network**), give it a name such as **Nordic news** and choose **Review network**.
-2. Check the network name and whether you’ll have your own fleet or join the sender’s. From solo mode, starting your own network keeps your captures, crawls and saved views in place, and joining another network automatically imports your solo captures and saved views (existing fleet views are kept on name collisions; solo crawl history does not transfer). Choose **Edit contribution** to change limits. **Restore recommendations** resets the draft; **Cancel** leaves the review unchanged. Choose **Save changes**, then **Join network** or **Start network**. This starts the peer in the background. If this computer already has a networked peer or older data, the review names it and shows where its WARC files are, and the button becomes **Delete and join network** or **Delete and start network**. To save the old peer’s fleet secret first, go back and connect to it.
+1. On **Network**, paste, drop or open an invitation. You need one from someone in the network, or a private invitation from your other computer. Without one, choose **Start your own network**, give it a name such as **Nordic news** and choose **Review network**. If this computer has no peer, **Welcome** offers the same choices.
+
+   To add your own second computer, choose **My fleet → Add another computer**. In solo mode this starts a network for your computers first. If you expect to join someone else’s network, join it before adding computers: joining later deletes this computer’s peer and its captures.
+2. Check the network name and whether you’ll have your own fleet or join the sender’s. From solo mode, starting your own network keeps your captures, crawls and saved views in place, and joining another network automatically imports your solo captures and saved views (existing fleet views are kept on name collisions; solo crawl history does not transfer). Other peers in that network may store those captures. Choose **Edit contribution** to change limits. **Restore recommendations** resets the draft; **Cancel** leaves the review unchanged. Choose **Save changes**, then **Join network** or **Start network**. This starts the peer in the background. If this computer already has a networked peer or older data, the review names it and shows where its WARC files are, and the button becomes **Delete and join network** or **Delete and start network**. To save the old peer’s fleet secret first, go back and connect to it.
 3. At **Finish**, choose **Save fleet secret…** for a new fleet. Keep the backup safe away from this computer. You can also do this later from **My fleet**. **Invite someone** copies a network invitation after you choose **Copy invitation**. It is also on the **Network** screen at any time. **Add another computer** lets you copy a private fleet invitation, save it as a file or [add a Linux computer over SSH](#add-my-computer). Both are optional. Choose **Open Network**. Reopening the app checks the saved peer; you don’t need to set it up again.
 
 **Connect to an existing peer** is separate. Choose a saved connection or find the peer on **This computer** or **Remote computer via SSH**. Check its ID and save the connection. This doesn’t create a peer or change its network or fleet. If setup was interrupted, check here first. Start a stopped peer rather than joining again. Forgetting a connection doesn’t remove the peer. Switching, disconnecting and quitting leave the peer running. On macOS, closing the window leaves the app in the menu bar.
@@ -328,6 +341,18 @@ For a remote **connection**, first connect in Terminal and verify the computer�
 **Start a new network on a remote computer** is for a separate new network on Linux, **not** for adding a computer to your fleet. After checking the installation, the app shows the recommendation measured on that computer. Review the limits before creating a stopped peer. Check its ID, save the connection and choose **Start peer**. If the destination changes or SSH fails, check it in Terminal and use **Find peer** before retrying.
 
 Remote control doesn’t copy pages home. The connected peer coordinates queries. A remote computer receives the questions you send it. If it stops answering, check what happened before repeating a command.
+
+### Reinstall, change network or uninstall
+
+This describes builds of `main`. v0.1.26 and earlier can’t update an older running peer or delete one from the app.
+
+**Removing the app doesn’t stop the peer or delete its data.** After you reinstall, the older peer may still be running.
+
+- **Keep the peer.** If the app shows **Update the peer**, choose **Update peer**. It checks that the running peer, network and fleet match this computer’s data folder, stops that peer and starts it again with the app’s version. Its peer ID, fleet and captures stay the same. In a terminal, run `owc peer stop`, then `owc peer start`. `desktop-install.sh` does this for a running peer, even if the old app is gone.
+- **Change network.** Choose **Disconnect**, **Back to Welcome** and **Join a network**. The review names the old peer and shows where its WARC files are. Save its fleet secret and copy the files you want first. **Delete and join network** prepares the new peer, then stops the old one and swaps them. If preparing fails, the old peer stays as it was.
+- **Uninstall or start again.** Choose **Disconnect**, **This computer** and **Delete peer…**. Check the peer and its captures, then choose **Delete peer**, or run `owc peer delete` in a terminal. This also deletes data from an older OWC version in the same folder. It doesn’t change other computers or saved connections to them, and leaves the installed browser. To uninstall, quit the app without setting up a new peer, then move it to the Bin.
+
+OWC never forces a peer to stop. If a peer doesn’t answer, can’t be verified or is older than v0.1.14, nothing is deleted. Stop it with the version that started it, then try again. If the peer is newer than the app, update the app. `owc status` shows **incompatible** when the running peer uses another control protocol and **unresponsive** when it doesn’t answer.
 
 ### Read the board
 
@@ -398,7 +423,7 @@ Set **Capture limit** and choose **Request crawl**. **Requesting…** lasts unti
 
 ### Browse saved pages
 
-Each **Research** in the desktop app combines **Browse** (Ctrl+1 or Cmd+1), **SQL** (Ctrl+2 or Cmd+2) and **Agent** (Ctrl+3 or Cmd+3) in one workspace while keeping each view’s state intact as you switch. **Browse** lets you read and follow saved pages directly without writing SQL, **SQL** runs custom queries across the corpus, and **Agent** investigates the corpus with your local [AI harness](#ask-with-an-ai-harness). Move the pointer to the left edge or press Ctrl+\\ or Cmd+\\ to reveal the sidebar (and pin it open if you prefer), use Ctrl+T or Cmd+T to start a new **Research**, Ctrl+W or Cmd+W to close the current **Research** (or leave an operational screen), and Ctrl-click or Cmd-click links and actions to open them in a new **Research**. None fetches a website unless you ask or approve a crawl. You can run the same omnibox lookups from the terminal with `owc query`:
+Each **Research** in the desktop app combines **Browse** (Ctrl+1 or Cmd+1), **SQL** (Ctrl+2 or Cmd+2) and **Agent** (Ctrl+3 or Cmd+3) in one workspace while keeping each view’s state intact as you switch. **Browse** lets you read and follow saved pages directly without writing SQL, **SQL** runs custom queries across the corpus, and **Agent** investigates the corpus with your local [AI harness](#ask-with-an-ai-harness). Move the pointer to the left edge or press Ctrl+\\ or Cmd+\\ to reveal the sidebar (and pin it open if you prefer), right-click a **Research** there to rename it, use Ctrl+T or Cmd+T to start a new **Research**, Ctrl+W or Cmd+W to close the current **Research** (or leave an operational screen), and Ctrl-click or Cmd-click links and actions to open them in a new **Research**. None fetches a website unless you ask or approve a crawl. You can run the same omnibox lookups from the terminal with `owc query`:
 
 ```sh
 owc query 'https://example.com/terms'
@@ -407,7 +432,7 @@ owc query 'site:example.com "privacy notice"'
 
 In the desktop app, each **Research**’s **Browse** view starts on the **Start Page** and shows its own omnibox toolbar with **Back** and **Forward** once you navigate (press Ctrl+L or Cmd+L to switch to **Browse** and focus the omnibox, or **Back** to step all the way back to the **Start Page**):
 
-- **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `page:example.com/pricing` or `pattern:*.example.com/docs/*`. Repeating a filter kind matches any of those values; combining different kinds narrows to pages matching all of them. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results. Words must match whole words in the current version of a page. The best matches come first, using the same [`search`](schema.md#search) as SQL.
+- **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `page:example.com/pricing` or `pattern:*.example.com/docs/*`. Repeating a filter kind matches any of those values; combining different kinds narrows to pages matching all of them. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results. Words must match whole words in the current version of a page. The best matches come first, using the same [`search`](schema.md#search) as SQL. Browse shows up to 50. **Open in SQL** runs the same search there.
 - **Open a URL directly.** Paste or enter a web address in the omnibox, or follow a link from a saved page, to open its page view straight away. If the URL has no captures in the network yet, Browse automatically requests a single-page crawl (`limit = 1`) through the normal ranked dispatcher and shows a loading state until the capture is indexed and ready.
 - **Timeline.** The left rail lists every capture of the current URL newest first, including failed, flagged and redirected attempts, with dots showing whether the kept document bytes changed compared with the previous capture. The newest unflagged capture is selected by default. Choose **Fetch now** to collect a fresh capture through the site’s dispatcher; Browse adds a loading entry at the top of the timeline and polls until the new capture arrives.
 - **Content.** Reads the selected capture offline: HTML and XML render in a sanitised reader where links navigate inside Browse (scripts, forms and external subresources are stripped), JSON renders as a collapsible tree, CSV and TSV render as a grid without assuming a header row, and unparsed formats show the kept text. Redirects, flagged captures and parse errors are called out clearly before showing any kept text.
