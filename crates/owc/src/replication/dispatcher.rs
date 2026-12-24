@@ -469,6 +469,14 @@ impl Replication {
         if self.local_dispatch(site, name).await?.as_ref() != Some(&state) {
             return Ok(());
         }
+        let state = if state.author == self.endpoint.id() {
+            state
+        } else {
+            let ranks = self.keep.dispatchers(site);
+            let state = self.commit_dispatch(&state, &ranks).await?;
+            let _ = self.repair_dispatch(site, name, false).await;
+            state
+        };
         let request = requested(&state.crawl)?;
         self.collect_crawl(&request, &mut Progress::Observer(None), state)
             .await?;
@@ -553,8 +561,13 @@ impl Replication {
             let done = pending.is_empty()
                 && links.is_empty()
                 && !registration.waiting()?
-                && (!lending.stopped() || registration.pending()?.is_empty());
-            if (lending.all_returned() || !lending.stopped())
+                && (!lending.stopped() || full || registration.pending()?.is_empty());
+            let returned = if full {
+                pending.is_empty()
+            } else {
+                lending.all_returned()
+            };
+            if (returned || !lending.stopped())
                 && (done
                     || lending.stopped()
                     || Instant::now() >= flush
@@ -579,6 +592,7 @@ impl Replication {
                         })
                         .collect();
                     if done {
+                        c.pending.clear();
                         dispatch.end = Some(owc_store::EndNote {
                             site: name.clone(),
                             name: dispatch.crawl.name.clone(),
@@ -604,7 +618,7 @@ impl Replication {
                     let leads = !lending.stopped()
                         && (ranks.first() == Some(&self.endpoint.id())
                             || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
-                    if !leads && !lending.all_returned() {
+                    if !leads && !returned {
                         lending.stopped.store(true, Ordering::Relaxed);
                         break;
                     }

@@ -764,6 +764,127 @@ async fn dispatchers_wait_for_a_page_lent_by_one_that_left_the_ranking() -> Resu
 }
 
 #[tokio::test]
+async fn a_page_lent_after_one_takeover_is_waited_for_by_the_next() -> Result<()> {
+    let (world, ranks) = loop {
+        let world = World::new().await?;
+        let ranks = world.keep().dispatchers(SITE);
+        let next = world.server.url(&format!("{SITE}/next"));
+        if world.keep().fetch_ranking(next.as_str().as_bytes())[0] == ranks[2] {
+            break (world, ranks);
+        }
+    };
+    let old = &world.peers[0];
+    let [second, third, fetcher] = [0, 1, 2].map(|rank| world.peer(ranks[rank]));
+    let mut board = world.board.clone();
+    board[0].cpu_millicores = 100_000;
+    board[0].memory_bytes = 200 << 30;
+    for peer in &world.peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let request = request(&world.server)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        let name =
+            tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=saved_name(&mut rx,SITE)=>r?};
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(old,SITE,&name,1,false)=>r?}
+        let gate = fetcher.service.reply_gate.lock().await;
+        for peer in &world.peers {
+            peer.service.keep.refresh(world.board.clone());
+        }
+        let hold = async {
+            while world.server.log().await.len() < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(second.service.local_dispatch(SITE, &name).await?.is_some());
+            let mut board = world.board.clone();
+            board.retain(|offer| {
+                ![old.id(), second.id()]
+                    .map(|id| id.to_string())
+                    .contains(&offer.id)
+            });
+            for peer in &world.peers {
+                peer.service.keep.refresh(board.clone());
+            }
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            once(&world.server).await;
+            drop(gate);
+            anyhow::Ok(())
+        };
+        let (report, held) = tokio::join!(&mut run, hold);
+        held?;
+        assert_eq!(report?.captured, 2);
+        wait(third, SITE, &name, 2, true).await?;
+        once(&world.server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = world.run(None) => unreachable!(),
+        result = timeout(Duration::from_secs(40), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_crawl_stopped_by_full_progress_ends_when_it_is_handed_back() -> Result<()> {
+    let world = World::new().await?;
+    let site = "size.test";
+    let ranks = world.keep().dispatchers(site);
+    let old = &world.peers[0];
+    let mut board = world.board.clone();
+    board[0].cpu_millicores = 100_000;
+    board[0].memory_bytes = 200 << 30;
+    for peer in &world.peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let request = CrawlRequest {
+        pattern: Pattern::parse(&world.server.pattern("size.test/*"))?,
+        from: Some(world.server.url("size.test/links/count")),
+        limit: owc_crawl::CEILING,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(old.dir.path())?);
+    let work = async {
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        tokio::select! {
+            r = &mut run => panic!("early end {r:?}"),
+            r = async {
+                loop {
+                    let entries = owc_logs::recent(old.dir.path(), 50, tracing::Level::WARN)?;
+                    if entries.iter().any(|entry| entry.line.contains("saved progress is full")) {
+                        return anyhow::Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            } => r?,
+        }
+        for peer in &world.peers {
+            peer.service.keep.refresh(world.board.clone());
+        }
+        let report = run.await?;
+        assert_eq!(report.ending, owc_crawl::Ending::Capped);
+        assert!(world.server.log().await.len() <= 2);
+        let (site, name) = old.service.dispatch_keys().await?.remove(0);
+        let first = world.peer(ranks[0]);
+        loop {
+            if let Some(state) = first.service.local_dispatch(&site, &name).await?
+                && state.end.is_some()
+            {
+                assert!(state.checkpoint.pending.is_empty());
+                assert_eq!(state.author, old.id());
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        _ = world.run(None) => unreachable!(),
+        result = timeout(Duration::from_secs(60), work) => result?,
+    }
+}
+
+#[tokio::test]
 async fn a_paused_crawl_resumes_from_the_saved_frontier_when_dispatchers_return() -> Result<()> {
     let world = World::new().await?;
     let ranks = world.keep().dispatchers(SITE);

@@ -1019,3 +1019,55 @@ async fn an_indexer_lets_go_of_every_input_soon_after_the_next_indexer_recovers(
     .await
     .map_err(|_| anyhow::anyhow!("{} inputs left", kept()))
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_silent_archiver_does_not_make_a_displaced_indexer_flood_a_healthy_one() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let keep = keep::Keep::new();
+    let (keys, board) = (0..10_000)
+        .find_map(|_| {
+            let keys = [(); 4].map(|()| SecretKey::generate());
+            let [displaced, healthy, ..] = keys.each_ref().map(SecretKey::public);
+            let mut board = offers(&keys.each_ref().map(SecretKey::public));
+            for offer in &mut board {
+                offer.storage = 1 << 40;
+            }
+            keep.refresh(board.clone());
+            let archivers = keep.archivers(SITE);
+            (!archivers.contains(&displaced)
+                && archivers.contains(&healthy)
+                && keep::downstream(&keep.indexers(SITE), displaced, healthy))
+            .then_some((keys, board))
+        })
+        .unwrap();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let [displaced, healthy, other, silent] = keys;
+    lookup.add_endpoint_info(EndpointAddr::new(silent.public()).with_ip_addr(socket.local_addr()?));
+    let displaced = Peer::open(&network, &lookup, tempfile::tempdir()?, displaced).await;
+    let healthy = Peer::open(&network, &lookup, tempfile::tempdir()?, healthy).await;
+    let other = Peer::open(&network, &lookup, tempfile::tempdir()?, other).await;
+    let _other = Node::new(other, &board)?;
+    let displaced = Node::new(displaced, &[])?;
+    let capture = prepare_capture(&displaced.store, TERMS, 1);
+    displaced
+        .store
+        .with_store(|s| s.archive_group(&[capture]))?;
+    displaced.store.with_store(|s| s.seal())?;
+    let healthy = Node::new(healthy, &board)?;
+    displaced.peer.service.keep.refresh(board);
+    timeout(protocol::HANDSHAKE * 4, async {
+        while !healthy.store.with_store(|s| s.has_site(SITE)) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    tokio::time::sleep(protocol::HANDSHAKE * 3).await;
+    let offers = healthy.peer.service.keep.offers.load(Ordering::Relaxed);
+    assert!(offers < 50, "{offers} offers");
+    assert_eq!(
+        displaced.store.with_store(|s| s.sealed_chunks(SITE))?.len(),
+        1
+    );
+    Ok(())
+}

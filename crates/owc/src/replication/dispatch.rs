@@ -327,7 +327,7 @@ impl Replication {
         let lock = self.dispatch_lock(&site, name).await;
         if let Some(old) = self.local_dispatch(&site, name).await? {
             ensure!(old.crawl == state.crawl, "crawl name already taken");
-            if state.revision == 0 || old == *state {
+            if state.revision == 0 || (old == *state && old.author == self.endpoint.id()) {
                 return Ok(old);
             }
             ensure!(

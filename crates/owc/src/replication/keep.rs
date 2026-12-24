@@ -985,10 +985,10 @@ impl Keep {
         if holders.is_empty() || holders.contains(&own) || files.is_empty() {
             return Ok(());
         }
-        if downstream(&self.indexers(site), own, holder) {
-            self.forwarded(site, count, holder, &files);
-        }
         let writer = peer.archive_writer()?;
+        if downstream(&self.indexers(site), own, holder) {
+            self.forwarded(&writer, site, count, holder, &files);
+        }
         if !holders.contains(&holder) || writer.with_store(|s| s.transient(site)) {
             return Ok(());
         }

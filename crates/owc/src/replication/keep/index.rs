@@ -43,13 +43,23 @@ impl Replication {
 }
 
 impl Keep {
-    pub(super) fn forwarded(&self, site: &str, count: u32, id: EndpointId, files: &[ArchiveChunk]) {
+    pub(super) fn forwarded(
+        &self,
+        writer: &owc_crawl::CrawlStore,
+        site: &str,
+        count: u32,
+        id: EndpointId,
+        files: &[ArchiveChunk],
+    ) {
         let mut segments = self.segments.lock().unwrap();
         let segment = segments.entry(site.into()).or_default();
         for file in files {
             segment.forwarded.insert((count, file.hash), id);
         }
-        self.announcements.cleanup.push(site);
+        drop(segments);
+        if writer.with_store(|s| s.transient(site)) {
+            self.announcements.cleanup.push(site);
+        }
     }
 
     pub(super) async fn cleanup_indexes(&self, peer: &Replication) {

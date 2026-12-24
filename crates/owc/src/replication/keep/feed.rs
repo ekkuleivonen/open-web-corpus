@@ -588,7 +588,8 @@ impl Replication {
         if let Some(count) = generation
             && !self.keep.archivers(site).contains(&self.endpoint.id())
         {
-            self.keep.forwarded(site, count, id, &[file]);
+            let writer = self.archive_writer()?;
+            self.keep.forwarded(&writer, site, count, id, &[file]);
         }
         Ok(())
     }
