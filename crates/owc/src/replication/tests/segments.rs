@@ -3,13 +3,12 @@ use super::*;
 
 const SITE: &str = "example.com";
 
-async fn ranked(network: &Network, lookup: &MemoryLookup) -> [Peer; 4] {
-    let mut peers = [
-        Peer::new(network, lookup).await,
-        Peer::new(network, lookup).await,
-        Peer::new(network, lookup).await,
-        Peer::new(network, lookup).await,
-    ];
+async fn ranked<const N: usize>(network: &Network, lookup: &MemoryLookup) -> [Peer; N] {
+    let mut peers = Vec::new();
+    for _ in 0..N {
+        peers.push(Peer::new(network, lookup).await);
+    }
+    let mut peers: [Peer; N] = peers.try_into().ok().unwrap();
     let board = offers(&peers.each_ref().map(Peer::id));
     for peer in &peers {
         for other in &peers {
@@ -23,6 +22,12 @@ async fn ranked(network: &Network, lookup: &MemoryLookup) -> [Peer; 4] {
     let holders = peers[0].service.keep.archivers(SITE);
     peers.sort_by_key(|peer| holders.iter().position(|id| *id == peer.id()).unwrap_or(3));
     peers
+}
+
+fn page(store: &CrawlStore, site: &str) -> Result<()> {
+    let capture = delivery::prepare_capture(store, &format!("https://{site}/"), 1);
+    store.with_store(|s| s.archive_group(&[capture]))?;
+    Ok(())
 }
 
 async fn local(peer: &Peer) -> Result<u32> {
@@ -495,10 +500,6 @@ async fn a_question_never_takes_a_site_as_whole_when_nobody_who_answers_knows_it
     for peer in [&first, &second, &third, &other] {
         peer.service.keep.refresh(board.clone());
     }
-    let page = |store: &CrawlStore, site: &str| {
-        let capture = delivery::prepare_capture(store, &format!("https://{site}/"), 1);
-        store.with_store(|s| s.archive_group(&[capture]))
-    };
     page(&stores[2], SITE)?;
     assert_eq!(third.service.segment_count_to_read(SITE).await?, 4);
     for store in &stores[1..] {
@@ -521,5 +522,88 @@ async fn a_question_never_takes_a_site_as_whole_when_nobody_who_answers_knows_it
         started.elapsed().as_secs() < 1,
         "asked silent archivers again"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_archivers_back_from_before_a_split_do_not_hide_the_count_the_third_saved() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peers: [Peer; 4] = ranked(&net, &lookup).await;
+    let [first, second, third, other] = &peers;
+    let returning = [first.attach()?, second.attach()?];
+    let _stores = [third.attach()?, other.attach()?];
+    for store in &returning {
+        page(store, SITE)?;
+    }
+    let board = offers(&peers.each_ref().map(Peer::id));
+    let stayed = offers(&[third.id(), other.id()]);
+    for peer in [third, other] {
+        peer.service.keep.refresh(stayed.clone());
+    }
+    third.service.raise_segment_count(SITE, 4).await?;
+    for peer in [third, other] {
+        peer.service.keep.refresh(board.clone());
+    }
+    for asker in &peers {
+        assert_eq!(asker.service.segment_count_to_read(SITE).await?, 4);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn peers_that_join_and_take_every_archive_place_do_not_hide_a_saved_count() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peers: [Peer; 5] = ranked(&net, &lookup).await;
+    let _stores = peers
+        .iter()
+        .map(Peer::attach)
+        .collect::<Result<Vec<_>, _>>()?;
+    let old = &peers[3..];
+    let board = offers(&peers.each_ref().map(Peer::id));
+    let before = offers(&[old[0].id(), old[1].id()]);
+    for peer in old {
+        peer.service.keep.refresh(before.clone());
+    }
+    old[0].service.raise_segment_count(SITE, 4).await?;
+    for peer in old {
+        peer.service.keep.refresh(board.clone());
+    }
+    for asker in &peers {
+        assert_eq!(asker.service.segment_count_to_read(SITE).await?, 4);
+        assert_eq!(asker.service.segment_count_to_read("new.org").await?, 1);
+    }
+    let keep = &peers[0].service.keep;
+    let unsaved = (0..)
+        .map(|n| format!("new{n}.org"))
+        .find(|site| !keep.archivers(site).contains(&old[1].id()))
+        .unwrap();
+    old[1].router.shutdown().await?;
+    assert_eq!(peers[0].service.segment_count_to_read(&unsaved).await?, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_question_asks_an_archiver_again_once_it_has_answered_anything() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let [a, b, c, d] = ranked(&net, &lookup).await;
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
+    }
+    a.service.raise_segment_count(SITE, 4).await?;
+    let ids = [a.id(), c.id(), d.id()];
+    for peer in [&c, &d] {
+        peer.service.keep.refresh(offers(&ids));
+    }
+    let _stores = [c.attach()?, d.attach()?];
+    a.router.shutdown().await?;
+    assert!(d.service.segment_count_to_read(SITE).await.is_err());
+    let a = with_board(a, &ids, &net, &lookup).await?;
+    let _store = a.attach()?;
+    assert_eq!(d.service.segment_count(SITE).await?, 4);
+    assert_eq!(d.service.segment_count_to_read(SITE).await?, 4);
     Ok(())
 }

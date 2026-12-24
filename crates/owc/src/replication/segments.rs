@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering, time::Duration};
 use tokio::time::Instant;
 
+const ARCHIVERS: usize = 3;
 const SLOW: Duration = Duration::from_secs(1);
 const SKIP_SILENT: Duration = Duration::from_secs(30);
 
@@ -161,12 +162,17 @@ impl Replication {
     async fn read_segments(&self, site: &str) -> Result<SegmentRecord> {
         let own = self.endpoint.id();
         let (mut whole, mut unknown, mut failed) = (0, 0, 0);
-        for id in self.keep.archivers(root(site)?.0) {
+        let ranking = self.keep.archive_ranking(root(site)?.0);
+        for (rank, id) in ranking.into_iter().take(2 * ARCHIVERS).enumerate() {
+            let displaced = rank >= ARCHIVERS;
+            if displaced && unknown == 0 {
+                break;
+            }
             let started = Instant::now();
             let reply = if id == own {
                 self.answer_segments(own, site, Action::Read).await
             } else if self.was_silent(id) {
-                failed += 1;
+                failed += u32::from(!displaced);
                 continue;
             } else {
                 self.ask_about_segments(id, site, Action::Read).await
@@ -176,15 +182,12 @@ impl Replication {
                 Ok(Reply::Segments(_)) => whole += 1,
                 Ok(_) => unknown += 1,
                 Err(_) => {
-                    failed += 1;
+                    failed += u32::from(!displaced);
                     if started.elapsed() > SLOW {
                         let mut silent = self.silent_archivers.lock().unwrap();
                         silent.insert(id, Instant::now());
                     }
                 }
-            }
-            if whole == 2 {
-                break;
             }
         }
         ensure!(
@@ -211,9 +214,16 @@ impl Replication {
         key: &str,
         action: Action,
     ) -> Result<Reply> {
-        let reading = matches!(action, Action::Read);
-        let record = self.receive_segments(sender, key, action).await?;
         let site = root(key)?.0;
+        let reading = matches!(action, Action::Read);
+        if reading && !self.keep.archivers(site).contains(&self.endpoint.id()) {
+            ensure!(!self.fleets.removed(sender));
+            return Ok(match self.load_segments(site).await? {
+                Stored::Valid(record) => Reply::Segments(record),
+                _ => Reply::Missing,
+            });
+        }
+        let record = self.receive_segments(sender, key, action).await?;
         let archives = || {
             self.archive_writer().is_ok_and(|writer| {
                 writer.with_store(|store| store.has_site(site) && !store.transient(site))

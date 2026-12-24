@@ -543,6 +543,7 @@ impl Replication {
             );
         }
         let reply = request.decode_reply(&bytes)?;
+        self.silent_archivers.lock().unwrap().remove(&id);
         Ok(reply)
     }
 
