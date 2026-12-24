@@ -603,6 +603,7 @@ pub fn run() {
             });
             app.manage(private_clipboard);
             app.manage(update::AppUpdateState::new(data.clone()));
+            std::thread::spawn(owc_ai::warm_shell_path);
             tauri::async_runtime::spawn(install_browser(data));
             #[cfg(target_os = "macos")]
             menu_bar::setup(app.handle())?;

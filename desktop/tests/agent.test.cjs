@@ -66,7 +66,6 @@ function createMockAgentBridge(initialHarnesses) {
       id: "claude",
       displayName: "Claude Code",
       available: true,
-      needsDownload: false,
       isClaude: true,
       detail: "Ready",
     },
@@ -75,6 +74,7 @@ function createMockAgentBridge(initialHarnesses) {
   const listeners = new Set();
   const calls = {
     harnesses: 0,
+    harnessRefresh: [],
     startSession: [],
     prompt: [],
     respondPermission: [],
@@ -84,8 +84,9 @@ function createMockAgentBridge(initialHarnesses) {
 
   let nextPromptError = null;
   const bridge = {
-    harnesses: async () => {
+    harnesses: async (refresh) => {
       calls.harnesses += 1;
+      calls.harnessRefresh.push(Boolean(refresh));
       return harnesses;
     },
     startSession: async (args) => {
@@ -731,7 +732,6 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
       id: "claude",
       displayName: "Claude Code",
       available: false,
-      needsDownload: false,
       isClaude: true,
       detail: "Install Claude Code (`claude`) and sign in",
     },
@@ -748,7 +748,6 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
       id: "claude",
       displayName: "Claude Code",
       available: true,
-      needsDownload: false,
       isClaude: true,
       detail: "Ready",
     },
@@ -756,8 +755,16 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
 
   await ui.click("Rescan");
   assert.ok(mockAgent.calls.harnesses >= 2);
+  assert.equal(mockAgent.calls.harnessRefresh[0], false);
+  assert.equal(mockAgent.calls.harnessRefresh.at(-1), true);
   assert.ok(document.querySelector('textarea[aria-label="Ask Agent"]') !== null);
   assert.doesNotMatch(ui.text(), /No AI harness found/);
+
+  const beforeFocus = mockAgent.calls.harnessRefresh.length;
+  window.dispatchEvent(new window.Event("focus"));
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.ok(mockAgent.calls.harnessRefresh.length > beforeFocus);
+  assert.equal(mockAgent.calls.harnessRefresh.at(-1), false);
 });
 
 test("Browse PageView, Browse RowsView and SQL QueryScreen hand off context to Agent, and + Context attaches open tabs", async (t) => {
@@ -1881,8 +1888,8 @@ test("off-screen pending crawl approval shows Review crawl request pill that jum
 
 test("HarnessPicker renders locked label once session starts and LiveActivityRow suppresses duplicate running SQL row", async (t) => {
   const harnesses = [
-    { id: "claude", displayName: "Claude Code", available: true, needsDownload: false, isClaude: true, detail: "Ready" },
-    { id: "codex", displayName: "Codex", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+    { id: "claude", displayName: "Claude Code", available: true, isClaude: true, detail: "Ready" },
+    { id: "codex", displayName: "Codex", available: true, isClaude: false, detail: "Ready" },
   ];
   const ui = await mountAgentWorkspace(t, { mockAgent: createMockAgentBridge(harnesses) });
 
@@ -1931,10 +1938,10 @@ test("HarnessPicker renders locked label once session starts and LiveActivityRow
 
 test("HarnessPicker identifies and renders Claude, Codex, Antigravity and fallback icons", async (t) => {
   const harnesses = [
-    { id: "claude", displayName: "Claude Code", available: true, needsDownload: false, isClaude: true, detail: "Ready" },
-    { id: "codex", displayName: "Codex", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
-    { id: "antigravity", displayName: "Antigravity", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
-    { id: "custom", displayName: "Local ACP", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+    { id: "claude", displayName: "Claude Code", available: true, isClaude: true, detail: "Ready" },
+    { id: "codex", displayName: "Codex", available: true, isClaude: false, detail: "Ready" },
+    { id: "antigravity", displayName: "Antigravity", available: true, isClaude: false, detail: "Ready" },
+    { id: "custom", displayName: "Local ACP", available: true, isClaude: false, detail: "Ready" },
   ];
   const { harnessBrand } = loader({})("@/features/agent/harness-picker");
   assert.equal(harnessBrand(harnesses[0]), "claude");
@@ -2323,8 +2330,8 @@ test("inactive Agent tab shows watching dot while crawl runs and green dot when 
 test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker remembers last selection across restarts", async (t) => {
   const storage = createMemoryStorage();
   const harnesses = [
-    { id: "claude", displayName: "Claude Code", available: true, needsDownload: false, isClaude: true, detail: "Ready" },
-    { id: "codex", displayName: "Codex", available: true, needsDownload: false, isClaude: false, detail: "Ready" },
+    { id: "claude", displayName: "Claude Code", available: true, isClaude: true, detail: "Ready" },
+    { id: "codex", displayName: "Codex", available: true, isClaude: false, detail: "Ready" },
   ];
 
   await t.test("folds extra SQL queries and persists chosen harness", async (st) => {

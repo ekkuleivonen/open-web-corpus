@@ -313,8 +313,20 @@ impl AgentSessions {
 }
 
 #[tauri::command]
-pub fn agent_harnesses(state: State<'_, Connections>) -> Result<Vec<HarnessInfo>, String> {
-    Ok(detect_harnesses(&state.local_data_dir(), None))
+pub async fn agent_harnesses(
+    state: State<'_, Connections>,
+    refresh: Option<bool>,
+) -> Result<Vec<HarnessInfo>, String> {
+    let data_dir = state.local_data_dir();
+    let do_refresh = refresh.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        if do_refresh {
+            owc_ai::refresh_shell_path();
+        }
+        detect_harnesses(&data_dir, None)
+    })
+    .await
+    .map_err(|error| format!("detecting AI harnesses: {error}"))
 }
 
 fn desktop_agent_instructions(views_markdown: Option<&str>) -> String {
