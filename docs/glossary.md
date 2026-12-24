@@ -32,7 +32,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Known peer** — A peer whose signed fleet binding has been checked, not necessarily a current neighbour.
 
-**Neighbour** — A peer directly connected to this peer through Iroh Gossip.
+**Neighbour** — A peer this peer exchanges messages with through Iroh Gossip, over a direct or relayed connection.
+
+**Connection** — How a peer reaches its neighbours. **Direct** means straight to the other computer. **Relayed** means through a relay server, which passes on encrypted traffic it can’t read. On the board it sums up many checks, so it can also be **mixed**, or **not known yet**.
 
 **Removal** — A signed decision by a fleet to stop accepting one of its peer IDs in the network. It doesn’t change which fleet made past captures or invalidate the fleet secret.
 
@@ -50,7 +52,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
-**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country and software version, with figures on how it has been running. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work.
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work.
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports in memory, for three days by default.
 
