@@ -308,12 +308,14 @@ WHERE css(product.node_index, '.product')
   AND css(price.node_index, '.product .price');
 ```
 
-- It tests the node that the row’s own `capture_id` and `node_index` name, whatever the question did to them, so `SELECT target_url FROM links WHERE css('nav a')` gives the links inside `<nav>`. It is `NULL` when either is.
-- If the rows no longer show both, it tests the `dom` row they came from, as long as there is only one `dom` they could have come from. After a `GROUP BY` that drops them, there is none, and the question is an error.
-- The selector can be any text, such as a column with one selector for each site. A `NULL` selector gives `NULL`.
+- It tests the node that the row’s own `capture_id` and `node_index` name, whatever the question did to them, so `SELECT target_url FROM links WHERE css('nav a')` gives the links inside `<nav>`. It is `NULL` when either is, and when no such node exists.
+- The short form tests the only `dom` in the question. Beside a `dom`, name a link’s node with `css(l.node_index, …)`.
+- If the rows no longer show both columns, it tests the `dom` row they came from, as long as there is only one it could be. After a `GROUP BY` that drops them there is none, and the question is an error.
+- The selector can be any text, such as a column with one selector for each site, and is worked out once for each row. A `NULL` selector gives `NULL`.
 - It knows the page as it was saved. Attributes, siblings, `:has()`, `:not()`, `:is()`, `:nth-child()` and `:empty` work. States and generated parts that need a live browser, such as `:hover` and `::before`, are errors, even inside `:not()` or `:is()`, and so are namespace prefixes. In SVG and XML, an attribute with a prefix, such as `xlink:href`, matches `[*|href]`. Names in XML pages keep their case. A selector never matches what sits in a `<template>`.
 - For a plain element name, `d.name = 'h2'` is faster: `css` reads every node of the pages it tests, because a match can depend on the nodes around it. Limit the question to the sites or captures you need.
-- A selector read from collected data, such as a value in `dom`, is matched on the asking peer, which receives every `dom` row in question. Selectors written in the question, including a `VALUES` list, are matched by the indexers.
+- Selectors written in the question, including a `VALUES` list of up to 64, are matched by the indexers. Any other selector is matched on the asking peer. It receives the `dom` rows in question and keeps those pages in memory until the answer is complete, so a question over many pages can pass the memory limit.
+- A subquery that returns one value, such as `(SELECT count(*) …)`, can take its selector from a column of the outer question. A selector worked out there in another way can be refused, as `LIKE` is. Join the two instead.
 
 ### `json`
 

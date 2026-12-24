@@ -53,40 +53,15 @@ pub(super) fn resolve(
             let input = inputs.iter().position(|input| has_columns(input, &node));
             (input.ok_or_else(nameless)?, node)
         }
-        None => {
-            let shown = inputs
-                .iter()
-                .enumerate()
-                .flat_map(|(input, plan)| named(plan, "node_index").map(move |at| (input, at)));
-            let (mut nodes, mut others): (Vec<_>, Vec<_>) =
-                shown.partition(|&(input, at)| comes_from_dom(&inputs[input], at, ours));
-            if nodes.is_empty() {
-                let mut reads: Vec<(usize, Vec<usize>)> = inputs
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(input, plan)| {
-                        let reads = dom_reads(plan, ours).into_iter();
-                        reads.map(move |path| (input, path))
-                    })
-                    .collect();
-                match (reads.pop(), reads.is_empty()) {
-                    (Some((input, path)), true) => return Ok(Target::Row { input, path }),
-                    (Some(_), false) => return Err(unclear()),
-                    (None, _) => nodes.append(&mut others),
-                }
+        None => match only_node(inputs, ours) {
+            Ok(Some(Shown::Column(input, at))) => {
+                let column = Column::from(inputs[input].schema().qualified_field(at));
+                (input, Expr::Column(column))
             }
-            if nodes.len() > 1 {
-                nodes.retain(|&(input, at)| {
-                    origin(&inputs[input], at).is_some_and(|origin| origin.is("dom", "node_index"))
-                });
-                if nodes.len() != 1 {
-                    return Err(unclear());
-                }
-            }
-            let (input, at) = nodes.pop().ok_or_else(nameless)?;
-            let column = Column::from(inputs[input].schema().qualified_field(at));
-            (input, Expr::Column(column))
-        }
+            Ok(Some(Shown::Row(input, path))) => return Ok(Target::Row { input, path }),
+            Ok(None) => return Err(nameless()),
+            Err(Unclear) => return Err(unclear()),
+        },
     };
     let plan = &inputs[input];
     let schema = plan.schema();
@@ -131,6 +106,78 @@ pub(super) fn resolve(
     })))
 }
 
+enum Shown {
+    Column(usize, usize),
+    Row(usize, Vec<usize>),
+}
+
+struct Unclear;
+
+fn only_node(inputs: &[LogicalPlan], ours: &str) -> std::result::Result<Option<Shown>, Unclear> {
+    let (mut shown, mut hidden, mut others) = (Vec::new(), Vec::new(), Vec::new());
+    for (input, plan) in inputs.iter().enumerate() {
+        for (item, reads) in items(plan, ours) {
+            let mut nodes = named(plan, "node_index")
+                .filter(|&at| item_of(plan, at) == item)
+                .map(|at| Shown::Column(input, at))
+                .peekable();
+            if nodes.peek().is_none() {
+                hidden.extend(reads.into_iter().map(|path| Shown::Row(input, path)));
+            } else if reads.is_empty() {
+                others.extend(nodes);
+            } else {
+                shown.extend(nodes);
+            }
+        }
+    }
+    let found = [shown, hidden, others]
+        .into_iter()
+        .find(|nodes| !nodes.is_empty());
+    let mut found = found.unwrap_or_default();
+    match found.len() {
+        0 | 1 => Ok(found.pop()),
+        _ => Err(Unclear),
+    }
+}
+
+fn joins_items(plan: &LogicalPlan) -> bool {
+    matches!(plan, LogicalPlan::Join(_))
+        || keeps_rows(plan) && !matches!(plan, LogicalPlan::SubqueryAlias(_))
+}
+
+fn items(plan: &LogicalPlan, ours: &str) -> Vec<(Vec<usize>, Vec<Vec<usize>>)> {
+    if !joins_items(plan) {
+        return match plan {
+            LogicalPlan::SubqueryAlias(alias) if alias.alias.table().starts_with(ours) => vec![],
+            plan => vec![(Vec::new(), dom_reads(plan, ours))],
+        };
+    }
+    let inputs = match plan {
+        LogicalPlan::Join(join) => sides(join),
+        _ => &[0],
+    };
+    let under = |input: usize| {
+        let items = items(plan.inputs()[input], ours).into_iter();
+        items.map(move |(mut item, mut reads)| {
+            item.insert(0, input);
+            reads.iter_mut().for_each(|path| path.insert(0, input));
+            (item, reads)
+        })
+    };
+    inputs.iter().flat_map(|&input| under(input)).collect()
+}
+
+fn item_of(plan: &LogicalPlan, at: usize) -> Vec<usize> {
+    match below(plan, at) {
+        Some((input, at)) if joins_items(plan) => {
+            let mut item = item_of(plan.inputs()[input], at);
+            item.insert(0, input);
+            item
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn named<'a>(plan: &'a LogicalPlan, name: &'a str) -> impl Iterator<Item = usize> + 'a {
     let fields = plan.schema().fields().iter().enumerate();
     fields
@@ -172,6 +219,24 @@ fn sides(join: &Join) -> &'static [usize] {
         JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => &[0, 1],
         JoinType::LeftSemi | JoinType::LeftAnti | JoinType::LeftMark => &[0],
         JoinType::RightSemi | JoinType::RightAnti | JoinType::RightMark => &[1],
+    }
+}
+
+pub(super) fn first_shown(plan: &LogicalPlan, at: usize) -> (&LogicalPlan, usize) {
+    let within = match plan {
+        LogicalPlan::Aggregate(aggregate) => match aggregate.group_expr.get(at) {
+            Some(Expr::Column(column)) => {
+                let at = aggregate.input.schema().maybe_index_of_column(column);
+                at.map(|at| (0, at))
+            }
+            _ => None,
+        },
+        LogicalPlan::Distinct(Distinct::All(_)) => Some((0, at)),
+        plan => below(plan, at),
+    };
+    match within {
+        Some((input, at)) => first_shown(plan.inputs()[input], at),
+        None => (plan, at),
     }
 }
 
@@ -231,17 +296,6 @@ fn dom_reads(plan: &LogicalPlan, ours: &str) -> Vec<Vec<usize>> {
         })
     });
     reads.collect()
-}
-
-fn comes_from_dom(plan: &LogicalPlan, at: usize, ours: &str) -> bool {
-    match (plan, below(plan, at)) {
-        (_, Some((input, at))) => comes_from_dom(plan.inputs()[input], at, ours),
-        (LogicalPlan::TableScan(scan), None) => corpus_table(scan) == Some("dom"),
-        (LogicalPlan::Projection(projection), None) => {
-            !dom_reads(&projection.input, ours).is_empty()
-        }
-        _ => false,
-    }
 }
 
 fn in_the_corpus(plan: &LogicalPlan, columns: &[(usize, &str)]) -> bool {

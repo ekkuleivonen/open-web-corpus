@@ -231,35 +231,70 @@ async fn xml_names_keep_their_case() {
 
 #[tokio::test]
 async fn matching_a_page_counts_against_the_memory_of_the_question() {
-    let page = "<li>x</li>".repeat(30_000);
-    let one = indexer(
-        "example.com",
-        true,
-        &[("https://example.com/", page.as_bytes())],
-    );
-    let limits = QueryLimits {
-        memory: 1 << 20,
-        ..QueryLimits::of_this_machine().unwrap()
-    };
-    for (sql, small_enough) in [
-        ("SELECT count(*) FROM dom WHERE name = 'li'", true),
-        ("SELECT count(*) FROM dom WHERE css('li:last-child')", false),
-    ] {
-        let deadline = Instant::now() + limits.time;
-        let guard = Readers::new().enter();
-        let answer =
-            ask_snapshot_with_views(one.files.clone(), sql, limits, deadline, guard, &[]).await;
-        let answer = match answer {
-            Ok(answer) => rows(answer).await,
-            Err(error) => Err(error),
-        };
-        match answer {
-            Ok(_) => assert!(small_enough, "{sql}"),
-            Err(error) => assert!(
-                !small_enough && error.contains("of memory"),
-                "{sql}: {error}"
+    let many_nodes = "<li>x</li>".repeat(30_000);
+    let long_attributes = format!("<li title='{}'>x</li>", "y".repeat(2_000)).repeat(900);
+    for page in [many_nodes, long_attributes] {
+        let one = indexer(
+            "example.com",
+            true,
+            &[("https://example.com/", page.as_bytes())],
+        );
+        for (sql, memory, enough) in [
+            ("SELECT count(*) FROM dom WHERE name = 'li'", 1 << 20, true),
+            (
+                "SELECT count(*) FROM dom WHERE css('li:last-child')",
+                1 << 20,
+                false,
             ),
+            (
+                "SELECT count(*) FROM dom WHERE css('li:last-child')",
+                64 << 20,
+                true,
+            ),
+            (
+                "SELECT count(*) FROM dom WHERE css(CASE WHEN name = 'li' THEN name END)",
+                64 << 20,
+                true,
+            ),
+        ] {
+            let limits = QueryLimits {
+                memory,
+                ..QueryLimits::of_this_machine().unwrap()
+            };
+            let deadline = Instant::now() + limits.time;
+            let guard = Readers::new().enter();
+            let files = one.files.clone();
+            let answer =
+                match ask_snapshot_with_views(files, sql, limits, deadline, guard, &[]).await {
+                    Ok(answer) => rows(answer).await,
+                    Err(error) => Err(error),
+                };
+            match answer {
+                Ok(_) => assert!(enough, "{sql}"),
+                Err(error) => assert!(!enough && error.contains("of memory"), "{sql}: {error}"),
+            }
         }
+    }
+}
+
+#[tokio::test]
+async fn a_page_without_its_capture_row_is_an_error_not_a_guess() {
+    let page = b"<html xmlns='http://www.w3.org/1999/xhtml'><p>x</p></html>";
+    let pages: [(&str, &[u8]); 1] = [("https://example.com/", page)];
+    let mut one = [indexer_of("xml", "example.com", false, &pages)];
+    let sql = [
+        "SELECT count(*) FROM dom WHERE css('P')",
+        "SELECT count(*) FROM dom WHERE css('p' || left(text_direct, 0))",
+    ];
+    for segment in &mut one[0].files {
+        for range in &mut segment.ranges {
+            range.retain(|file| file.table != RowsTable::Captures);
+        }
+    }
+    for sql in sql {
+        let error = alone(&one, sql, &[]).await.unwrap_err();
+        assert!(error.contains("no capture row"), "{sql}: {error}");
+        assert!(split(&one, sql, &[]).await.is_err(), "{sql}");
     }
 }
 
@@ -334,6 +369,21 @@ async fn laptops_are_read_beside_their_prices() {
     let laptops = split(&shop, sql, &[]).await.unwrap();
     assert_eq!(laptops, alone(&shop, sql, &[]).await.unwrap());
     assert_eq!(laptops.len(), 40);
+    let mut in_order = Vec::new();
+    for selector in ["a.ckitanker", ".pryen a"] {
+        let sql = format!("SELECT node_index, text FROM dom WHERE css('{selector}')");
+        let mut found = alone(&shop, &sql, &[]).await.unwrap();
+        found.sort_by_key(|row| match row[0] {
+            Value::Integer(at) => at,
+            _ => panic!("{row:?}"),
+        });
+        in_order.push(found.into_iter().map(|row| row[1].clone()));
+    }
+    let prices = in_order.pop().unwrap();
+    let pairs = in_order.pop().unwrap().zip(prices);
+    let mut pairs: Vec<Vec<Value>> = pairs.map(|(name, price)| vec![name, price]).collect();
+    pairs.sort_by_cached_key(|row| format!("{row:?}"));
+    assert_eq!(laptops, pairs);
     for (name, price) in PRICED {
         let found = laptops.iter().any(|laptop| {
             matches!(&laptop[..], [Value::Text(laptop), Value::Text(paid)]
@@ -834,6 +884,24 @@ const SHAPES: &[(&str, Option<&str>)] = &[
         Some(
             "SELECT count(*) FROM dom d LEFT JOIN links l ON l.capture_id = d.capture_id AND l.node_index = d.node_index AND d.name = 'a' WHERE d.name IN ('h2', 'a') AND l.node_index IS NULL",
         ),
+    ),
+    (
+        "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel)) AS n FROM (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title') ORDER BY sel LIMIT 2) s",
+        Some(
+            "SELECT s.sel, (SELECT count(*) FROM dom d WHERE d.kind = 'element' AND d.name = s.sel) AS n FROM (SELECT DISTINCT name AS sel FROM dom WHERE name IN ('h2', 'title') ORDER BY sel LIMIT 2) s",
+        ),
+    ),
+    (
+        "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel)) AS n FROM (SELECT name AS sel FROM dom WHERE name = 'h2' ORDER BY capture_id, node_index LIMIT 1) s",
+        Some("SELECT 'h2' AS sel, count(*) AS n FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT s.sel, (SELECT count(*) FROM dom d WHERE css(d.node_index, s.sel)) AS n FROM (SELECT sel FROM (VALUES ('h2'), ('a:hover')) v(sel) WHERE sel <> 'a:hover') s",
+        Some("SELECT 'h2' AS sel, count(*) AS n FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT css('h2') AS hit, count(*) FROM (SELECT d.capture_id, l.node_index FROM dom d JOIN links l ON l.capture_id = d.capture_id WHERE d.node_index = 0) x GROUP BY hit",
+        Some("SELECT false AS hit, count(*) FROM links"),
     ),
 ];
 

@@ -266,6 +266,11 @@ fn session_with_runtime(
         at,
         Arc::new(join_policy::SpillLargeHashJoins::new(limits.memory / 8)),
     );
+    for rule in &mut rules {
+        if rule.name() == "EnsureRequirements" {
+            *rule = Arc::new(join_policy::SortForStackedJoins(Arc::clone(rule)));
+        }
+    }
     let state = SessionStateBuilder::new()
         .with_config(config(limits))
         .with_runtime_env(runtime)

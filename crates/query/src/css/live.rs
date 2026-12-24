@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -124,10 +124,17 @@ impl Pages {
             .build()
     }
 
-    pub fn matches(self: &Arc<Pages>, page: Expr, node: Expr, selector: Expr) -> Expr {
+    pub fn matches(
+        self: &Arc<Pages>,
+        page: Expr,
+        node: Expr,
+        selector: Expr,
+        may_be_unusable: bool,
+    ) -> Expr {
         ScalarUDF::from(MatchNode {
             signature: Signature::any(3, Volatility::Immutable),
             pages: Arc::clone(self),
+            may_be_unusable,
         })
         .call(vec![
             page,
@@ -137,11 +144,11 @@ impl Pages {
     }
 }
 
-macro_rules! same_when_the_pages_are {
-    ($name:ident) => {
+macro_rules! compared_by {
+    ($name:ident, $($field:ident),*) => {
         impl PartialEq for $name {
             fn eq(&self, other: &Self) -> bool {
-                Arc::ptr_eq(&self.pages, &other.pages)
+                Arc::ptr_eq(&self.pages, &other.pages) $(&& self.$field == other.$field)*
             }
         }
 
@@ -150,6 +157,7 @@ macro_rules! same_when_the_pages_are {
         impl Hash for $name {
             fn hash<H: Hasher>(&self, state: &mut H) {
                 ptr::hash(Arc::as_ptr(&self.pages), state);
+                $(self.$field.hash(state);)*
             }
         }
 
@@ -166,7 +174,7 @@ struct KeepPage {
     pages: Arc<Pages>,
 }
 
-same_when_the_pages_are!(KeepPage);
+compared_by!(KeepPage, signature);
 
 impl WindowUDFImpl for KeepPage {
     fn name(&self) -> &str {
@@ -199,7 +207,11 @@ struct KeepRows {
     pages: Arc<Pages>,
 }
 
-same_when_the_pages_are!(KeepRows);
+impl std::fmt::Debug for KeepRows {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("KeepRows")
+    }
+}
 
 impl PartitionEvaluator for KeepRows {
     fn evaluate_all(&mut self, columns: &[ArrayRef], rows: usize) -> Result<ArrayRef> {
@@ -223,9 +235,10 @@ impl PartitionEvaluator for KeepRows {
 struct MatchNode {
     signature: Signature,
     pages: Arc<Pages>,
+    may_be_unusable: bool,
 }
 
-same_when_the_pages_are!(MatchNode);
+compared_by!(MatchNode, signature, may_be_unusable);
 
 impl ScalarUDFImpl for MatchNode {
     fn name(&self) -> &str {
@@ -250,7 +263,11 @@ impl ScalarUDFImpl for MatchNode {
         for text in texts.iter().flatten() {
             if !numbers.contains_key(text) {
                 numbers.insert(text, selectors.len());
-                selectors.push(selector(text).map_err(DataFusionError::Execution)?);
+                selectors.push(match selector(text) {
+                    Ok(selector) => Some(selector),
+                    Err(_) if self.may_be_unusable => None,
+                    Err(error) => return exec_err!("{error}"),
+                });
             }
         }
         let mut answers = Vec::with_capacity(texts.len());
@@ -265,13 +282,52 @@ impl ScalarUDFImpl for MatchNode {
             let page = self.pages.page(number)?;
             let mut matching = page.matching();
             while row < texts.len() && pages.is_valid(row) && pages.value(row) == number {
-                answers.push(match nodes.is_valid(row) && texts.is_valid(row) {
-                    true => matching.node(nodes.value(row), &selectors[numbers[texts.value(row)]]),
-                    false => None,
+                let selector = texts.is_valid(row).then(|| numbers[texts.value(row)]);
+                let selector = selector.and_then(|at| selectors[at].as_ref());
+                answers.push(match selector {
+                    Some(selector) if nodes.is_valid(row) => {
+                        matching.node(nodes.value(row), selector)
+                    }
+                    _ => None,
                 });
                 row += 1;
             }
         }
         Ok(ColumnarValue::Array(Arc::new(BooleanArray::from(answers))))
+    }
+}
+
+pub(super) fn usable(selector: Expr) -> Expr {
+    ScalarUDF::from(Usable {
+        signature: Signature::any(1, Volatility::Immutable),
+    })
+    .call(vec![cast(selector, DataType::Utf8)])
+}
+
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct Usable {
+    signature: Signature,
+}
+
+impl ScalarUDFImpl for Usable {
+    fn name(&self) -> &str {
+        "__css_usable"
+    }
+
+    fn signature(&self) -> &Signature {
+        &self.signature
+    }
+
+    fn return_type(&self, _arguments: &[DataType]) -> Result<DataType> {
+        Ok(DataType::Utf8)
+    }
+
+    fn invoke_with_args(&self, arguments: ScalarFunctionArgs) -> Result<ColumnarValue> {
+        let texts = arguments.args[0].to_array(arguments.number_rows)?;
+        let selectors: BTreeSet<&str> = texts.as_string::<i32>().iter().flatten().collect();
+        for text in selectors {
+            selector(text).map_err(DataFusionError::Execution)?;
+        }
+        Ok(ColumnarValue::Array(texts))
     }
 }

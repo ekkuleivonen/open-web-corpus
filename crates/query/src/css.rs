@@ -30,11 +30,12 @@ use known::known;
 use live::Pages;
 pub(crate) use page::{NodeRows, Page, Selector, no_format};
 pub(crate) use target::strays;
-use target::{Extra, Keys, Target, expose, has_columns, resolve};
+use target::{Extra, Keys, Target, expose, first_shown, has_columns, resolve};
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Css {
     signature: Signature,
+    may_be_unusable: bool,
 }
 
 impl ScalarUDFImpl for Css {
@@ -56,8 +57,13 @@ impl ScalarUDFImpl for Css {
 }
 
 pub(crate) fn function() -> ScalarUDF {
+    css(false)
+}
+
+fn css(may_be_unusable: bool) -> ScalarUDF {
     ScalarUDF::from(Css {
         signature: Signature::variadic_any(Volatility::Immutable),
+        may_be_unusable,
     })
 }
 
@@ -65,6 +71,7 @@ pub(crate) fn function() -> ScalarUDF {
 struct Call {
     node: Option<Expr>,
     selector: Expr,
+    may_be_unusable: bool,
 }
 
 impl Call {
@@ -72,14 +79,18 @@ impl Call {
         let Expr::ScalarFunction(function) = expr else {
             return plan_err!("css is a function");
         };
+        let own = function.func.inner().as_ref().downcast_ref::<Css>();
+        let may_be_unusable = own.is_some_and(|css| css.may_be_unusable);
         match function.args.as_slice() {
             [selector] => Ok(Call {
                 node: None,
                 selector: selector.clone(),
+                may_be_unusable,
             }),
             [node, selector] => Ok(Call {
                 node: Some(node.clone()),
                 selector: selector.clone(),
+                may_be_unusable,
             }),
             _ => plan_err!(
                 "css takes a selector, or a node_index and a selector, as in css(d.node_index, 'h2')"
@@ -89,7 +100,7 @@ impl Call {
 
     fn with(&self, selector: &str) -> Expr {
         let node = self.node.iter().cloned();
-        function().call(node.chain([lit(selector)]).collect())
+        css(self.may_be_unusable).call(node.chain([lit(selector)]).collect())
     }
 }
 
@@ -303,6 +314,15 @@ impl Rewrite<'_> {
             let Some(source) = sources.find(|source| has_columns(source, &inside)) else {
                 continue;
             };
+            let (source, inside) = match &inside {
+                Expr::Column(column) => {
+                    let at = source.schema().index_of_column(column)?;
+                    let (source, at) = first_shown(source, at);
+                    let column = Column::from(source.schema().qualified_field(at));
+                    (source, Expr::Column(column))
+                }
+                _ => (source, inside),
+            };
             if inside.is_volatile() || !reads_the_same_twice(source)? {
                 continue;
             }
@@ -316,10 +336,9 @@ impl Rewrite<'_> {
             input = LogicalPlanBuilder::from(input)
                 .cross_join(selectors)?
                 .build()?;
-            let same = shown.clone().eq(cast(selector.clone(), DataType::Utf8));
-            call.selector = shown;
-            let node = call.node.into_iter();
-            let matches = function().call(node.chain([call.selector]).collect());
+            let same = shown.clone().eq(live::usable(selector.clone()));
+            let node = call.node.take().into_iter();
+            let matches = css(true).call(node.chain([shown]).collect());
             answers.push((expr.clone(), matches.and(same)));
         }
         if answers.is_empty() {
@@ -336,9 +355,13 @@ impl Rewrite<'_> {
             }
             let mut call = Call::read(&expr)?;
             call.selector = self.simplified(call.selector)?;
-            let Some(known) = known(&call.selector, &near, outer) else {
+            let Some(mut known) = known(&call.selector, &near, outer) else {
                 return Ok(Transformed::no(expr));
             };
+            if call.may_be_unusable {
+                let usable = |selector: &String| page::selector(selector).is_ok();
+                known.selectors.retain(usable);
+            }
             for selector in &known.selectors {
                 if let Err(error) = page::selector(selector) {
                     return match known.all_used {
@@ -477,7 +500,11 @@ impl Rewrite<'_> {
                     placed(&site, keys.node, &inputs)?,
                 );
                 let selector = site.call.selector.clone();
-                answers.push((site, self.rule.pages.matches(page, node, selector)));
+                let unusable = site.call.may_be_unusable;
+                answers.push((
+                    site,
+                    self.rule.pages.matches(page, node, selector, unusable),
+                ));
                 continue;
             };
             if !matches!(keys.node, Expr::Column(_)) {
