@@ -713,7 +713,9 @@ const SHAPES: &[(&str, Option<&str>)] = &[
     ),
     (
         "SELECT v.capture_id, css('html') AS hit FROM (SELECT max(capture_id) AS capture_id, min(1) + 1 AS node_index FROM captures) v",
-        Some("SELECT max(capture_id) AS capture_id, true AS hit FROM captures"),
+        Some(
+            "SELECT capture_id, kind = 'element' AND name = 'html' AS hit FROM dom WHERE node_index = 2 AND capture_id = (SELECT max(capture_id) FROM captures)",
+        ),
     ),
     (
         "SELECT count(*) FROM (SELECT node_index FROM dom) d WHERE css('h2')",
