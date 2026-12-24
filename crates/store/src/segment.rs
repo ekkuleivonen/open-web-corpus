@@ -2,6 +2,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 const UNVERSIONED_INPUT: u32 = 2;
+pub(crate) const INPUT_VERSION: u32 = 5;
 
 #[derive(
     Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, minicbor::Encode, minicbor::Decode,
@@ -23,17 +24,9 @@ impl Segment {
     }
 
     pub fn from_key(site: &str) -> Segment {
-        Self::for_parser(site, owc_parse::PARSER_VERSION)
-    }
-
-    pub fn for_parser(site: &str, version: u32) -> Segment {
         Segment {
             site: site.to_owned(),
-            prefix: if version == UNVERSIONED_INPUT {
-                String::new()
-            } else {
-                format!("parsed-v{version}")
-            },
+            prefix: format!("parsed-v{INPUT_VERSION}"),
         }
     }
 
@@ -90,6 +83,11 @@ fn unescape(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_parser_version_leaves_saved_captures_where_they_are() {
+        assert_eq!(Segment::from_key("example.com").prefix, "parsed-v5");
+    }
 
     #[test]
     fn any_site_and_prefix_make_a_safe_directory_and_come_back_unchanged() {

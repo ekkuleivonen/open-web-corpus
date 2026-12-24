@@ -758,16 +758,14 @@ async fn progress_and_empty_segment_reject_out_of_range_and_invalid_segments() -
     let peers = network(&net, &MemoryLookup::new()).await?;
     let _stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     peers[0].service.raise_segment_count(SITE, 2).await?;
-    let crawl = owc_store::SavedCrawl {
-        name: "bounds".into(),
-        pattern: format!("https://{SITE}/*"),
-        from: format!("https://{SITE}/"),
-        limit: 10,
-        began: 0,
-    };
     let holder_100 = peers[0].service.keep.archivers(&segment_key(SITE, 100))[0];
     let peer_100 = &peers[rank(&peers, holder_100)].service;
-    assert!(peer_100.progress(crawl, None, 100, 1024).await.is_err());
+    assert!(
+        peer_100
+            .holder_progress(holder_100, &segment_key(SITE, 100), &[[1; 32]])
+            .await
+            .is_err()
+    );
     for bad in [
         segment_key(SITE, 100),
         format!("{SITE}/0"),
@@ -804,11 +802,12 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
 
     let site = "status.test";
     let server = crate::test_server::TestServer::start().await;
-    let url = |i| server.url(&format!("{site}/redirect/chain/{i}"));
-    let first = (4..)
-        .find(|&i| {
-            (i - 3..=i)
-                .map(|j| segment_of_address(url(j).as_str(), 4))
+    let chain = |n| (0..4).map(move |i| format!("{site}/redirect/chain/{i}?n={n}"));
+    let urls: Vec<_> = (0..)
+        .map(|n| chain(n).map(|url| server.url(&url)).collect::<Vec<_>>())
+        .find(|urls| {
+            urls.iter()
+                .map(|url| segment_of_address(url.as_str(), 4))
                 .collect::<BTreeSet<_>>()
                 .len()
                 == 4
@@ -843,8 +842,8 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
     let work = async {
         let request = owc_crawl::CrawlRequest {
             pattern: owc_crawl::Pattern::parse(&server.pattern("status.test/redirect/chain/*"))?,
-            from: Some(url(first)),
-            limit: 4,
+            from: Some(urls[3].clone()),
+            limit: 1,
         };
         let (tx, mut rx) = tokio::sync::mpsc::channel(32);
         assert_eq!(service.register(&request, tx).await?.captured, 4);
@@ -865,7 +864,7 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
                 .iter()
                 .map(|r| r.record.url.clone())
                 .collect::<BTreeSet<_>>(),
-            (first - 3..=first).map(|i| url(i).to_string()).collect()
+            urls.iter().map(ToString::to_string).collect()
         );
         if segments == 1 {
             service.split_segment(site).await?;

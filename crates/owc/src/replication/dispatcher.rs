@@ -11,16 +11,16 @@ use iroh::{
 };
 use iroh_util::connection_pool::ConnectionRef;
 use owc_crawl::{
-    CrawlRequest, Ending, Pattern, Report, Update,
-    frontier::{Address, Frontier, Handoff},
-    work::{Archive, Job, MAX_REPORT, ResultPage},
+    CrawlRequest, Pattern, Report, Update,
+    frontier::{Address, Frontier, Handoff, MAX_REDIRECTS, Tally},
+    work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage},
 };
 use owc_fetcher::{
     fetch::{CaptureClock, dispatcher_date},
     rate::Outcome,
     site,
 };
-use owc_store::SignedCapture;
+use owc_store::{SavedCrawl, SignedCapture};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::atomic::Ordering, time::Duration};
 use tokio::{
@@ -48,31 +48,29 @@ pub(super) enum LoanReply {
     Refused,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct Crawl {
-    pattern: String,
-    from: Option<Url>,
-    limit: u64,
-    hop: Hop,
-}
-
 #[derive(Clone, Serialize, Deserialize)]
-enum Hop {
-    Start {
-        name: String,
-        began: i64,
-    },
+pub(super) enum Crawl {
+    Start(SavedCrawl),
     Link {
+        address: Url,
         follows: Option<[u8; 32]>,
+        keep: bool,
         crawl: String,
     },
 }
 
-impl Hop {
-    fn crawl(&self) -> &str {
+impl Crawl {
+    fn site(&self) -> Result<String> {
         match self {
-            Hop::Start { name, .. } => name,
-            Hop::Link { crawl, .. } => crawl,
+            Self::Start(crawl) => Ok(crawl.site()?),
+            Self::Link { address, .. } => site(address).context("link has no site"),
+        }
+    }
+
+    fn limit(&self) -> u64 {
+        match self {
+            Self::Start(crawl) => crawl.limit,
+            Self::Link { .. } => 1,
         }
     }
 }
@@ -84,9 +82,10 @@ enum Event {
 }
 
 enum Progress<'a> {
-    Here(&'a Replication, owc_store::SavedCrawl, mpsc::Sender<Update>),
+    Here(&'a Replication, SavedCrawl, mpsc::Sender<Update>),
     Observer(Option<mpsc::Sender<Update>>),
     Remote(&'a mut SendStream),
+    Link(&'a mut Option<Box<CaptureReport>>),
 }
 
 async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
@@ -123,30 +122,29 @@ impl Progress<'_> {
                 }
                 Ok(())
             }
+            Self::Link(slot) => {
+                let Update::Page(capture) = update else {
+                    anyhow::bail!("a handed link was answered with a crawl");
+                };
+                **slot = Some(capture);
+                Ok(())
+            }
         }
     }
 }
 
 pub(super) struct Submission {
-    request: CrawlRequest,
-    name: String,
-    began: i64,
+    crawl: SavedCrawl,
     updates: mpsc::Sender<Update>,
     done: tokio::sync::oneshot::Sender<Result<Report>>,
 }
 
-fn saved_crawl(request: &CrawlRequest, name: &str, began: i64) -> owc_store::SavedCrawl {
-    owc_store::SavedCrawl {
-        name: name.to_owned(),
-        pattern: request.pattern.to_string(),
-        from: request.starting_address().to_string(),
-        limit: request.limit,
-        began,
-    }
-}
-
-fn start(request: &CrawlRequest) -> Result<String> {
-    site(&request.starting_address()).context("crawl has no site")
+fn requested(crawl: &SavedCrawl) -> Result<CrawlRequest> {
+    Ok(CrawlRequest {
+        pattern: Pattern::parse(&crawl.pattern)?,
+        from: Some(crawl.from.parse()?),
+        limit: crawl.limit,
+    })
 }
 
 pub(super) struct Running<'a>(&'a Replication, (String, String));
@@ -175,32 +173,31 @@ impl Replication {
             (1..=owc_crawl::CEILING).contains(&request.limit),
             "invalid crawl limit"
         );
-        let site = start(request)?;
-        let name = format!("{:032x}", rand::random::<u128>());
-        let began = dispatcher_date(&self.keep.clock(&site));
-        let crawl = saved_crawl(request, &name, began);
+        let from = request.starting_address();
+        let site = site(&from).context("crawl has no site")?;
+        let crawl = SavedCrawl {
+            name: format!("{:032x}", rand::random::<u128>()),
+            pattern: request.pattern.to_string(),
+            from: from.to_string(),
+            limit: request.limit,
+            began: dispatcher_date(&self.keep.clock(&site)),
+        };
         self.route_crawl(
-            request,
-            Hop::Start { name, began },
+            &Crawl::Start(crawl.clone()),
             &mut Progress::Here(self, crawl, progress),
         )
         .await
     }
 
-    async fn route_crawl(
-        &self,
-        request: &CrawlRequest,
-        hop: Hop,
-        progress: &mut Progress<'_>,
-    ) -> Result<Report> {
-        let name = start(request)?;
+    async fn route_crawl(&self, crawl: &Crawl, progress: &mut Progress<'_>) -> Result<Report> {
+        let name = crawl.site()?;
         let mut last = anyhow::anyhow!("no dispatcher for {name}");
         for dispatcher in self.keep.dispatchers(&name) {
             let mut accepted = false;
             let result = if dispatcher == self.endpoint.id() {
-                self.dispatch(request, &hop, progress, &mut accepted).await
+                self.dispatch(crawl, progress, &mut accepted).await
             } else {
-                self.route_to(dispatcher, request, hop.clone(), progress, &mut accepted)
+                self.route_to(dispatcher, crawl, progress, &mut accepted)
                     .await
             };
             match result {
@@ -214,31 +211,30 @@ impl Replication {
     async fn route_to(
         &self,
         dispatcher: EndpointId,
-        request: &CrawlRequest,
-        hop: Hop,
+        crawl: &Crawl,
         progress: &mut Progress<'_>,
         accepted: &mut bool,
     ) -> Result<Report> {
-        let is_start = matches!(hop, Hop::Start { .. });
+        let is_start = matches!(crawl, Crawl::Start(_));
         let place = if is_start { Place::Crawl } else { Place::Link };
-        let session = FrontierRequest::Crawl(Crawl {
-            pattern: request.pattern.to_string(),
-            from: request.from.clone(),
-            limit: request.limit,
-            hop,
-        });
+        let limit = crawl.limit();
         let _place = self.requests.place(dispatcher, place).await;
         let (_conn, mut rx) = self
-            .frontier_request(self.address(dispatcher).await, session)
+            .frontier_request(
+                self.address(dispatcher).await,
+                FrontierRequest::Crawl(crawl.clone()),
+            )
             .await
             .map_err(|error| {
                 let message = format!(
                     "the dispatcher for {} did not answer ({error})",
-                    start(request).unwrap_or_default()
+                    crawl.site().unwrap_or_default()
                 );
                 error.context(message)
             })?;
+        let most = limit * (u64::from(MAX_REDIRECTS) + 1);
         let mut count = 0;
+        let mut finished = 0;
         loop {
             let mut size = [0; 4];
             rx.read_exact(&mut size)
@@ -252,9 +248,10 @@ impl Replication {
                 Event::Update(mut update) => {
                     *accepted = true;
                     match &mut update {
-                        Update::Page(_) => {
+                        Update::Page(page) => {
                             count += 1;
-                            ensure!(count <= request.limit);
+                            finished += u64::from(page.redirect.is_none());
+                            ensure!(finished <= limit && count <= most);
                         }
                         Update::Saved {
                             local,
@@ -270,7 +267,11 @@ impl Replication {
                 }
                 Event::End(result) => {
                     let report = result.map_err(anyhow::Error::msg)?;
-                    ensure!(count <= report.captured && report.captured <= request.limit);
+                    ensure!(
+                        count <= report.captured
+                            && report.captured <= most
+                            && report.captured.saturating_sub(report.redirects) <= limit
+                    );
                     return Ok(report);
                 }
             }
@@ -280,18 +281,8 @@ impl Replication {
     pub(super) async fn serve_crawl(&self, mut tx: SendStream, crawl: Crawl) -> Result<()> {
         tx.write_all(&[1]).await?;
         let result = async {
-            let request = CrawlRequest {
-                pattern: Pattern::parse(&crawl.pattern)?,
-                from: crawl.from,
-                limit: crawl.limit,
-            };
-            self.dispatch(
-                &request,
-                &crawl.hop,
-                &mut Progress::Remote(&mut tx),
-                &mut false,
-            )
-            .await
+            self.dispatch(&crawl, &mut Progress::Remote(&mut tx), &mut false)
+                .await
         }
         .await;
         send(&mut tx, Event::End(result.map_err(|e| e.to_string()))).await?;
@@ -302,30 +293,43 @@ impl Replication {
 
     async fn dispatch(
         &self,
-        request: &CrawlRequest,
-        hop: &Hop,
+        crawl: &Crawl,
         progress: &mut Progress<'_>,
         accepted: &mut bool,
     ) -> Result<Report> {
         ensure!(self.helper.get().is_some(), "dispatcher unavailable");
-        let Hop::Start { name, began } = hop else {
-            let site = start(request)?;
-            ensure!(request.limit == 1, "a handed link needs one credit");
-            self.dispatch_job(&site, 1).await?;
-            let report = self
-                .collect_crawl(request, hop, progress, None, accepted)
-                .await?
-                .context("link handed back")?;
-            return Ok(report);
+        let saved = match crawl {
+            Crawl::Start(saved) => saved,
+            Crawl::Link {
+                address,
+                follows,
+                keep,
+                crawl: name,
+            } => {
+                let site = crawl.site()?;
+                self.dispatch_job(&site, 1).await?;
+                let capture = self
+                    .collect_link(&site, address, *follows, *keep, name)
+                    .await?;
+                *accepted = true;
+                let redirects = u64::from(capture.redirect.is_some());
+                let flagged = u64::from(redirects == 0 && capture.flag.is_some());
+                progress.update(Update::Page(Box::new(capture))).await?;
+                return Ok(Tally {
+                    captured: 1,
+                    redirects,
+                    flagged,
+                    ..Default::default()
+                }
+                .into());
+            }
         };
         let (updates, mut rx) = mpsc::channel(32);
         let (done, result) = tokio::sync::oneshot::channel();
         self.keep
             .submit
             .send(Submission {
-                request: request.clone(),
-                name: name.clone(),
-                began: *began,
+                crawl: saved.clone(),
                 updates,
                 done,
             })
@@ -340,18 +344,18 @@ impl Replication {
 
     pub(super) async fn run_submission(&self, submission: Submission) {
         let Submission {
-            request,
-            name,
-            began,
+            crawl: saved,
             updates,
             done,
         } = submission;
-        let crawl = name.clone();
-        let result = self.save_and_collect(request, name, began, updates).await;
+        let crawl = saved.name.clone();
+        let result = self.save_and_collect(saved, updates).await;
         match &result {
             Ok(report) => tracing::info!(
                 %crawl,
                 captured = report.captured,
+                redirects = report.redirects,
+                flagged = report.flagged,
                 ending = ?report.ending,
                 "crawl ended"
             ),
@@ -362,18 +366,17 @@ impl Replication {
 
     async fn save_and_collect(
         &self,
-        request: CrawlRequest,
-        name: String,
-        began: i64,
+        saved: SavedCrawl,
         updates: mpsc::Sender<Update>,
     ) -> Result<Report> {
-        let site = start(&request)?;
+        let request = requested(&saved)?;
+        let site = saved.site()?;
+        let name = saved.name.clone();
         ensure!(
             name.len() == 32
                 && name.bytes().all(|b| b.is_ascii_hexdigit())
                 && (1..=owc_crawl::CEILING).contains(&request.limit)
         );
-        let saved = saved_crawl(&request, &name, began);
         let running = self.claim(&site, &name).context("crawl already running")?;
         ensure!(
             self.local_dispatch(&site, &name).await?.is_none(),
@@ -399,16 +402,7 @@ impl Replication {
             .unwrap()
             .insert(running.1.clone(), updates.clone().try_reserve_owned().ok());
         let result = self
-            .collect_crawl(
-                &request,
-                &Hop::Start {
-                    name: name.clone(),
-                    began,
-                },
-                &mut Progress::Observer(Some(updates)),
-                Some(state),
-                &mut true,
-            )
+            .collect_crawl(&request, &mut Progress::Observer(Some(updates)), state)
             .await;
         drop(running);
         if let Some(report) = result? {
@@ -424,14 +418,11 @@ impl Replication {
             if let Some(state) = state
                 && let Some(note) = state.end
             {
-                return Ok(Report {
-                    captured: state.checkpoint.matched,
-                    ending: if note.capped {
-                        Ending::Capped
-                    } else {
-                        Ending::Finished
-                    },
-                });
+                return Ok(Tally {
+                    capped: note.capped,
+                    ..state.checkpoint.tally()
+                }
+                .into());
             }
         }
     }
@@ -445,62 +436,69 @@ impl Replication {
         if self.local_dispatch(site, name).await?.as_ref() != Some(&state) {
             return Ok(());
         }
-        let request = CrawlRequest {
-            pattern: Pattern::parse(&state.crawl.pattern)?,
-            from: Some(state.crawl.from.parse()?),
-            limit: state.crawl.limit,
-        };
-        let hop = Hop::Start {
-            name: name.to_owned(),
-            began: state.crawl.began,
-        };
-        self.collect_crawl(
-            &request,
-            &hop,
-            &mut Progress::Observer(None),
-            Some(state),
-            &mut true,
-        )
-        .await?;
+        let request = requested(&state.crawl)?;
+        self.collect_crawl(&request, &mut Progress::Observer(None), state)
+            .await?;
         Ok(())
+    }
+
+    async fn collect_link(
+        &self,
+        name: &str,
+        linked: &Url,
+        follows: Option<[u8; 32]>,
+        keep: bool,
+        crawl: &str,
+    ) -> Result<CaptureReport> {
+        let frontier = self.keep.frontier(name)?;
+        let registration = frontier.register_link(linked.clone(), follows, keep)?;
+        let mut changes = registration.changes();
+        let address = loop {
+            changes.borrow_and_update();
+            if let Some(address) = registration.next_address()? {
+                break address;
+            }
+            changes.changed().await?;
+        };
+        let page = self
+            .collect_address(name, &frontier, address, crawl)
+            .await?;
+        registration.share(&page)?;
+        Ok(page.capture)
     }
 
     async fn collect_crawl(
         &self,
         request: &CrawlRequest,
-        hop: &Hop,
         progress: &mut Progress<'_>,
-        mut state: Option<DispatchState>,
-        accepted: &mut bool,
+        mut state: DispatchState,
     ) -> Result<Option<Report>> {
-        let name = start(request)?;
+        let name = state.crawl.site()?;
+        let crawl = state.crawl.name.clone();
         let frontier = self.keep.frontier(&name)?;
-        let mut registration = frontier.register(request, matches!(hop, Hop::Start { .. }))?;
+        let mut registration = frontier.register(request)?;
         let mut links = std::collections::VecDeque::new();
-        let mut captured = 0;
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
-        if let Some(state) = &state {
-            let c = &state.checkpoint;
-            clock.fetch_max(c.clock.max(state.crawl.began), Ordering::Relaxed);
-            if c.clock != 0 {
-                pace.restore(c.next_at, c.interval_micros, &c.recent, &c.releases);
-                captured = c.matched;
-                registration.capped = c.capped;
-                links = registration
-                    .restore(
-                        request,
-                        c.visited.keys(),
-                        captured,
-                        c.pending.iter().map(|p| Handoff {
-                            jump: p.jump,
-                            linked: p.linked.clone(),
-                            keep: p.keep,
-                            follows: p.follows.map(|h| *h.as_bytes()),
-                        }),
-                    )?
-                    .into();
-            }
+        let c = &state.checkpoint;
+        clock.fetch_max(c.clock.max(state.crawl.began), Ordering::Relaxed);
+        if c.clock != 0 {
+            pace.restore(c.next_at, c.interval_micros, &c.recent, &c.releases);
+            links = registration
+                .restore(
+                    request,
+                    c.visited.keys(),
+                    c.tally(),
+                    c.pending.iter().map(|p| Handoff {
+                        jump: p.jump,
+                        linked: p.linked.clone(),
+                        keep: p.keep,
+                        follows: p.follows.map(|h| *h.as_bytes()),
+                        redirects: p.redirects,
+                        start: p.start,
+                    }),
+                )?
+                .into();
         }
         let mut changes = registration.changes();
         let mut board = self.keep.board_view();
@@ -508,6 +506,7 @@ impl Replication {
             super::routes::CONTACTS.min(self.policy.site_requests_per_second.get() as usize);
         let mut pending = FuturesUnordered::new();
         let mut dirty = false;
+        let mut full = false;
         let mut flush = Instant::now() + Duration::from_millis(50);
         loop {
             changes.borrow_and_update();
@@ -515,19 +514,15 @@ impl Replication {
                 let Some(address) = registration.next_address()? else {
                     break;
                 };
-                pending.push(self.collect_address(&name, &frontier, address, hop));
+                pending.push(self.collect_address(&name, &frontier, address, &crawl));
             }
             let done = pending.is_empty() && links.is_empty() && !registration.waiting()?;
-            if let Some(dispatch) = &mut state
-                && (done
-                    || Instant::now() >= flush
-                    || (dirty && pending.is_empty() && !links.is_empty()))
+            if done || Instant::now() >= flush || (dirty && pending.is_empty() && !links.is_empty())
             {
                 let save = dirty || done;
                 let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
                     let c = &mut dispatch.checkpoint;
-                    c.matched = captured;
-                    c.capped = registration.capped;
+                    c.count(&registration.tally);
                     c.clock = dispatcher_date(&clock);
                     (c.next_at, c.interval_micros, c.recent, c.releases) = pace.snapshot();
                     c.pending = links
@@ -538,6 +533,8 @@ impl Replication {
                             jump: link.jump,
                             keep: link.keep,
                             follows: link.follows.map(Into::into),
+                            redirects: link.redirects,
+                            start: link.start,
                         })
                         .collect();
                     if done {
@@ -546,30 +543,36 @@ impl Replication {
                             name: dispatch.crawl.name.clone(),
                             began: dispatch.crawl.began,
                             ended: c.clock,
-                            capped: registration.capped,
+                            capped: c.capped,
                         });
                     }
                     Ok(())
                 };
                 if save {
-                    checkpoint(dispatch)?;
+                    checkpoint(&mut state)?;
+                    if !full && !done && state.checkpoint.is_full() {
+                        full = true;
+                        let waiting = registration.stop()? + links.len();
+                        links.clear();
+                        tracing::warn!(site = %name, %crawl, waiting, "crawl stops here: its saved progress is full");
+                        continue;
+                    }
                 }
                 let ranks = self.keep.dispatchers(&name);
                 let ranks = if ranks.first() == Some(&self.endpoint.id()) {
                     ranks
-                } else if let Ok((ranks, _)) =
-                    self.dispatch_job(&name, dispatch.footprint()?.0).await
+                } else if let Ok((ranks, _)) = self.dispatch_job(&name, state.footprint()?.0).await
                 {
                     ranks
                 } else {
                     if !save {
-                        checkpoint(dispatch)?;
+                        checkpoint(&mut state)?;
                     }
-                    self.hand_back_dispatch(dispatch, &ranks).await?;
+                    self.hand_back_dispatch(&state, &ranks).await?;
                     return Ok(None);
                 };
                 if save {
-                    *dispatch = self.commit_dispatch(dispatch, &ranks).await?;
+                    state = self.commit_dispatch(&state, &ranks).await?;
                     dirty = false;
                 }
                 flush = Instant::now() + Duration::from_millis(50);
@@ -577,73 +580,60 @@ impl Replication {
             if done {
                 break;
             }
-            if pending.is_empty()
+            let (capture, accepted) = if pending.is_empty()
                 && let Some(link) = links.front()
             {
-                let destination = site(&link.linked).context("link has no site")?;
-                let child = CrawlRequest {
-                    pattern: request.pattern.clone(),
-                    from: Some(link.linked.clone()),
-                    limit: 1,
+                let handed = Crawl::Link {
+                    address: link.linked.clone(),
+                    follows: link.follows,
+                    keep: link.keep,
+                    crawl: crawl.clone(),
                 };
-                let handoff = self.route_crawl(
-                    &child,
-                    Hop::Link {
-                        follows: link.follows,
-                        crawl: hop.crawl().to_owned(),
-                    },
-                    progress,
+                let mut capture = None;
+                Box::pin(self.route_crawl(&handed, &mut Progress::Link(&mut capture)))
+                    .await
+                    .with_context(|| {
+                        format!(
+                            "partial crawl: {} captured; could not confirm the handoff to {}",
+                            registration.tally.captured,
+                            handed.site().unwrap_or_default()
+                        )
+                    })?;
+                let capture = capture.context("a handed link came back without its capture")?;
+                ensure!(
+                    (capture.id.is_some() || !link.keep)
+                        && capture.address == owc_parse::normal_form(&link.linked)
                 );
-                let report = Box::pin(handoff).await.with_context(|| {
-                    format!("partial crawl: {captured} captured; could not confirm the handoff to {destination}")
-                })?;
-                captured += report.captured;
-                if let Some(state) = &mut state {
-                    state
-                        .checkpoint
-                        .visited
-                        .insert(owc_parse::normal_form(&link.linked).to_string(), None);
-                }
                 links.pop_front();
-                dirty = true;
-                continue;
-            }
-            let page = tokio::select! {
-                biased;
-                _ = tokio::time::sleep_until(flush), if state.is_some() => continue,
-                _ = board.changed(), if state.is_some() => {
-                    if self.keep.dispatchers(&name).is_empty() {
-                        flush = Instant::now();
+                let accepted = registration.accept_handed(request, &capture)?;
+                (capture, accepted)
+            } else {
+                let page = tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(flush) => continue,
+                    _ = board.changed() => {
+                        if self.keep.dispatchers(&name).is_empty() {
+                            flush = Instant::now();
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                _ = changes.changed(), if pending.is_empty() => continue,
-                Some(page) = pending.next() => page?,
+                    _ = changes.changed(), if pending.is_empty() => continue,
+                    Some(page) = pending.next() => page?,
+                };
+                let accepted = registration.accept(request, &page)?;
+                (Box::new(page.capture), accepted)
             };
-            links.extend(registration.accept(request, &page)?);
-            if let Some(state) = &mut state {
-                state.checkpoint.visited.insert(
-                    page.capture.address.to_string(),
-                    page.capture.id.map(Into::into),
-                );
-            }
+            links.extend(accepted.links);
+            state.checkpoint.visited.insert(
+                capture.address.to_string(),
+                capture.id.filter(|_| accepted.kept).map(Into::into),
+            );
             dirty = true;
-            if request.pattern.matches(&page.capture.address) {
-                captured += 1;
-                *accepted = true;
-                progress
-                    .update(Update::Page(Box::new(page.capture)))
-                    .await?;
+            if accepted.kept {
+                progress.update(Update::Page(capture)).await?;
             }
         }
-        Ok(Some(Report {
-            captured,
-            ending: if registration.capped {
-                Ending::Capped
-            } else {
-                Ending::Finished
-            },
-        }))
+        Ok(Some(registration.tally.clone().into()))
     }
 
     async fn collect_address(
@@ -651,7 +641,7 @@ impl Replication {
         name: &str,
         frontier: &Frontier,
         address: Address,
-        hop: &Hop,
+        crawl: &str,
     ) -> Result<ResultPage> {
         if let Some(page) = address.previous {
             return Ok(page);
@@ -661,12 +651,9 @@ impl Replication {
         let job = Job {
             address: address.url,
             linked: address.linked,
-            follows: match hop {
-                Hop::Start { .. } => address.follows,
-                Hop::Link { follows, .. } => *follows,
-            },
+            follows: address.follows,
             attempt: 1,
-            crawl: hop.crawl().to_owned(),
+            crawl: crawl.to_owned(),
             render_hint: None,
         };
         self.visit(job, keep).await.map(|v| v.0)

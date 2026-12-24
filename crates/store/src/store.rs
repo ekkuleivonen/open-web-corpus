@@ -257,7 +257,7 @@ fn parsed(segment: &Segment) -> bool {
     sql_input(segment)
         && segment
             .parser()
-            .is_none_or(|v| v == owc_parse::PARSER_VERSION)
+            .is_none_or(|v| v == crate::segment::INPUT_VERSION)
 }
 
 pub fn discovery_segments(dir: &Path) -> io::Result<BTreeSet<Segment>> {

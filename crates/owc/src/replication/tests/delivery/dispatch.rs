@@ -24,6 +24,8 @@ fn progress() -> Checkpoint {
             jump: true,
             keep: true,
             follows: Some(Hash::from([1; 32])),
+            redirects: 0,
+            start: false,
         }],
         clock: 2,
         next_at: 3,
@@ -473,6 +475,39 @@ async fn a_full_first_dispatcher_gives_way_and_accepts_a_missing_copy_from_anoth
     Ok(())
 }
 
+#[test]
+fn a_checkpoint_saved_before_redirects_were_counted_keeps_the_bytes_that_were_signed() {
+    let saved = format!(
+        r#"{{"visited":{{"https://example.com/":"{0}","https://other.test/":null}},"matched":2,"pending":[{{"linked":"https://example.com/next","jump":true,"keep":true,"follows":"{0}"}}],"clock":2,"next_at":3,"interval_micros":1000,"recent":[],"releases":[],"capped":false}}"#,
+        Hash::from([1; 32])
+    );
+    let checkpoint: Checkpoint = serde_json::from_str(&saved).unwrap();
+    assert_eq!(serde_json::to_string(&checkpoint).unwrap(), saved);
+    let tally = checkpoint.tally();
+    assert_eq!((tally.matched, tally.captured, tally.redirects), (2, 1, 0));
+}
+
+#[test]
+fn the_size_of_a_checkpoint_is_never_measured_too_small() {
+    let mut checkpoint = progress();
+    let address = format!("https://example.com/?{}\"", "\\".repeat(500));
+    for i in 0..100 {
+        let id = Some(Hash::from([255; 32]));
+        checkpoint.visited.insert(format!("{address}{i}"), id);
+        checkpoint.pending.push(Pending {
+            linked: format!("{address}{i}").parse().unwrap(),
+            jump: false,
+            keep: false,
+            follows: id,
+            redirects: 10,
+            start: true,
+        });
+    }
+    let written = serde_json::to_vec(&checkpoint).unwrap().len();
+    assert!(written > 200_000);
+    assert!(checkpoint.size() >= written, "{written}");
+}
+
 #[tokio::test]
 async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
     let (net, lookup, [a, b, c]) = ranked().await?;
@@ -494,6 +529,8 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
                 jump: false,
                 keep: true,
                 follows: id,
+                redirects: 0,
+                start: false,
             });
         }
     }
