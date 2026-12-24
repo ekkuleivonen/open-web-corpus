@@ -34,6 +34,7 @@ impl DocumentsOf {
 #[derive(Clone, Debug)]
 pub struct SegmentFiles {
     pub segment: Segment,
+    pub segments_of_site: u32,
     pub archives: Vec<DocumentsOf>,
     pub ranges: Vec<Vec<RowsFile>>,
     pub parsed_bytes: u64,
@@ -215,11 +216,17 @@ fn files(
     }
     Ok(SegmentFiles {
         segment,
+        segments_of_site: 1,
         archives,
         ranges,
         parsed_bytes,
         ready_only,
     })
+}
+
+pub fn least_segments(key: &str) -> Option<(String, u32)> {
+    let (site, number) = owc_ranking::split_segment_key(key)?;
+    (number > 0).then(|| (site.to_owned(), (number + 1).next_power_of_two()))
 }
 
 pub fn snapshot(dir: &Path) -> io::Result<Vec<SegmentFiles>> {
@@ -228,6 +235,18 @@ pub fn snapshot(dir: &Path) -> io::Result<Vec<SegmentFiles>> {
         let index = Index::load(dir, &segment)?;
         let archives = coverage(dir, &segment, &index)?;
         segments.push(files(segment, &index, archives, false)?);
+    }
+    let mut counts = BTreeMap::<String, u32>::new();
+    for (site, count) in segments
+        .iter()
+        .filter_map(|files| least_segments(&files.segment.site))
+    {
+        let known = counts.entry(site).or_insert(count);
+        *known = count.max(*known);
+    }
+    for files in &mut segments {
+        let site = owc_ranking::root_site(&files.segment.site);
+        files.segments_of_site = counts.get(site).copied().unwrap_or(1);
     }
     Ok(segments)
 }

@@ -157,7 +157,7 @@ impl Replication {
         let (root, number) =
             owc_ranking::split_segment_key(key).context("invalid segment in crawl status")?;
         if number > 0 {
-            ensure!(number < self.segment_count(root).await?);
+            ensure!(number < self.segment_count_to_read(root).await?);
         }
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
@@ -394,7 +394,7 @@ impl Replication {
         let mut order = Vec::new();
         let mut replies = HashMap::<_, Holder>::new();
         for (site, captures) in listed {
-            let Ok(count) = self.segment_count(&site).await else {
+            let Ok(count) = self.segment_count_to_read(&site).await else {
                 incomplete = true;
                 continue;
             };

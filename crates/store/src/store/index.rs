@@ -240,7 +240,11 @@ impl Store {
                         .join(format!("parsed-v{version}")),
                 )?;
             }
-            Ok(())
-        })?
+            Ok::<_, io::Error>(())
+        })??;
+        if let Some(readers) = &self.publications {
+            readers.published();
+        }
+        Ok(())
     }
 }

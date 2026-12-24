@@ -18,19 +18,19 @@ use datafusion::physical_plan::{ExecutionPlan, execute_stream};
 use datafusion::physical_planner::{DefaultPhysicalPlanner, PhysicalPlanner};
 use datafusion::prelude::{SessionContext, col, lit};
 use datafusion_distributed::{DistributedConfig, DistributedExt};
-use owc_store::{ReaderGuard, SegmentFiles};
+use owc_store::{ReaderGuard, SegmentFiles, WordCounts};
 use tokio::time::Instant;
 use url::Url;
 
 use super::{
-    Answer, QueryLimits, context_over, empty_tables, only_questions, over_segments, session,
+    Answer, QueryLimits, context_over, empty_tables, only_questions, over_segments, search, session,
 };
 pub use datafusion_distributed::{Worker, grpc::BoxCloneSyncChannel};
 pub use fragment::Fragment;
 use fragment::{Kind, aligned, can_ship_rows};
 pub use sites::{SiteScope, SiteTargets};
 use task::{Bound, Channels, Codec, Holders, SnapshotExec};
-pub use task::{Cost, MAX_MESSAGE, task_bytes};
+pub use task::{COULD_NOT_READ, Cost, MAX_MESSAGE, Unreadable, task_bytes, unreadable};
 
 pub const MAX_INPUTS: usize = 32;
 
@@ -58,7 +58,7 @@ pub async fn question_with_views(
         .await
         .map_err(|e| crate::views::broken_view_error(sql, &resolved_views, limits.said(&e)))?;
     let strays = crate::css::strays(frame.logical_plan()).map_err(|e| limits.said(&e))?;
-    let reads_collection = strays || scans_collection(frame.logical_plan());
+    let reads_collection = strays || scans_collection(frame.logical_plan(), true);
     let plan = context
         .state()
         .optimize(frame.logical_plan())
@@ -394,23 +394,28 @@ fn replace_window_input(node: LogicalPlan, scan: LogicalPlan) -> LogicalPlan {
     }
 }
 
-fn scans_collection(plan: &LogicalPlan) -> bool {
-    use datafusion::common::tree_node::TreeNodeRecursion::*;
+fn scans_collection(plan: &LogicalPlan, with_subqueries: bool) -> bool {
     let tables = empty_tables();
-    !matches!(
-        plan.apply_with_subqueries(|n| {
-            if let LogicalPlan::TableScan(scan) = n {
-                let name = scan.table_name.table();
-                if tables.iter().any(|(n, _)| *n == name)
-                    || super::VIEWS.iter().any(|(n, _)| *n == name)
-                {
-                    return Ok(Stop);
-                }
-            }
-            Ok(Continue)
-        }),
-        Ok(Continue)
-    )
+    let reads = |node: &LogicalPlan| {
+        let LogicalPlan::TableScan(scan) = node else {
+            return Ok(TreeNodeRecursion::Continue);
+        };
+        let name = scan.table_name.table();
+        let found = search::is_search(scan)
+            || tables.iter().any(|(n, _)| *n == name)
+            || super::VIEWS.iter().any(|(n, _)| *n == name);
+        Ok(if found {
+            TreeNodeRecursion::Stop
+        } else {
+            TreeNodeRecursion::Continue
+        })
+    };
+    let visited = if with_subqueries {
+        plan.apply_with_subqueries(reads)
+    } else {
+        plan.apply(reads)
+    };
+    !matches!(visited, Ok(TreeNodeRecursion::Continue))
 }
 
 pub type Operations = std::collections::BTreeMap<&'static str, u64>;
@@ -570,8 +575,25 @@ impl Question {
         }
     }
 
+    pub fn searches(&self) -> Vec<String> {
+        search::texts(&self.plan).into_iter().collect()
+    }
+
+    pub fn with_word_counts(
+        mut self,
+        searches: &[String],
+        counts: &[WordCounts],
+    ) -> Result<Self, String> {
+        self.plan = search::with_counts(self.plan, |text| {
+            let at = searches.iter().position(|search| search == text)?;
+            counts.get(at).cloned()
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(self)
+    }
+
     pub fn needs_rows(&self) -> bool {
-        scans_collection(&self.plan)
+        scans_collection(&self.plan, true)
     }
 
     pub fn distribute(self) -> Result<Distributed, String> {
@@ -596,7 +618,7 @@ impl Question {
             .transform_down_with_subqueries(replace)
             .map_err(|e| e.to_string())?
             .data;
-        if scans_collection(&upper) {
+        if scans_collection(&upper, true) {
             return Err("missing SQL input assignment".into());
         }
         observe(&upper, false, &mut operations).map_err(|e| e.to_string())?;
@@ -630,6 +652,7 @@ pub async fn holder(
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
     message_bytes: usize,
+    indexer: String,
 ) -> Result<Holder, String> {
     let (context, _, pending) = over_segments(segments, limits, guard, None, &[], None).await?;
     make_holder(
@@ -638,6 +661,7 @@ pub async fn holder(
         pending,
         limits,
         Some(message_bytes.min(MAX_MESSAGE)),
+        indexer,
     )
     .await
 }
@@ -648,6 +672,7 @@ async fn make_holder(
     pending: bool,
     limits: QueryLimits,
     message_bytes: Option<usize>,
+    indexer: String,
 ) -> Result<Holder, String> {
     if pending {
         return Err("SQL snapshot contains unfinished rows".into());
@@ -670,6 +695,7 @@ async fn make_holder(
     let bound = Arc::new(Bound {
         plans,
         message_bytes,
+        indexer,
         context: context.task_ctx(),
     });
     let worker =
@@ -698,7 +724,15 @@ impl Distributed {
     ) -> Result<Holder, String> {
         let (context, _, pending) =
             over_segments(segments, limits, guard, Some(&self.context), &[], None).await?;
-        make_holder(&self.fragments, context, pending, limits, None).await
+        make_holder(
+            &self.fragments,
+            context,
+            pending,
+            limits,
+            None,
+            String::new(),
+        )
+        .await
     }
 
     pub async fn execute(
@@ -719,6 +753,7 @@ impl Distributed {
             batches,
             limits,
             deadline,
+            unreadable: None,
             _guard: guard,
             cost: Cost::new(plan, &ctx),
         })

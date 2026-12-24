@@ -58,6 +58,7 @@ pub(super) enum Request {
     Dispatch(Box<super::dispatch::Message>),
     Frontier(Box<FrontierRequest>),
     CanAnswer(Vec<String>),
+    CountWords(Box<super::sql::Count>),
     EmptySegment(String),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
@@ -75,6 +76,7 @@ pub(super) enum Reply {
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
     Available(Vec<String>),
+    WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
     BoardDigest(String),
@@ -372,6 +374,7 @@ impl Request {
                 | Self::Frontier(_)
                 | Self::Dispatch(_)
                 | Self::CanAnswer(_)
+                | Self::CountWords(_)
                 | Self::EmptySegment(_)
         )
     }
@@ -486,6 +489,7 @@ impl Replication {
                 Request::Dispatch(_)
                     | Request::Segments(..)
                     | Request::CanAnswer(_)
+                    | Request::CountWords(_)
                     | Request::EmptySegment(_)
                     | Request::AdmitGossip
                     | Request::ConfirmGossip(..)
@@ -539,6 +543,7 @@ impl Replication {
             );
         }
         let reply = request.decode_reply(&bytes)?;
+        self.silent_archivers.lock().unwrap().remove(&id);
         Ok(reply)
     }
 
@@ -806,9 +811,7 @@ impl Replication {
 
     async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
-            Request::Segments(key, action) => {
-                Reply::Segments(self.receive_segments(peer, &key, action).await?)
-            }
+            Request::Segments(key, action) => self.answer_segments(peer, &key, action).await?,
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
             Request::Frontier(_) => Reply::Refused,
             Request::BoardDigest => self.board_digest(peer, None)?,
@@ -823,6 +826,7 @@ impl Replication {
                 self.board_digest(peer, Some(blake3::Hash::from(remote)))?
             }
             Request::CanAnswer(sites) => self.can_answer(sites),
+            Request::CountWords(count) => self.answer_word_counts(*count).await?,
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {

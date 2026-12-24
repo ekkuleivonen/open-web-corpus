@@ -1171,12 +1171,12 @@ async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
         tokio::spawn(async move { serve(peer_data, fetcher, std::future::pending()).await });
     wait::peer_answers(&data, &daemon).await;
     wait::complete(&data).await;
-    wait::until("captures to be indexed", || async {
+    wait::until("captures to be searchable", || async {
         let mut count = 0i64;
         let status = Client::connect(&data)
             .await
             .unwrap()
-            .sql("SELECT count(*) FROM documents".into(), |part| {
+            .sql("SELECT count(*) FROM search('attic')".into(), |part| {
                 if let Some(row) = part.rows.first()
                     && let Some(Value::Integer(n)) = row.first()
                 {

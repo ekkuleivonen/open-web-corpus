@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+use crate::search::TextView;
 
 #[derive(Debug, Default)]
 struct State {
@@ -13,6 +16,8 @@ struct State {
     paused: bool,
     build_error: Option<String>,
     publication: u64,
+    text: Option<Result<TextView, String>>,
+    text_suspect: bool,
 }
 
 impl State {
@@ -31,6 +36,7 @@ pub struct Readers {
 pub struct ReaderGuard {
     readers: Arc<Readers>,
     number: u64,
+    text: Option<Result<TextView, String>>,
     retained: Mutex<Vec<Arc<FilePin>>>,
 }
 
@@ -63,6 +69,10 @@ pub struct Pause {
     readers: Arc<Readers>,
 }
 
+fn opened(text: Option<Result<TextView, String>>) -> Result<TextView, String> {
+    text.unwrap_or_else(|| Err("the text index is not open yet".into()))
+}
+
 impl Readers {
     pub fn new() -> Arc<Readers> {
         Arc::new(Readers::default())
@@ -82,6 +92,7 @@ impl Readers {
         Arc::new(ReaderGuard {
             readers: Arc::clone(self),
             number,
+            text: state.text.clone(),
             retained: Mutex::default(),
         })
     }
@@ -133,6 +144,34 @@ impl Readers {
                 state = self.resumed.wait(state).unwrap_or_else(|e| e.into_inner());
             }
         }
+    }
+
+    pub(crate) fn publication(&self) -> u64 {
+        self.state().publication
+    }
+
+    pub(crate) fn wait_for_publication(&self, before: u64, stop: &AtomicBool) {
+        let mut state = self.state();
+        while state.publication == before && !stop.load(Ordering::Relaxed) {
+            state = self.resumed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    pub(crate) fn open_text(&self) -> Option<Result<TextView, String>> {
+        self.state().text.clone()
+    }
+
+    pub(crate) fn publish_text(&self, text: Result<TextView, String>) {
+        self.state().text = Some(text);
+    }
+
+    pub(crate) fn suspect_text(&self) {
+        self.state().text_suspect = true;
+        self.published();
+    }
+
+    pub(crate) fn take_text_suspicion(&self) -> bool {
+        std::mem::take(&mut self.state().text_suspect)
     }
 
     pub(crate) fn builder_stopped(&self) {
@@ -193,6 +232,10 @@ impl Readers {
 }
 
 impl ReaderGuard {
+    pub(crate) fn text(&self) -> Result<TextView, String> {
+        opened(self.text.clone())
+    }
+
     pub fn pin(&self, paths: Vec<PathBuf>) -> Arc<FilePin> {
         let mut state = self.readers.state();
         for path in &paths {

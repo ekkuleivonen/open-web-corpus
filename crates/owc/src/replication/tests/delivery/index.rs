@@ -407,6 +407,9 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
     for node in &nodes[3..6] {
         node.indexed(1).await?;
     }
+    for node in &nodes[..3] {
+        ends::wait_for(&node.store, |s| s.sealed_chunks(SITE).unwrap() == [file]).await?;
+    }
     for (rank, node) in nodes.iter().enumerate() {
         node.doctor(rank < 3, (3..6).contains(&rank)).await?;
     }
@@ -595,6 +598,7 @@ async fn stored_bytes_match_the_disk_while_running_after_a_restart_and_after_let
     for (path, bytes) in [
         ("index/parsed/a/v1/0/one", 300),
         ("index/parsed/a/v1/0/two", 70),
+        ("index/search/v1/words", 9_000),
         ("parts/b/three", 5),
     ] {
         let path = node.peer.dir.path().join(path);
@@ -602,7 +606,7 @@ async fn stored_bytes_match_the_disk_while_running_after_a_restart_and_after_let
         std::fs::write(path, vec![0; bytes])?;
     }
     service.measure_index().await?;
-    assert_eq!(service.used(), empty + 375);
+    assert_eq!(service.used(), empty + 9_375);
     Ok(())
 }
 

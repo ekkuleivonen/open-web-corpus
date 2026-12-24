@@ -6,7 +6,10 @@ mod join_policy;
 mod pruning;
 pub mod resources;
 mod rows;
+mod search;
 pub mod views;
+
+pub use search::count_words;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,7 +17,7 @@ use std::time::Duration;
 
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, RecordBatch};
 use datafusion::arrow::compute::cast;
-use datafusion::arrow::datatypes::{DataType, Float64Type, Int64Type, UInt64Type};
+use datafusion::arrow::datatypes::{DataType, Float64Type, Int64Type, Schema, UInt64Type};
 use datafusion::arrow::error::ArrowError;
 use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
 use datafusion::catalog::TableProvider;
@@ -91,6 +94,9 @@ impl QueryLimits {
                 size(self.scratch)
             );
         }
+        if distributed::unreadable(error) == Some(distributed::Unreadable::Here) {
+            return format!("this peer {}: {error}", distributed::COULD_NOT_READ);
+        }
         match error.find_root() {
             DataFusionError::ResourcesExhausted(_) => format!(
                 "the query needed more than {} of memory, the most one query may use; narrow the query",
@@ -117,10 +123,15 @@ pub struct Answer {
     batches: SendableRecordBatchStream,
     limits: QueryLimits,
     deadline: Instant,
+    unreadable: Option<distributed::Unreadable>,
     _guard: Arc<ReaderGuard>,
 }
 
 impl Answer {
+    pub fn unreadable(&self) -> Option<&distributed::Unreadable> {
+        self.unreadable.as_ref()
+    }
+
     pub async fn next_rows(&mut self) -> Option<Result<Vec<Vec<Value>>, String>> {
         let next = match timeout_at(self.deadline, self.batches.next()).await {
             Ok(next) => next?,
@@ -128,7 +139,10 @@ impl Answer {
         };
         let batch = match next {
             Ok(batch) => batch,
-            Err(error) => return Some(Err(self.limits.said(&error))),
+            Err(error) => {
+                self.unreadable = distributed::unreadable(&error);
+                return Some(Err(self.limits.said(&error)));
+            }
         };
         Some(rows_of(&batch).map_err(|error| error.to_string()))
     }
@@ -164,27 +178,29 @@ pub async fn tables() -> Result<Vec<(String, Vec<(String, String)>)>, String> {
         .into_iter()
         .chain(VIEWS.iter().map(|(name, _)| *name))
     {
-        let schema = context
+        let table = context
             .table(name)
             .await
-            .map_err(|error| error.to_string())?
-            .schema()
-            .as_arrow()
-            .clone();
-        let columns = schema
-            .fields()
-            .iter()
-            .map(|field| (field.name().clone(), type_name(field.data_type())))
-            .collect();
-        tables.push((name.to_owned(), columns));
+            .map_err(|error| error.to_string())?;
+        tables.push((name.to_owned(), columns_of(table.schema().as_arrow())));
     }
+    tables.push((search::NAME.to_owned(), columns_of(&search::schema())));
     Ok(tables)
+}
+
+fn columns_of(schema: &Schema) -> Vec<(String, String)> {
+    schema
+        .fields()
+        .iter()
+        .map(|field| (field.name().clone(), type_name(field.data_type())))
+        .collect()
 }
 
 fn type_name(data_type: &DataType) -> String {
     match data_type {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => "text".to_owned(),
         DataType::Int64 => "integer".to_owned(),
+        DataType::Float64 => "number".to_owned(),
         DataType::Boolean => "boolean".to_owned(),
         DataType::Timestamp(..) => "timestamp".to_owned(),
         DataType::List(item) | DataType::LargeList(item) => {
@@ -221,6 +237,13 @@ async fn over_segments(
     let mut rows: Vec<owc_store::RowsFile> = Vec::new();
     let mut dom = Vec::new();
     let mut documents: Vec<(Segment, DocumentsOf)> = Vec::new();
+    let source = search::Source {
+        segments: segments
+            .iter()
+            .map(|files| (files.segment.clone(), files.segments_of_site))
+            .collect(),
+        guard: Arc::clone(guard),
+    };
     for files in segments {
         for range in files.ranges {
             dom.extend(DomFile::in_range(&range));
@@ -249,6 +272,7 @@ async fn over_segments(
         Some(ctx) => session_with_runtime(limits, ctx.runtime_env()),
         None => session(limits)?,
     };
+    search::register(&context, Some(Arc::new(source)));
     let (context, resolved) = context_over(context, base, fleet_views, query_sql).await?;
     Ok((context, resolved, pending))
 }
@@ -318,6 +342,10 @@ async fn context_over(
     fleet_views: &[views::FleetView],
     query_sql: Option<&str>,
 ) -> Result<(SessionContext, Vec<views::ResolvedView>), String> {
+    context.add_analyzer_rule(Arc::new(search::NameSearches));
+    if context.table_function(search::NAME).is_err() {
+        search::register(&context, None);
+    }
     for (name, table) in base {
         context
             .register_table(name, table)
@@ -530,6 +558,7 @@ pub async fn ask_snapshot_with_views(
         batches,
         limits,
         deadline,
+        unreadable: None,
         _guard: guard,
     })
 }

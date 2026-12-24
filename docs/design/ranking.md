@@ -333,7 +333,7 @@ All of this happens inside the algorithm. Code outside it only asks who holds an
 
 ### A big site is cut into segments
 
-**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
+**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. A saved number settles it. Without one, a question asks all three. If one of them does not hold the site, places have just changed, so it also asks the next three in the ranking, where joining peers push the earlier archivers. If no archiver that answers holds the site and one did not answer, the question fails. An archiver that did not answer is skipped for 30 seconds, or until it reconnects or answers anything else. A delivery does not wait: it uses the first answer in ranking order, and an archiver that knows better redirects it. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
 
 **The archive and the tables have the same segments.** We size them for the tables. On 125 saved pages the tables took 4.2 times the space of the archive, or 3.3 times without the largest page. The table of page elements, `dom`, took 88% of the table space. So the network setting starts at 256 MiB of sealed archive bytes per segment, about 0.9 to 1.1 GiB of tables.
 
@@ -513,9 +513,15 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 - A question about a big site goes to one holder of each segment.
 - A question that reads the collection without limiting every input to named sites asks every peer with positive Index weight on the asker’s board. A question that reads no collection data stays local.
 
-### Later
+### Text search
 
-Text search is for later. However it is done, it needs its own index. Where that index lives is not decided.
+**Decided 24 December 2026.** Each indexer keeps one text index over the current capture of every page in its segments. It follows the tables and adds no job to the board. The Index ranking decides who holds and answers for a segment, exactly as for SQL.
+
+- **The asker first adds up word counts.** Each indexer counts the pages that have each word. The asker adds these up and sends the totals with the question, so every indexer scores pages in the same way.
+- **An indexer that cannot search is passed over,** even if it fails after the words were counted. The next in the Index ranking answers for its segments, and the whole question starts again. If nobody is left, the question fails.
+- **After a split, only the new segment answers for a page that moved.** The asker finds out the segment count before it adds up the words, and sends it with the question. If no root archiver has a saved count, it uses the highest segment number an indexer reported. The old indexers leave out pages that now belong elsewhere.
+- **Each indexer keeps one version of its text index for the whole answer.** It takes it just before it opens the tables, so the text can be behind the tables but never ahead. The coverage says how far behind.
+- **A damaged text index is rebuilt whole** from the saved inputs. Its segments wait until it catches up, and the coverage says so.
 
 ### Still to decide
 
@@ -783,7 +789,7 @@ The desktop app is built with Tauri, which has an updater that installs signed r
 
 - Whoever signs releases can change what every peer does.
 - For a few hours the network is in two halves that do not work together.
-- If the parser changed, every indexer rebuilds its tables after it upgrades. A holder without the archive has to fetch the files again.
+- If the parser changed, every indexer rebuilds its tables after it upgrades. It reads the signed inputs it kept, so nothing is fetched again.
 
 ### Still to decide
 

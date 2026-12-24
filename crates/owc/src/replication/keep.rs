@@ -243,6 +243,13 @@ impl Keep {
         self.holders_for(Job::Archive, site)
     }
 
+    pub(super) fn archive_ranking(&self, site: &str) -> Vec<EndpointId> {
+        ranking_for(&self.view.borrow().board, Job::Archive, site.as_bytes())
+            .into_iter()
+            .map(|id| id.parse().unwrap())
+            .collect()
+    }
+
     pub(super) fn indexers(&self, site: &str) -> Vec<EndpointId> {
         self.holders_for(Job::Index, site)
     }
@@ -860,6 +867,7 @@ impl Keep {
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().ids().collect();
                     for id in current.difference(&connected) {
                         self.unanswered.lock().unwrap().remove(id);
+                        peer.silent_archivers.lock().unwrap().remove(id);
                         self.dispatch_changed.notify_one();
                         work.push(self.reconcile(peer,Some(*id)));
                     }

@@ -68,9 +68,30 @@ impl ChannelResolver for Channels {
 
 type Failure = Arc<OnceLock<&'static str>>;
 
+pub const COULD_NOT_READ: &str = "could not read its saved data";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    Here,
+    Indexer(String),
+}
+
+pub fn unreadable(error: &DataFusionError) -> Option<Unreadable> {
+    match error.find_root() {
+        DataFusionError::IoError(_) => Some(Unreadable::Here),
+        DataFusionError::External(error) if error.is::<std::io::Error>() => Some(Unreadable::Here),
+        DataFusionError::Execution(said) => said
+            .strip_prefix("indexer ")
+            .and_then(|said| said.strip_suffix(COULD_NOT_READ))
+            .map(|indexer| Unreadable::Indexer(indexer.trim_end().to_owned())),
+        _ => None,
+    }
+}
+
 pub(super) struct Bound {
     pub plans: Vec<(Arc<dyn ExecutionPlan>, Failure)>,
     pub message_bytes: Option<usize>,
+    pub indexer: String,
     pub context: Arc<TaskContext>,
 }
 
@@ -96,7 +117,15 @@ fn flight_batches(batch: RecordBatch, limit: usize, out: &mut Vec<RecordBatch>) 
     Ok(())
 }
 
-fn worker_error(error: DataFusionError, failure: &OnceLock<&'static str>) -> DataFusionError {
+fn worker_error(
+    error: DataFusionError,
+    failure: &OnceLock<&'static str>,
+    indexer: &str,
+) -> DataFusionError {
+    if unreadable(&error) == Some(Unreadable::Here) {
+        let _ = failure.set("failed");
+        return DataFusionError::Execution(format!("indexer {indexer} {COULD_NOT_READ}"));
+    }
     let (outcome, message) = match error.find_root() {
         _ if error
             .to_string()
@@ -223,9 +252,10 @@ impl ExecutionPlan for SnapshotExec {
             return input;
         };
         let failure = failure.clone();
+        let indexer = bound.indexer.clone();
         let limit = message_bytes - (message_bytes / 4).min(16 << 10);
         let batches = input
-            .map_err(|e| worker_error(e, &failure))?
+            .map_err(|e| worker_error(e, &failure, &indexer))?
             .map_ok(move |batch| {
                 let mut pieces = Vec::new();
                 flight_batches(batch, limit, &mut pieces)?;
@@ -233,7 +263,7 @@ impl ExecutionPlan for SnapshotExec {
             })
             .map(|batch| batch.flatten())
             .try_flatten()
-            .map_err(move |e| worker_error(e, &failure));
+            .map_err(move |e| worker_error(e, &failure, &indexer));
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             ExecutionPlan::schema(self),
             batches,

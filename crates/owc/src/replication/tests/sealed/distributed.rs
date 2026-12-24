@@ -1,4 +1,5 @@
 mod parity;
+mod search;
 
 use super::super::super::sql::Running;
 use super::*;
@@ -125,6 +126,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         work: Work::Sites {
             sites: [SITE.to_string()].into(),
         },
+        segment_counts: Default::default(),
         fragments: owc_query::distributed::question(SQL, QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap()
@@ -292,6 +294,7 @@ async fn a_named_question_rechecks_the_count_but_not_declined_indexes_after_a_di
     let mut run = start(&reader, COUNT_SITE).await?;
     assert_eq!(run.workers(), [b.id()]);
     b.router.shutdown().await?;
+    let before = reader.service.traffic.lock().unwrap().len();
     let error = run.next_rows().await.unwrap_err();
     let run = run
         .restart(
@@ -303,16 +306,11 @@ async fn a_named_question_rechecks_the_count_but_not_declined_indexes_after_a_di
         )
         .await
         .map_err(anyhow::Error::msg)?;
-    let asked: Vec<_> = reader
-        .service
-        .traffic
-        .lock()
-        .unwrap()
+    let asked: Vec<_> = reader.service.traffic.lock().unwrap()[before..]
         .iter()
         .map(|(id, _)| *id)
         .collect();
-    let root = reader.service.keep.archivers(SITE)[0];
-    assert_eq!(asked, [root, a.id(), b.id(), root]);
+    assert_eq!(asked, [a.id()], "only the segment count is asked for again");
     assert!(run.status.to_string().contains(&reader.id().to_string()));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     Ok(())
@@ -582,14 +580,11 @@ async fn a_named_site_uses_the_first_holder_even_with_fewer_free_workers() -> Re
     ];
     let _one = first.service.sql.workers.try_acquire()?;
     answered_by(&asker, &first).await?;
+    let traffic = asker.service.traffic.lock().unwrap().clone();
+    let asked_second = traffic.iter().filter(|(id, _)| *id == second.id());
     assert!(
-        asker
-            .service
-            .traffic
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(id, _)| *id == first.id())
+        asked_second.count() <= 1,
+        "only the segment count needs a second archiver"
     );
     Ok(())
 }
@@ -955,18 +950,27 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
 
     build(&a, &store_a, RowsPolicy::default()).await?;
     build(&b, &store_b, RowsPolicy::default()).await?;
+    search::build_text(&a, &store_a)?;
+    search::build_text(&b, &store_b)?;
 
     let run_omnibox = |input: &str| {
         let reader = &reader;
         let compiled = crate::query::compile_omnibox(input, None).unwrap();
         async move {
-            let run = start(reader, &compiled.sql).await?;
-            let workers = run.workers();
-            let status = run.status.clone();
-            let (rows, _) = collect(run).await?;
-            let reply =
-                crate::query::build_reply(&compiled, rows, status).map_err(anyhow::Error::msg)?;
-            Ok::<_, anyhow::Error>((reply, workers))
+            let workers = std::sync::Mutex::new(Vec::new());
+            let reply = crate::query::answer(&compiled, |sql| {
+                let workers = &workers;
+                async move {
+                    let run = start(reader, &sql).await.map_err(|e| e.to_string())?;
+                    workers.lock().unwrap().push(run.workers());
+                    let status = run.status.clone();
+                    let (rows, _) = collect(run).await.map_err(|e| e.to_string())?;
+                    Ok((rows, status))
+                }
+            })
+            .await
+            .map_err(anyhow::Error::msg)?;
+            Ok::<_, anyhow::Error>((reply, workers.into_inner().unwrap().remove(0)))
         }
     };
 

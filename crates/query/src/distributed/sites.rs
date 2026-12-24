@@ -1,4 +1,4 @@
-use super::{Expr, LogicalPlan, Operator, ScalarValue, Url, fragment};
+use super::{Expr, LogicalPlan, Operator, ScalarValue, TreeNode, TreeNodeRecursion, Url, fragment};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,10 +100,10 @@ impl super::Question {
     }
 
     pub async fn site_targets(&self) -> Option<SiteTargets> {
-        if self.strays || super::has_subquery(&self.original) {
+        if self.strays {
             return None;
         }
-        if let Some(names) = targets(&self.original, &[]) {
+        if let Some(names) = every_target(&self.original, &[]) {
             return Some(names);
         }
         let mut views = Vec::new();
@@ -113,8 +113,29 @@ impl super::Question {
                 views.push(view.into_owned());
             }
         }
-        targets(&self.original, &views).or_else(|| targets(&self.plan, &[]))
+        every_target(&self.original, &views).or_else(|| every_target(&self.plan, &[]))
     }
+}
+
+fn every_target(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<SiteTargets> {
+    let mut all = if super::scans_collection(plan, false) {
+        targets(plan, views)?
+    } else {
+        SiteTargets::new()
+    };
+    let mut every = Some(());
+    plan.apply(|node| {
+        node.apply_subqueries(|subquery| {
+            match every_target(subquery, views) {
+                Some(found) => all = union_targets(std::mem::take(&mut all), found),
+                None => every = None,
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })?;
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .ok()?;
+    every.map(|()| all)
 }
 
 fn targets(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<SiteTargets> {
@@ -187,6 +208,22 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
             vec![],
         ),
         (
+            "SELECT url FROM captures WHERE site='a.test' AND capture_id IN (SELECT capture_id FROM dom WHERE css(node_index, 'h2'))",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT url FROM captures WHERE site='a.test' AND url IN (SELECT c.url FROM captures c JOIN dom d USING(capture_id) WHERE c.site='b.test' AND css(d.node_index, 'h2'))",
+            vec!["a.test", "b.test"],
+        ),
+        (
+            "SELECT d.text FROM search('x') s JOIN dom d USING(capture_id) WHERE s.site='a.test' AND css(d.node_index, 'h2')",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT url FROM captures WHERE site='a.test' AND EXISTS (SELECT css(v.node_index, 'h2') FROM (VALUES ('0a', 5)) v(capture_id, node_index))",
+            vec![],
+        ),
+        (
             "SELECT * FROM captures WHERE site='a.test' OR http_status=404",
             vec![],
         ),
@@ -196,7 +233,35 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
         ),
         (
             "SELECT * FROM captures WHERE site='a.test' AND capture_id IN (SELECT capture_id FROM dom)",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT * FROM captures WHERE site='a.test' AND url IN (SELECT target_url FROM links)",
             vec![],
+        ),
+        (
+            "SELECT * FROM captures WHERE site='a.test' AND capture_id NOT IN (SELECT capture_id FROM dom)",
+            vec![],
+        ),
+        (
+            "SELECT url FROM search('x') WHERE site='a.test' AND url IN (SELECT url FROM search('y') WHERE site='b.test')",
+            vec!["a.test", "b.test"],
+        ),
+        (
+            "SELECT (SELECT count(*) FROM search('x') WHERE site='a.test') AS x, (SELECT count(*) FROM search('y') WHERE site='b.test') AS y",
+            vec!["a.test", "b.test"],
+        ),
+        (
+            "SELECT (SELECT count(*) FROM search('x') WHERE site='a.test') AS x, (SELECT count(*) FROM search('y')) AS y",
+            vec![],
+        ),
+        (
+            "SELECT (SELECT count(*) FROM captures WHERE site='a.test') IN (SELECT count(*) FROM captures WHERE site='b.test')",
+            vec!["a.test", "b.test"],
+        ),
+        (
+            "SELECT url FROM captures WHERE site='a.test' AND (SELECT count(*) FROM captures WHERE site='b.test') NOT IN (SELECT count(*) FROM captures WHERE site='c.test')",
+            vec!["a.test", "b.test", "c.test"],
         ),
         (
             "SELECT * FROM (SELECT path AS site FROM captures) WHERE site='a.test'",

@@ -658,7 +658,7 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     Ok(())
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_exchange_fills_several_batches_from_the_same_neighbour() -> Result<()> {
     let first = tempfile::tempdir()?;
     let second = tempfile::tempdir()?;
@@ -763,12 +763,11 @@ async fn a_missed_broadcast_is_repaired_and_matching_boards_exchange_only_digest
         sender.current_reports(at).latest.insert(id, report);
         assert!(reader.network_view().reports.is_empty());
         timeout(COMPARISON + Duration::from_secs(2), async {
-            while reader.network_view().reports.is_empty() {
+            while reader.network_view().reports.is_empty() || reader.network_view().catching_up {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await?;
-        assert!(!reader.network_view().catching_up);
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! { _ = comparison => unreachable!(), result = check => result? }

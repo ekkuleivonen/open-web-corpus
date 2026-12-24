@@ -98,6 +98,7 @@ async fn split(
             limits,
             &guard,
             MAX_MESSAGE,
+            "indexer".into(),
         )
         .await?;
         let (client, server) = tokio::io::duplex(1 << 20);

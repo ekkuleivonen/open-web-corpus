@@ -16,7 +16,7 @@ use owc_control::{
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use owc_query::QueryLimits;
-use owc_store::{Readers, RowsBuilder, RowsPolicy};
+use owc_store::{Readers, RowsBuilder, RowsPolicy, TextBuilder};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, watch};
@@ -196,6 +196,9 @@ where
             tracing::warn!(%error, "building rows failed");
         });
     store.tell_when_changed(rows_builder.waker());
+    let text_builder = TextBuilder::start(data.clone(), Arc::clone(&readers), |error| {
+        tracing::warn!(%error, "building the text index failed");
+    });
     let (deadline, mut due) = watch::channel(None);
     let replication = Arc::clone(&discovery.replication);
     store.measure_resources(move || replication.resources());
@@ -407,7 +410,7 @@ where
     .await;
     conn_tasks.shutdown().await;
 
-    let _ = tokio::task::spawn_blocking(move || drop(rows_builder)).await;
+    let _ = tokio::task::spawn_blocking(move || drop((text_builder, rows_builder))).await;
     let remove_result = listener.remove();
     log_stopped(&peer_id, started, fatal_error.as_deref());
     drop(crawl_store);
@@ -1141,7 +1144,20 @@ async fn run_query(
     let compiled = crate::query::compile_omnibox(&input, limit)?;
     let limits = QueryLimits::of_this_machine()?;
     let deadline = tokio::time::Instant::now() + limits.time;
-    let mut running = peer.sql(&compiled.sql, readers, limits).await?;
+    crate::query::answer(&compiled, |sql| async move {
+        whole_answer(peer, &sql, readers, limits, deadline).await
+    })
+    .await
+}
+
+async fn whole_answer(
+    peer: &crate::replication::Replication,
+    sql: &str,
+    readers: &Arc<Readers>,
+    limits: QueryLimits,
+    deadline: tokio::time::Instant,
+) -> Result<(Vec<Vec<owc_query::Value>>, owc_control::QueryStatus), String> {
+    let mut running = peer.sql(sql, readers, limits).await?;
     loop {
         let holders = matches!(running.status, owc_control::QueryStatus::Holders { .. });
         let result = tokio::time::timeout_at(deadline, collect_query_rows(&mut running))
@@ -1150,13 +1166,11 @@ async fn run_query(
         match result {
             Ok(rows) => {
                 running.finish(&Ok(()));
-                return crate::query::build_reply(&compiled, rows, running.status);
+                return Ok((rows, running.status.clone()));
             }
             Err(error) => {
                 if holders {
-                    running = running
-                        .restart(peer, &compiled.sql, readers, limits, error)
-                        .await?;
+                    running = running.restart(peer, sql, readers, limits, error).await?;
                     continue;
                 }
                 running.finish(&Err(Some(error.clone())));

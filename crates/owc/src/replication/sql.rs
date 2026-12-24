@@ -2,7 +2,7 @@ use super::routes::CONTACTS;
 use std::sync::Weak;
 mod grpc;
 mod sites;
-pub(super) use sites::Progress;
+pub(super) use sites::{Count, Counted, Progress};
 mod stats;
 mod wire;
 
@@ -15,7 +15,7 @@ use iroh::{
 use owc_control::QueryStatus;
 use owc_query::{
     Answer, QueryLimits, Value,
-    distributed::{self, BoxCloneSyncChannel, Fragment},
+    distributed::{self, BoxCloneSyncChannel, Fragment, Unreadable},
 };
 use owc_store::Readers;
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,8 @@ use wire::{Budget, Wire};
 
 pub(super) const MIN_MEMORY: u64 = 32 << 20;
 
+pub(super) type SegmentCounts = BTreeMap<String, u32>;
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Work {
@@ -50,12 +52,14 @@ struct Tasks {
     segments: Vec<owc_store::SegmentFiles>,
     guard: Arc<owc_store::ReaderGuard>,
     work: BTreeMap<EndpointId, (EndpointAddr, Work)>,
+    segment_counts: SegmentCounts,
     status: QueryStatus,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Job {
     pub work: Work,
+    pub segment_counts: SegmentCounts,
     pub fragments: Vec<Fragment>,
     pub message_bytes: usize,
 }
@@ -163,13 +167,23 @@ impl Running {
         limits: QueryLimits,
         error: String,
     ) -> Result<Self, String> {
-        let disconnected = self.remotes.iter().filter_map(|remote| {
-            let reason = remote.conn.close_reason()?;
-            (worker_error(reason) == "required SQL worker disconnected")
-                .then(|| remote.conn.remote_id())
+        let failed = self.remotes.iter().filter_map(|remote| {
+            let id = remote.conn.remote_id();
+            let disconnected = remote
+                .conn
+                .close_reason()
+                .is_some_and(|reason| worker_error(reason) == "required SQL worker disconnected");
+            let unreadable = matches!(
+                self.answer.unreadable(),
+                Some(Unreadable::Indexer(indexer)) if *indexer == id.to_string()
+            );
+            (disconnected || unreadable).then_some(id)
         });
         let before = self.report.unavailable.len();
-        self.report.unavailable.extend(disconnected);
+        self.report.unavailable.extend(failed);
+        if self.answer.unreadable() == Some(&Unreadable::Here) {
+            self.report.unavailable.insert(peer.endpoint.id());
+        }
         if !matches!(self.status, QueryStatus::Holders { .. })
             || self.report.unavailable.len() == before
             || self.report.budget.traffic().exhausted
@@ -180,7 +194,10 @@ impl Running {
         drop(self.answer);
         drop(self.remotes);
         self.report.rows = 0;
-        peer.attempt(sql, readers, limits, self.report).await
+        self.report.let_go_of_plans();
+        peer.attempt(sql, readers, limits, self.report)
+            .await
+            .map_err(|again| format!("{again}; {error}"))
     }
 
     pub(crate) fn finish(&mut self, result: &Result<(), Option<String>>) {
@@ -265,15 +282,24 @@ impl Replication {
         deadline: Instant,
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
+        let mut earlier: Option<anyhow::Error> = None;
         loop {
             let result = self.ask_sites(sql, readers, limits, deadline, report).await;
-            if let Err(error) = &result
-                && let Some(&id) = error.downcast_ref::<EndpointId>()
+            let error = match result {
+                Ok(answer) => return Ok(answer),
+                Err(error) => error,
+            };
+            if let Some(&id) = error.downcast_ref::<EndpointId>()
                 && report.unavailable.insert(id)
             {
+                earlier = Some(error);
+                report.let_go_of_plans();
                 continue;
             }
-            return result;
+            return Err(match earlier {
+                Some(earlier) => anyhow::anyhow!("{error:#}; {earlier:#}"),
+                None => error,
+            });
         }
     }
     async fn execute_tasks(
@@ -288,6 +314,7 @@ impl Replication {
             segments,
             guard,
             work,
+            segment_counts,
             mut status,
         } = tasks;
         let own = self.endpoint.id();
@@ -310,6 +337,7 @@ impl Replication {
         for (_, (address, work)) in work {
             let request = Session::Sql(Job {
                 work,
+                segment_counts: segment_counts.clone(),
                 fragments: plan.fragments.clone(),
                 message_bytes: buffer,
             });
@@ -438,7 +466,12 @@ impl Replication {
                     return Err(Reply::SqlError(Failure::Streams));
                 }
                 let (segments, progress) = self
-                    .site_inputs(job.work, &guard)
+                    .site_inputs(
+                        job.work,
+                        &job.segment_counts,
+                        job.fragments.iter().any(|fragment| fragment.searches),
+                        &guard,
+                    )
                     .await
                     .map_err(|_| Reply::Stale)?;
                 let holder = if job.fragments.is_empty() {
@@ -451,6 +484,7 @@ impl Replication {
                             limits,
                             &guard,
                             job.message_bytes,
+                            self.endpoint.id().to_string(),
                         )
                         .await
                         .map_err(preparation_error)?,
