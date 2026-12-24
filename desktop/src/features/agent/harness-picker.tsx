@@ -125,9 +125,7 @@ export function HarnessPicker({
           className="gap-1.5 px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
         >
           <HarnessIcon harness={selected} className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="max-w-44 truncate">
-            {selected.needsDownload ? `${selected.displayName} (download)` : selected.displayName}
-          </span>
+          <span className="max-w-44 truncate">{selected.displayName}</span>
           <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
@@ -141,9 +139,7 @@ export function HarnessPicker({
               className="flex items-center gap-2"
             >
               <HarnessIcon harness={harness} className="size-4 shrink-0 text-muted-foreground" />
-              <span className="min-w-0 flex-1 truncate">
-                {harness.needsDownload ? `${harness.displayName} (one-time download)` : harness.displayName}
-              </span>
+              <span className="min-w-0 flex-1 truncate">{harness.displayName}</span>
               {active && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
             </DropdownMenuItem>
           );

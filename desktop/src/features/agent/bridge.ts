@@ -7,7 +7,6 @@ export type HarnessInfo = {
   id: string;
   displayName: string;
   available: boolean;
-  needsDownload: boolean;
   isClaude: boolean;
   detail: string;
 };
@@ -45,7 +44,7 @@ export type StartSessionArgs = {
 };
 
 export type AgentBridge = {
-  harnesses: () => Promise<HarnessInfo[]>;
+  harnesses: (refresh?: boolean) => Promise<HarnessInfo[]>;
   startSession: (args: StartSessionArgs) => Promise<string>;
   prompt: (sessionId: string, prompt: string) => Promise<void>;
   respondPermission: (sessionId: string, requestId: string, allow: boolean) => Promise<void>;
@@ -55,7 +54,7 @@ export type AgentBridge = {
 };
 
 const defaultBridge: AgentBridge = {
-  harnesses: () => invoke<HarnessInfo[]>("agent_harnesses"),
+  harnesses: (refresh) => invoke<HarnessInfo[]>("agent_harnesses", { refresh: Boolean(refresh) }),
   startSession: (args) =>
     invoke<string>("agent_start_session", {
       tabId: args.tabId,
@@ -84,7 +83,7 @@ export function setAgentBridgeOverride(bridge: AgentBridge | null) {
 }
 
 export const agentBridge: AgentBridge = {
-  harnesses: () => (overrideBridge ?? defaultBridge).harnesses(),
+  harnesses: (refresh) => (overrideBridge ?? defaultBridge).harnesses(refresh),
   startSession: (args) => (overrideBridge ?? defaultBridge).startSession(args),
   prompt: (sessionId, prompt) => (overrideBridge ?? defaultBridge).prompt(sessionId, prompt),
   respondPermission: (sessionId, requestId, allow) =>

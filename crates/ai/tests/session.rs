@@ -1,15 +1,13 @@
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
 use owc_ai::{
-    ANTIGRAVITY_ACP_VERSION, ANTIGRAVITY_HARNESS_ID, AgentSession, ArchiveKind, CLAUDE_ACP_VERSION,
-    CLAUDE_HARNESS_ID, CODEX_ACP_VERSION, CODEX_HARNESS_ID, OVERRIDE_HARNESS_ID,
+    ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, OVERRIDE_HARNESS_ID,
     SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent, StopReason, ToolCallStatus, ToolKindDecision,
-    ToolPolicy, ai_instructions, antigravity_acp_spec, classify_tool, detect_harnesses,
-    extract_output_text, format_acp_error, mcp_instructions, normalize_owc_tool_name,
+    ToolPolicy, ai_instructions, classify_tool, detect_harnesses, extract_output_text,
+    format_acp_error, format_harness_error, mcp_instructions, normalize_owc_tool_name,
     schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -218,18 +216,8 @@ fn classify_tool_allows_visualize_as_read_only() {
 }
 
 #[test]
-fn detect_harnesses_reports_cached_claude_and_redacted_override() {
+fn detect_harnesses_redacts_override_secrets() {
     let dir = tempfile::tempdir().unwrap();
-    let cache_dir = dir
-        .path()
-        .join("agents")
-        .join("claude-agent-acp")
-        .join(CLAUDE_ACP_VERSION);
-    fs::create_dir_all(&cache_dir).unwrap();
-    let binary = cache_dir.join("claude-agent-acp");
-    fs::write(&binary, b"#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-
     let secret_override = serde_json::json!({
         "command": "python3",
         "args": ["agent.py"],
@@ -242,14 +230,11 @@ fn detect_harnesses_reports_cached_claude_and_redacted_override() {
     assert_eq!(found[0].id, OVERRIDE_HARNESS_ID);
     assert_eq!(found[0].display_name, "python3");
     assert!(found[0].available);
-    assert!(!found[0].needs_download);
     assert!(!found[0].is_claude);
     assert!(!found[0].detail.contains("sk-never-leak"));
 
     assert_eq!(found[1].id, CLAUDE_HARNESS_ID);
     assert_eq!(found[1].display_name, "Claude Code");
-    assert!(found[1].available);
-    assert!(!found[1].needs_download);
     assert!(found[1].is_claude);
 
     assert_eq!(found[2].id, CODEX_HARNESS_ID);
@@ -298,39 +283,6 @@ fn normalize_owc_tool_name_handles_harness_variants_and_rejects_unqualified_name
 }
 
 #[test]
-fn antigravity_spec_and_cached_detection_match_registry_release() {
-    assert_eq!(ANTIGRAVITY_ACP_VERSION, "1.5.32");
-    assert_eq!(CODEX_ACP_VERSION, "2.16.1");
-    if let Some(spec) = antigravity_acp_spec() {
-        assert!(spec.url.contains(ANTIGRAVITY_ACP_VERSION));
-        assert_eq!(spec.binary_name, "antigravity");
-        assert_eq!(spec.kind, ArchiveKind::TarGz);
-        assert_eq!(spec.sha256.len(), 64);
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let cache_dir = dir
-        .path()
-        .join("agents")
-        .join("antigravity-acp")
-        .join(ANTIGRAVITY_ACP_VERSION);
-    fs::create_dir_all(&cache_dir).unwrap();
-    let binary = cache_dir.join("antigravity");
-    fs::write(&binary, b"#!/bin/sh\nexit 0\n").unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let found = detect_harnesses(dir.path(), None);
-    let agy = found
-        .iter()
-        .find(|h| h.id == ANTIGRAVITY_HARNESS_ID)
-        .expect("expected antigravity harness");
-    assert!(agy.available);
-    assert!(!agy.needs_download);
-    assert!(!agy.is_claude);
-    assert_eq!(agy.detail, "Ready");
-}
-
-#[test]
 fn format_acp_error_gives_harness_specific_sign_in_guidance() {
     let auth_err = agent_client_protocol::Error::new(-32000, "Authentication required");
     assert!(format_acp_error(&auth_err, CLAUDE_HARNESS_ID).contains("claude auth login"));
@@ -339,6 +291,10 @@ fn format_acp_error_gives_harness_specific_sign_in_guidance() {
     assert!(format_acp_error(&auth_err, ANTIGRAVITY_HARNESS_ID).contains("agy login"));
     assert!(format_acp_error(&auth_err, ANTIGRAVITY_HARNESS_ID).contains("GEMINI_API_KEY"));
     assert!(format_acp_error(&auth_err, OVERRIDE_HARNESS_ID).contains("requires sign-in"));
+    assert!(
+        format_harness_error("authentication_failed", CLAUDE_HARNESS_ID)
+            .contains("claude auth login")
+    );
 
     let other_err = agent_client_protocol::Error::new(-32603, "internal failure");
     assert!(format_acp_error(&other_err, CODEX_HARNESS_ID).contains("internal failure"));
@@ -750,57 +706,4 @@ fn shared_instructions_include_schema_reference_and_tables() {
     assert!(tables.starts_with("## Reading the tables"));
     assert!(mcp_instructions().contains(SCHEMA_RESOURCE_URI));
     assert!(ai_instructions().contains(tables));
-}
-
-#[tokio::test]
-async fn claude_harness_id_launches_cached_claude_binary() {
-    let dir = tempfile::tempdir().unwrap();
-    let script_path = dir.path().join("mock_claude_acp.py");
-    write_multi_turn_mock_agent(&script_path);
-
-    let cache_dir = dir
-        .path()
-        .join("agents")
-        .join("claude-agent-acp")
-        .join(CLAUDE_ACP_VERSION);
-    fs::create_dir_all(&cache_dir).unwrap();
-    let binary = cache_dir.join("claude-agent-acp");
-    fs::write(
-        &binary,
-        format!("#!/bin/sh\nexec python3 {}\n", script_path.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-
-    let harnesses = detect_harnesses(dir.path(), None);
-    let claude = harnesses
-        .iter()
-        .find(|h| h.id == CLAUDE_HARNESS_ID)
-        .expect("expected claude harness");
-    assert!(claude.available);
-    assert!(!claude.needs_download);
-    assert_eq!(OVERRIDE_HARNESS_ID, "override");
-
-    let (session, mut events) = AgentSession::start(SessionConfig {
-        data_dir: dir.path().to_path_buf(),
-        agent_override: Some(claude.id.clone()),
-        owc_exe: Path::new("/bin/true").to_path_buf(),
-        mcp_args: vec!["mcp".into()],
-        instructions: ai_instructions(),
-        crawl_policy: ToolPolicy::AskUser,
-        view_policy: ToolPolicy::AskUser,
-    })
-    .await
-    .unwrap();
-
-    match next_event(&mut events).await {
-        SessionEvent::Ready { display_name } => assert_eq!(display_name, "Claude Code"),
-        other => panic!("expected Ready for Claude Code, got {other:?}"),
-    }
-
-    session.close().await;
-    assert!(matches!(
-        next_event(&mut events).await,
-        SessionEvent::Closed
-    ));
 }
