@@ -390,11 +390,8 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .clone()
         .acquire_many_owned(LIVE_BYTES as u32)
         .await?;
-    d.peer
-        .service
-        .save_dispatch(&d.peer.service.new_dispatch(unfinished_crawl()))
-        .await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
+    save_listed(&d.peer.service, std::slice::from_ref(&capture)).await?;
     assert_eq!(
         d.peer.service.deliver_capture(&capture).await?,
         (a.id(), 1, 1)
@@ -409,6 +406,9 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
     drop(gate);
     for node in &nodes[3..6] {
         node.indexed(1).await?;
+    }
+    for node in &nodes[..3] {
+        ends::wait_for(&node.store, |s| s.sealed_chunks(SITE).unwrap() == [file]).await?;
     }
     for (rank, node) in nodes.iter().enumerate() {
         node.doctor(rank < 3, (3..6).contains(&rank)).await?;
@@ -873,9 +873,9 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
     }
     let source = a.attach()?;
     let (store, _rows) = writer(&i.service, None)?;
-    for at in [11, 12, 1] {
-        let page = prepare_capture(&source, TERMS, at);
-        source.with_store(|s| s.archive_group(&[page]))?;
+    let pages = [11, 12, 1].map(|at| prepare_capture(&source, TERMS, at));
+    for page in &pages {
+        source.with_store(|s| s.archive_group(std::slice::from_ref(page)))?;
         source.with_store(|s| s.seal_site(SITE))?;
     }
     i.service.follow(SITE, a.id(), false).await?;
@@ -891,10 +891,7 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
     } else {
         i
     };
-    primary
-        .service
-        .save_dispatch(&primary.service.new_dispatch(unfinished_crawl()))
-        .await?;
+    save_listed(&primary.service, &pages[..2]).await?;
     #[cfg(target_os = "linux")]
     let watch = {
         use rustix::fs::inotify;
@@ -944,18 +941,16 @@ async fn status_names_captures_with_every_copy_in_one_fleet_beside_a_single_copy
     } else {
         &b
     };
-    primary
-        .service
-        .save_dispatch(&primary.service.new_dispatch(unfinished_crawl()))
-        .await?;
     let (source, copy) = (a.attach()?, b.attach()?);
     let pages = [11, 12].map(|at| prepare_capture(&source, TERMS, at));
     source.with_store(|s| s.archive_group(&pages[..1]))?;
+    save_listed(&primary.service, &pages[..1]).await?;
     let status = a.service.crawl_status("example.com/news").await?;
     assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
     assert!(status.text.contains("1 of 2 archivers, not durable yet;"));
     source.with_store(|s| s.archive_group(&pages[1..]))?;
     copy.with_store(|s| s.archive_group(&pages[1..]))?;
+    save_listed(&primary.service, &pages[1..]).await?;
     let status = a.service.crawl_status("example.com/news").await?;
     assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
     assert!(

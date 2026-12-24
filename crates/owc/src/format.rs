@@ -182,19 +182,46 @@ pub fn log_line(event: &CaptureEvent) -> String {
 
 pub fn crawl_summary(report: &CrawlReport) -> String {
     let how = if report.capped { "capped" } else { "finished" };
-    let pages = if report.captured == 1 {
-        "page"
-    } else {
-        "pages"
-    };
     let missed = match report.not_shown {
         0 => String::new(),
-        n => format!("; {} not shown", counted(n, "page", "pages")),
+        n => format!("; {} not shown", counted(n, "capture", "captures")),
     };
     format!(
-        "crawl for {}: {how}, {} {pages} captured{missed}",
-        report.pattern, report.captured
+        "crawl for {}: {how}, {}{}{missed}",
+        report.pattern,
+        collected(report.captured, report.redirects, report.flagged),
+        ended_elsewhere(report.moved.as_deref(), report.lost)
     )
+}
+
+pub fn collected(captured: u64, redirects: u64, flagged: u64) -> String {
+    let pages = captured.saturating_sub(redirects).saturating_sub(flagged);
+    let mut text = match pages {
+        0 => "no page captured".to_owned(),
+        n => format!("{} captured", counted(n, "page", "pages")),
+    };
+    if redirects > 0 {
+        text.push_str(&format!(
+            " after {}",
+            counted(redirects, "redirect", "redirects")
+        ));
+    }
+    if flagged > 0 {
+        text.push_str(&format!(", {flagged} flagged"));
+    }
+    text
+}
+
+pub fn ended_elsewhere(moved: Option<&str>, lost: bool) -> String {
+    match moved {
+        Some(url) => {
+            format!(
+                "; the starting page has moved to {url}, outside the pattern; start a crawl there for more"
+            )
+        }
+        None if lost => "; the redirects from the starting page do not lead to a page".to_owned(),
+        None => String::new(),
+    }
 }
 
 fn counted(count: u64, one: &str, many: &str) -> String {
@@ -436,6 +463,22 @@ pub fn answer_delimited(answer: &QueryAnswer, delimiter: char) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crawl_says_how_many_pages_it_has_and_why_it_may_have_none() {
+        for (counts, text) in [
+            ((0, 0, 0), "no page captured"),
+            ((1, 0, 0), "1 page captured"),
+            ((2, 1, 0), "1 page captured after 1 redirect"),
+            ((13, 2, 1), "10 pages captured after 2 redirects, 1 flagged"),
+            ((1, 0, 1), "no page captured, 1 flagged"),
+        ] {
+            assert_eq!(collected(counts.0, counts.1, counts.2), text);
+        }
+        assert_eq!(ended_elsewhere(None, false), "");
+        assert!(ended_elsewhere(None, true).contains("do not lead to a page"));
+        assert!(ended_elsewhere(Some("https://new.example/"), false).contains("new.example"));
+    }
 
     #[test]
     fn a_limit_must_be_between_one_and_the_ceiling() {

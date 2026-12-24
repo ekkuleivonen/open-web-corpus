@@ -6,6 +6,7 @@ export type CrawlTileMeterProps = {
   indexed: number;
   awaiting: number;
   captured: number;
+  places?: number;
   limit: number | null;
   active: boolean;
   tiles?: number;
@@ -34,13 +35,16 @@ function computeCrawlTiles(
   indexed: number,
   awaiting: number,
   captured: number,
+  places: number | undefined,
   limit: number | null,
   active: boolean,
   totalTiles: number,
 ): { indexedTiles: number; awaitingTiles: number; remainingTiles: number } {
-  const ready = Math.max(0, indexed);
-  const pending = Math.max(0, awaiting);
-  const seen = Math.max(captured, ready + pending);
+  const counted = Math.max(captured, indexed + awaiting);
+  const share = limit !== null && places !== undefined && counted > 0 ? places / counted : 1;
+  const ready = Math.max(0, indexed) * share;
+  const pending = Math.max(0, awaiting) * share;
+  const seen = counted * share;
 
   let denominator: number;
   if (limit !== null && limit > 0) {
@@ -73,6 +77,7 @@ export function CrawlTileMeter({
   indexed,
   awaiting,
   captured,
+  places,
   limit,
   active,
   tiles,
@@ -80,7 +85,7 @@ export function CrawlTileMeter({
   className,
 }: CrawlTileMeterProps) {
   const totalTiles = tiles ?? (size === "sm" ? 16 : 50);
-  const { indexedTiles, awaitingTiles } = computeCrawlTiles(indexed, awaiting, captured, limit, active, totalTiles);
+  const { indexedTiles, awaitingTiles } = computeCrawlTiles(indexed, awaiting, captured, places, limit, active, totalTiles);
   const cellClass = size === "sm" ? "size-[5px] rounded-[1px]" : "size-[7px] rounded-[1.5px]";
   const gapClass = size === "sm" ? "gap-[2px]" : "gap-[3px]";
 

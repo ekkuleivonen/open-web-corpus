@@ -79,6 +79,11 @@ impl Store {
             .is_file()
     }
 
+    pub fn has_tables(&self, site: &str) -> bool {
+        let tables = self.dir.join("index/parsed");
+        self.indexed(site) || tables.join(Segment::from_key(site).dir()).is_dir()
+    }
+
     pub fn known_inputs(&self, site: &str) -> io::Result<Vec<ArchiveChunk>> {
         let mut files = self.sealed_chunks(site)?;
         let dir = self.segment_dir(&Segment::from_key(site)).join("indexed");
@@ -228,11 +233,14 @@ impl Store {
         let dir = self.dir.join("index/parsed").join(segment.dir());
         when_free(self.publications.as_deref(), || {
             remove_dir(&dir)?;
-            remove_file(
-                &self
-                    .segment_dir(&segment)
-                    .join(format!("parsed-v{}", owc_parse::PARSER_VERSION)),
-            )
+            for version in 0..=owc_parse::PARSER_VERSION {
+                remove_file(
+                    &self
+                        .segment_dir(&segment)
+                        .join(format!("parsed-v{version}")),
+                )?;
+            }
+            Ok::<_, io::Error>(())
         })??;
         if let Some(readers) = &self.publications {
             readers.published();

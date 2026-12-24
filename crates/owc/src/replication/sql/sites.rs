@@ -122,7 +122,7 @@ impl Replication {
         let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
         let (segments, progress) = self
-            .read_sites(sites, segment_counts.clone(), searches, guard)
+            .read_sites(sites, named, segment_counts.clone(), searches, guard)
             .await?;
         ensure!(!named || segments.len() == expected, "missing site files");
         Ok((segments, progress))
@@ -319,7 +319,7 @@ impl Replication {
                         .into_iter()
                         .filter(|segment| *segment == Segment::from_key(&segment.site))
                         .map(|segment| segment.site)
-                        .filter(|site| include(site) && writer.with_store(|s| s.indexed(site)))
+                        .filter(|site| include(site))
                         .collect()
                 })
                 .await?)
@@ -330,6 +330,7 @@ impl Replication {
     async fn read_sites(
         &self,
         sites: BTreeSet<String>,
+        named: bool,
         segment_counts: SegmentCounts,
         searches: bool,
         guard: &Arc<ReaderGuard>,
@@ -342,7 +343,7 @@ impl Replication {
             let mut progress = Progress::default();
             let mut segments = Vec::new();
             for site in sites {
-                if !writer.with_store(|s| s.indexed(&site)) {
+                if named && !writer.with_store(|s| s.indexed(&site)) {
                     continue;
                 }
                 let segment = Segment::from_key(&site);

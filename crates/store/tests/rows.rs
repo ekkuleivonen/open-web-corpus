@@ -275,6 +275,23 @@ fn restart_reclaims_only_superseded_parsed_versions() {
 }
 
 #[test]
+fn tables_of_an_older_parser_version_are_discarded_without_the_captures() {
+    let dir = test_peer::folder().unwrap();
+    let dir = dir.path();
+    let mut store = Store::open(dir).unwrap();
+    keep(&mut store, "/a", "html", Some("<h1>One</h1>"));
+    build(dir).unwrap();
+    let site = segment().site;
+    let current = segment_dir(dir).join(format!("parsed-v{PARSER_VERSION}"));
+    let old = segment_dir(dir).join(format!("parsed-v{}", PARSER_VERSION - 1));
+    fs::rename(&current, &old).unwrap();
+    assert!(!store.indexed(&site) && store.has_tables(&site));
+    store.discard_tables(&site).unwrap();
+    assert!(!store.has_tables(&site) && !old.exists());
+    assert_eq!(store.verify().unwrap(), 1);
+}
+
+#[test]
 fn a_damaged_chunk_does_not_keep_the_later_ones_from_their_rows() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
