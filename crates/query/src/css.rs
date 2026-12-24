@@ -195,7 +195,8 @@ impl AnalyzerRule for CssRule {
             config,
             names: Names::unused_in(&plan)?,
         };
-        let plan = rewrite.plan(plan, &[])?;
+        let before = Arc::clone(plan.schema());
+        let plan = restored(rewrite.plan(plan, &[])?, &before)?;
         plan.apply_with_subqueries(|plan| {
             each_call(plan, &mut |expr| {
                 let call = Call::read(expr)?;
@@ -269,11 +270,21 @@ impl Rewrite<'_> {
                 join.with_new_exprs(join.expressions(), vec![left, right])?
             }
             plan => {
-                plan.map_children(|child| self.plan(child, outer).map(Transformed::yes))?
-                    .data
+                let widens = lets_columns_through(&plan);
+                let plan = plan.map_children(|child| {
+                    let before = Arc::clone(child.schema());
+                    let child = self.plan(child, outer)?;
+                    Ok(Transformed::yes(match widens {
+                        true => child,
+                        false => restored(child, &before)?,
+                    }))
+                })?;
+                match widens {
+                    true => plan.data.recompute_schema()?,
+                    false => plan.data,
+                }
             }
         };
-        let before = Arc::clone(plan.schema());
         let scopes = [outer, &[inputs(&plan)]].concat();
         let mut plan = plan
             .map_subqueries(|subquery| self.plan(subquery, &scopes).map(Transformed::yes))?
@@ -290,7 +301,7 @@ impl Rewrite<'_> {
         if let LogicalPlan::Subquery(subquery) = &mut plan {
             subquery.outer_ref_columns = subquery.subquery.all_out_ref_exprs();
         }
-        restored(plan, &before)
+        Ok(plan)
     }
 
     fn linked(&mut self, plan: LogicalPlan, outer: Scopes) -> Result<LogicalPlan> {
@@ -364,10 +375,16 @@ impl Rewrite<'_> {
                 return Ok(Transformed::no(expr));
             }
             let mut call = Call::read(&expr)?;
+            let chosen = call
+                .selector
+                .exists(|expr| Ok(matches!(expr, Expr::Case(_))))?;
             call.selector = self.simplified(call.selector)?;
             if let Some(selector) = text(&call.selector) {
-                page::selector(selector).map_err(DataFusionError::Plan)?;
-                return Ok(Transformed::yes(call.with(selector)));
+                return match page::selector(selector) {
+                    Ok(_) => Ok(Transformed::yes(call.with(selector))),
+                    Err(_) if chosen => Ok(Transformed::no(expr)),
+                    Err(error) => plan_err!("{error}"),
+                };
             }
             let Some(mut known) = known(&call.selector, &near, outer) else {
                 return Ok(Transformed::no(expr));
@@ -602,6 +619,17 @@ fn one_of(call: &Call, known: &BTreeSet<String>) -> Expr {
 
 fn inputs(plan: &LogicalPlan) -> Vec<LogicalPlan> {
     plan.inputs().into_iter().cloned().collect()
+}
+
+fn lets_columns_through(plan: &LogicalPlan) -> bool {
+    target::joins_items(plan)
+        || matches!(
+            plan,
+            LogicalPlan::Projection(_)
+                | LogicalPlan::Aggregate(_)
+                | LogicalPlan::SubqueryAlias(_)
+                | LogicalPlan::Distinct(Distinct::On(_))
+        )
 }
 
 fn is_lateral(plan: &LogicalPlan) -> bool {

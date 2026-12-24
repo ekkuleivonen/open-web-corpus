@@ -101,7 +101,7 @@ pub(super) fn resolve(
         Some(Expr::Column(_) | Expr::OuterReferenceColumn(..)) | None => named.first().cloned(),
         Some(_) => None,
     };
-    let item = |(input, at): Place| (input, item_of(&inputs[input], at, ours));
+    let item = |(input, at): Place| (input, item_of(&inputs[input], at));
     let items: Vec<_> = places.iter().map(|&place| item(place)).collect();
     let captures: Vec<Place> = inputs
         .iter()
@@ -161,16 +161,13 @@ fn only_node(inputs: &[LogicalPlan], ours: &str) -> std::result::Result<Option<S
     for (input, plan) in inputs.iter().enumerate() {
         for (item, reads) in items(plan, ours) {
             let nodes: Vec<usize> = shown(plan, "node_index")
-                .filter(|&at| item_of(plan, at, ours) == item)
+                .filter(|&at| item_of(plan, at) == item)
                 .collect();
             if nodes.is_empty() {
                 hidden.extend(reads.into_iter().map(|path| Shown::Row(input, path)));
                 continue;
             }
-            let from_dom = |&at: &usize| match first_shown(plan, at).0 {
-                LogicalPlan::TableScan(scan) => corpus_table(scan) == Some("dom"),
-                _ => false,
-            };
+            let from_dom = |&at: &usize| shows_a_dom_node(plan, at);
             let kind = match reads.is_empty() && !nodes.iter().any(from_dom) {
                 true => &mut others,
                 false => &mut of_dom,
@@ -188,20 +185,27 @@ fn only_node(inputs: &[LogicalPlan], ours: &str) -> std::result::Result<Option<S
     }
 }
 
-fn joins_items(plan: &LogicalPlan, ours: &str) -> bool {
+fn shows_a_dom_node(plan: &LogicalPlan, at: usize) -> bool {
+    match first_shown(plan, at) {
+        (LogicalPlan::TableScan(scan), _) => corpus_table(scan) == Some("dom"),
+        (LogicalPlan::Union(union), at) => {
+            let mut inputs = union.inputs.iter();
+            inputs.all(|input| shows_a_dom_node(input, at))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn joins_items(plan: &LogicalPlan) -> bool {
     match plan {
         LogicalPlan::Join(_) => true,
         LogicalPlan::SubqueryAlias(_) => false,
-        LogicalPlan::Projection(projection) => {
-            let mut fields = projection.input.schema().fields().iter();
-            fields.any(|field| field.name().starts_with(ours))
-        }
         plan => keeps_rows(plan),
     }
 }
 
 fn items(plan: &LogicalPlan, ours: &str) -> Vec<(Vec<usize>, Vec<Vec<usize>>)> {
-    if !joins_items(plan, ours) {
+    if !joins_items(plan) {
         return match plan {
             LogicalPlan::SubqueryAlias(alias) if alias.alias.table().starts_with(ours) => vec![],
             plan => vec![(Vec::new(), dom_reads(plan, ours))],
@@ -222,10 +226,10 @@ fn items(plan: &LogicalPlan, ours: &str) -> Vec<(Vec<usize>, Vec<Vec<usize>>)> {
     inputs.iter().flat_map(|&input| under(input)).collect()
 }
 
-fn item_of(plan: &LogicalPlan, at: usize, ours: &str) -> Vec<usize> {
+fn item_of(plan: &LogicalPlan, at: usize) -> Vec<usize> {
     match below(plan, at) {
-        Some((input, at)) if joins_items(plan, ours) => {
-            let mut item = item_of(plan.inputs()[input], at, ours);
+        Some((input, at)) if joins_items(plan) => {
+            let mut item = item_of(plan.inputs()[input], at);
             item.insert(0, input);
             item
         }
@@ -278,14 +282,13 @@ fn sides(join: &Join) -> &'static [usize] {
 }
 
 pub(super) fn first_shown(plan: &LogicalPlan, at: usize) -> (&LogicalPlan, usize) {
+    let column = |exprs: &[Expr], input: &LogicalPlan| match exprs.get(at)?.clone().unalias() {
+        Expr::Column(column) => Some((0, input.schema().maybe_index_of_column(&column)?)),
+        _ => None,
+    };
     let within = match plan {
-        LogicalPlan::Aggregate(aggregate) => match aggregate.group_expr.get(at) {
-            Some(Expr::Column(column)) => {
-                let at = aggregate.input.schema().maybe_index_of_column(column);
-                at.map(|at| (0, at))
-            }
-            _ => None,
-        },
+        LogicalPlan::Aggregate(aggregate) => column(&aggregate.group_expr, &aggregate.input),
+        LogicalPlan::Distinct(Distinct::On(on)) => column(&on.select_expr, &on.input),
         LogicalPlan::Distinct(Distinct::All(_)) => Some((0, at)),
         plan => below(plan, at),
     };

@@ -1002,6 +1002,56 @@ const SHAPES: &[(&str, Option<&str>)] = &[
         "SELECT count(*) FROM (SELECT DISTINCT ON (capture_id) capture_id, node_index FROM dom WHERE css('h2') ORDER BY capture_id, node_index) x WHERE css('h2')",
         Some("SELECT count(DISTINCT capture_id) FROM dom WHERE kind = 'element' AND name = 'h2'"),
     ),
+    (
+        "SELECT css('a') AS x, css(node_index, 'a') AS y, count(*) FROM (SELECT capture_id, node_index + 1 AS node_index, css('a') AS link FROM dom WHERE name = 'a') WHERE link GROUP BY x, y",
+        Some(
+            "SELECT n.kind = 'element' AND coalesce(n.name = 'a', false) AS x, n.kind = 'element' AND coalesce(n.name = 'a', false) AS y, count(*) FROM dom d JOIN dom n ON n.capture_id = d.capture_id AND n.node_index = d.node_index + 1 WHERE d.name = 'a' GROUP BY x, y",
+        ),
+    ),
+    (
+        "SELECT css(node_index, 'title') AS x, css(node_index + 0, 'title') AS y, flag, count(*) FROM (SELECT a.node_index, b.capture_id, css(a.node_index, 'title') AS flag FROM dom a CROSS JOIN (SELECT max(capture_id) AS capture_id FROM captures) b WHERE a.name = 'title' AND a.node_index > 9) GROUP BY x, y, flag",
+        Some(
+            "SELECT CASE WHEN n.node_index IS NOT NULL THEN n.kind = 'element' AND coalesce(n.name = 'title', false) END AS x, CASE WHEN n.node_index IS NOT NULL THEN n.kind = 'element' AND coalesce(n.name = 'title', false) END AS y, true AS flag, count(*) FROM dom a LEFT JOIN dom n ON n.capture_id = (SELECT max(capture_id) FROM captures) AND n.node_index = a.node_index WHERE a.name = 'title' AND a.node_index > 9 GROUP BY x, y",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT CAST(NULL AS varchar) AS capture_id, node_index, css('h2') AS flag FROM dom) WHERE css(node_index, 'h2') IS NULL AND css('h2') IS NULL",
+        Some("SELECT count(*) FROM dom"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, node_index FROM dom WHERE css('h2') AND css(lower(name))) WHERE css('h2') AND css(node_index, '*')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT DISTINCT ON (capture_id) capture_id, node_index FROM dom WHERE name = 'h2' ORDER BY capture_id, node_index) d JOIN (SELECT DISTINCT ON (capture_id) capture_id, node_index FROM links ORDER BY capture_id, node_index) l USING (capture_id) WHERE css('h2')",
+        Some(
+            "SELECT count(DISTINCT d.capture_id) FROM dom d JOIN links l USING (capture_id) WHERE d.name = 'h2'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, node_index FROM dom WHERE name = 'h2' UNION ALL SELECT capture_id, node_index FROM dom WHERE name = 'title') d CROSS JOIN (SELECT node_index FROM links LIMIT 1) l WHERE css('h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE false AND css(CASE WHEN true THEN 'a:hover' ELSE 'a' END)",
+        Some("SELECT count(*) FROM dom WHERE 1 = 0"),
+    ),
+    (
+        "SELECT capture_id, node_index FROM dom WHERE css('h2') UNION SELECT capture_id, node_index FROM dom WHERE css(lower(coalesce(name, 'zz'))) AND name = 'title'",
+        Some(
+            "SELECT capture_id, node_index FROM dom WHERE kind = 'element' AND name IN ('h2', 'title')",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT DISTINCT * FROM (SELECT capture_id, name FROM dom WHERE css('li')))",
+        Some("SELECT count(DISTINCT capture_id) FROM dom WHERE kind = 'element' AND name = 'li'"),
+    ),
+    (
+        "SELECT c.url FROM captures c WHERE c.capture_id IN (SELECT capture_id FROM dom WHERE css('h2') AND css('h' || '2') AND css(name))",
+        Some(
+            "SELECT DISTINCT c.url FROM captures c JOIN dom d USING (capture_id) WHERE d.kind = 'element' AND d.name = 'h2'",
+        ),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
