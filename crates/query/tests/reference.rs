@@ -1023,6 +1023,7 @@ struct RefCapture {
     query: Option<String>,
     requested_url: String,
     redirect_url: Option<String>,
+    follows: Option<String>,
     observed_at_nanos: i64,
     observed_at: String,
     response_time: Option<i64>,
@@ -1066,6 +1067,7 @@ fn create_reference_schema(conn: &Connection) {
             query TEXT,
             requested_url TEXT,
             redirect_url TEXT,
+            follows TEXT,
             observed_at TEXT,
             response_time INTEGER,
             http_status INTEGER,
@@ -1202,6 +1204,10 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 .and_then(|u| u.query().map(str::to_owned)),
             requested_url: stored.record.requested_url.clone(),
             redirect_url: stored.record.redirect_url.clone(),
+            follows: stored
+                .record
+                .follows
+                .map(|id| id.iter().map(|b| format!("{b:02x}")).collect()),
             observed_at_nanos: stored.record.observed_at,
             observed_at,
             response_time: stored
@@ -1223,7 +1229,7 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
         };
 
         conn.execute(
-            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+            "INSERT INTO captures VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
             params![
                 rc.capture_id,
                 rc.url,
@@ -1233,6 +1239,7 @@ fn populate_reference_db(captures: &[StoredCapture], peer: &str) -> Connection {
                 rc.query,
                 rc.requested_url,
                 rc.redirect_url,
+                rc.follows,
                 rc.observed_at,
                 rc.response_time,
                 rc.http_status,

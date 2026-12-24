@@ -1433,7 +1433,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
             state: crawlState,
             watch,
             message: stringField(parsed, "message"),
-            captured: numberField(parsed, "captured"),
+            captured: numberField(parsed, "pages"),
             capped: typeof parsed.capped === "boolean" ? parsed.capped : null,
           };
           if (existingIndex >= 0) {

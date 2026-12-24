@@ -365,13 +365,23 @@ export function AgentScreen({
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [mentionActiveIndex, setMentionActiveIndex] = useState<number>(0);
 
+  const refreshHarnessesRef = useRef(false);
   const harnessesQuery = useQuery({
     queryKey: ["agent", "harnesses"],
-    queryFn: () => agentBridge.harnesses(),
+    queryFn: () => {
+      const refresh = refreshHarnessesRef.current;
+      refreshHarnessesRef.current = false;
+      return agentBridge.harnesses(refresh);
+    },
     networkMode: "always",
     staleTime: 30_000,
     retry: false,
   });
+
+  const rescanHarnesses = useCallback(() => {
+    refreshHarnessesRef.current = true;
+    void harnessesQuery.refetch();
+  }, [harnessesQuery]);
 
   const harnesses = harnessesQuery.data ?? [];
   const availableHarnesses = useMemo(() => harnesses.filter((item) => item.available), [harnesses]);
@@ -387,13 +397,17 @@ export function AgentScreen({
   const noHarnessAvailable = !harnessesQuery.isPending && availableHarnesses.length === 0;
 
   useEffect(() => {
-    if (!active || !noHarnessAvailable) return;
+    if (!active || tab.sessionId !== null) return;
     const onFocus = () => {
-      void harnessesQuery.refetch();
+      if (noHarnessAvailable) {
+        rescanHarnesses();
+      } else {
+        void harnessesQuery.refetch();
+      }
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [active, noHarnessAvailable, harnessesQuery]);
+  }, [active, tab.sessionId, noHarnessAvailable, rescanHarnesses, harnessesQuery]);
 
   const corpus = useStartPageCorpus(scope, active && tab.items.length === 0 && tab.contexts.length === 0);
   const liveChips = buildAgentCorpusChips(corpus);
@@ -729,7 +743,7 @@ export function AgentScreen({
                         : null
                     }
                     busy={harnessesQuery.isFetching}
-                    onRescan={() => void harnessesQuery.refetch()}
+                    onRescan={rescanHarnesses}
                     onOpenBrowse={() => setResearchView("browse", currentId)}
                   />
                 ) : (
@@ -1225,7 +1239,7 @@ export function AgentScreen({
                       size="sm"
                       variant="outline"
                       disabled={harnessesQuery.isFetching}
-                      onClick={() => void harnessesQuery.refetch()}
+                      onClick={rescanHarnesses}
                     >
                       <RefreshCw className={harnessesQuery.isFetching ? "animate-spin" : undefined} />
                       Rescan harnesses

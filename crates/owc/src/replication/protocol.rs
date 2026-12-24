@@ -49,7 +49,6 @@ pub(super) enum Session {
     Follow(String, super::Hash, Option<owc_store::ArchiveChunk>, u32),
     Split(super::keep::Delivery),
     Requests,
-    Progress(owc_store::SavedCrawl, Option<i64>, u32),
     Sql(super::sql::Job),
 }
 
@@ -754,6 +753,10 @@ impl Replication {
                     .await?;
                 return Ok(None);
             }
+            if first == [super::status::PROGRESS] {
+                self.serve_progress(&mut rx, &mut tx).await?;
+                return Ok(None);
+            }
             let mut bytes = first.to_vec();
             bytes.extend(
                 timeout(HANDSHAKE, rx.read_to_end(MAX_METADATA + version.len() - 1)).await??,
@@ -890,9 +893,6 @@ impl Replication {
             Session::Follow(site, known, prefix, count) => {
                 self.serve_follow(conn, tx, site, known, prefix, count)
                     .await
-            }
-            Session::Progress(crawl, end, segment) => {
-                self.serve_progress(tx, crawl, end, segment).await
             }
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,

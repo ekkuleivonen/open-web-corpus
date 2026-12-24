@@ -13,7 +13,7 @@ import { RecentLogs } from "@/features/peer/details";
 import { inspection, members } from "@/features/peer/fleet";
 import type { Member, PeerStatus, Scope, CrawlStatus } from "@/lib/control";
 import { copyText } from "@/lib/native";
-import { formatNumber } from "@/lib/text";
+import { count, formatNumber } from "@/lib/text";
 import { type Crawl, type Status, duration, statuses, timestamp } from "./history";
 import { CaptureDetails } from "./capture-details";
 import { PeerId } from "./display";
@@ -166,13 +166,16 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
             indexed={crawl.indexed}
             awaiting={progress?.awaiting_indexing ?? 0}
             captured={crawl.saved}
+            places={progress?.places}
             limit={limit}
             active={crawl.status === "StillCollecting"}
             tiles={40}
             size="sm"
           />
         )}
-        {crawl.saved !== null && progress?.over_limit != null && <p className="type-telemetry text-[11px] text-muted-foreground">{progress.partial ? "At least " : ""}{formatNumber(progress.over_limit)} over limit</p>}
+        {crawl.saved !== null && progress && progress.redirects + progress.flagged > 0 && <p className="type-telemetry text-[11px] text-muted-foreground">{count(progress.redirects, "redirect")} · {formatNumber(progress.flagged)} flagged</p>}
+        {progress?.moved && <p className="text-xs wrap-anywhere">The starting page has moved to {progress.moved}, outside the pattern. Start a crawl there for more.</p>}
+        {progress?.lost && <p className="text-xs">The redirects from the starting page do not lead to a page.</p>}
         {crawl.indexed !== null && progress && <p className="type-telemetry text-[11px] text-muted-foreground">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
         <div className="flex flex-wrap gap-2">
           {research && pattern && (

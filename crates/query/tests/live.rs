@@ -1108,11 +1108,13 @@ async fn a_redirect_target_answers_the_same_site_question_on_writer_and_holder()
     ] {
         store.finish_index(segment).unwrap();
         build_missing_rows(dir, &AtomicBool::new(false)).unwrap();
-        let sql = "SELECT url, capture_id FROM captures WHERE site = 'second.test'";
+        let sql = "SELECT url, capture_id, follows FROM captures WHERE site = 'second.test'";
         answers.push(rows_of(ask(dir, sql, limits(), &Readers::new()).await.unwrap()).await);
     }
     assert_eq!(answers[1].len(), 1);
     assert_eq!(answers[0], answers[1]);
+    let parent: String = redirect.id().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(answers[0][0][2], Value::Text(parent));
 }
 
 #[tokio::test]

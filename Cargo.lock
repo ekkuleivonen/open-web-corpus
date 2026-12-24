@@ -4676,7 +4676,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "owc"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "anstream",
  "anstyle",
@@ -4724,9 +4724,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "sha2",
  "sysinfo",
- "tar",
  "tempfile",
  "textwrap",
  "tokio",
@@ -4735,43 +4733,37 @@ dependencies = [
  "tracing",
  "url",
  "zeroize",
- "zip",
 ]
 
 [[package]]
 name = "owc-address"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-ai"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "agent-client-protocol",
- "flate2",
  "owc-control",
- "reqwest",
  "serde",
  "serde_json",
- "sha2",
- "tar",
  "tempfile",
  "tokio",
- "zip",
 ]
 
 [[package]]
 name = "owc-body"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "owc-browser"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "anyhow",
  "chromiumoxide",
@@ -4791,7 +4783,7 @@ dependencies = [
 
 [[package]]
 name = "owc-control"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "minicbor",
  "serde",
@@ -4802,7 +4794,7 @@ dependencies = [
 
 [[package]]
 name = "owc-crawl"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "anyhow",
  "blake3",
@@ -4823,7 +4815,7 @@ dependencies = [
 
 [[package]]
 name = "owc-fetcher"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "bytes",
  "html5ever",
@@ -4843,7 +4835,7 @@ dependencies = [
 
 [[package]]
 name = "owc-flagger"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "owc-parse",
  "serde_json",
@@ -4852,7 +4844,7 @@ dependencies = [
 
 [[package]]
 name = "owc-keys"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "iroh-base",
  "serde",
@@ -4861,7 +4853,7 @@ dependencies = [
 
 [[package]]
 name = "owc-logs"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4872,7 +4864,7 @@ dependencies = [
 
 [[package]]
 name = "owc-parse"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "encoding_rs",
  "html5ever",
@@ -4887,7 +4879,7 @@ dependencies = [
 
 [[package]]
 name = "owc-query"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "async-trait",
  "datafusion",
@@ -4914,14 +4906,14 @@ dependencies = [
 
 [[package]]
 name = "owc-ranking"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "owc-store"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -4955,7 +4947,7 @@ dependencies = [
 
 [[package]]
 name = "owc-update"
-version = "0.1.24"
+version = "0.1.25"
 dependencies = [
  "anyhow",
  "flate2",
@@ -7124,12 +7116,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
-name = "typed-path"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
-
-[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8157,26 +8143,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zip"
-version = "9.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9fffaf455379727f22cc7e9c3cbb53957829e61d7d92d8462d626e7f9114d304"
-dependencies = [
- "constant_time_eq 0.6.2",
- "crc32fast",
- "flate2",
- "getrandom 0.4.3",
- "indexmap 2.14.2",
- "libc",
- "memchr",
- "nix 0.32.0",
- "typed-path",
- "windows-sys 0.101.0",
- "zeroize",
- "zopfli",
-]
-
-[[package]]
 name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8187,18 +8153,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zopfli"
-version = "0.8.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
-dependencies = [
- "bumpalo",
- "crc32fast",
- "log",
- "simd-adler32",
-]
 
 [[package]]
 name = "zstd"

@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 29;
+pub const PROTOCOL_VERSION: u32 = 30;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -427,8 +427,16 @@ pub struct CrawlStatus {
     pub partial: bool,
     #[n(10)]
     pub captures: u64,
-    #[n(11)]
-    pub over_limit: Option<u64>,
+    #[n(30)]
+    pub places: u64,
+    #[n(26)]
+    pub redirects: u64,
+    #[n(27)]
+    pub flagged: u64,
+    #[n(28)]
+    pub moved: Option<String>,
+    #[n(29)]
+    pub lost: bool,
     #[n(12)]
     pub awaiting_indexing: u64,
     #[n(13)]
@@ -490,10 +498,26 @@ pub struct CrawlReport {
     pub not_shown: u64,
     #[n(1)]
     pub captured: u64,
+    #[n(7)]
+    pub redirects: u64,
+    #[n(8)]
+    pub flagged: u64,
+    #[n(9)]
+    pub moved: Option<String>,
+    #[n(10)]
+    pub lost: bool,
     #[n(2)]
     pub capped: bool,
     #[n(4)]
     pub pattern: String,
+}
+
+impl CrawlReport {
+    pub fn pages(&self) -> u64 {
+        self.captured
+            .saturating_sub(self.redirects)
+            .saturating_sub(self.flagged)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

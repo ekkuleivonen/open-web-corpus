@@ -194,7 +194,11 @@ export type CrawlStatus = Crawl & {
   captures: number;
   ready_captures: number;
   awaiting_indexing: number;
-  over_limit: number | null;
+  places: number;
+  redirects: number;
+  flagged: number;
+  moved: string | null;
+  lost: boolean;
   crawl_copies: number;
   end_note_copies: number;
   dispatchers: number;

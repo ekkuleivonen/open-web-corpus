@@ -16,7 +16,7 @@ const fleetCrawl = {
   began: "1798000000123456789", limit: 10, starter: "vps", fleet_id: "mine",
 };
 const progress = {
-  state: "Finished", partial: false, captures: 12, ready_captures: 9, awaiting_indexing: 3, over_limit: 2,
+  state: "Finished", partial: false, captures: 12, ready_captures: 9, awaiting_indexing: 3, places: 10, redirects: 2, flagged: 1, moved: null, lost: false,
   ended: "1798000060123456789", updated: "1798000060123456789", archive_answered: 2, archivers: 2,
   archive_copies: 1, archive_fleets: 1, indexers: 1, index_answered: 1, crawl_copies: 2, end_note_copies: 1,
   dispatchers: 2, dispatch_answered: 2, holders: [{ peer_id: "vps", job: "Both", ready: 9, archived: 12 }],
@@ -284,22 +284,24 @@ const detailImports = {
 };
 const peer = { peerId: "here", fleetId: "mine", fleetIds: { here: "mine", vps: "mine" }, networkId: "test" };
 
-test("a lifecycle survives missing replies without claiming zero captures, indexing or excess", () => {
+test("a lifecycle survives missing replies without claiming zero captures or indexing", () => {
   const { CrawlDetails } = load("details", detailImports);
   const show = (status, starter = "vps") => renderToStaticMarkup(createElement(CrawlDetails, {
     crawl: summary({ ...fleetCrawl, starter }, status), peer, now: 1798000123000,
   }));
-  const none = { ...progress, partial: true, archive_answered: 0, over_limit: null, captures: 0, ready_captures: 0 };
+  const none = { ...progress, partial: true, archive_answered: 0, places: 0, redirects: 0, flagged: 0, moved: null, lost: false, captures: 0, ready_captures: 0 };
   for (const state of ["StillCollecting", "LimitReached", "Finished"]) {
     const html = show({ ...none, state });
     assert.ok(html.includes(history.statuses[state] + " · Partial"));
     assert.match(html, /Saved<\/div><div[^>]*>Progress unknown<.*Indexed<\/div><div[^>]*>—</);
-    assert.doesNotMatch(html, /over limit|awaiting indexing/);
+    assert.doesNotMatch(html, /redirects|awaiting indexing/);
   }
   const noIndex = { ...progress, partial: true, index_answered: 0, ready_captures: 0 };
-  assert.match(show(noIndex), /Saved<\/div><div[^>]*>12<.*Indexing unknown.*At least 2 over limit/);
+  assert.match(show(noIndex), /Saved<\/div><div[^>]*>12<.*Indexing unknown.*2 redirects · 1 flagged/);
   assert.match(show({ ...noIndex, indexers: 0 }), /Indexed<\/div><div[^>]*>0</);
-  assert.match(show(progress, "here"), /Indexed<\/div><div[^>]*>9<.*2 over limit.*href="\/logs".*Crawl copies2 of 2.*End note copies1 of 2.*Archiver replies2 of 2.*Both/);
+  assert.match(show(progress, "here"), /Indexed<\/div><div[^>]*>9<.*2 redirects · 1 flagged.*href="\/logs".*Crawl copies2 of 2.*End note copies1 of 2.*Archiver replies2 of 2.*Both/);
+  assert.match(show({ ...progress, moved: "https://new.example/" }), /has moved to https:\/\/new\.example\/, outside the pattern/);
+  assert.match(show({ ...progress, lost: true }), /do not lead to a page/);
   assert.match(show({ ...progress, crawl_copies: 1 }), /Crawl copies1 of 2 · Not durable yet/);
   assert.match(show({ ...progress, archivers: 3 }), /Archive copies1 of 3 · Not durable yet/);
   assert.match(show(none), /Archive copiesUnknown/);
@@ -460,4 +462,15 @@ test("choosing an interval updates both readings and keeps the selected fetchers
   assert.deepEqual([...document.querySelectorAll('[role="img"]')].map((c) => c.getAttribute("aria-label")), ["Fetching peers: 0 to 1"]);
   assert.equal(slider.value, "0");
   assert.equal(document.querySelector("tbody td:nth-child(2)").textContent, "180");
+});
+
+test("the crawl meter fills by places used, not by captures", () => {
+  const { CrawlTileMeter } = loader({})("@/components/tile-meters");
+  const lit = (props) => {
+    const html = renderToStaticMarkup(createElement(CrawlTileMeter, { active: true, tiles: 10, ...props }));
+    return [html.split("bg-foreground/90").length - 1, html.split("bg-foreground/34").length - 1];
+  };
+  assert.deepEqual(lit({ indexed: 10, awaiting: 0, captured: 10, places: 5, limit: 10 }), [5, 0]);
+  assert.deepEqual(lit({ indexed: 5, awaiting: 5, captured: 10, places: 4, limit: 10 }), [2, 2]);
+  assert.deepEqual(lit({ indexed: 5, awaiting: 0, captured: 5, limit: 10 }), [5, 0]);
 });

@@ -28,8 +28,17 @@ export function formatCrawlWakeupPrompt(
 ): string {
   const outcome = status.state === "LimitReached" ? "reached its page limit" : "finished";
   const parts: string[] = [
-    `Crawl ${crawlKey} ${outcome}: ${count(status.captures, "captured page")}, ${formatNumber(status.ready_captures)} indexed, ${formatNumber(status.awaiting_indexing)} awaiting indexing.`,
+    `Crawl ${crawlKey} ${outcome}: ${count(status.captures - status.redirects - status.flagged, "captured page")}, ${formatNumber(status.ready_captures)} indexed, ${formatNumber(status.awaiting_indexing)} awaiting indexing.`,
   ];
+  if (status.redirects + status.flagged > 0) {
+    parts.push(`It also saved ${count(status.redirects, "redirect")} and ${count(status.flagged, "flagged capture")}.`);
+  }
+  if (status.moved) {
+    parts.push(`The starting page has moved to ${status.moved}, outside the pattern. Start a crawl there for more.`);
+  }
+  if (status.lost) {
+    parts.push("The redirects from the starting page do not lead to a page.");
+  }
   if (stalledIndexing && status.awaiting_indexing > 0) {
     parts.push("Indexing has not progressed recently; continue with the ready captures and note what is still awaiting indexing.");
   } else {
