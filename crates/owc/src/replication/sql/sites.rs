@@ -58,7 +58,7 @@ impl Replication {
         };
         if segment > 0
             && !self
-                .segment_count(root)
+                .segment_count_to_read(root)
                 .await
                 .is_ok_and(|count| segment < count)
         {

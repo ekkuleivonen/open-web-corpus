@@ -335,3 +335,50 @@ async fn both_sides_of_a_comparison_between_subqueries_ask_their_own_site() -> R
     assert_eq!(rows, [[Value::Boolean(true)]]);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_first_archiver_hides_no_page_and_reports_no_empty_segment_as_missing() -> Result<()>
+{
+    let ([a, b, c, reader], stores) = peers().await?;
+    let all = [&a, &b, &c, &reader];
+    for peer in all {
+        for other in all {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
+    }
+    a.service.raise_segment_count(SITE, 4).await?;
+    let addresses = |segment| {
+        (0..)
+            .map(|n| format!("https://example.com/{n}"))
+            .filter(move |url| owc_ranking::segment_of_address(url, 4) == segment)
+    };
+    for segment in 0..2 {
+        let key = owc_ranking::segment_key(SITE, segment);
+        let url = addresses(segment).next().unwrap();
+        for store in &stores[..2] {
+            add_to(store, &Segment::from_key(&key), &url, 1, "words")?;
+        }
+    }
+    for (peer, store) in all.into_iter().zip(&stores) {
+        build(peer, store, RowsPolicy::default()).await?;
+        build_text(peer, store)?;
+        let board = offers(&[c.id(), a.id(), b.id()]);
+        peer.service.keep.refresh(board);
+    }
+    assert_eq!(reader.service.keep.archivers(SITE)[0], c.id());
+    let sql = "SELECT count(*) FROM search('words') WHERE site = 'example.com'";
+    for holds_a_capture in [false, true] {
+        if holds_a_capture {
+            add(&stores[2], &addresses(0).nth(1).unwrap(), 1, "other")?;
+        }
+        let run = start(&reader, sql).await?;
+        let QueryStatus::Holders { missing, .. } = run.status.clone() else {
+            panic!("the question read no site")
+        };
+        assert_eq!(missing, Vec::<String>::new());
+        assert_eq!(collect(run).await?.0, [[Value::Integer(2)]]);
+    }
+    Ok(())
+}

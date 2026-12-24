@@ -4,7 +4,11 @@ use futures::{StreamExt, stream};
 use iroh::{EndpointId, SecretKey, Signature};
 use owc_ranking::{is_valid_segment_count, split_segment_key};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering};
+use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering, time::Duration};
+use tokio::time::Instant;
+
+const SLOW: Duration = Duration::from_secs(1);
+const SKIP_SILENT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Action {
@@ -154,25 +158,46 @@ impl Replication {
         Ok((!record.witnesses.is_empty()).then_some(record.count))
     }
 
-    async fn read_segments(&self, key: &str) -> Result<SegmentRecord> {
+    async fn read_segments(&self, site: &str) -> Result<SegmentRecord> {
         let own = self.endpoint.id();
-        let mut unknown = None;
-        for id in self.keep.archivers(root(key)?.0) {
-            if unknown.is_some() && self.unreachable.lock().unwrap().contains(&id) {
-                continue;
-            }
+        let (mut whole, mut unknown, mut failed) = (0, 0, 0);
+        for id in self.keep.archivers(root(site)?.0) {
+            let started = Instant::now();
             let reply = if id == own {
-                self.answer_segments(own, key, Action::Read).await
+                self.answer_segments(own, site, Action::Read).await
+            } else if self.was_silent(id) {
+                failed += 1;
+                continue;
             } else {
-                self.ask_about_segments(id, key, Action::Read).await
+                self.ask_about_segments(id, site, Action::Read).await
             };
             match reply {
-                Ok(Reply::Segments(record)) => return Ok(record),
-                Ok(Reply::Missing) => unknown = Some(SegmentRecord::new(1)),
-                _ => {}
+                Ok(Reply::Segments(record)) if !record.witnesses.is_empty() => return Ok(record),
+                Ok(Reply::Segments(_)) => whole += 1,
+                Ok(_) => unknown += 1,
+                Err(_) => {
+                    failed += 1;
+                    if started.elapsed() > SLOW {
+                        let mut silent = self.silent_archivers.lock().unwrap();
+                        silent.insert(id, Instant::now());
+                    }
+                }
+            }
+            if whole == 2 {
+                break;
             }
         }
-        unknown.with_context(|| format!("no root archiver confirmed the segment count for {key}"))
+        ensure!(
+            whole > 0 || (unknown > 0 && failed == 0),
+            "no holder could be read for {site}: no root archiver confirmed the segment count"
+        );
+        Ok(SegmentRecord::new(1))
+    }
+
+    fn was_silent(&self, id: EndpointId) -> bool {
+        let mut silent = self.silent_archivers.lock().unwrap();
+        silent.retain(|_, at| at.elapsed() < SKIP_SILENT);
+        silent.contains_key(&id)
     }
 
     pub(super) async fn answer_segments(

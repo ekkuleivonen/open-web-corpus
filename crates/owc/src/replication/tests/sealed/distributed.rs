@@ -294,6 +294,7 @@ async fn a_named_question_rechecks_the_count_but_not_declined_indexes_after_a_di
     let mut run = start(&reader, COUNT_SITE).await?;
     assert_eq!(run.workers(), [b.id()]);
     b.router.shutdown().await?;
+    let before = reader.service.traffic.lock().unwrap().len();
     let error = run.next_rows().await.unwrap_err();
     let run = run
         .restart(
@@ -305,16 +306,11 @@ async fn a_named_question_rechecks_the_count_but_not_declined_indexes_after_a_di
         )
         .await
         .map_err(anyhow::Error::msg)?;
-    let asked: Vec<_> = reader
-        .service
-        .traffic
-        .lock()
-        .unwrap()
+    let asked: Vec<_> = reader.service.traffic.lock().unwrap()[before..]
         .iter()
         .map(|(id, _)| *id)
         .collect();
-    let root = reader.service.keep.archivers(SITE)[0];
-    assert_eq!(asked, [root, a.id(), b.id(), root]);
+    assert_eq!(asked, [a.id()], "only the segment count is asked for again");
     assert!(run.status.to_string().contains(&reader.id().to_string()));
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     Ok(())
@@ -584,14 +580,11 @@ async fn a_named_site_uses_the_first_holder_even_with_fewer_free_workers() -> Re
     ];
     let _one = first.service.sql.workers.try_acquire()?;
     answered_by(&asker, &first).await?;
+    let traffic = asker.service.traffic.lock().unwrap().clone();
+    let asked_second = traffic.iter().filter(|(id, _)| *id == second.id());
     assert!(
-        asker
-            .service
-            .traffic
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(id, _)| *id == first.id())
+        asked_second.count() <= 1,
+        "only the segment count needs a second archiver"
     );
     Ok(())
 }

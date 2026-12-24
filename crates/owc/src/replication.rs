@@ -89,6 +89,7 @@ pub(crate) struct Replication {
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     unreachable: Mutex<BTreeSet<EndpointId>>,
+    silent_archivers: Mutex<BTreeMap<EndpointId, tokio::time::Instant>>,
     checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
@@ -208,6 +209,7 @@ impl Replication {
                 .as_ref()
                 .map(|ticket| ticket.endpoint_addr().clone()),
             unreachable: Mutex::default(),
+            silent_archivers: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             used: Arc::new(AtomicU64::new(used)),

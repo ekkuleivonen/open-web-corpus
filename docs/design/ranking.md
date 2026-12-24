@@ -331,7 +331,7 @@ All of this happens inside the algorithm. Code outside it only asks who holds an
 
 ### A big site is cut into segments
 
-**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. An archiver that holds neither the number nor any of the site says so, and a question then tries the next. A delivery does not wait for that: it uses the first answer, and an archiver that knows better redirects it. That happens when a new peer has just become the first archiver. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
+**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A peer that needs it asks them in ranking order. A saved number settles it. Without one, a question asks until two archivers that hold the site say they have no number, or until it has asked them all. If nobody who answers holds the site and someone did not answer, the question fails. An archiver that did not answer is skipped for 30 seconds. A delivery does not wait: it uses the first answer in ranking order, and an archiver that knows better redirects it. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
 
 **The archive and the tables have the same segments.** We size them for the tables. On 125 saved pages the tables took 4.2 times the space of the archive, or 3.3 times without the largest page. The table of page elements, `dom`, took 88% of the table space. So the network setting starts at 256 MiB of sealed archive bytes per segment, about 0.9 to 1.1 GiB of tables.
 
@@ -787,7 +787,7 @@ The desktop app is built with Tauri, which has an updater that installs signed r
 
 - Whoever signs releases can change what every peer does.
 - For a few hours the network is in two halves that do not work together.
-- If the parser changed, every indexer rebuilds its tables after it upgrades. A holder without the archive has to fetch the files again.
+- If the parser changed, every indexer rebuilds its tables after it upgrades. It reads the signed inputs it kept, so nothing is fetched again.
 
 ### Still to decide
 

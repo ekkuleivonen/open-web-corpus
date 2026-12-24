@@ -483,3 +483,43 @@ async fn a_new_first_archiver_that_holds_nothing_yet_does_not_hide_the_other_seg
     assert_eq!(local(&other).await?, 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_question_never_takes_a_site_as_whole_when_nobody_who_answers_knows_it() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let [first, second, third, other] = ranked(&net, &lookup).await;
+    let stores = [first.attach()?, second.attach()?, other.attach()?];
+    first.service.raise_segment_count(SITE, 4).await?;
+    let board = offers(&[other.id(), first.id(), second.id()]);
+    for peer in [&first, &second, &third, &other] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let page = |store: &CrawlStore, site: &str| {
+        let capture = delivery::prepare_capture(store, &format!("https://{site}/"), 1);
+        store.with_store(|s| s.archive_group(&[capture]))
+    };
+    page(&stores[2], SITE)?;
+    assert_eq!(third.service.segment_count_to_read(SITE).await?, 4);
+    for store in &stores[1..] {
+        page(store, "whole.org")?;
+    }
+    first.router.shutdown().await?;
+    assert_eq!(third.service.segment_count_to_read("whole.org").await?, 1);
+    assert_eq!(third.service.segment_count_to_read(SITE).await?, 4);
+    second.router.shutdown().await?;
+    let error = third.service.segment_count_to_read("new.org").await;
+    assert!(
+        error
+            .unwrap_err()
+            .to_string()
+            .contains("no holder could be read")
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(third.service.segment_count_to_read("whole.org").await?, 1);
+    assert!(
+        started.elapsed().as_secs() < 1,
+        "asked silent archivers again"
+    );
+    Ok(())
+}
