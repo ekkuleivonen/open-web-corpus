@@ -1,6 +1,6 @@
 use super::{
     Replication, Request,
-    dispatch::{Crawl as DispatchState, Pending},
+    dispatch::{Crawl as DispatchState, Pending, RankingChanged},
     protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -22,7 +22,11 @@ use owc_fetcher::{
 };
 use owc_store::{SavedCrawl, SignedCapture};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, sync::atomic::Ordering, time::Duration};
+use std::{
+    collections::HashSet,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Duration,
+};
 use tokio::{
     sync::{OwnedSemaphorePermit, mpsc},
     time::{Instant, timeout, timeout_at},
@@ -40,6 +44,35 @@ const MAX_BACKOFF: Duration = Duration::from_secs(1);
 enum Fetcher {
     Own(usize),
     Peer(OwnedSemaphorePermit, ConnectionRef, SendStream, RecvStream),
+}
+
+#[derive(Default)]
+pub(super) struct Lending {
+    stopped: AtomicBool,
+    loans: AtomicUsize,
+}
+
+impl Lending {
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    fn lend(&self) -> Loan<'_> {
+        self.loans.fetch_add(1, Ordering::Relaxed);
+        Loan(self)
+    }
+
+    fn all_returned(&self) -> bool {
+        self.loans.load(Ordering::Relaxed) == 0
+    }
+}
+
+struct Loan<'a>(&'a Lending);
+
+impl Drop for Loan<'_> {
+    fn drop(&mut self) {
+        self.0.loans.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 pub(super) enum LoanReply {
@@ -461,7 +494,7 @@ impl Replication {
             changes.changed().await?;
         };
         let page = self
-            .collect_address(name, &frontier, address, crawl)
+            .collect_address(name, &frontier, address, crawl, &Lending::default())
             .await?;
         registration.share(&page)?;
         Ok(page.capture)
@@ -504,20 +537,32 @@ impl Replication {
         let mut board = self.keep.board_view();
         let parallel =
             super::routes::CONTACTS.min(self.policy.site_requests_per_second.get() as usize);
+        let lending = Lending::default();
         let mut pending = FuturesUnordered::new();
         let mut dirty = false;
         let mut full = false;
         let mut flush = Instant::now() + Duration::from_millis(50);
-        loop {
+        'collecting: loop {
             changes.borrow_and_update();
-            while links.is_empty() && pending.len() < parallel {
+            while !lending.stopped() && links.is_empty() && pending.len() < parallel {
                 let Some(address) = registration.next_address()? else {
                     break;
                 };
-                pending.push(self.collect_address(&name, &frontier, address, &crawl));
+                pending.push(self.collect_address(&name, &frontier, address, &crawl, &lending));
             }
-            let done = pending.is_empty() && links.is_empty() && !registration.waiting()?;
-            if done || Instant::now() >= flush || (dirty && pending.is_empty() && !links.is_empty())
+            let done = if lending.stopped() && full {
+                lending.all_returned()
+            } else {
+                pending.is_empty()
+                    && links.is_empty()
+                    && !registration.waiting()?
+                    && (!lending.stopped() || registration.pending()?.is_empty())
+            };
+            if (lending.all_returned() || !lending.stopped())
+                && (done
+                    || lending.stopped()
+                    || Instant::now() >= flush
+                    || (dirty && pending.is_empty() && !links.is_empty()))
             {
                 let save = dirty || done;
                 let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
@@ -538,6 +583,7 @@ impl Replication {
                         })
                         .collect();
                     if done {
+                        c.pending.clear();
                         dispatch.end = Some(owc_store::EndNote {
                             site: name.clone(),
                             name: dispatch.crawl.name.clone(),
@@ -558,22 +604,37 @@ impl Replication {
                         continue;
                     }
                 }
-                let ranks = self.keep.dispatchers(&name);
-                let ranks = if ranks.first() == Some(&self.endpoint.id()) {
-                    ranks
-                } else if let Ok((ranks, _)) = self.dispatch_job(&name, state.footprint()?.0).await
-                {
-                    ranks
-                } else {
-                    if !save {
-                        checkpoint(&mut state)?;
+                loop {
+                    let ranks = self.keep.dispatchers(&name);
+                    let leads = !lending.stopped()
+                        && (ranks.first() == Some(&self.endpoint.id())
+                            || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
+                    if !leads && (!lending.all_returned() || (full && !done)) {
+                        lending.stopped.store(true, Ordering::Relaxed);
+                        if lending.all_returned() {
+                            continue 'collecting;
+                        }
+                        break;
                     }
-                    self.hand_back_dispatch(&state, &ranks).await?;
-                    return Ok(None);
-                };
-                if save {
-                    state = self.commit_dispatch(&state, &ranks).await?;
+                    let saved = if !leads {
+                        if !save {
+                            checkpoint(&mut state)?;
+                        }
+                        self.hand_back_dispatch(&state, &ranks).await
+                    } else if save {
+                        self.commit_dispatch(&state, &ranks).await
+                    } else {
+                        break;
+                    };
+                    match saved {
+                        Err(error) if error.is::<RankingChanged>() => continue,
+                        saved => state = saved?,
+                    }
+                    if !leads {
+                        return Ok(None);
+                    }
                     dirty = false;
+                    break;
                 }
                 flush = Instant::now() + Duration::from_millis(50);
             }
@@ -610,15 +671,19 @@ impl Replication {
             } else {
                 let page = tokio::select! {
                     biased;
-                    _ = tokio::time::sleep_until(flush) => continue,
-                    _ = board.changed() => {
-                        if self.keep.dispatchers(&name).is_empty() {
+                    _ = tokio::time::sleep_until(flush), if !lending.stopped() => continue,
+                    _ = board.changed(), if !lending.stopped() => {
+                        if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
                             flush = Instant::now();
                         }
                         continue;
                     }
                     _ = changes.changed(), if pending.is_empty() => continue,
-                    Some(page) = pending.next() => page?,
+                    Some(page) = pending.next() => page,
+                };
+                let page = match page {
+                    Err(_) if lending.stopped() => continue,
+                    page => page?,
                 };
                 let accepted = registration.accept(request, &page)?;
                 (Box::new(page.capture), accepted)
@@ -642,6 +707,7 @@ impl Replication {
         frontier: &Frontier,
         address: Address,
         crawl: &str,
+        lending: &Lending,
     ) -> Result<ResultPage> {
         if let Some(page) = address.previous {
             return Ok(page);
@@ -656,7 +722,7 @@ impl Replication {
             crawl: crawl.to_owned(),
             render_hint: None,
         };
-        self.visit(job, keep).await.map(|v| v.0)
+        self.visit(job, keep, lending).await.map(|v| v.0)
     }
 
     async fn fetch(
@@ -685,13 +751,18 @@ impl Replication {
         Ok((page, outcome))
     }
 
-    pub(super) async fn visit(&self, mut job: Job, keep: bool) -> Result<(ResultPage, Outcome)> {
+    pub(super) async fn visit(
+        &self,
+        mut job: Job,
+        keep: bool,
+        lending: &Lending,
+    ) -> Result<(ResultPage, Outcome)> {
         let helper = self.helper.get().context("fetcher not running")?;
         let name = site(&job.address).context("no site")?;
         let own = self.endpoint.id();
         let dispatching = || -> Result<()> {
             ensure!(
-                self.keep.dispatchers(&name).contains(&own),
+                !lending.stopped() && self.keep.dispatchers(&name).contains(&own),
                 "dispatcher changed for {name}"
             );
             Ok(())
@@ -753,6 +824,7 @@ impl Replication {
                     slot.unused();
                     return Err(e);
                 }
+                let _loan = lending.lend();
                 let permit = if let Fetcher::Own(limit) = fetcher {
                     let Some(permit) = self.fetching.try_acquire(limit) else {
                         slot.unused();
@@ -797,24 +869,9 @@ impl Replication {
                                         && page.capture.id.is_some() == keep
                                 );
                                 if keep {
-                                    let Archive::Saved {
-                                        holder,
-                                        segments,
-                                        copies,
-                                    } = page.capture.archive
-                                    else {
-                                        anyhow::bail!("missing archive receipt");
-                                    };
                                     ensure!(
-                                        copies > 0
-                                            && self
-                                                .confirms_capture(
-                                                    &name,
-                                                    job.address.as_str(),
-                                                    holder,
-                                                    segments
-                                                )
-                                                .await?
+                                        matches!(page.capture.archive, Archive::Saved { copies, .. } if copies > 0),
+                                        "missing archive receipt"
                                     );
                                 }
                                 clock.fetch_max(
@@ -859,6 +916,13 @@ impl Replication {
                         return Ok((page, outcome));
                     }
                     Err(e) => {
+                        tracing::debug!(
+                            site = %name,
+                            address = %job.address,
+                            fetcher = %id,
+                            error = format!("{e:#}"),
+                            "a loan failed"
+                        );
                         last = e;
                         slot.lost();
                         failed_peers.insert(id);

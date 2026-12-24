@@ -123,6 +123,7 @@ pub(super) enum Place {
     Link,
     Borrow,
     Offer,
+    Handover,
 }
 
 type IdleSession = (u64, Arc<Mutex<Option<OwnedSemaphorePermit>>>, Connection);
@@ -255,7 +256,7 @@ impl Requests {
             let entry = places.entry((id, kind)).or_default();
             entry.upgrade().unwrap_or_else(|| {
                 let count = match kind {
-                    Place::Opening => 1,
+                    Place::Opening | Place::Handover => 1,
                     Place::Borrow => routes::CONTACTS,
                     Place::Crawl | Place::Link | Place::Offer => routes::FANOUT,
                 };

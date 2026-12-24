@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from testworld.world import World, WorldTest, run
+from testworld.world import World, WorldTest
 
 
 class BoardWorld(World):
@@ -52,8 +52,7 @@ class PeerBoard(WorldTest):
                 time.sleep(0.1)
 
     def change(self, peer, offer):
-        run("docker", "exec", "-i", self.world.container(peer), "tee", "/root/.local/share/owc/peer/contribution.json",
-            input=json.dumps({"disk_bytes": offer}))
+        self.world.replace_file(peer, "/root/.local/share/owc/peer/contribution.json", json.dumps({"disk_bytes": offer}))
 
     def test_peers_agree_after_joining_changing_an_offer_reconnecting_restarting_and_stopping(self):
         world = self.world

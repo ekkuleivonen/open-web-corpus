@@ -20,7 +20,9 @@ run-test-server:
 browser:
 	cargo run -q -p owc $(SIDECAR_BUILD_FLAGS) -- browser install
 
-test: browser
+test:
+	cargo nextest run --workspace --no-run
+	target/debug/owc$(EXE) browser install
 	OWC_DIRECT_ONLY=1 cargo nextest run --workspace
 	$(PYTHON) -m unittest discover -s testserver/tests -t .
 	$(PYTHON) -m unittest discover -s scripts/tests -t .

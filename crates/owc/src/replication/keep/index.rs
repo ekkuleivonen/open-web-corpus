@@ -43,13 +43,23 @@ impl Replication {
 }
 
 impl Keep {
-    pub(super) fn forwarded(&self, site: &str, count: u32, id: EndpointId, files: &[ArchiveChunk]) {
+    pub(super) fn forwarded(
+        &self,
+        writer: &owc_crawl::CrawlStore,
+        site: &str,
+        count: u32,
+        id: EndpointId,
+        files: &[ArchiveChunk],
+    ) {
         let mut segments = self.segments.lock().unwrap();
         let segment = segments.entry(site.into()).or_default();
         for file in files {
             segment.forwarded.insert((count, file.hash), id);
         }
-        self.announcements.cleanup.push(site);
+        drop(segments);
+        if writer.with_store(|s| s.transient(site)) {
+            self.announcements.cleanup.push(site);
+        }
     }
 
     pub(super) async fn cleanup_indexes(&self, peer: &Replication) {
@@ -89,6 +99,7 @@ impl Keep {
                 let indexes = board.indexes(&site);
                 let archive = archives.contains(&own);
                 let result = writer.with_store(|s| {
+                    announcements.unforwarded.lock().unwrap().remove(&site);
                     if archive {
                         s.select_storage(&site, true)?;
                     }
@@ -107,8 +118,21 @@ impl Keep {
                                     .get(&(count, f.hash))
                                     .is_some_and(|id| rest.contains(id))
                         })?;
+                        let kept = s.sealed_chunks(&site)?;
+                        let confirmed = |file: &ArchiveChunk| {
+                            forwarded
+                                .get(&(count, file.hash))
+                                .is_some_and(|id| rest.contains(id))
+                        };
+                        if !rest.is_empty() && !kept.iter().all(confirmed) {
+                            announcements
+                                .unforwarded
+                                .lock()
+                                .unwrap()
+                                .insert(site.clone());
+                        }
                         if bytes > 0 {
-                            for file in s.sealed_chunks(&site)? {
+                            for file in kept {
                                 forwarded.remove(&(count, file.hash));
                             }
                         }

@@ -209,10 +209,7 @@ impl Replication {
             };
             {
                 let board = view.borrow();
-                ensure!(
-                    board.dispatchers(&target) == ranks,
-                    "dispatcher ranking changed"
-                );
+                ensure!(board.dispatchers(&target) == ranks, super::RankingChanged);
                 staged.persist(&file)?;
             }
             space.commit(size);

@@ -20,7 +20,7 @@ use owc_ranking::{Job, Offer, ranking_for, segment_key, segment_of_address, spli
 use owc_store::{ArchiveChunk, SignedCapture};
 pub(super) use split::Delivery;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     sync::{Arc, Mutex, Weak, atomic::AtomicU64},
     time::Duration,
@@ -105,6 +105,7 @@ struct Announcements {
     cleanup: Queue<BTreeSet<String>>,
     split: Queue<BTreeSet<String>>,
     start_index: Mutex<BTreeSet<String>>,
+    unforwarded: Mutex<BTreeSet<String>>,
     archive: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
     index: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
 }
@@ -226,6 +227,9 @@ pub(super) struct Keep {
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
+    unconfirmed: Mutex<BTreeSet<(EndpointId, String)>>,
+    warned: Mutex<BTreeSet<(EndpointId, String)>>,
+    unanswered: Mutex<BTreeMap<EndpointId, Instant>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
 }
@@ -286,6 +290,9 @@ impl Keep {
             submit,
             submissions: Mutex::new(Some(submissions)),
             announcements: Arc::default(),
+            unconfirmed: Mutex::default(),
+            warned: Mutex::default(),
+            unanswered: Mutex::default(),
             send,
             receive: Mutex::new(Some(receive)),
         }
@@ -363,6 +370,7 @@ impl Keep {
             old.board = view;
             true
         }) {
+            self.warned.lock().unwrap().clear();
             self.dispatch_changed.notify_one();
         }
     }
@@ -482,27 +490,129 @@ impl Keep {
         site: &str,
         request: FrontierRequest,
     ) -> Result<()> {
+        let displaced = !self.archivers(site).contains(&peer.endpoint.id());
+        let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
         let _place = peer.requests.place(id, Place::Offer).await;
         let reply = async {
-            let (_conn, mut rx) = peer
-                .frontier_request(peer.address(id).await, request)
-                .await?;
+            let opened = async {
+                let _turn = if handover {
+                    Some(peer.requests.place(id, Place::Handover).await)
+                } else {
+                    None
+                };
+                ensure!(
+                    !handover || !self.unanswered(id),
+                    "holder did not answer another offer"
+                );
+                let opened = peer.frontier_request(peer.address(id).await, request).await;
+                if handover && opened.is_err() {
+                    self.unanswered.lock().unwrap().insert(id, Instant::now());
+                }
+                opened
+            };
+            let (_conn, mut rx) = opened.await?;
             let mut answer = [0];
-            timeout(HANDSHAKE, rx.read_exact(&mut answer)).await??;
+            timeout(HANDSHAKE, rx.read_exact(&mut answer))
+                .await
+                .inspect_err(|_| {
+                    if handover {
+                        self.unanswered.lock().unwrap().insert(id, Instant::now());
+                    }
+                })??;
             ensure!(answer[0] != 0, "holder refused offer");
             timeout(TRANSFER, rx.read_to_end(0)).await??;
             Ok::<_, anyhow::Error>(())
-        };
-        reply.await.inspect_err(|error| {
-            if !self.archivers(site).contains(&peer.endpoint.id()) {
-                tracing::warn!(
-                    %site,
-                    holder = %id,
-                    reason = %error,
-                    "keeping site until holder confirms"
-                );
+        }
+        .await;
+        let offer = (id, site.to_owned());
+        if reply.is_ok() {
+            self.unconfirmed.lock().unwrap().remove(&offer);
+            self.warned.lock().unwrap().remove(&offer);
+        } else if handover {
+            self.unconfirmed.lock().unwrap().insert(offer.clone());
+        }
+        if let Err(error) = &reply
+            && displaced
+            && self.warned.lock().unwrap().insert(offer)
+        {
+            tracing::warn!(
+                %site,
+                holder = %id,
+                reason = %error,
+                "keeping site until holder confirms"
+            );
+        }
+        reply
+    }
+
+    fn unanswered(&self, id: EndpointId) -> bool {
+        let mut unanswered = self.unanswered.lock().unwrap();
+        unanswered.retain(|_, failed| failed.elapsed() < HANDSHAKE);
+        unanswered.contains_key(&id)
+    }
+
+    async fn repeat_offer(&self, peer: &Replication, id: Option<EndpointId>, site: &str) {
+        let Some(id) = id else {
+            let waiting = self
+                .announcements
+                .unforwarded
+                .lock()
+                .unwrap()
+                .contains(site);
+            if waiting {
+                self.tell_index(peer, site, false, None).await;
             }
-        })
+            return;
+        };
+        let offer = (id, site.to_owned());
+        if !self.unconfirmed.lock().unwrap().contains(&offer) {
+            return;
+        }
+        let ranks = self.archivers(site);
+        if !ranks.contains(&id)
+            || ranks.contains(&peer.endpoint.id())
+            || !peer
+                .archive_writer()
+                .is_ok_and(|w| w.with_store(|s| s.has_site(site) && !s.transient(site)))
+        {
+            self.unconfirmed.lock().unwrap().remove(&offer);
+            return;
+        }
+        let request = FrontierRequest::ArchiveOffer(site.to_owned());
+        let _ = self.offer_files(peer, id, site, request).await;
+    }
+
+    async fn repeat_offers(&self, peer: &Replication) {
+        let mut retry = tokio::time::interval(Duration::from_secs(10));
+        let mut active = stream::FuturesUnordered::new();
+        let mut waiting = VecDeque::new();
+        let mut repeating = BTreeSet::new();
+        loop {
+            tokio::select! {
+                Some(offer) = active.next() => { repeating.remove(&offer); }
+                _ = retry.tick() => {
+                    let unconfirmed = self.unconfirmed.lock().unwrap().clone();
+                    let unforwarded = self.announcements.unforwarded.lock().unwrap().clone();
+                    let offers = unconfirmed
+                        .into_iter()
+                        .map(|(id, site)| (Some(id), site))
+                        .chain(unforwarded.into_iter().map(|site| (None, site)));
+                    for offer in offers {
+                        if repeating.insert(offer.clone()) {
+                            waiting.push_back(offer);
+                        }
+                    }
+                }
+            }
+            while active.len() < super::routes::MAX_ROOTS
+                && let Some(offer) = waiting.pop_front()
+            {
+                active.push(async move {
+                    self.repeat_offer(peer, offer.0, &offer.1).await;
+                    offer
+                });
+            }
+        }
     }
 
     async fn enqueue(
@@ -749,6 +859,7 @@ impl Keep {
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().ids().collect();
                     for id in current.difference(&connected) {
+                        self.unanswered.lock().unwrap().remove(id);
                         self.dispatch_changed.notify_one();
                         work.push(self.reconcile(peer,Some(*id)));
                     }
@@ -855,6 +966,7 @@ impl Keep {
             self.splits(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
+            self.repeat_offers(peer),
             self.repair_segment_counts(peer),
             self.cleanup_indexes(peer),
         );
@@ -873,10 +985,10 @@ impl Keep {
         if holders.is_empty() || holders.contains(&own) || files.is_empty() {
             return Ok(());
         }
-        if downstream(&self.indexers(site), own, holder) {
-            self.forwarded(site, count, holder, &files);
-        }
         let writer = peer.archive_writer()?;
+        if downstream(&self.indexers(site), own, holder) {
+            self.forwarded(&writer, site, count, holder, &files);
+        }
         if !holders.contains(&holder) || writer.with_store(|s| s.transient(site)) {
             return Ok(());
         }
