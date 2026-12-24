@@ -359,11 +359,15 @@ async fn install_browser(data: PathBuf) {
 }
 
 async fn start_peer(owc: &Path, data: &Path) -> Result<String, String> {
+    run_owc(owc, data, &["peer", "start"]).await
+}
+
+async fn run_owc(owc: &Path, data: &Path, args: &[&str]) -> Result<String, String> {
     let output = Command::new(owc)
         .kill_on_drop(true)
         .arg("--data")
         .arg(data)
-        .args(["peer", "start"])
+        .args(args)
         .stdin(Stdio::null())
         .output()
         .await
@@ -373,7 +377,11 @@ async fn start_peer(owc: &Path, data: &Path) -> Result<String, String> {
     }
     let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if said.is_empty() {
-        Err(format!("owc peer start stopped with {}", output.status))
+        Err(format!(
+            "owc {} stopped with {}",
+            args[..2].join(" "),
+            output.status
+        ))
     } else {
         Err(said)
     }
@@ -674,6 +682,8 @@ pub fn run() {
             connection::local::review_setup,
             connection::local::finish_setup,
             connection::local::quick_start,
+            connection::local::review_delete,
+            connection::local::delete_peer,
             connection::local::network_invitation,
             connection::local::save_private_file,
             connection::local::copy_private_invitation,

@@ -24,6 +24,7 @@ use crate::{
 use zeroize::Zeroizing;
 
 const LOST: &str = "Setup interrupted. Use Connect to an existing peer to check this computer before trying again.";
+const REPLACE_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -178,7 +179,7 @@ impl Connections {
                 .await
                 .map_err(|_| LOST)?;
         }
-        let output = timeout(Duration::from_secs(90), child.wait_with_output())
+        let output = timeout(REPLACE_TIMEOUT, child.wait_with_output())
             .await
             .map_err(|_| LOST)?
             .map_err(|_| LOST)?;
@@ -223,6 +224,34 @@ impl Connections {
         Ok(self.snapshot())
     }
 
+    pub(super) async fn review_delete(&self, generation: u64) -> Result<serde_json::Value, String> {
+        self.check_setup_generation(generation, false)?;
+        let args = ["peer", "delete", "--review"];
+        let text = crate::run_owc(&bundled_owc()?, &self.local_data, &args).await?;
+        serde_json::from_str(&text).map_err(|_| "Could not read the peer review.".into())
+    }
+
+    pub(super) async fn delete_peer(
+        &self,
+        generation: u64,
+        fingerprint: &str,
+    ) -> Result<Choices, String> {
+        self.check_setup_generation(generation, false)?;
+        let owc = bundled_owc()?;
+        let args = ["peer", "delete", "--reviewed", fingerprint];
+        timeout(
+            REPLACE_TIMEOUT,
+            crate::run_owc(&owc, &self.local_data, &args),
+        )
+        .await
+        .map_err(|_| LOST)??;
+        let saved = self.snapshot().saved;
+        let local = saved.iter().find(|c| c.target == Target::local());
+        self.replace(None, None, local, Some(generation), true)
+            .map_err(|_| LOST)?;
+        Ok(self.snapshot())
+    }
+
     pub(crate) async fn quick_start(&self, generation: u64) -> Result<Choices, String> {
         self.check_setup_generation(generation, false)?;
         if !self.snapshot().saved.is_empty() {
@@ -230,7 +259,9 @@ impl Connections {
         }
         let existing = reads::local_peer(&self.local_data).await?;
         let peer_id = match existing {
-            Some(peer) if matches!(peer.state, PeerState::Running) => peer.peer_id,
+            Some(peer) if matches!(peer.state, PeerState::Running | PeerState::Incompatible) => {
+                peer.peer_id
+            }
             Some(peer) if matches!(peer.state, PeerState::Stopped) => {
                 crate::start_peer(&bundled_owc()?, &self.local_data).await?;
                 let started = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
@@ -290,6 +321,23 @@ pub async fn quick_start(
     generation: u64,
 ) -> Result<Choices, String> {
     state.quick_start(generation).await
+}
+
+#[tauri::command]
+pub async fn review_delete(
+    state: State<'_, Connections>,
+    generation: u64,
+) -> Result<serde_json::Value, String> {
+    state.review_delete(generation).await
+}
+
+#[tauri::command]
+pub async fn delete_peer(
+    state: State<'_, Connections>,
+    generation: u64,
+    fingerprint: String,
+) -> Result<Choices, String> {
+    state.delete_peer(generation, &fingerprint).await
 }
 
 #[tauri::command]

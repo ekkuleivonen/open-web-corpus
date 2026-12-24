@@ -93,6 +93,11 @@ test("protocol mismatch directs the user to update only the older side", () => {
   assert.match(olderPeer, /Update the peer.*Update remote owc/);
   assert.match(olderApp, /Update the desktop app/);
   assert.doesNotMatch(olderApp, /install.sh|Update remote owc/);
+  const local = screen({ ssh: null, data: null }, null, "control protocol mismatch: update owc");
+  blocked(local);
+  assert.match(local, /Update the peer\s+Update peer\s+Disconnect/);
+  assert.doesNotMatch(local, /Retry|Update remote owc/);
+  assert.doesNotMatch(olderPeer, /Update peer/);
 });
 
 test("a lost update reply waits for fresh inspection without replaying the change", async () => {

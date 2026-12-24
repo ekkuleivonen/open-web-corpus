@@ -92,6 +92,20 @@ impl Session {
         }
     }
 
+    async fn stop_older(&self) -> Result<(), String> {
+        self.local_folder()?;
+        let data = &self.0.local_data;
+        match (&self.0.saved, crate::reads::local_peer(data).await?) {
+            (Some(saved), Some(entry)) if entry.peer_id == saved.peer_id => {
+                if !matches!(entry.state, crate::reads::PeerState::Stopped) {
+                    crate::run_owc(&crate::bundled_owc()?, data, &["peer", "stop"]).await?;
+                }
+                Ok(())
+            }
+            _ => Err(MISMATCH.into()),
+        }
+    }
+
     async fn start(&self) -> Result<(), String> {
         self.stopped().await?;
         let target = self.target();
@@ -561,6 +575,7 @@ pub enum PeerAction {
     Start,
     Stop,
     Restart,
+    Update,
 }
 
 impl Connections {
@@ -572,8 +587,12 @@ impl Connections {
             .try_lock()
             .map_err(|_| "A peer action is already in progress.")?;
         let change = async {
-            if !matches!(action, PeerAction::Start) {
-                session.call(true, None, Client::stop).await?;
+            match action {
+                PeerAction::Start => (),
+                PeerAction::Update => session.until_closed(session.stop_older(), UNKNOWN).await?,
+                PeerAction::Stop | PeerAction::Restart => {
+                    session.call(true, None, Client::stop).await?;
+                }
             }
             if matches!(action, PeerAction::Stop) {
                 self.replace(None, None, None, Some(generation), true)?;
@@ -589,7 +608,12 @@ impl Connections {
             }
             Ok(self.snapshot())
         };
-        timeout(Duration::from_secs(90), change)
+        let limit = if matches!(action, PeerAction::Update) {
+            180
+        } else {
+            90
+        };
+        timeout(Duration::from_secs(limit), change)
             .await
             .map_err(|_| UNKNOWN.to_string())?
     }

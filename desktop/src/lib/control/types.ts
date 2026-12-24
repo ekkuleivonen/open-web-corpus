@@ -79,7 +79,7 @@ export type PeerEntry = {
   networkId: string;
   name: string | null;
   peerId: string;
-  state: "running" | "unresponsive" | "stopped";
+  state: "running" | "unresponsive" | "incompatible" | "stopped";
   solo?: boolean;
 };
 
@@ -263,10 +263,14 @@ export type SetupReview = {
 export type Replaces = {
   kind: "older" | "unreadable" | "peer";
   network: string | null;
+  peerId: string | null;
+  olderFolder: string | null;
   archiveFiles: number;
   archiveBytes: number;
   archiveFolder: string | null;
 };
+
+export type DeleteReview = Replaces & { fingerprint: string };
 
 export type Member = Scope & { fleetId: string; peerId: string };
 export type PeerIcon = "Laptop" | "Desktop" | "Server" | "Cloud VM" | "Other";
