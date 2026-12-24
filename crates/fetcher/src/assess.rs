@@ -5,6 +5,9 @@ use url::Url;
 use crate::capture::Flag;
 use crate::html::{HtmlAnalysis, extract_title};
 
+const STEPPING_STONE_CHARS: usize = 500;
+const STEPPING_STONE_WORDS: &str = "if you are not redirected";
+
 pub fn assess_http(
     _url: &Url,
     status: Option<u16>,
@@ -170,6 +173,14 @@ fn is_empty_shell(rendered: &RenderedPage) -> bool {
     let stripped_chars = rendered.clutter_stripped_text.trim().chars().count();
     let visible_chars = rendered.visible_text.trim().chars().count();
     if visible_chars == 0 {
+        return true;
+    }
+    if visible_chars < STEPPING_STONE_CHARS
+        && rendered
+            .visible_text
+            .to_lowercase()
+            .contains(STEPPING_STONE_WORDS)
+    {
         return true;
     }
     if rendered.has_loading_placeholders && stripped_chars < 200 {
@@ -401,6 +412,23 @@ mod tests {
             assess_rendered(&url("https://example.com/quote"), &small_valid_spa, 4096),
             None
         );
+
+        for (padding, flag) in [(0, Some(Flag::EmptyShell)), (500, None)] {
+            let words = format!(
+                "Continue to external site\nIf you are not redirected automatically, click here{}",
+                " more".repeat(padding / 5)
+            );
+            let html = format!("<html><body><p>{words}</p></body></html>");
+            assert_eq!(
+                assess_rendered(
+                    &url("https://example.com/terms"),
+                    &base_rendered("https://example.com/terms", &html, &words),
+                    4096
+                ),
+                flag,
+                "{padding}"
+            );
+        }
 
         let short_cjk = base_rendered(
             "https://example.com/jp",
