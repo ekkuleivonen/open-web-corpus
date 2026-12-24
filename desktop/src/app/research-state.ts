@@ -1,4 +1,4 @@
-import type { AgentEvent } from "@/features/agent/bridge";
+import type { AgentEvent, CrawlWakeupPromptContext } from "@/features/agent/bridge";
 import {
   type AgentContextChip,
   type AgentTab,
@@ -209,7 +209,7 @@ export type ResearchAction =
       id: string;
       crawlKey: string;
       summary: string;
-      text: string;
+      context: CrawlWakeupPromptContext;
     };
 
 export const DEFAULT_SQL = starterQueries[0].sql;
@@ -930,7 +930,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
     case "agent-enqueue-crawl-wakeup": {
       return updateResearch(state, action.id, (item) => ({
         ...item,
-        agent: enqueueAgentCrawlWakeup(item.agent, action.crawlKey, action.summary, action.text),
+        agent: enqueueAgentCrawlWakeup(item.agent, action.crawlKey, action.summary, action.context),
       }));
     }
     default:

@@ -10,13 +10,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { agentBridge } from "@/features/agent/bridge";
+import { agentBridge, type AgentPromptContext } from "@/features/agent/bridge";
 import {
   CRAWL_POLL_INTERVAL_MS,
   type CrawlWatchOptions,
   INDEXING_STALL_TIMEOUT_MS,
+  buildCrawlWakeupContext,
   crawlStatusQueryKey,
-  formatCrawlWakeupPrompt,
   formatCrawlWakeupSummary,
   isCrawlActiveStatus,
   isCrawlTerminal,
@@ -25,9 +25,9 @@ import {
   type AgentContextChip,
   type AgentCrawlStatusItem,
   type VisualResolvedSummary,
-  formatPromptWithContexts,
   isViewMutationTool,
   saveLastHarnessId,
+  toPromptContexts,
 } from "@/features/agent/state";
 import {
   type BrowseFetchOptions,
@@ -853,7 +853,7 @@ export function ResearchProvider({
   async function deliverAgentPrompt(
     researchId: string,
     text: string,
-    attached: AgentContextChip[],
+    contexts: AgentPromptContext[],
     existingSessionId: string | null,
     harnessOverride: string | null,
   ): Promise<void> {
@@ -893,9 +893,8 @@ export function ResearchProvider({
     }
 
     if (isStale()) return;
-    const fullPrompt = formatPromptWithContexts(text, attached);
     try {
-      await agentBridge.prompt(sessionId, fullPrompt);
+      await agentBridge.prompt(sessionId, text, contexts);
     } catch (error: unknown) {
       if (isStale()) return;
       dispatch({
@@ -933,7 +932,7 @@ export function ResearchProvider({
       startingSession: needsSession,
     });
 
-    await deliverAgentPrompt(researchId, text, attached, existingSessionId, effectiveHarness);
+    await deliverAgentPrompt(researchId, text, toPromptContexts(attached), existingSessionId, effectiveHarness);
   }
 
   const dispatchNextQueuedPrompt = useEffectEvent((researchId: string) => {
@@ -950,7 +949,8 @@ export function ResearchProvider({
       queueId: next.id,
       startingSession: needsSession,
     });
-    void deliverAgentPrompt(researchId, next.text, [...next.contexts], existingSessionId, found.agent.harnessId ?? null);
+    const nextContexts = next.crawlWakeup ? [next.crawlWakeup.context] : toPromptContexts(next.contexts);
+    void deliverAgentPrompt(researchId, next.text, nextContexts, existingSessionId, found.agent.harnessId ?? null);
   });
 
   useEffect(() => {
@@ -1072,7 +1072,7 @@ export function ResearchProvider({
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     if (!existingSessionId) return;
 
-    const promptText = formatCrawlWakeupPrompt(crawlKey, status, stalledIndexing);
+    const wakeupContext = buildCrawlWakeupContext(crawlKey, status, stalledIndexing);
     const summary = formatCrawlWakeupSummary(crawlKey, status, stalledIndexing);
 
     if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
@@ -1081,7 +1081,7 @@ export function ResearchProvider({
         id: researchId,
         crawlKey,
         summary,
-        text: promptText,
+        context: wakeupContext,
       });
       return;
     }
@@ -1093,7 +1093,7 @@ export function ResearchProvider({
       summary,
       startingSession: false,
     });
-    void deliverAgentPrompt(researchId, promptText, [], existingSessionId, found.agent.harnessId ?? null);
+    void deliverAgentPrompt(researchId, "", [wakeupContext], existingSessionId, found.agent.harnessId ?? null);
   }
 
   function focusOmnibox() {

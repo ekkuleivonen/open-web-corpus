@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use owc_ai::{
-    AgentSession, HarnessInfo, SessionConfig, SessionEvent, ToolPolicy, detect_harnesses,
+    AgentSession, ContextItem, HarnessInfo, PromptSpec, PromptTurn, SessionConfig, SessionEvent,
+    SessionPolicy, ToolPolicy, compose_instructions, detect_harnesses,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -257,16 +258,13 @@ impl AgentSessions {
         Ok(session_id)
     }
 
-    pub fn prompt(&self, session_id: &str, prompt: String) -> Result<(), String> {
-        if prompt.trim().is_empty() {
-            return Err("Enter a message before sending.".into());
-        }
+    pub fn prompt(&self, session_id: &str, turn: PromptTurn) -> Result<(), String> {
         let guard = self.inner.lock().unwrap();
         let active = guard
             .sessions
             .get(session_id)
             .ok_or_else(|| "The agent session is closed.".to_owned())?;
-        active.session.send_prompt(prompt)
+        active.session.send_turn(turn)
     }
 
     pub fn respond_permission(
@@ -329,16 +327,6 @@ pub async fn agent_harnesses(
     .map_err(|error| format!("detecting AI harnesses: {error}"))
 }
 
-fn desktop_agent_instructions(views_markdown: Option<&str>) -> String {
-    let base = match views_markdown {
-        Some(markdown) => owc_ai::ai_instructions_with_views(markdown),
-        None => owc_ai::ai_instructions(),
-    };
-    format!(
-        "{base}\n\nDesktop Agent behaviour:\n- Accepted crawls are watched automatically in the Outputs island and wake this session once collection and indexing finish, unless the user turns off the eye icon. Let the user know you will continue automatically when the crawl finishes, or sooner if they ask."
-    )
-}
-
 #[tauri::command]
 pub async fn agent_start_session(
     app: AppHandle,
@@ -351,26 +339,30 @@ pub async fn agent_start_session(
 ) -> Result<String, String> {
     let session = connections.session(generation)?;
     session.verify_network(&network_id).await?;
-    let views_markdown = match session
+    let views = session
         .call(false, Some(&network_id), |client| client.list_views())
         .await
-    {
-        Ok(views) => Some(owc_ai::format_fleet_views_for_instructions(&views)),
-        Err(_) => None,
-    };
+        .ok();
     let proxy = ControlProxy::start(session.clone(), network_id)?;
-    let config = SessionConfig {
-        data_dir: session.local_data_dir(),
-        agent_override: harness_override,
-        owc_exe: crate::bundled_owc()?,
-        mcp_args: vec![
+    let policy = SessionPolicy::owc(
+        crate::bundled_owc()?,
+        vec![
             "mcp".to_owned(),
             "--socket".to_owned(),
             proxy.socket_path().display().to_string(),
         ],
-        instructions: desktop_agent_instructions(views_markdown.as_deref()),
-        crawl_policy: ToolPolicy::AskUser,
-        view_policy: ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
+    let mut prompt_spec = PromptSpec::chat(&policy).with_crawl_watch(true);
+    if let Some(ref views) = views {
+        prompt_spec = prompt_spec.with_views(views);
+    }
+    let config = SessionConfig {
+        data_dir: session.local_data_dir(),
+        agent_override: harness_override,
+        instructions: compose_instructions(&prompt_spec),
+        policy,
     };
     agents
         .start_with_emitter(
@@ -390,8 +382,12 @@ pub fn agent_prompt(
     agents: State<'_, AgentSessions>,
     session_id: String,
     prompt: String,
+    contexts: Option<Vec<ContextItem>>,
 ) -> Result<(), String> {
-    agents.prompt(&session_id, prompt)
+    agents.prompt(
+        &session_id,
+        PromptTurn::new(prompt, contexts.unwrap_or_default()),
+    )
 }
 
 #[tauri::command]
@@ -852,11 +848,13 @@ while True:
                 SessionConfig {
                     data_dir: dir.path().to_path_buf(),
                     agent_override: Some(agent_cmd),
-                    owc_exe: PathBuf::from("/bin/true"),
-                    mcp_args: vec!["mcp".to_owned()],
                     instructions: "DESKTOP_RULES".to_owned(),
-                    crawl_policy: ToolPolicy::AskUser,
-                    view_policy: ToolPolicy::AskUser,
+                    policy: SessionPolicy::owc(
+                        PathBuf::from("/bin/true"),
+                        vec!["mcp".to_owned()],
+                        ToolPolicy::AskUser,
+                        ToolPolicy::AskUser,
+                    ),
                 },
                 move |envelope| {
                     let _ = tx.send(envelope);
@@ -873,9 +871,9 @@ while True:
         assert_eq!(ready_json["event"]["type"], "ready");
         assert_eq!(ready_json["event"]["displayName"], "python3");
 
-        assert!(agents.prompt(&session_id, "   ".to_owned()).is_err());
+        assert!(agents.prompt(&session_id, PromptTurn::text("   ")).is_err());
         agents
-            .prompt(&session_id, "first question".to_owned())
+            .prompt(&session_id, PromptTurn::text("first question"))
             .unwrap();
 
         let mut turn1_text = String::new();
@@ -926,7 +924,7 @@ while True:
         assert_eq!(turn1_report["crawl"], "allow-once");
 
         agents
-            .prompt(&session_id, "second question".to_owned())
+            .prompt(&session_id, PromptTurn::text("second question"))
             .unwrap();
         let mut turn2_text = String::new();
         loop {
@@ -951,7 +949,7 @@ while True:
         assert_eq!(turn2_report["crawl"], "reject");
 
         agents
-            .prompt(&session_id, "WAIT_FOR_CANCEL".to_owned())
+            .prompt(&session_id, PromptTurn::text("WAIT_FOR_CANCEL"))
             .unwrap();
         let mut cancel_text = String::new();
         loop {
@@ -978,7 +976,7 @@ while True:
         assert!(matches!(closed_env.event, SessionEvent::Closed));
         assert!(
             agents
-                .prompt(&session_id, "after close".to_owned())
+                .prompt(&session_id, PromptTurn::text("after close"))
                 .is_err()
         );
 
@@ -1008,11 +1006,13 @@ while True:
                 SessionConfig {
                     data_dir: dir.path().to_path_buf(),
                     agent_override: Some(agent_cmd),
-                    owc_exe: PathBuf::from("/bin/true"),
-                    mcp_args: vec!["mcp".to_owned()],
                     instructions: "DESKTOP_RULES".to_owned(),
-                    crawl_policy: ToolPolicy::AskUser,
-                    view_policy: ToolPolicy::AskUser,
+                    policy: SessionPolicy::owc(
+                        PathBuf::from("/bin/true"),
+                        vec!["mcp".to_owned()],
+                        ToolPolicy::AskUser,
+                        ToolPolicy::AskUser,
+                    ),
                 },
                 move |envelope| {
                     let _ = tx.send(envelope);
@@ -1038,7 +1038,7 @@ while True:
         assert!(rx.try_recv().is_err());
         assert!(
             agents
-                .prompt(&session_id, "after disconnect".to_owned())
+                .prompt(&session_id, PromptTurn::text("after disconnect"))
                 .is_err()
         );
     }

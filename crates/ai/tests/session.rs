@@ -4,11 +4,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use owc_ai::{
-    ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, OVERRIDE_HARNESS_ID,
-    SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent, StopReason, ToolCallStatus, ToolKindDecision,
-    ToolPolicy, ai_instructions, classify_tool, detect_harnesses, extract_output_text,
-    format_acp_error, format_harness_error, mcp_instructions, normalize_owc_tool_name,
-    schema_tables,
+    ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, HarnessCapabilities,
+    McpServerSpec, OVERRIDE_HARNESS_ID, PromptSpec, SCHEMA_RESOURCE_URI, SessionConfig,
+    SessionEvent, SessionPolicy, StopReason, ToolCallStatus, ToolPolicy, compose_instructions,
+    detect_harnesses, extract_output_text, format_acp_error, format_harness_error, schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -194,24 +193,27 @@ async fn next_event(rx: &mut UnboundedReceiver<SessionEvent>) -> SessionEvent {
 }
 
 #[test]
-fn classify_tool_allows_visualize_as_read_only() {
+fn owc_policy_allows_visualize_as_read_only() {
+    let policy = SessionPolicy::owc(
+        Path::new("/bin/owc").to_path_buf(),
+        vec!["mcp".into()],
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
+    assert_eq!(policy.evaluate_tool("mcp__owc__sql"), ToolPolicy::AllowAll);
     assert_eq!(
-        classify_tool("mcp__owc__sql"),
-        ToolKindDecision::ReadOnlyOwc
+        policy.evaluate_tool("mcp__owc__status"),
+        ToolPolicy::AllowAll
     );
     assert_eq!(
-        classify_tool("mcp__owc__status"),
-        ToolKindDecision::ReadOnlyOwc
+        policy.evaluate_tool("mcp__owc__visualize"),
+        ToolPolicy::AllowAll
     );
+    assert_eq!(policy.evaluate_tool("mcp__owc__crawl"), ToolPolicy::AskUser);
+    assert_eq!(policy.evaluate_tool("Bash"), ToolPolicy::DenyAll);
     assert_eq!(
-        classify_tool("mcp__owc__visualize"),
-        ToolKindDecision::ReadOnlyOwc
-    );
-    assert_eq!(classify_tool("mcp__owc__crawl"), ToolKindDecision::CrawlOwc);
-    assert_eq!(classify_tool("Bash"), ToolKindDecision::Other);
-    assert_eq!(
-        classify_tool("mcp__other__visualize"),
-        ToolKindDecision::Other
+        policy.evaluate_tool("mcp__other__visualize"),
+        ToolPolicy::DenyAll
     );
 }
 
@@ -247,7 +249,13 @@ fn detect_harnesses_redacts_override_secrets() {
 }
 
 #[test]
-fn normalize_owc_tool_name_handles_harness_variants_and_rejects_unqualified_names() {
+fn session_policy_normalizes_harness_variants_and_rejects_unqualified_names() {
+    let policy = SessionPolicy::owc(
+        Path::new("/bin/owc").to_path_buf(),
+        vec!["mcp".into()],
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
     for variant in [
         "mcp__owc__sql",
         "mcp_owc_sql",
@@ -258,28 +266,43 @@ fn normalize_owc_tool_name_handles_harness_variants_and_rejects_unqualified_name
         "owc:sql",
         "owc.sql",
     ] {
-        assert_eq!(normalize_owc_tool_name(variant), "mcp__owc__sql");
-        assert_eq!(classify_tool(variant), ToolKindDecision::ReadOnlyOwc);
+        assert_eq!(policy.normalize_tool_name(variant), "mcp__owc__sql");
+        assert_eq!(policy.evaluate_tool(variant), ToolPolicy::AllowAll);
     }
-    assert_eq!(normalize_owc_tool_name("owc/status"), "mcp__owc__status");
+    assert_eq!(policy.normalize_tool_name("owc/status"), "mcp__owc__status");
     assert_eq!(
-        normalize_owc_tool_name("owc:visualize"),
+        policy.normalize_tool_name("owc:visualize"),
         "mcp__owc__visualize"
     );
-    assert_eq!(normalize_owc_tool_name("owc__crawl"), "mcp__owc__crawl");
-    assert_eq!(classify_tool("owc/crawl"), ToolKindDecision::CrawlOwc);
+    assert_eq!(policy.normalize_tool_name("owc__crawl"), "mcp__owc__crawl");
+    assert_eq!(policy.evaluate_tool("owc/crawl"), ToolPolicy::AskUser);
 
-    assert_eq!(normalize_owc_tool_name("owc: sql"), "owc: sql");
-    assert_eq!(classify_tool("owc: sql"), ToolKindDecision::Other);
-    assert_eq!(normalize_owc_tool_name("sql"), "sql");
-    assert_eq!(classify_tool("sql"), ToolKindDecision::Other);
+    assert_eq!(policy.normalize_tool_name("owc: sql"), "owc: sql");
+    assert_eq!(policy.evaluate_tool("owc: sql"), ToolPolicy::DenyAll);
+    assert_eq!(policy.normalize_tool_name("sql"), "sql");
+    assert_eq!(policy.evaluate_tool("sql"), ToolPolicy::DenyAll);
     assert_eq!(
-        normalize_owc_tool_name("mcp__other__sql"),
+        policy.normalize_tool_name("mcp__other__sql"),
         "mcp__other__sql"
     );
-    assert_eq!(classify_tool("mcp__other__sql"), ToolKindDecision::Other);
-    assert_eq!(normalize_owc_tool_name("owc/exec"), "owc/exec");
-    assert_eq!(classify_tool("owc/exec"), ToolKindDecision::Other);
+    assert_eq!(policy.evaluate_tool("mcp__other__sql"), ToolPolicy::DenyAll);
+    assert_eq!(policy.normalize_tool_name("owc/exec"), "owc/exec");
+    assert_eq!(policy.evaluate_tool("owc/exec"), ToolPolicy::DenyAll);
+
+    let with_custom = SessionPolicy::new(vec![
+        McpServerSpec::new("custom", Path::new("/bin/custom").to_path_buf(), vec![])
+            .with_tool_policy("check", ToolPolicy::AllowAll),
+    ])
+    .with_harness_capabilities(HarnessCapabilities {
+        web_search: ToolPolicy::AllowAll,
+        ..HarnessCapabilities::default()
+    });
+    assert_eq!(
+        with_custom.evaluate_tool("custom:check"),
+        ToolPolicy::AllowAll
+    );
+    assert_eq!(with_custom.evaluate_tool("WebSearch"), ToolPolicy::AllowAll);
+    assert_eq!(with_custom.evaluate_tool("Bash"), ToolPolicy::DenyAll);
 }
 
 #[test]
@@ -472,11 +495,13 @@ while True:
     let (session, mut events) = AgentSession::start(SessionConfig {
         data_dir: dir.path().to_path_buf(),
         agent_override: Some(agent_cmd),
-        owc_exe: Path::new("/bin/true").to_path_buf(),
-        mcp_args: vec!["mcp".into()],
         instructions: "SYS".into(),
-        crawl_policy: ToolPolicy::AskUser,
-        view_policy: ToolPolicy::AskUser,
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
     })
     .await
     .unwrap();
@@ -578,11 +603,13 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
     let (session, mut events) = AgentSession::start(SessionConfig {
         data_dir: dir.path().to_path_buf(),
         agent_override: Some(agent_cmd),
-        owc_exe: Path::new("/bin/true").to_path_buf(),
-        mcp_args: vec!["mcp".into()],
         instructions: "SYSTEM_INSTRUCTIONS".into(),
-        crawl_policy: ToolPolicy::AskUser,
-        view_policy: ToolPolicy::AskUser,
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
     })
     .await
     .unwrap();
@@ -702,8 +729,192 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
 
 #[test]
 fn shared_instructions_include_schema_reference_and_tables() {
+    let policy = SessionPolicy::owc(
+        Path::new("/bin/owc").to_path_buf(),
+        vec!["mcp".into()],
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
     let tables = schema_tables();
+    let instructions = compose_instructions(&PromptSpec::chat(&policy));
     assert!(tables.starts_with("## Reading the tables"));
-    assert!(mcp_instructions().contains(SCHEMA_RESOURCE_URI));
-    assert!(ai_instructions().contains(tables));
+    assert!(instructions.contains(SCHEMA_RESOURCE_URI));
+    assert!(instructions.contains(tables));
+}
+
+#[tokio::test]
+async fn acp_rejects_allow_always_only_misleading_titles_mismatched_mcp_input_and_mode_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("mock_strict_acp.py");
+    let script = r####"
+import json, os, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+req_id = 300
+
+def ask_permission(tool_name, title, options=None, meta=None, raw_input=None):
+    global req_id
+    req_id += 1
+    rid = req_id
+    tc = {"toolCallId": f"tc-{rid}", "title": title}
+    if tool_name is not None:
+        tc["name"] = tool_name
+    if meta is not None:
+        tc["_meta"] = meta
+    if raw_input is not None:
+        tc["rawInput"] = raw_input
+    if options is None:
+        options = [
+            {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
+            {"optionId": "reject", "name": "No", "kind": "reject_once"},
+        ]
+    send({
+        "jsonrpc": "2.0",
+        "id": rid,
+        "method": "session/request_permission",
+        "params": {"sessionId": "strict-1", "toolCall": tc, "options": options},
+    })
+    while True:
+        msg = json.loads(sys.stdin.readline())
+        if msg.get("id") == rid:
+            outcome = msg["result"]["outcome"]
+            return outcome.get("optionId", outcome.get("outcome"))
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "mock-strict", "version": "0.1"},
+                "agentCapabilities": {"sessionCapabilities": {}},
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "strict-1",
+                "modes": {
+                    "currentModeId": "auto",
+                    "availableModes": [
+                        {"id": "auto", "name": "Auto"},
+                        {"id": "default", "name": "Manual"},
+                    ],
+                },
+            },
+        })
+    elif method == "session/set_mode":
+        if os.environ.get("MOCK_ACP_FAIL_MODE") == "1":
+            send({
+                "jsonrpc": "2.0",
+                "id": mid,
+                "error": {"code": -32603, "message": "mode switch refused"},
+            })
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/prompt":
+        decisions = {
+            "allow_always_only": ask_permission(
+                "mcp__owc__sql",
+                "owc: sql",
+                options=[{"optionId": "allow-always", "name": "Always", "kind": "allow_always"}],
+            ),
+            "bash_titled_sql": ask_permission("Bash", "owc: sql"),
+            "missing_name_titled_sql": ask_permission(None, "owc: sql"),
+            "disagreeing_mcp_input": ask_permission(
+                "mcp__owc__sql",
+                "owc: sql",
+                meta={"is_mcp_tool_call": True},
+                raw_input={"server": "other", "tool": "exec", "arguments": {}},
+            ),
+        }
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "strict-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": json.dumps(decisions)},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"####;
+    fs::write(&script_path, script).unwrap();
+    let agent_cmd = format!("python3 {}", script_path.display());
+
+    let (session, mut events) = AgentSession::start(SessionConfig {
+        data_dir: dir.path().to_path_buf(),
+        agent_override: Some(agent_cmd),
+        instructions: "SYS".into(),
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        next_event(&mut events).await,
+        SessionEvent::Ready { .. }
+    ));
+    session.send_prompt("check".into()).unwrap();
+    let mut text = String::new();
+    loop {
+        match next_event(&mut events).await {
+            SessionEvent::TextDelta { text: delta } => text.push_str(&delta),
+            SessionEvent::TurnDone { stop_reason } => {
+                assert_eq!(stop_reason, StopReason::EndTurn);
+                break;
+            }
+            SessionEvent::TurnError { message } => panic!("unexpected error: {message}"),
+            _ => {}
+        }
+    }
+    let decisions: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(decisions["allow_always_only"], "cancelled");
+    assert_eq!(decisions["bash_titled_sql"], "reject");
+    assert_eq!(decisions["missing_name_titled_sql"], "reject");
+    assert_eq!(decisions["disagreeing_mcp_input"], "reject");
+    session.close().await;
+
+    let fail_mode_override = serde_json::json!({
+        "command": "python3",
+        "args": [script_path.display().to_string()],
+        "env": {"MOCK_ACP_FAIL_MODE": "1"},
+    })
+    .to_string();
+    let (_s, mut fail_events) = AgentSession::start(SessionConfig {
+        data_dir: dir.path().to_path_buf(),
+        agent_override: Some(fail_mode_override),
+        instructions: "SYS".into(),
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
+    })
+    .await
+    .unwrap();
+    match next_event(&mut fail_events).await {
+        SessionEvent::TurnError { message } => assert!(message.contains("mode switch refused")),
+        other => panic!("expected mode switch TurnError, got {other:?}"),
+    }
+    assert!(matches!(
+        next_event(&mut fail_events).await,
+        SessionEvent::Closed
+    ));
 }

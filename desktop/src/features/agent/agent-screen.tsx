@@ -147,6 +147,13 @@ function matchesContextQuery(chip: AgentContextChip, query: string): boolean {
   if (chip.kind === "browse") {
     return chip.url.toLowerCase().includes(q) || chip.site.toLowerCase().includes(q);
   }
+  if (chip.kind === "view") {
+    return (
+      chip.name.toLowerCase().includes(q) ||
+      chip.sql.toLowerCase().includes(q) ||
+      Boolean(chip.description?.toLowerCase().includes(q))
+    );
+  }
   return chip.sql.toLowerCase().includes(q);
 }
 
@@ -1140,7 +1147,7 @@ export function AgentScreen({
                           )}
                           <span className="min-w-0 flex-1 truncate font-medium">{chip.label}</span>
                           <span className="shrink-0 text-[11px] text-muted-foreground">
-                            {chip.kind === "browse" ? "Browse" : "SQL"}
+                            {chip.kind === "browse" ? "Browse" : chip.kind === "view" ? "View" : "SQL"}
                           </span>
                         </button>
                       );

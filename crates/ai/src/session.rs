@@ -26,33 +26,17 @@ use crate::claude::{
 use crate::codex::{
     CodexDriverConfig, DEFAULT_STARTUP_TIMEOUT as CODEX_STARTUP_TIMEOUT, run_codex_driver,
 };
+use crate::context::PromptTurn;
 use crate::harness::{LaunchPlan, format_acp_error, plan_agent};
+use crate::policy::{SessionPolicy, ToolPolicy};
 use crate::shell_path::ensure_private_dir;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolKindDecision {
-    ReadOnlyOwc,
-    CrawlOwc,
-    ViewOwc,
-    Other,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToolPolicy {
-    AllowAll,
-    DenyAll,
-    AskUser,
-}
 
 #[derive(Clone, Debug)]
 pub struct SessionConfig {
     pub data_dir: PathBuf,
     pub agent_override: Option<String>,
-    pub owc_exe: PathBuf,
-    pub mcp_args: Vec<String>,
     pub instructions: String,
-    pub crawl_policy: ToolPolicy,
-    pub view_policy: ToolPolicy,
+    pub policy: SessionPolicy,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -152,96 +136,6 @@ pub struct AgentSession {
     driver_task: Option<JoinHandle<()>>,
 }
 
-pub fn normalize_owc_tool_name(name: &str) -> String {
-    let trimmed = name.trim();
-    if let Some(tool) = trimmed
-        .strip_prefix("mcp__owc__")
-        .or_else(|| trimmed.strip_prefix("mcp_owc_"))
-        .or_else(|| trimmed.strip_prefix("mcp:owc:"))
-        .or_else(|| trimmed.strip_prefix("mcp/owc/"))
-        .or_else(|| trimmed.strip_prefix("owc__"))
-        .or_else(|| trimmed.strip_prefix("owc/"))
-        .or_else(|| trimmed.strip_prefix("owc:"))
-        .or_else(|| trimmed.strip_prefix("owc."))
-        && matches!(
-            tool,
-            "sql" | "status" | "visualize" | "crawl" | "save_view" | "delete_view"
-        )
-    {
-        return format!("mcp__owc__{tool}");
-    }
-    trimmed.to_owned()
-}
-
-fn meta_is_owc_server(meta: &serde_json::Map<String, serde_json::Value>) -> bool {
-    let direct = meta
-        .get("mcpServer")
-        .or_else(|| meta.get("mcp_server"))
-        .or_else(|| meta.get("server"))
-        .or_else(|| meta.get("serverName"))
-        .or_else(|| meta.get("server_name"))
-        .and_then(serde_json::Value::as_str);
-    if direct == Some("owc") {
-        return true;
-    }
-    meta.get("mcp")
-        .and_then(|mcp| {
-            mcp.get("server")
-                .or_else(|| mcp.get("serverName"))
-                .or_else(|| mcp.get("server_name"))
-        })
-        .and_then(serde_json::Value::as_str)
-        == Some("owc")
-}
-
-fn resolve_tool_name(
-    name: Option<&str>,
-    meta: Option<&serde_json::Map<String, serde_json::Value>>,
-) -> Option<String> {
-    if let Some(raw) = name.map(str::trim).filter(|n| !n.is_empty()) {
-        if matches!(
-            raw,
-            "sql" | "status" | "visualize" | "crawl" | "save_view" | "delete_view"
-        ) && meta.is_some_and(meta_is_owc_server)
-        {
-            return Some(format!("mcp__owc__{raw}"));
-        }
-        return Some(normalize_owc_tool_name(raw));
-    }
-    let cc_name = meta
-        .and_then(|m| m.get("claudeCode"))
-        .and_then(|cc| cc.get("toolName"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .filter(|n| !n.is_empty())?;
-    Some(normalize_owc_tool_name(cc_name))
-}
-
-pub fn classify_tool(name: &str) -> ToolKindDecision {
-    let normalized = normalize_owc_tool_name(name);
-    match normalized.as_str() {
-        "mcp__owc__sql" | "mcp__owc__status" | "mcp__owc__visualize" => {
-            ToolKindDecision::ReadOnlyOwc
-        }
-        "mcp__owc__crawl" => ToolKindDecision::CrawlOwc,
-        "mcp__owc__save_view" | "mcp__owc__delete_view" => ToolKindDecision::ViewOwc,
-        _ => ToolKindDecision::Other,
-    }
-}
-
-pub(crate) fn effective_policy(
-    decision: ToolKindDecision,
-    crawl_policy: ToolPolicy,
-    view_policy: ToolPolicy,
-) -> ToolPolicy {
-    match decision {
-        ToolKindDecision::ReadOnlyOwc => ToolPolicy::AllowAll,
-        ToolKindDecision::CrawlOwc => crawl_policy,
-        ToolKindDecision::ViewOwc => view_policy,
-        ToolKindDecision::Other => ToolPolicy::DenyAll,
-    }
-}
-
 #[derive(Default)]
 struct KnownToolCall {
     name: Option<String>,
@@ -257,6 +151,7 @@ fn meta_is_mcp_tool_call(meta: &serde_json::Map<String, serde_json::Value>) -> b
 }
 
 fn unwrap_mcp_input(
+    policy: &SessionPolicy,
     meta: Option<&serde_json::Map<String, serde_json::Value>>,
     raw_input: Option<&serde_json::Value>,
 ) -> Option<(String, Option<serde_json::Value>)> {
@@ -269,8 +164,11 @@ fn unwrap_mcp_input(
     if server.is_empty() || tool.is_empty() {
         return None;
     }
-    let name = if server == "owc" {
-        normalize_owc_tool_name(&format!("owc/{tool}"))
+    let name = if policy
+        .find_mcp_server(server)
+        .is_some_and(|spec| spec.allows_tool_name(tool))
+    {
+        SessionPolicy::qualify_mcp_tool(server, tool)
     } else {
         format!("mcp__{server}__{tool}")
     };
@@ -279,15 +177,20 @@ fn unwrap_mcp_input(
 }
 
 fn resolve_tool_call(
+    policy: &SessionPolicy,
     name: Option<&str>,
     meta: Option<&serde_json::Map<String, serde_json::Value>>,
     raw_input: Option<serde_json::Value>,
 ) -> (Option<String>, Option<serde_json::Value>) {
-    if let Some((mcp_name, unwrapped)) = unwrap_mcp_input(meta, raw_input.as_ref()) {
-        let resolved_name = resolve_tool_name(name, meta).unwrap_or(mcp_name);
-        return (Some(resolved_name), unwrapped.or(raw_input));
+    if let Some((mcp_name, unwrapped)) = unwrap_mcp_input(policy, meta, raw_input.as_ref()) {
+        if let Some(claimed_name) = policy.resolve_tool_name(name, meta)
+            && claimed_name != mcp_name
+        {
+            return (None, unwrapped.or(raw_input));
+        }
+        return (Some(mcp_name), unwrapped.or(raw_input));
     }
-    (resolve_tool_name(name, meta), raw_input)
+    (policy.resolve_tool_name(name, meta), raw_input)
 }
 
 pub(crate) fn extract_json_text(value: &serde_json::Value) -> Option<String> {
@@ -383,10 +286,12 @@ fn lookup_tool_call(
 }
 
 fn request_tool_details(
+    policy: &SessionPolicy,
     request: &RequestPermissionRequest,
     known_tools: &KnownTools,
 ) -> (Option<String>, Option<serde_json::Value>) {
     let (name, raw_input) = resolve_tool_call(
+        policy,
         request.tool_call.fields.name.as_deref(),
         request.tool_call.meta.as_ref(),
         request.tool_call.fields.raw_input.clone(),
@@ -488,11 +393,8 @@ impl AgentSession {
                     cli,
                     path_env,
                     workspace_dir,
-                    owc_exe: config.owc_exe,
-                    mcp_args: config.mcp_args,
                     instructions: config.instructions,
-                    crawl_policy: config.crawl_policy,
-                    view_policy: config.view_policy,
+                    policy: config.policy,
                     startup_timeout: CLAUDE_STARTUP_TIMEOUT,
                 };
                 let ctx = DriverContext {
@@ -512,11 +414,8 @@ impl AgentSession {
                     cli,
                     path_env,
                     workspace_dir,
-                    owc_exe: config.owc_exe,
-                    mcp_args: config.mcp_args,
                     instructions: config.instructions,
-                    crawl_policy: config.crawl_policy,
-                    view_policy: config.view_policy,
+                    policy: config.policy,
                     startup_timeout: CODEX_STARTUP_TIMEOUT,
                 };
                 let ctx = DriverContext {
@@ -540,11 +439,17 @@ impl AgentSession {
                 let mut shutdown_rx = shutdown_rx;
                 tokio::spawn(async move {
                     let _workspace_guard = workspace_temp;
-                    let mcp_server = McpServer::Stdio(
-                        McpServerStdio::new("owc", config.owc_exe).args(config.mcp_args),
-                    );
-                    let crawl_policy = config.crawl_policy;
-                    let view_policy = config.view_policy;
+                    let policy = Arc::new(config.policy);
+                    let mcp_servers: Vec<McpServer> = policy
+                        .mcp_servers
+                        .iter()
+                        .map(|spec| {
+                            McpServer::Stdio(
+                                McpServerStdio::new(spec.name.clone(), spec.command.clone())
+                                    .args(spec.args.clone()),
+                            )
+                        })
+                        .collect();
                     let instructions = config.instructions;
 
                     let events_tx_notif = events_tx.clone();
@@ -558,6 +463,8 @@ impl AgentSession {
                     let known_tools: KnownTools = Arc::new(Mutex::new(HashMap::new()));
                     let known_tools_notif = Arc::clone(&known_tools);
                     let known_tools_perm = Arc::clone(&known_tools);
+                    let policy_notif = Arc::clone(&policy);
+                    let policy_perm = Arc::clone(&policy);
 
                     let result = agent_client_protocol::Client
                         .v1()
@@ -573,6 +480,7 @@ impl AgentSession {
                                     SessionUpdate::ToolCall(tc) => {
                                         let id = tc.tool_call_id.0.to_string();
                                         let (name, raw_input) = resolve_tool_call(
+                                            &policy_notif,
                                             tc.name.as_deref(),
                                             tc.meta.as_ref(),
                                             tc.raw_input,
@@ -592,6 +500,7 @@ impl AgentSession {
                                     SessionUpdate::ToolCallUpdate(tcu) => {
                                         let id = tcu.tool_call_id.0.to_string();
                                         let (name, raw_input) = resolve_tool_call(
+                                            &policy_notif,
                                             tcu.fields.name.as_deref(),
                                             tcu.meta.as_ref(),
                                             tcu.fields.raw_input,
@@ -628,13 +537,16 @@ impl AgentSession {
                             async move |request: RequestPermissionRequest,
                                         responder,
                                         connection| {
-                                let (tool_name, raw_input) =
-                                    request_tool_details(&request, &known_tools_perm);
+                                let (tool_name, raw_input) = request_tool_details(
+                                    &policy_perm,
+                                    &request,
+                                    &known_tools_perm,
+                                );
                                 let decision = tool_name
                                     .as_deref()
-                                    .map(classify_tool)
-                                    .unwrap_or(ToolKindDecision::Other);
-                                match effective_policy(decision, crawl_policy, view_policy) {
+                                    .map(|name| policy_perm.evaluate_tool(name))
+                                    .unwrap_or(ToolPolicy::DenyAll);
+                                match decision {
                                     ToolPolicy::AllowAll => responder.respond(
                                         RequestPermissionResponse::new(pick_permission_option(
                                             &request, true,
@@ -654,15 +566,11 @@ impl AgentSession {
                                         if let Ok(mut pending) = pending_perm_handler.lock() {
                                             pending.insert(id.clone(), tx);
                                         }
-                                        let fallback_name = match decision {
-                                            ToolKindDecision::ViewOwc => "mcp__owc__save_view",
-                                            _ => "mcp__owc__crawl",
-                                        };
                                         let _ = events_tx_perm.send(
                                             SessionEvent::PermissionRequest {
                                                 request_id: id.clone(),
                                                 tool_name: tool_name
-                                                    .unwrap_or_else(|| fallback_name.to_owned()),
+                                                    .unwrap_or_else(|| "unknown".to_owned()),
                                                 raw_input,
                                             },
                                         );
@@ -704,7 +612,7 @@ impl AgentSession {
                                 .is_some();
 
                             let mut session_req = NewSessionRequest::new(workspace_dir);
-                            session_req.mcp_servers = vec![mcp_server];
+                            session_req.mcp_servers = mcp_servers;
                             if supports_system_prompt {
                                 session_req.system_prompt = Some(SystemPrompt::new(vec![
                                     ContentBlock::Text(TextContent::new(instructions.clone())),
@@ -846,10 +754,15 @@ impl AgentSession {
     }
 
     pub fn send_prompt(&self, text: String) -> Result<(), String> {
+        self.send_turn(PromptTurn::text(text))
+    }
+
+    pub fn send_turn(&self, turn: PromptTurn) -> Result<(), String> {
+        let rendered = turn.render()?;
         let Some(tx) = &self.cmd_tx else {
             return Err("AI session is closed".into());
         };
-        tx.send(SessionCommand::Prompt(text))
+        tx.send(SessionCommand::Prompt(rendered))
             .map_err(|_| "AI session is closed".to_owned())
     }
 
@@ -973,112 +886,5 @@ impl Drop for AgentSession {
         if let Some(handle) = self.driver_task.take() {
             handle.abort();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_and_classify_recognize_view_tools() {
-        for variant in [
-            "mcp__owc__save_view",
-            "mcp_owc_save_view",
-            "mcp:owc:save_view",
-            "mcp/owc/save_view",
-            "owc__save_view",
-            "owc/save_view",
-            "owc:save_view",
-            "owc.save_view",
-        ] {
-            assert_eq!(normalize_owc_tool_name(variant), "mcp__owc__save_view");
-            assert_eq!(classify_tool(variant), ToolKindDecision::ViewOwc);
-        }
-        for variant in [
-            "mcp__owc__delete_view",
-            "mcp_owc_delete_view",
-            "owc/delete_view",
-            "owc:delete_view",
-        ] {
-            assert_eq!(normalize_owc_tool_name(variant), "mcp__owc__delete_view");
-            assert_eq!(classify_tool(variant), ToolKindDecision::ViewOwc);
-        }
-        assert_eq!(classify_tool("save_view"), ToolKindDecision::Other);
-        assert_eq!(classify_tool("delete_view"), ToolKindDecision::Other);
-        assert_eq!(
-            classify_tool("mcp__other__save_view"),
-            ToolKindDecision::Other
-        );
-    }
-
-    #[test]
-    fn resolve_tool_name_qualifies_owc_view_tools_from_server_meta() {
-        let mut meta = serde_json::Map::new();
-        meta.insert("mcpServer".into(), serde_json::json!("owc"));
-        assert_eq!(
-            resolve_tool_name(Some("save_view"), Some(&meta)).as_deref(),
-            Some("mcp__owc__save_view")
-        );
-        assert_eq!(
-            resolve_tool_name(Some("delete_view"), Some(&meta)).as_deref(),
-            Some("mcp__owc__delete_view")
-        );
-        assert_eq!(
-            resolve_tool_name(Some("save_view"), None).as_deref(),
-            Some("save_view")
-        );
-    }
-
-    #[test]
-    fn effective_policy_gates_crawl_and_view_independently() {
-        assert_eq!(
-            effective_policy(
-                ToolKindDecision::ReadOnlyOwc,
-                ToolPolicy::DenyAll,
-                ToolPolicy::DenyAll,
-            ),
-            ToolPolicy::AllowAll
-        );
-        assert_eq!(
-            effective_policy(
-                ToolKindDecision::ViewOwc,
-                ToolPolicy::DenyAll,
-                ToolPolicy::AllowAll,
-            ),
-            ToolPolicy::AllowAll
-        );
-        assert_eq!(
-            effective_policy(
-                ToolKindDecision::ViewOwc,
-                ToolPolicy::AllowAll,
-                ToolPolicy::DenyAll,
-            ),
-            ToolPolicy::DenyAll
-        );
-        assert_eq!(
-            effective_policy(
-                ToolKindDecision::ViewOwc,
-                ToolPolicy::DenyAll,
-                ToolPolicy::AskUser,
-            ),
-            ToolPolicy::AskUser
-        );
-        assert_eq!(
-            effective_policy(
-                ToolKindDecision::CrawlOwc,
-                ToolPolicy::AskUser,
-                ToolPolicy::DenyAll,
-            ),
-            ToolPolicy::AskUser
-        );
-        assert_eq!(
-            effective_policy(
-                ToolKindDecision::Other,
-                ToolPolicy::AllowAll,
-                ToolPolicy::AllowAll,
-            ),
-            ToolPolicy::DenyAll
-        );
     }
 }

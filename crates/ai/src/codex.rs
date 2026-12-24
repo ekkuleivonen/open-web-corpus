@@ -13,10 +13,10 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::{CODEX_HARNESS_ID, format_harness_error};
+use crate::policy::{SessionPolicy, ToolPolicy};
 use crate::session::{
-    CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, ToolPolicy,
-    cancel_all_pending, classify_tool, effective_policy, extract_output_text,
-    normalize_owc_tool_name,
+    CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, cancel_all_pending,
+    extract_output_text,
 };
 use crate::stdio::{collect_exit_error, spawn_stderr_tail, spawn_stdin_writer};
 
@@ -26,17 +26,17 @@ pub(crate) struct CodexDriverConfig {
     pub cli: PathBuf,
     pub path_env: OsString,
     pub workspace_dir: PathBuf,
-    pub owc_exe: PathBuf,
-    pub mcp_args: Vec<String>,
     pub instructions: String,
-    pub crawl_policy: ToolPolicy,
-    pub view_policy: ToolPolicy,
+    pub policy: SessionPolicy,
     pub startup_timeout: Duration,
 }
 
-fn qualify_mcp_tool_name(server: &str, tool: &str) -> String {
-    if server == "owc" {
-        normalize_owc_tool_name(&format!("owc/{tool}"))
+fn qualify_mcp_tool_name(policy: &SessionPolicy, server: &str, tool: &str) -> String {
+    if policy
+        .find_mcp_server(server)
+        .is_some_and(|spec| spec.allows_tool_name(tool))
+    {
+        SessionPolicy::qualify_mcp_tool(server, tool)
     } else {
         format!("mcp__{server}__{tool}")
     }
@@ -155,31 +155,56 @@ fn collect_existing_mcp_servers(config_result: &Value) -> HashSet<String> {
     names
 }
 
-fn build_mcp_servers_config(
-    existing: &HashSet<String>,
-    owc_exe: &std::path::Path,
-    mcp_args: &[String],
-) -> Value {
+fn build_mcp_servers_config(existing: &HashSet<String>, policy: &SessionPolicy) -> Value {
     let mut servers = Map::new();
     for name in existing {
-        if name != "owc" {
+        if policy.find_mcp_server(name).is_none() {
             servers.insert(name.clone(), json!({ "enabled": false }));
         }
     }
-    servers.insert(
-        "owc".to_owned(),
-        json!({
-            "command": owc_exe.display().to_string(),
-            "args": mcp_args,
-            "enabled": true,
-            "tools": {
-                "crawl": { "approval_mode": "prompt" },
-                "save_view": { "approval_mode": "prompt" },
-                "delete_view": { "approval_mode": "prompt" },
-            }
-        }),
-    );
+    for spec in &policy.mcp_servers {
+        let mut tools = Map::new();
+        for tool_name in spec.prompted_tools() {
+            tools.insert(tool_name.to_owned(), json!({ "approval_mode": "prompt" }));
+        }
+        let default_mode = match spec.default_policy {
+            ToolPolicy::AllowAll => "approve",
+            ToolPolicy::AskUser | ToolPolicy::DenyAll => "prompt",
+        };
+        let mut entry = Map::new();
+        entry.insert(
+            "command".to_owned(),
+            Value::String(spec.command.display().to_string()),
+        );
+        entry.insert("args".to_owned(), json!(spec.args));
+        entry.insert("enabled".to_owned(), Value::Bool(true));
+        entry.insert(
+            "default_tools_approval_mode".to_owned(),
+            Value::String(default_mode.to_owned()),
+        );
+        if spec.default_policy == ToolPolicy::DenyAll {
+            entry.insert("enabled_tools".to_owned(), json!(spec.enabled_tools()));
+        }
+        entry.insert("tools".to_owned(), Value::Object(tools));
+        servers.insert(spec.name.clone(), Value::Object(entry));
+    }
     Value::Object(servers)
+}
+
+fn validate_codex_policy(policy: &SessionPolicy) -> Result<(), String> {
+    if policy.harness_capabilities.web_search == ToolPolicy::AskUser {
+        return Err(
+            "Codex does not support AskUser approval for web search; use AllowAll or DenyAll."
+                .to_owned(),
+        );
+    }
+    if policy.harness_capabilities.file_read != ToolPolicy::DenyAll {
+        return Err(
+            "Codex does not support separate file_read capability gating in OWC sessions."
+                .to_owned(),
+        );
+    }
+    Ok(())
 }
 
 async fn read_rpc_response(
@@ -241,19 +266,25 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
         next_perm_id,
         pending_cancel,
     } = ctx;
+    if let Err(message) = validate_codex_policy(&cfg.policy) {
+        let _ = events_tx.send(SessionEvent::TurnError { message });
+        let _ = events_tx.send(SessionEvent::Closed);
+        return;
+    }
     let mut command = Command::new(&cfg.cli);
+    command.args([
+        "app-server",
+        "--disable",
+        "apps",
+        "--disable",
+        "connectors",
+        "--disable",
+        "plugins",
+    ]);
+    if cfg.policy.harness_capabilities.shell == ToolPolicy::DenyAll {
+        command.args(["--disable", "shell_tool"]);
+    }
     command
-        .args([
-            "app-server",
-            "--disable",
-            "apps",
-            "--disable",
-            "connectors",
-            "--disable",
-            "plugins",
-            "--disable",
-            "shell_tool",
-        ])
         .current_dir(&cfg.workspace_dir)
         .env("PATH", &cfg.path_env)
         .stdin(Stdio::piped())
@@ -382,7 +413,18 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
     .await
     {
         Ok(Some(Ok(result))) => collect_existing_mcp_servers(&result),
-        Ok(Some(Err(_))) => HashSet::new(),
+        Ok(Some(Err(message))) => {
+            let _ = events_tx.send(SessionEvent::TurnError {
+                message: format!("Could not read Codex MCP configuration: {message}"),
+            });
+            writer_task.abort();
+            if let Some(task) = stderr_task.take() {
+                task.abort();
+            }
+            let _ = child.kill().await;
+            let _ = events_tx.send(SessionEvent::Closed);
+            return;
+        }
         Ok(None) => {
             writer_task.abort();
             if let Some(task) = stderr_task.take() {
@@ -414,7 +456,17 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
         }
     };
 
-    let mcp_servers = build_mcp_servers_config(&existing_servers, &cfg.owc_exe, &cfg.mcp_args);
+    let mcp_servers = build_mcp_servers_config(&existing_servers, &cfg.policy);
+    let sandbox_mode = if cfg.policy.harness_capabilities.file_write == ToolPolicy::DenyAll {
+        "read-only"
+    } else {
+        "workspace-write"
+    };
+    let web_search_mode = if cfg.policy.harness_capabilities.web_search == ToolPolicy::AllowAll {
+        "cached"
+    } else {
+        "disabled"
+    };
     let thread_start_id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
     let _ = send_json(
         &stdin_tx,
@@ -425,12 +477,12 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
             "params": {
                 "cwd": cfg.workspace_dir.display().to_string(),
                 "approvalPolicy": "untrusted",
-                "sandbox": "read-only",
+                "sandbox": sandbox_mode,
                 "ephemeral": true,
                 "developerInstructions": cfg.instructions,
                 "config": {
                     "mcp_servers": mcp_servers,
-                    "web_search": "disabled",
+                    "web_search": web_search_mode,
                     "thread_unload_delay_secs": 0,
                 }
             }
@@ -501,6 +553,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
     let mut streamed_items: HashSet<String> = HashSet::new();
     let mut in_progress_mcp_calls: HashMap<(String, String), VecDeque<(String, Value)>> =
         HashMap::new();
+    let mut in_progress_file_changes: HashMap<String, Value> = HashMap::new();
 
     loop {
         let is_turn_active = turn_active.load(Ordering::SeqCst);
@@ -524,6 +577,13 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                         turn_active.store(true, Ordering::SeqCst);
                         streamed_items.clear();
                         in_progress_mcp_calls.clear();
+                        in_progress_file_changes.clear();
+                        let sandbox_policy =
+                            if cfg.policy.harness_capabilities.file_write == ToolPolicy::DenyAll {
+                                json!({ "type": "readOnly" })
+                            } else {
+                                json!({ "type": "workspaceWrite" })
+                            };
                         let ok = send_json(
                             &stdin_tx,
                             &json!({
@@ -534,7 +594,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                     "threadId": thread_id,
                                     "input": [{ "type": "text", "text": prompt_text }],
                                     "approvalPolicy": "untrusted",
-                                    "sandboxPolicy": { "type": "readOnly" },
+                                    "sandboxPolicy": sandbox_policy,
                                 }
                             }),
                         );
@@ -577,7 +637,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                         .filter(|t| !t.trim().is_empty());
 
                                     if req_thread != Some(thread_id.as_str())
-                                        || server != "owc"
+                                        || cfg.policy.find_mcp_server(server).is_none()
                                         || approval_kind != Some("mcp_tool_call")
                                     {
                                         send_rpc_result(
@@ -597,7 +657,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                         continue;
                                     };
 
-                                    let tool_name = qualify_mcp_tool_name(server, tool);
+                                    let tool_name = qualify_mcp_tool_name(&cfg.policy, server, tool);
                                     let raw_input = meta
                                         .and_then(|m| m.get("tool_params"))
                                         .filter(|v| !v.is_null())
@@ -609,8 +669,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                                 .map(|(_, args)| args.clone())
                                         });
 
-                                    let decision = classify_tool(&tool_name);
-                                    match effective_policy(decision, cfg.crawl_policy, cfg.view_policy) {
+                                    match cfg.policy.policy_for_mcp_tool(server, tool) {
                                         ToolPolicy::AllowAll => {
                                             send_rpc_result(
                                                 &stdin_tx,
@@ -655,6 +714,90 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                                     &stdin_reply,
                                                     &req_id_owned,
                                                     json!({ "action": action }),
+                                                );
+                                            });
+                                        }
+                                    }
+                                }
+                                "item/commandExecution/requestApproval"
+                                | "item/fileChange/requestApproval" => {
+                                    let params = msg.get("params");
+                                    let req_thread = params
+                                        .and_then(|p| p.get("threadId"))
+                                        .and_then(Value::as_str);
+                                    if req_thread != Some(thread_id.as_str()) {
+                                        reject_server_request(&stdin_tx, method, req_id);
+                                        continue;
+                                    }
+                                    let (cap_policy, tool_name, raw_input) =
+                                        if method == "item/commandExecution/requestApproval" {
+                                            (
+                                                cfg.policy.harness_capabilities.shell,
+                                                "shell",
+                                                params.cloned(),
+                                            )
+                                        } else {
+                                            let enriched = params.cloned().map(|mut p| {
+                                                if let Some(item_id) =
+                                                    p.get("itemId").and_then(Value::as_str)
+                                                    && let Some(item_info) =
+                                                        in_progress_file_changes.get(item_id)
+                                                    && let Some(obj) = p.as_object_mut()
+                                                {
+                                                    obj.insert(
+                                                        "fileChange".to_owned(),
+                                                        item_info.clone(),
+                                                    );
+                                                }
+                                                p
+                                            });
+                                            (
+                                                cfg.policy.harness_capabilities.file_write,
+                                                "file_write",
+                                                enriched,
+                                            )
+                                        };
+                                    match cap_policy {
+                                        ToolPolicy::AllowAll => {
+                                            send_rpc_result(
+                                                &stdin_tx,
+                                                req_id,
+                                                json!({ "decision": "accept" }),
+                                            );
+                                        }
+                                        ToolPolicy::DenyAll => {
+                                            reject_server_request(&stdin_tx, method, req_id);
+                                        }
+                                        ToolPolicy::AskUser => {
+                                            let perm_id = format!(
+                                                "perm-{}",
+                                                next_perm_id.fetch_add(1, Ordering::Relaxed)
+                                            );
+                                            let (tx, rx) = oneshot::channel::<PermissionReply>();
+                                            if let Ok(mut pending) = pending_permissions.lock() {
+                                                pending.insert(perm_id.clone(), tx);
+                                            }
+                                            let _ = events_tx.send(SessionEvent::PermissionRequest {
+                                                request_id: perm_id.clone(),
+                                                tool_name: tool_name.to_owned(),
+                                                raw_input,
+                                            });
+                                            let pending_cleanup = Arc::clone(&pending_permissions);
+                                            let stdin_reply = stdin_tx.clone();
+                                            let req_id_owned = req_id.clone();
+                                            tokio::spawn(async move {
+                                                let decision = match rx.await {
+                                                    Ok(PermissionReply::Allow) => "accept",
+                                                    Ok(PermissionReply::Deny) => "decline",
+                                                    Ok(PermissionReply::Cancel) | Err(_) => "cancel",
+                                                };
+                                                if let Ok(mut pending) = pending_cleanup.lock() {
+                                                    pending.remove(&perm_id);
+                                                }
+                                                send_rpc_result(
+                                                    &stdin_reply,
+                                                    &req_id_owned,
+                                                    json!({ "decision": decision }),
                                                 );
                                             });
                                         }
@@ -739,28 +882,48 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                 }
                             }
                             "item/started" => {
-                                if let Some(item) = params.and_then(|p| p.get("item"))
-                                    && item.get("type").and_then(Value::as_str) == Some("mcpToolCall")
-                                {
-                                    let Some(item_id) = item.get("id").and_then(Value::as_str) else {
-                                        continue;
-                                    };
-                                    let server =
-                                        item.get("server").and_then(Value::as_str).unwrap_or("");
-                                    let tool =
-                                        item.get("tool").and_then(Value::as_str).unwrap_or("");
-                                    let arguments =
-                                        item.get("arguments").cloned().unwrap_or(Value::Null);
-                                    let name = qualify_mcp_tool_name(server, tool);
-                                    in_progress_mcp_calls
-                                        .entry((server.to_owned(), tool.to_owned()))
-                                        .or_default()
-                                        .push_back((item_id.to_owned(), arguments.clone()));
-                                    let _ = events_tx.send(SessionEvent::ToolCall {
-                                        id: item_id.to_owned(),
-                                        name: Some(name),
-                                        raw_input: Some(arguments),
-                                    });
+                                if let Some(item) = params.and_then(|p| p.get("item")) {
+                                    match item.get("type").and_then(Value::as_str) {
+                                        Some("mcpToolCall") => {
+                                            let Some(item_id) =
+                                                item.get("id").and_then(Value::as_str)
+                                            else {
+                                                continue;
+                                            };
+                                            let server = item
+                                                .get("server")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            let tool = item
+                                                .get("tool")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("");
+                                            let arguments = item
+                                                .get("arguments")
+                                                .cloned()
+                                                .unwrap_or(Value::Null);
+                                            let name =
+                                                qualify_mcp_tool_name(&cfg.policy, server, tool);
+                                            in_progress_mcp_calls
+                                                .entry((server.to_owned(), tool.to_owned()))
+                                                .or_default()
+                                                .push_back((item_id.to_owned(), arguments.clone()));
+                                            let _ = events_tx.send(SessionEvent::ToolCall {
+                                                id: item_id.to_owned(),
+                                                name: Some(name),
+                                                raw_input: Some(arguments),
+                                            });
+                                        }
+                                        Some("fileChange") => {
+                                            if let Some(item_id) =
+                                                item.get("id").and_then(Value::as_str)
+                                            {
+                                                in_progress_file_changes
+                                                    .insert(item_id.to_owned(), item.clone());
+                                            }
+                                        }
+                                        _ => {}
+                                    }
                                 }
                             }
                             "item/completed" => {
@@ -782,7 +945,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                             queue.retain(|(id, _)| id != item_id);
                                         }
                                         let arguments = item.get("arguments").cloned();
-                                        let name = qualify_mcp_tool_name(server, tool);
+                                        let name = qualify_mcp_tool_name(&cfg.policy, server, tool);
                                         let status = match item.get("status").and_then(Value::as_str) {
                                             Some("completed") => ToolCallStatus::Completed,
                                             Some("failed") => ToolCallStatus::Failed,
@@ -815,6 +978,13 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                             });
                                         }
                                     }
+                                    Some("fileChange") => {
+                                        if let Some(item_id) =
+                                            item.get("id").and_then(Value::as_str)
+                                        {
+                                            in_progress_file_changes.remove(item_id);
+                                        }
+                                    }
                                     _ => {}
                                 }
                             }
@@ -833,6 +1003,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                     *guard = None;
                                 }
                                 in_progress_mcp_calls.clear();
+                                in_progress_file_changes.clear();
                                 cancel_all_pending(&pending_permissions);
                                 match turn.and_then(|t| t.get("status")).and_then(Value::as_str) {
                                     Some("completed") => {
@@ -1130,11 +1301,13 @@ while True:
             SessionConfig {
                 data_dir: dir.path().to_path_buf(),
                 agent_override: None,
-                owc_exe: PathBuf::from("/bin/true"),
-                mcp_args: vec!["mcp".into()],
                 instructions: "OWC_INSTRUCTIONS".into(),
-                crawl_policy: ToolPolicy::AskUser,
-                view_policy: ToolPolicy::AskUser,
+                policy: SessionPolicy::owc(
+                    PathBuf::from("/bin/true"),
+                    vec!["mcp".into()],
+                    ToolPolicy::AskUser,
+                    ToolPolicy::AskUser,
+                ),
             },
             LaunchPlan::Codex {
                 cli: script,
@@ -1235,11 +1408,13 @@ while True:
                 cli: silent,
                 path_env: std::env::var_os("PATH").unwrap_or_default(),
                 workspace_dir: workspace_path,
-                owc_exe: PathBuf::from("/bin/true"),
-                mcp_args: vec!["mcp".into()],
                 instructions: "SYS".into(),
-                crawl_policy: ToolPolicy::DenyAll,
-                view_policy: ToolPolicy::DenyAll,
+                policy: SessionPolicy::owc(
+                    PathBuf::from("/bin/true"),
+                    vec!["mcp".into()],
+                    ToolPolicy::DenyAll,
+                    ToolPolicy::DenyAll,
+                ),
                 startup_timeout: Duration::from_millis(200),
             },
             DriverContext {
@@ -1263,5 +1438,263 @@ while True:
             SessionEvent::Closed
         ));
         handle.await.unwrap();
+    }
+
+    #[test]
+    fn build_mcp_servers_config_derives_prompt_modes_and_foreign_disables_from_policy() {
+        let existing: HashSet<String> = ["foreign", "owc", "custom"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let policy = SessionPolicy::new(vec![
+            crate::policy::McpServerSpec::owc(
+                PathBuf::from("/bin/owc"),
+                vec!["mcp".into()],
+                ToolPolicy::DenyAll,
+                ToolPolicy::AskUser,
+            ),
+            crate::policy::McpServerSpec::new("custom", PathBuf::from("/bin/custom"), vec![])
+                .with_tool_policy("read_thing", ToolPolicy::AllowAll)
+                .with_tool_policy("write_thing", ToolPolicy::AskUser)
+                .with_default_policy(ToolPolicy::AskUser),
+        ]);
+
+        let cfg = build_mcp_servers_config(&existing, &policy);
+        assert_eq!(cfg["foreign"]["enabled"], false);
+        assert_eq!(cfg["owc"]["enabled"], true);
+        assert_eq!(cfg["owc"]["default_tools_approval_mode"], "prompt");
+        let owc_enabled = cfg["owc"]["enabled_tools"].as_array().unwrap();
+        assert!(!owc_enabled.iter().any(|v| v == "crawl"));
+        assert!(owc_enabled.iter().any(|v| v == "sql"));
+        assert_eq!(cfg["owc"]["tools"]["crawl"]["approval_mode"], "prompt");
+        assert_eq!(cfg["owc"]["tools"]["save_view"]["approval_mode"], "prompt");
+        assert_eq!(
+            cfg["owc"]["tools"]["delete_view"]["approval_mode"],
+            "prompt"
+        );
+        assert_eq!(cfg["custom"]["enabled"], true);
+        assert_eq!(cfg["custom"]["default_tools_approval_mode"], "prompt");
+        assert!(cfg["custom"].get("enabled_tools").is_none());
+        assert!(cfg["custom"]["tools"].get("read_thing").is_none());
+        assert_eq!(
+            cfg["custom"]["tools"]["write_thing"]["approval_mode"],
+            "prompt"
+        );
+    }
+
+    #[tokio::test]
+    async fn codex_driver_fails_closed_on_config_read_error_unsupported_caps_and_foreign_thread_shell()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = tempfile::Builder::new()
+            .prefix("ws-")
+            .tempdir_in(dir.path())
+            .unwrap();
+        let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+        let (_cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (_shutdown_tx, shutdown_rx) = oneshot::channel();
+        let handle = tokio::spawn(run_codex_driver(
+            CodexDriverConfig {
+                cli: PathBuf::from("/bin/true"),
+                path_env: std::env::var_os("PATH").unwrap_or_default(),
+                workspace_dir: workspace.path().to_path_buf(),
+                instructions: "SYS".into(),
+                policy: SessionPolicy::owc(
+                    PathBuf::from("/bin/true"),
+                    vec!["mcp".into()],
+                    ToolPolicy::DenyAll,
+                    ToolPolicy::DenyAll,
+                )
+                .with_harness_capabilities(crate::policy::HarnessCapabilities {
+                    web_search: ToolPolicy::AskUser,
+                    ..Default::default()
+                }),
+                startup_timeout: Duration::from_secs(2),
+            },
+            DriverContext {
+                workspace_guard: workspace,
+                cmd_rx,
+                shutdown_rx,
+                events_tx,
+                active: Arc::new(Mutex::new(None)),
+                pending_permissions: Arc::new(Mutex::new(HashMap::new())),
+                next_perm_id: Arc::new(AtomicU64::new(1)),
+                pending_cancel: Arc::new(AtomicBool::new(false)),
+            },
+        ));
+        match next_event(&mut events_rx).await {
+            SessionEvent::TurnError { message } => assert!(message.contains("web search")),
+            other => panic!("expected TurnError for unsupported web_search AskUser, got {other:?}"),
+        }
+        assert!(matches!(
+            next_event(&mut events_rx).await,
+            SessionEvent::Closed
+        ));
+        handle.await.unwrap();
+
+        let bad_cfg_script = dir.path().join("bad_cfg_codex.py");
+        fs::write(
+            &bad_cfg_script,
+            r####"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {}}) + "\n")
+        sys.stdout.flush()
+    elif method == "config/read":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "config denied"}}) + "\n")
+        sys.stdout.flush()
+"####,
+        )
+        .unwrap();
+        fs::set_permissions(&bad_cfg_script, Permissions::from_mode(0o755)).unwrap();
+        let (_s, mut bad_events) = AgentSession::start_with_plan(
+            SessionConfig {
+                data_dir: dir.path().to_path_buf(),
+                agent_override: None,
+                instructions: "SYS".into(),
+                policy: SessionPolicy::owc(
+                    PathBuf::from("/bin/true"),
+                    vec!["mcp".into()],
+                    ToolPolicy::DenyAll,
+                    ToolPolicy::DenyAll,
+                ),
+            },
+            LaunchPlan::Codex {
+                cli: bad_cfg_script,
+                path_env: std::env::var_os("PATH").unwrap_or_default(),
+            },
+        )
+        .await
+        .unwrap();
+        match next_event(&mut bad_events).await {
+            SessionEvent::TurnError { message } => assert!(message.contains("config denied")),
+            other => panic!("expected config/read TurnError, got {other:?}"),
+        }
+        assert!(matches!(
+            next_event(&mut bad_events).await,
+            SessionEvent::Closed
+        ));
+
+        let cap_script = dir.path().join("cap_codex.py");
+        fs::write(
+            &cap_script,
+            r####"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def req(rid, method, params):
+    send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
+    while True:
+        msg = json.loads(sys.stdin.readline())
+        if msg.get("id") == rid and "method" not in msg:
+            return msg.get("result")
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    mid = msg.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "config/read":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"config": {"mcp_servers": {}}}})
+    elif method == "thread/start":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"thread": {"id": "thr-1"}}})
+    elif method == "turn/start":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"turn": {"id": "t1"}}})
+        foreign_shell = req(101, "item/commandExecution/requestApproval", {"threadId": "other-thr", "command": ["id"]})
+        own_shell = req(102, "item/commandExecution/requestApproval", {"threadId": "thr-1", "command": ["id"]})
+        send({
+            "jsonrpc": "2.0",
+            "method": "item/started",
+            "params": {"threadId": "thr-1", "turnId": "t1", "item": {"type": "fileChange", "id": "fc-1", "changes": [{"path": "notes.txt"}]}},
+        })
+        own_file = req(103, "item/fileChange/requestApproval", {"threadId": "thr-1", "itemId": "fc-1"})
+        send({
+            "jsonrpc": "2.0",
+            "method": "item/agentMessage/delta",
+            "params": {"threadId": "thr-1", "turnId": "t1", "itemId": "m1", "delta": json.dumps({
+                "foreign_shell": foreign_shell["decision"],
+                "own_shell": own_shell["decision"],
+                "own_file": own_file["decision"],
+            })},
+        })
+        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"threadId": "thr-1", "turn": {"id": "t1", "status": "completed"}}})
+"####,
+        )
+        .unwrap();
+        fs::set_permissions(&cap_script, Permissions::from_mode(0o755)).unwrap();
+        let (session, mut cap_events) = AgentSession::start_with_plan(
+            SessionConfig {
+                data_dir: dir.path().to_path_buf(),
+                agent_override: None,
+                instructions: "SYS".into(),
+                policy: SessionPolicy::owc(
+                    PathBuf::from("/bin/true"),
+                    vec!["mcp".into()],
+                    ToolPolicy::DenyAll,
+                    ToolPolicy::DenyAll,
+                )
+                .with_harness_capabilities(crate::policy::HarnessCapabilities {
+                    shell: ToolPolicy::AllowAll,
+                    file_write: ToolPolicy::AskUser,
+                    ..Default::default()
+                }),
+            },
+            LaunchPlan::Codex {
+                cli: cap_script,
+                path_env: std::env::var_os("PATH").unwrap_or_default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            next_event(&mut cap_events).await,
+            SessionEvent::Ready { .. }
+        ));
+        session.send_prompt("run".into()).unwrap();
+        let mut out = String::new();
+        let mut saw_file_change_path = false;
+        loop {
+            match next_event(&mut cap_events).await {
+                SessionEvent::PermissionRequest {
+                    request_id,
+                    tool_name,
+                    raw_input,
+                } => {
+                    assert_eq!(tool_name, "file_write");
+                    let path = raw_input
+                        .as_ref()
+                        .and_then(|v| v.get("fileChange"))
+                        .and_then(|fc| fc.get("changes"))
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(|c| c.get("path"))
+                        .and_then(Value::as_str);
+                    assert_eq!(path, Some("notes.txt"));
+                    saw_file_change_path = true;
+                    session.respond_permission(&request_id, true).unwrap();
+                }
+                SessionEvent::TextDelta { text } => out.push_str(&text),
+                SessionEvent::TurnDone { stop_reason } => {
+                    assert_eq!(stop_reason, StopReason::EndTurn);
+                    break;
+                }
+                SessionEvent::TurnError { message } => panic!("unexpected error: {message}"),
+                _ => {}
+            }
+        }
+        assert!(saw_file_change_path);
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["foreign_shell"], "decline");
+        assert_eq!(report["own_shell"], "accept");
+        assert_eq!(report["own_file"], "accept");
+        session.close().await;
     }
 }

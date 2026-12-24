@@ -48,7 +48,6 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 clap = { version = "4.6.10", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc"] }
 owc-address = { path = "../address" }
-owc-ai = { path = "../ai" }
 owc-browser = { path = "../browser" }
 owc-control = { path = "../control" }
 owc-crawl = { path = "../crawl" }

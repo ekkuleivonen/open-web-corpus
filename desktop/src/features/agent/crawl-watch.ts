@@ -1,5 +1,6 @@
+import type { CrawlWakeupPromptContext } from "@/features/agent/bridge";
 import type { CrawlStatus, Scope } from "@/lib/control";
-import { count, formatNumber } from "@/lib/text";
+import { formatNumber } from "@/lib/text";
 
 export const CRAWL_POLL_INTERVAL_MS = 2000;
 export const INDEXING_STALL_TIMEOUT_MS = 30_000;
@@ -21,33 +22,25 @@ export function isCrawlActiveStatus(status: CrawlStatus): boolean {
   return !isCrawlTerminal(status) || status.awaiting_indexing > 0;
 }
 
-export function formatCrawlWakeupPrompt(
+export function buildCrawlWakeupContext(
   crawlKey: string,
   status: CrawlStatus,
   stalledIndexing: boolean,
-): string {
-  const outcome = status.state === "LimitReached" ? "reached its page limit" : "finished";
-  const parts: string[] = [
-    `Crawl ${crawlKey} ${outcome}: ${count(status.captures - status.redirects - status.flagged, "captured page")}, ${formatNumber(status.ready_captures)} indexed, ${formatNumber(status.awaiting_indexing)} awaiting indexing.`,
-  ];
-  if (status.redirects + status.flagged > 0) {
-    parts.push(`It also saved ${count(status.redirects, "redirect")} and ${count(status.flagged, "flagged capture")}.`);
-  }
-  if (status.moved) {
-    parts.push(`The starting page has moved to ${status.moved}, outside the pattern. Start a crawl there for more.`);
-  }
-  if (status.lost) {
-    parts.push("The redirects from the starting page do not lead to a page.");
-  }
-  if (stalledIndexing && status.awaiting_indexing > 0) {
-    parts.push("Indexing has not progressed recently; continue with the ready captures and note what is still awaiting indexing.");
-  } else {
-    parts.push("Continue with the user's request using the newly indexed pages.");
-  }
-  if (status.partial) {
-    parts.push("Some holder replies were partial.");
-  }
-  return parts.join(" ");
+): CrawlWakeupPromptContext {
+  return {
+    kind: "crawlWakeup",
+    crawlKey,
+    outcome: status.state === "LimitReached" ? "limitReached" : "finished",
+    captures: status.captures,
+    redirects: status.redirects,
+    flagged: status.flagged,
+    readyCaptures: status.ready_captures,
+    awaitingIndexing: status.awaiting_indexing,
+    moved: status.moved ?? null,
+    lost: Boolean(status.lost),
+    stalledIndexing,
+    partial: Boolean(status.partial),
+  };
 }
 
 export function formatCrawlWakeupSummary(
