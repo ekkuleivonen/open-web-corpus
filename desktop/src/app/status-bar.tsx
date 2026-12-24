@@ -127,11 +127,11 @@ export function StatusBar() {
                           <span className="font-sans font-medium tracking-normal text-info-foreground">Invite a peer</span>
                         </>
                       ) : (
-                        <span>{count(peer.boardPeers, "peer")} on the board</span>
+                        <span>{count(peer.boardPeers, "peer")}</span>
                       )}
                     </button>
                   ) : (
-                    <span className="shrink-0">{count(peer.boardPeers, "peer")} on the board</span>
+                    <span className="shrink-0">{count(peer.boardPeers, "peer")}</span>
                   )}
                 </span>
               </span>

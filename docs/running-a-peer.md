@@ -261,7 +261,7 @@ If both computers are unavailable, ask Alice for a fresh **network invitation**.
 A relayed connection is usually slower than a direct one. If copying is slow, look for **relayed**:
 
 - **`owc status`** shows each of this peer’s neighbours as it is now. In `owc status --json`, `peer.connections` maps peer IDs to `direct` or `relayed`. A neighbour that isn’t listed there is not known yet.
-- **`owc board`** and **Network → Peers on the board** show one word for each peer. A peer checks its neighbours about once a minute. It reports **direct** if at least 90% of the checks were direct, **relayed** if 10% or fewer were, and **mixed** otherwise.
+- **`owc board`** and **Network → Peers** show one word for each peer. A peer checks its neighbours about once a minute. It reports **direct** if at least 90% of the checks were direct, **relayed** if 10% or fewer were, and **mixed** otherwise.
 
 A peer needs ten checks before it can say. That takes about ten minutes with one neighbour, and less with more. Until then the connection is not known yet: **—** in the terminal and `null` in JSON. The peer posts its first answer after starting straight away. Later changes wait for its next report, which can take six hours. If a report goes out before ten new checks, for example because you changed a setting, it repeats the last answer. A peer that has gone hours without enough checks, perhaps because it has no neighbours, goes back to not known yet.
 

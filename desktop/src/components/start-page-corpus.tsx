@@ -288,10 +288,10 @@ export function CorpusTelemetry({
               <button
                 type="button"
                 onClick={onOpenNetwork}
-                title={`${count(corpus.boardPeers, "peer")} on the board — open Network`}
+                title="Open Network"
                 className="inline-flex cursor-default items-center text-muted-foreground transition-colors hover:text-foreground"
               >
-                {count(corpus.boardPeers, "peer")} on the board
+                {count(corpus.boardPeers, "peer")}
               </button>
             </>
           )}
