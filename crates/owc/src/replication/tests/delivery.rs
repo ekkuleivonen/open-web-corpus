@@ -44,7 +44,7 @@ fn writer_with_policy(
     Ok((store, builder))
 }
 
-async fn ready(peer: &Replication, count: u64) -> Result<()> {
+pub(super) async fn ready(peer: &Replication, count: u64) -> Result<()> {
     timeout(Duration::from_secs(10), async {
         loop {
             if owc_store::snapshot(&peer.dir).is_ok_and(|segments| {
@@ -81,7 +81,7 @@ async fn headings(peer: &Replication, writer: &CrawlStore, crawl: &str) -> Vec<V
     query(peer, writer, &sql).await
 }
 
-async fn query(peer: &Replication, writer: &CrawlStore, sql: &str) -> Vec<Vec<Value>> {
+pub(super) async fn query(peer: &Replication, writer: &CrawlStore, sql: &str) -> Vec<Vec<Value>> {
     let mut answer = ask(
         &peer.dir,
         sql,

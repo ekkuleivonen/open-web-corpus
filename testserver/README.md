@@ -177,6 +177,9 @@ The endless bodies stop after ten minutes, as a safety, also for a client that h
 | `/gzip-empty` | A redirect labelled gzip, with no body at all |
 | `/wrong-length/more` | A `Content-Length` 500 bytes longer than the body |
 | `/wrong-length/less` | A `Content-Length` 500 bytes shorter than the body |
+| `/stray-bytes` | A page of HTML with two zero bytes about 2,000 bytes in |
+| `/stepping-stone` | A script writes a short page saying "If you are not redirected", with a link |
+| `/heavy` | A script writes a sentence, then fetches up to 60 parts of 1 MiB from `/heavy/video` |
 | `/bomb` | About 100 KiB of gzip that unpacks to 100 MiB. `?bytes=` changes the size |
 
 ### The two rate hosts
