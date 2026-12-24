@@ -70,8 +70,9 @@ proceed
 [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
 if [ "$1" = join ]; then
   shift
+  exec 9<&-
   echo ready
-  "$owc" --data "$data" join --yes --stdin "$@" 9<&- >/dev/null || exit 27
+  "$owc" --data "$data" join --yes --stdin "$@" >/dev/null || exit 27
   status "$owc" "$data"
   exit 0
 fi

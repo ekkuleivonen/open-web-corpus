@@ -20,7 +20,11 @@ impl Linux {
             "awk",
             r#"if [ "$2" = /proc/meminfo ]; then echo 900000; else exec /usr/bin/awk "$@"; fi"#,
         );
-        linux.tool("flock", "exit 0");
+        linux.tool(
+            "flock",
+            r#"[ "$1" = -n ] || exit 2
+exec /usr/bin/perl -e 'use Fcntl ":flock"; open(my $dir, "<&=", $ARGV[0]) or exit 2; exit(flock($dir, LOCK_EX | LOCK_NB) ? 0 : 1)' "$2""#,
+        );
         linux.tool(
             "mv",
             r#"if [ "$1" = -Tn ] || [ "$1" = -fT ]; then shift; fi; exec /bin/mv "$@""#,
