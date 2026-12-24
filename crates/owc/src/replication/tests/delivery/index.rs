@@ -582,6 +582,13 @@ async fn tables_count_as_stored_while_running_and_after_a_restart() -> Result<()
     std::fs::remove_dir_all(peer.dir.path().join("index/parsed"))?;
     peer.service.measure_tables().await?;
     assert_eq!(peer.service.used(), restarted - tables);
+    for (path, bytes) in [("a/v1/0/one", 300), ("a/v1/0/two", 70), ("b/three", 5)] {
+        let path = peer.dir.path().join("index/parsed").join(path);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        std::fs::write(path, vec![0; bytes])?;
+    }
+    peer.service.measure_tables().await?;
+    assert_eq!(peer.service.used(), restarted - tables + 375);
     Ok(())
 }
 
