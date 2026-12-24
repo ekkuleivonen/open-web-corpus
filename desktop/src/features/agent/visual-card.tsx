@@ -1,9 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Copy, Download, Maximize2, Minimize2, RefreshCw } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { Loader } from "vega";
 import type { VisualizationSpec } from "vega-embed";
 import { type Column, DataTable } from "@/components/data-table";
+import { hourAndMinute } from "@/components/timestamp";
 import { LoadingTiles } from "@/components/loading-progress";
 import { CoverageStamp, parseCoverageMetrics } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,7 @@ import { count, formatNumber } from "@/lib/text";
 import { barMeasure, drawTiles, fitCounts } from "@/features/agent/chart-tiles";
 import {
   buildVegaLiteSpec,
+  chartParts,
   chartInk,
   detectUrlColumn,
   isHttpUrl,
@@ -216,17 +218,19 @@ export function VisualCard({
   );
   const rowObjects = useMemo(() => (result ? rowsToObjects(result) : []), [result]);
 
-  const chartSpecResult = useMemo<{ spec: Record<string, unknown> | null; error: string | null }>(() => {
-    if (visual.kind !== "chart" || !result) return { spec: null, error: null };
+  const chartSpecResult = useMemo<{ specs: Record<string, unknown>[]; error: string | null }>(() => {
+    if (visual.kind !== "chart" || !result) return { specs: [], error: null };
     try {
-      const built = buildVegaLiteSpec(visual.spec, rowObjects, dark);
+      const specs = chartParts(visual.spec).map((part) => buildVegaLiteSpec(part, rowObjects, dark));
       if (expanded) {
-        const baseHeight = typeof built.height === "number" ? built.height : 240;
-        built.height = Math.max(420, baseHeight);
+        for (const built of specs) {
+          const baseHeight = typeof built.height === "number" ? built.height : 240;
+          built.height = Math.max(420, baseHeight);
+        }
       }
-      return { spec: built, error: null };
+      return { specs, error: null };
     } catch (error: unknown) {
-      return { spec: null, error: error instanceof Error ? error.message : String(error) };
+      return { specs: [], error: error instanceof Error ? error.message : String(error) };
     }
   }, [visual, result, rowObjects, dark, expanded]);
 
@@ -394,21 +398,26 @@ export function VisualCard({
           </div>
         ) : view === "chart" && visual.kind === "chart" ? (
           <div className="px-3 py-2.5">
-            {chartSpecResult.error || !chartSpecResult.spec ? (
+            {chartSpecResult.error || chartSpecResult.specs.length === 0 ? (
               <ChartFallback
                 message={chartSpecResult.error ?? "Invalid chart specification."}
                 onSwitchToTable={() => setView("table")}
                 onOpenSql={() => onOpenSql(visual.sql)}
               />
             ) : chartRenderer ? (
-              chartRenderer({ spec: chartSpecResult.spec, rows: rowObjects })
+              chartSpecResult.specs.map((spec, index) => <Fragment key={index}>{chartRenderer({ spec, rows: rowObjects })}</Fragment>)
             ) : (
-              <VegaChart
-                spec={chartSpecResult.spec}
-                dark={dark}
-                onSwitchToTable={() => setView("table")}
-                onOpenSql={() => onOpenSql(visual.sql)}
-              />
+              <div className="space-y-4">
+                {chartSpecResult.specs.map((spec, index) => (
+                  <VegaChart
+                    key={index}
+                    spec={spec}
+                    dark={dark}
+                    onSwitchToTable={() => setView("table")}
+                    onOpenSql={() => onOpenSql(visual.sql)}
+                  />
+                ))}
+              </div>
             )}
           </div>
         ) : view === "map" && visual.kind === "map" && mapData ? (
@@ -515,10 +524,7 @@ export function VisualCard({
                 <span aria-hidden="true">·</span>
                 <span>
                   ran{" "}
-                  {new Date(query.dataUpdatedAt).toLocaleTimeString([], {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+                  {hourAndMinute(query.dataUpdatedAt)}
                 </span>
               </>
             )}

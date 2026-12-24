@@ -27,7 +27,7 @@ Workflow preferences:
 - Limit SQL queries by `site` (for example `WHERE site = 'wikipedia.org'`) whenever asking about specific sites so the query stays narrow.";
 
 const VISUALIZE_PREFERENCE: &str = "\
-- Prefer `visualize` over long markdown tables for charts (Vega-Lite JSON without `data.values` or `url`), country maps (ISO-2 `country_column`, numeric `value_column`), or clickable evidence tables.";
+- Prefer `visualize` over long markdown tables for charts (Vega-Lite JSON without `data.values` or `url`), country maps (ISO-2 `country_column`, numeric `value_column`), or clickable evidence tables. Give each chart one measure and leave out colours: OWC styles charts itself, and draws a simple bar chart in tiles. For a second measure, call `visualize` again.";
 
 const SQL_FIX_TASK: &str = "\
 Task context (SQL fix):

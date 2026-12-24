@@ -411,6 +411,42 @@ function themeConfig(dark: boolean, series: number | null): Record<string, unkno
   };
 }
 
+function withoutFixedColours(view: Record<string, unknown>): Record<string, unknown> {
+  const plain = { ...view };
+  if (Array.isArray(view.layer)) plain.layer = view.layer.map((layer) => (isRecord(layer) ? withoutFixedColours(layer) : layer));
+  if (isRecord(view.mark)) {
+    if (view.mark.type === "text") return plain;
+    const { color, fill, stroke, ...mark } = view.mark;
+    plain.mark = mark;
+  }
+  if (isRecord(view.encoding)) {
+    plain.encoding = Object.fromEntries(Object.entries(view.encoding).filter(([name, channel]) =>
+      !(["color", "fill", "stroke"].includes(name) && isRecord(channel) && "value" in channel && !("condition" in channel))));
+  }
+  return plain;
+}
+
+function withOwnAxes(part: Record<string, unknown>): Record<string, unknown> {
+  if (!isRecord(part.encoding)) return part;
+  const encoding = Object.fromEntries(Object.entries(part.encoding).map(([name, channel]) => {
+    if (!["x", "y"].includes(name) || !isRecord(channel)) return [name, channel];
+    const { axis, ...rest } = channel;
+    if (!isRecord(axis)) return [name, axis === null ? rest : channel];
+    const { labels, ...kept } = axis;
+    return [name, { ...rest, axis: labels === false ? kept : axis }];
+  }));
+  return { ...part, encoding };
+}
+
+export function chartParts(spec: Record<string, unknown>): Record<string, unknown>[] {
+  const key = (["hconcat", "vconcat", "concat"] as const).find((name) => Array.isArray(spec[name]));
+  if (key && !JSON.stringify(spec).includes('"params"')) {
+    const { [key]: parts, resolve, spacing, columns, title, bounds, center, align, ...shared } = spec;
+    return (parts as unknown[]).filter(isRecord).flatMap((part) => chartParts(withOwnAxes({ ...shared, ...part })));
+  }
+  return [withoutFixedColours(spec)];
+}
+
 export function buildVegaLiteSpec(
   spec: Record<string, unknown>,
   rows: Record<string, Value>[],
