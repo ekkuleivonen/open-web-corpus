@@ -14,7 +14,7 @@ use owc_control::{
     Contribution,
     reports::{Connection, NetworkView, PeerReport, Usage},
 };
-use rand::seq::SliceRandom;
+use rand::seq::{IteratorRandom, SliceRandom};
 use serde::{Deserialize, Serialize};
 
 use super::{Replication, Reply, Request, disk, fleet::SignedFleetBinding};
@@ -39,6 +39,7 @@ const _: () = assert!(
 pub(super) const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
+const OVERDUE_ASKED: usize = 4;
 pub(crate) const MAX_REPORT: usize = 2048;
 const MAX_BYTES: u64 = (1 << 53) - 1;
 const MAX_CORES: u64 = 8192;
@@ -459,6 +460,44 @@ impl Replication {
         self.neighbours.lock().unwrap().contains(&peer)
             && !self.fleets.removed(peer)
             && !self.fleets.removed(self.endpoint.id())
+    }
+
+    fn overdue_peers(&self) -> Vec<EndpointId> {
+        let at = self.report_time();
+        let own = self.endpoint.id();
+        let reports = self.current_reports(at);
+        let neighbours = self.neighbours.lock().unwrap();
+        self.fleets
+            .known_peers()
+            .into_iter()
+            .filter(|&(id, _, removed)| {
+                !removed
+                    && id != own
+                    && !neighbours.contains(&id)
+                    && reports
+                        .latest
+                        .get(&id)
+                        .is_none_or(|r| !r.fresh(at, 2 * self.report_period() + 1))
+            })
+            .map(|(id, ..)| id)
+            .sample(&mut rand::rng(), OVERDUE_ASKED)
+    }
+
+    pub(crate) async fn reachable_overdue_peer(&self) -> Option<EndpointId> {
+        let mut asked: FuturesUnordered<_> = self
+            .overdue_peers()
+            .into_iter()
+            .map(|id| async move {
+                let reply = self.ask(self.address(id).await, Request::AdmitGossip).await;
+                matches!(reply, Ok(Reply::GossipApproval(_))).then_some(id)
+            })
+            .collect();
+        while let Some(answered) = asked.next().await {
+            if answered.is_some() {
+                return answered;
+            }
+        }
+        None
     }
 
     pub(super) fn report_reply(

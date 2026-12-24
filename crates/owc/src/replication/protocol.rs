@@ -321,7 +321,7 @@ impl Requests {
         }
     }
 
-    fn hint(&self, peer: EndpointAddr) -> bool {
+    pub(super) fn hint(&self, peer: EndpointAddr) -> bool {
         if peer.is_empty() {
             return false;
         }
