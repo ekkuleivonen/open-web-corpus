@@ -244,19 +244,6 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
               Clear
             </Button>
           )}
-          {run.status === "running" ? (
-            <Button variant="outline" size="sm" onClick={cancel}>
-              <Square />
-              Cancel
-              <Kbd>esc</Kbd>
-            </Button>
-          ) : (
-            <Button size="sm" variant="outline" onClick={submit} disabled={sql.trim() === ""}>
-              <Play className="fill-current" />
-              {hasSelection ? "Run selection" : "Run"}
-              <Kbd>{shortcut("↩")}</Kbd>
-            </Button>
-          )}
           <InspectorButton label="tables" open={open} toggle={toggleInspector} />
         </div>
       </div>
@@ -271,7 +258,27 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
             onSelectionChange={setHasSelection}
             tables={tables ?? NO_TABLES}
             views={views}
-          />
+          >
+            {run.status === "running" ? (
+              <Button variant="outline" size="sm" className="bg-panel shadow-sm" onClick={cancel}>
+                <Square />
+                Cancel
+                <Kbd>esc</Kbd>
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                className="bg-panel shadow-sm"
+                onClick={submit}
+                disabled={sql.trim() === ""}
+              >
+                <Play className="fill-current" />
+                {hasSelection ? "Run selection" : "Run"}
+                <Kbd>{shortcut("↩")}</Kbd>
+              </Button>
+            )}
+          </SqlEditor>
           {research && sqlFix.fix && (
             <SqlFixPanel
               fix={sqlFix.fix}
@@ -303,17 +310,17 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
                       </Button>
                     </>
                   ) : (
-                    <>
-                      {research && fixTarget && (
+                    fixTarget && (
+                      <>
                         <Button size="xs" variant="outline" onClick={() => void sqlFix.start(fixTarget, run.message)}>
                           <TextPen />
                           Fix SQL
                         </Button>
-                      )}
-                      <Button size="xs" variant="ghost" onClick={() => editor.current?.focus()}>
-                        Edit SQL
-                      </Button>
-                    </>
+                        <Button size="xs" variant="ghost" onClick={() => editor.current?.focus()}>
+                          Edit SQL
+                        </Button>
+                      </>
+                    )
                   )}
                 </div>
               </div>

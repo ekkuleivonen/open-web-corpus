@@ -320,12 +320,17 @@ async function mountAgentWorkspace(
       useTables: () => ({ data: [] }),
     },
     "@/features/query/sql-editor": {
-      SqlEditor: ({ value, onChange }) =>
-        createElement("textarea", {
-          "aria-label": "SQL editor",
-          value,
-          onChange: (event) => onChange(event.target.value),
-        }),
+      SqlEditor: ({ value, onChange, children }) =>
+        createElement(
+          "div",
+          null,
+          createElement("textarea", {
+            "aria-label": "SQL editor",
+            value,
+            onChange: (event) => onChange(event.target.value),
+          }),
+          children,
+        ),
     },
     "@/features/query/results-table": {
       ResultsTable: ({ result }) =>
@@ -2915,6 +2920,7 @@ test("a SQL fix says when it was not checked, when there is no fix, and cannot o
   assert.equal(ui.findButton("Apply"), null);
   assert.match(ui.text(), /SQL failed/);
   assert.equal(ui.findButton("Fix SQL"), null);
+  assert.equal(ui.findButton("Edit SQL"), null);
   await ui.click("Copy");
   assert.deepEqual(ui.copiedTexts, [FIXED_SQL]);
   await ui.click("Run");
