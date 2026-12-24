@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use owc_ai::{
-    ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, OVERRIDE_HARNESS_ID,
-    SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent, StopReason, ToolCallStatus, ToolKindDecision,
-    ToolPolicy, ai_instructions, classify_tool, detect_harnesses, extract_output_text,
-    format_acp_error, format_harness_error, normalize_owc_tool_name, schema_tables,
+    ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, HarnessCapabilities,
+    McpServerSpec, OVERRIDE_HARNESS_ID, SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent,
+    SessionPolicy, StopReason, ToolCallStatus, ToolPolicy, ai_instructions, detect_harnesses,
+    extract_output_text, format_acp_error, format_harness_error, schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -193,24 +193,27 @@ async fn next_event(rx: &mut UnboundedReceiver<SessionEvent>) -> SessionEvent {
 }
 
 #[test]
-fn classify_tool_allows_visualize_as_read_only() {
+fn owc_policy_allows_visualize_as_read_only() {
+    let policy = SessionPolicy::owc(
+        Path::new("/bin/owc").to_path_buf(),
+        vec!["mcp".into()],
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
+    assert_eq!(policy.evaluate_tool("mcp__owc__sql"), ToolPolicy::AllowAll);
     assert_eq!(
-        classify_tool("mcp__owc__sql"),
-        ToolKindDecision::ReadOnlyOwc
+        policy.evaluate_tool("mcp__owc__status"),
+        ToolPolicy::AllowAll
     );
     assert_eq!(
-        classify_tool("mcp__owc__status"),
-        ToolKindDecision::ReadOnlyOwc
+        policy.evaluate_tool("mcp__owc__visualize"),
+        ToolPolicy::AllowAll
     );
+    assert_eq!(policy.evaluate_tool("mcp__owc__crawl"), ToolPolicy::AskUser);
+    assert_eq!(policy.evaluate_tool("Bash"), ToolPolicy::DenyAll);
     assert_eq!(
-        classify_tool("mcp__owc__visualize"),
-        ToolKindDecision::ReadOnlyOwc
-    );
-    assert_eq!(classify_tool("mcp__owc__crawl"), ToolKindDecision::CrawlOwc);
-    assert_eq!(classify_tool("Bash"), ToolKindDecision::Other);
-    assert_eq!(
-        classify_tool("mcp__other__visualize"),
-        ToolKindDecision::Other
+        policy.evaluate_tool("mcp__other__visualize"),
+        ToolPolicy::DenyAll
     );
 }
 
@@ -246,7 +249,13 @@ fn detect_harnesses_redacts_override_secrets() {
 }
 
 #[test]
-fn normalize_owc_tool_name_handles_harness_variants_and_rejects_unqualified_names() {
+fn session_policy_normalizes_harness_variants_and_rejects_unqualified_names() {
+    let policy = SessionPolicy::owc(
+        Path::new("/bin/owc").to_path_buf(),
+        vec!["mcp".into()],
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
     for variant in [
         "mcp__owc__sql",
         "mcp_owc_sql",
@@ -257,28 +266,43 @@ fn normalize_owc_tool_name_handles_harness_variants_and_rejects_unqualified_name
         "owc:sql",
         "owc.sql",
     ] {
-        assert_eq!(normalize_owc_tool_name(variant), "mcp__owc__sql");
-        assert_eq!(classify_tool(variant), ToolKindDecision::ReadOnlyOwc);
+        assert_eq!(policy.normalize_tool_name(variant), "mcp__owc__sql");
+        assert_eq!(policy.evaluate_tool(variant), ToolPolicy::AllowAll);
     }
-    assert_eq!(normalize_owc_tool_name("owc/status"), "mcp__owc__status");
+    assert_eq!(policy.normalize_tool_name("owc/status"), "mcp__owc__status");
     assert_eq!(
-        normalize_owc_tool_name("owc:visualize"),
+        policy.normalize_tool_name("owc:visualize"),
         "mcp__owc__visualize"
     );
-    assert_eq!(normalize_owc_tool_name("owc__crawl"), "mcp__owc__crawl");
-    assert_eq!(classify_tool("owc/crawl"), ToolKindDecision::CrawlOwc);
+    assert_eq!(policy.normalize_tool_name("owc__crawl"), "mcp__owc__crawl");
+    assert_eq!(policy.evaluate_tool("owc/crawl"), ToolPolicy::AskUser);
 
-    assert_eq!(normalize_owc_tool_name("owc: sql"), "owc: sql");
-    assert_eq!(classify_tool("owc: sql"), ToolKindDecision::Other);
-    assert_eq!(normalize_owc_tool_name("sql"), "sql");
-    assert_eq!(classify_tool("sql"), ToolKindDecision::Other);
+    assert_eq!(policy.normalize_tool_name("owc: sql"), "owc: sql");
+    assert_eq!(policy.evaluate_tool("owc: sql"), ToolPolicy::DenyAll);
+    assert_eq!(policy.normalize_tool_name("sql"), "sql");
+    assert_eq!(policy.evaluate_tool("sql"), ToolPolicy::DenyAll);
     assert_eq!(
-        normalize_owc_tool_name("mcp__other__sql"),
+        policy.normalize_tool_name("mcp__other__sql"),
         "mcp__other__sql"
     );
-    assert_eq!(classify_tool("mcp__other__sql"), ToolKindDecision::Other);
-    assert_eq!(normalize_owc_tool_name("owc/exec"), "owc/exec");
-    assert_eq!(classify_tool("owc/exec"), ToolKindDecision::Other);
+    assert_eq!(policy.evaluate_tool("mcp__other__sql"), ToolPolicy::DenyAll);
+    assert_eq!(policy.normalize_tool_name("owc/exec"), "owc/exec");
+    assert_eq!(policy.evaluate_tool("owc/exec"), ToolPolicy::DenyAll);
+
+    let with_custom = SessionPolicy::new(vec![
+        McpServerSpec::new("custom", Path::new("/bin/custom").to_path_buf(), vec![])
+            .with_tool_policy("check", ToolPolicy::AllowAll),
+    ])
+    .with_harness_capabilities(HarnessCapabilities {
+        web_search: ToolPolicy::AllowAll,
+        ..HarnessCapabilities::default()
+    });
+    assert_eq!(
+        with_custom.evaluate_tool("custom:check"),
+        ToolPolicy::AllowAll
+    );
+    assert_eq!(with_custom.evaluate_tool("WebSearch"), ToolPolicy::AllowAll);
+    assert_eq!(with_custom.evaluate_tool("Bash"), ToolPolicy::DenyAll);
 }
 
 #[test]
@@ -471,11 +495,13 @@ while True:
     let (session, mut events) = AgentSession::start(SessionConfig {
         data_dir: dir.path().to_path_buf(),
         agent_override: Some(agent_cmd),
-        owc_exe: Path::new("/bin/true").to_path_buf(),
-        mcp_args: vec!["mcp".into()],
         instructions: "SYS".into(),
-        crawl_policy: ToolPolicy::AskUser,
-        view_policy: ToolPolicy::AskUser,
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
     })
     .await
     .unwrap();
@@ -577,11 +603,13 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
     let (session, mut events) = AgentSession::start(SessionConfig {
         data_dir: dir.path().to_path_buf(),
         agent_override: Some(agent_cmd),
-        owc_exe: Path::new("/bin/true").to_path_buf(),
-        mcp_args: vec!["mcp".into()],
         instructions: "SYSTEM_INSTRUCTIONS".into(),
-        crawl_policy: ToolPolicy::AskUser,
-        view_policy: ToolPolicy::AskUser,
+        policy: SessionPolicy::owc(
+            Path::new("/bin/true").to_path_buf(),
+            vec!["mcp".into()],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
     })
     .await
     .unwrap();

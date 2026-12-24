@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use owc_ai::{
-    AgentSession, HarnessInfo, SessionConfig, SessionEvent, ToolPolicy, detect_harnesses,
+    AgentSession, HarnessInfo, SessionConfig, SessionEvent, SessionPolicy, ToolPolicy,
+    detect_harnesses,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -362,15 +363,17 @@ pub async fn agent_start_session(
     let config = SessionConfig {
         data_dir: session.local_data_dir(),
         agent_override: harness_override,
-        owc_exe: crate::bundled_owc()?,
-        mcp_args: vec![
-            "mcp".to_owned(),
-            "--socket".to_owned(),
-            proxy.socket_path().display().to_string(),
-        ],
         instructions: desktop_agent_instructions(views_markdown.as_deref()),
-        crawl_policy: ToolPolicy::AskUser,
-        view_policy: ToolPolicy::AskUser,
+        policy: SessionPolicy::owc(
+            crate::bundled_owc()?,
+            vec![
+                "mcp".to_owned(),
+                "--socket".to_owned(),
+                proxy.socket_path().display().to_string(),
+            ],
+            ToolPolicy::AskUser,
+            ToolPolicy::AskUser,
+        ),
     };
     agents
         .start_with_emitter(
@@ -851,11 +854,13 @@ while True:
                 SessionConfig {
                     data_dir: dir.path().to_path_buf(),
                     agent_override: Some(agent_cmd),
-                    owc_exe: PathBuf::from("/bin/true"),
-                    mcp_args: vec!["mcp".to_owned()],
                     instructions: "DESKTOP_RULES".to_owned(),
-                    crawl_policy: ToolPolicy::AskUser,
-                    view_policy: ToolPolicy::AskUser,
+                    policy: SessionPolicy::owc(
+                        PathBuf::from("/bin/true"),
+                        vec!["mcp".to_owned()],
+                        ToolPolicy::AskUser,
+                        ToolPolicy::AskUser,
+                    ),
                 },
                 move |envelope| {
                     let _ = tx.send(envelope);
@@ -1007,11 +1012,13 @@ while True:
                 SessionConfig {
                     data_dir: dir.path().to_path_buf(),
                     agent_override: Some(agent_cmd),
-                    owc_exe: PathBuf::from("/bin/true"),
-                    mcp_args: vec!["mcp".to_owned()],
                     instructions: "DESKTOP_RULES".to_owned(),
-                    crawl_policy: ToolPolicy::AskUser,
-                    view_policy: ToolPolicy::AskUser,
+                    policy: SessionPolicy::owc(
+                        PathBuf::from("/bin/true"),
+                        vec!["mcp".to_owned()],
+                        ToolPolicy::AskUser,
+                        ToolPolicy::AskUser,
+                    ),
                 },
                 move |envelope| {
                     let _ = tx.send(envelope);

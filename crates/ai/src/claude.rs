@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -15,10 +15,10 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::{CLAUDE_HARNESS_ID, format_harness_error};
+use crate::policy::{McpServerSpec, SessionPolicy, ToolPolicy};
 use crate::session::{
-    CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, ToolPolicy,
-    cancel_all_pending, classify_tool, effective_policy, extract_json_text,
-    normalize_owc_tool_name,
+    CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, cancel_all_pending,
+    extract_json_text,
 };
 use crate::stdio::{collect_exit_error, spawn_stderr_tail, spawn_stdin_writer};
 
@@ -28,17 +28,13 @@ pub(crate) struct ClaudeDriverConfig {
     pub cli: PathBuf,
     pub path_env: OsString,
     pub workspace_dir: PathBuf,
-    pub owc_exe: PathBuf,
-    pub mcp_args: Vec<String>,
     pub instructions: String,
-    pub crawl_policy: ToolPolicy,
-    pub view_policy: ToolPolicy,
+    pub policy: SessionPolicy,
     pub startup_timeout: Duration,
 }
 
 fn write_session_files(
-    owc_exe: &Path,
-    mcp_args: &[String],
+    mcp_servers: &[McpServerSpec],
     instructions: &str,
 ) -> Result<(tempfile::TempDir, PathBuf, PathBuf), String> {
     let dir = tempfile::Builder::new()
@@ -48,14 +44,17 @@ fn write_session_files(
         .map_err(|error| format!("creating temporary Claude config directory: {error}"))?;
 
     let mcp_path = dir.path().join("mcp.json");
-    let config = json!({
-        "mcpServers": {
-            "owc": {
-                "command": owc_exe.display().to_string(),
-                "args": mcp_args,
-            }
-        }
-    });
+    let mut servers = serde_json::Map::new();
+    for spec in mcp_servers {
+        servers.insert(
+            spec.name.clone(),
+            json!({
+                "command": spec.command.display().to_string(),
+                "args": spec.args,
+            }),
+        );
+    }
+    let config = json!({ "mcpServers": servers });
     let bytes =
         serde_json::to_vec(&config).map_err(|error| format!("serialising MCP config: {error}"))?;
     fs::write(&mcp_path, bytes).map_err(|error| format!("writing MCP config: {error}"))?;
@@ -139,7 +138,7 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
         pending_cancel,
     } = ctx;
     let (_session_dir, mcp_config_path, prompt_path) =
-        match write_session_files(&cfg.owc_exe, &cfg.mcp_args, &cfg.instructions) {
+        match write_session_files(&cfg.policy.mcp_servers, &cfg.instructions) {
             Ok(files) => files,
             Err(message) => {
                 let _ = events_tx.send(SessionEvent::TurnError { message });
@@ -148,6 +147,7 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
             }
         };
 
+    let tools_arg = cfg.policy.harness_capabilities.claude_tools_arg();
     let mut command = Command::new(&cfg.cli);
     command
         .args([
@@ -157,7 +157,9 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
             "--verbose",
             "--include-partial-messages",
             "--tools",
-            "",
+        ])
+        .arg(&tools_arg)
+        .args([
             "--permission-mode",
             "default",
             "--setting-sources",
@@ -407,7 +409,7 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
                                                 let name = block
                                                     .get("name")
                                                     .and_then(Value::as_str)
-                                                    .map(normalize_owc_tool_name);
+                                                    .map(|n| cfg.policy.normalize_tool_name(n));
                                                 let raw_input = block.get("input").cloned();
                                                 if let Some(n) = &name {
                                                     known_tools.insert(id.to_owned(), n.clone());
@@ -487,13 +489,12 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
                                         .and_then(|r| r.get("tool_name"))
                                         .and_then(Value::as_str)
                                         .unwrap_or("");
-                                    let tool_name = normalize_owc_tool_name(raw_name);
+                                    let tool_name = cfg.policy.normalize_tool_name(raw_name);
                                     let input = req
                                         .and_then(|r| r.get("input"))
                                         .cloned()
                                         .unwrap_or_else(|| json!({}));
-                                    let decision = classify_tool(&tool_name);
-                                    match effective_policy(decision, cfg.crawl_policy, cfg.view_policy) {
+                                    match cfg.policy.evaluate_tool(&tool_name) {
                                         ToolPolicy::AllowAll => {
                                             send_control_response(
                                                 &stdin_tx,
@@ -789,11 +790,13 @@ while True:
             SessionConfig {
                 data_dir: dir.path().to_path_buf(),
                 agent_override: None,
-                owc_exe: PathBuf::from("/bin/true"),
-                mcp_args: vec!["mcp".into(), "--read-only".into()],
                 instructions: "OWC_INSTRUCTIONS".into(),
-                crawl_policy: ToolPolicy::AskUser,
-                view_policy: ToolPolicy::AskUser,
+                policy: SessionPolicy::owc(
+                    PathBuf::from("/bin/true"),
+                    vec!["mcp".into(), "--read-only".into()],
+                    ToolPolicy::AskUser,
+                    ToolPolicy::AskUser,
+                ),
             },
             LaunchPlan::Claude {
                 cli: script,
@@ -912,11 +915,13 @@ while True:
                 cli: silent,
                 path_env: std::env::var_os("PATH").unwrap_or_default(),
                 workspace_dir: workspace_path,
-                owc_exe: PathBuf::from("/bin/true"),
-                mcp_args: vec!["mcp".into()],
                 instructions: "SYS".into(),
-                crawl_policy: ToolPolicy::DenyAll,
-                view_policy: ToolPolicy::DenyAll,
+                policy: SessionPolicy::owc(
+                    PathBuf::from("/bin/true"),
+                    vec!["mcp".into()],
+                    ToolPolicy::DenyAll,
+                    ToolPolicy::DenyAll,
+                ),
                 startup_timeout: Duration::from_millis(200),
             },
             DriverContext {
