@@ -10,6 +10,7 @@ import { useStatus } from "@/features/peer/queries";
 import type { LogEntry, LogLevel } from "@/lib/control";
 import { logsQuery } from "./queries";
 import { copyText, showContextMenu } from "@/lib/native";
+import { elapsed, networkLabel } from "@/lib/text";
 import { useSelection } from "@/lib/use-selection";
 
 function label(key: string) {
@@ -32,7 +33,7 @@ const columns: Column<LogEntry>[] = [
     header: "Took",
     align: "right",
     className: "tabular-nums",
-    cell: ({ fields }) => fields.took_ms == null ? "—" : `${fields.took_ms} ms`,
+    cell: ({ fields }) => fields.took_ms == null ? "—" : elapsed(Number(fields.took_ms)),
   },
   {
     key: "details",
@@ -46,8 +47,8 @@ const columns: Column<LogEntry>[] = [
 export function LogsScreen() {
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
-  const { generation, network, ssh } = status.data;
-  return <Logs key={generation} generation={generation} network={network} computer={ssh ?? "This computer"} />;
+  const { generation, network, ssh, peer } = status.data;
+  return <Logs key={generation} generation={generation} network={networkLabel(network, peer.networkId)} computer={ssh ?? "This computer"} />;
 }
 
 function Logs({ generation, network, computer }: { generation: number; network: string; computer: string }) {

@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import type { QueryResult, Value } from "@/lib/control";
 import { toCsv, toTsv, tsvRow } from "@/lib/csv";
 import { copyText, exportCsv, showContextMenu } from "@/lib/native";
-import { count, formatNumber } from "@/lib/text";
+import { count, elapsed, formatNumber } from "@/lib/text";
 
 type ResultRow = { index: number; values: Value[] };
 type SortState = { column: number; direction: "ascending" | "descending" } | null;
@@ -33,11 +33,6 @@ function exportStem(sql?: string): string {
   const table = sql ? extractSqlTable(sql) : null;
   const safe = table ? table.replace(/[^a-z0-9._-]+/gi, "-") : "sql";
   return `owc-${safe}`;
-}
-
-function formatElapsed(elapsedMs: number): string {
-  if (elapsedMs < 1000) return `${Math.max(1, Math.round(elapsedMs))} ms`;
-  return `${(elapsedMs / 1000).toFixed(1)} s`;
 }
 
 export function ResultsTable({
@@ -158,7 +153,7 @@ export function ResultsTable({
           {isFiltered
             ? `${formatNumber(rows.length)} of ${count(result.rows.length, "row")} loaded`
             : count(result.rows.length, "row")}{" "}
-          in {formatElapsed(result.elapsedMs)}
+          in {elapsed(result.elapsedMs)}
           {sort ? " · sorted loaded" : ""}
         </span>
         <span role="status" className={cn("-ml-1 min-w-0", result.indexingUncertain && "text-warning-foreground")}>

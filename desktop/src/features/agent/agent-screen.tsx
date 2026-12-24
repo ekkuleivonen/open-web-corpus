@@ -1172,7 +1172,9 @@ export function AgentScreen({
                 placeholder={
                   busy
                     ? "Queue a follow-up message (Enter to queue, @ to attach context)…"
-                    : "Ask a follow-up, build a visualisation, or type @ to attach context…"
+                    : tab.items.length > 0
+                      ? "Ask a follow-up, or type @ to attach context…"
+                      : "Ask about your saved pages, or type @ to attach context…"
                 }
                 value={tab.draft}
                 onChange={(event) => {

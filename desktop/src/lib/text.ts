@@ -19,3 +19,11 @@ export function amount(field: keyof Amounts, n: number | null) {
   const scale = Math.min(6, Math.max(0, Math.floor(Math.log2(n || 1) / 10)));
   return `${(n / 1024 ** scale).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"][scale]}`;
 }
+
+export function elapsed(ms: number) {
+  return ms < 1000 ? `${Math.max(1, Math.round(ms))} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
+export function networkLabel(name: string, id: string) {
+  return name === id.slice(0, 12) ? "Unnamed network" : name;
+}

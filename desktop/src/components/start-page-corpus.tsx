@@ -3,7 +3,7 @@ import { useId } from "react";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { useStatus } from "@/features/peer/queries";
 import { control, type Scope, type Value } from "@/lib/control";
-import { count, formatNumber } from "@/lib/text";
+import { count, formatNumber, networkLabel } from "@/lib/text";
 
 export const HOSTS_OVERVIEW_SQL =
   "SELECT site, host, pages, captures, last_observed_at\nFROM hosts\nORDER BY pages DESC\nLIMIT 20";
@@ -135,7 +135,7 @@ export function useStartPageCorpus(scope: Scope, enabled: boolean): StartPageCor
   const pageCount = hosts && hosts.sites.length > 0 ? hosts.totalPages : null;
 
   return {
-    network: status.data?.network ?? null,
+    network: status.data?.network && peer ? networkLabel(status.data.network, peer.networkId) : null,
     boardPeers: peer?.boardPeers ?? null,
     solo: Boolean(peer?.solo),
     hosts,

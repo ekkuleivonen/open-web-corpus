@@ -12,7 +12,7 @@ import { Invitations, InviteSomeone } from "@/features/network/invitations";
 import { useStatus } from "@/features/peer/queries";
 import { control, type NetworkStatus, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { copyText } from "@/lib/native";
-import { amount, count, formatNumber } from "@/lib/text";
+import { amount, count, formatNumber, networkLabel } from "@/lib/text";
 import {
   byPlace, display, distribution, median, names, placeName, readings, resources, unknown, usage,
   type Metric, type Resource,
@@ -64,17 +64,17 @@ function Network({
     : null;
   const isSolo = Boolean(query.data && !query.data.neighbours && filteredReports && filteredReports.length <= 1);
   return (
-    <Screen title="Network" subtitle={name} actions={<>
+    <Screen title="Network" subtitle={networkLabel(name, scope.networkId)} actions={<>
       <Button
         type="button"
         size="xs"
         variant="ghost"
         title={`Copy network ID (${scope.networkId})`}
         onClick={() => copyText(scope.networkId)}
-        className="font-mono text-muted-foreground hover:text-foreground"
+        className="text-muted-foreground hover:text-foreground"
       >
-        {scope.networkId.slice(0, 12)}
         <Copy className="size-3" />
+        Copy network ID
       </Button>
       {!isSolo && <InviteSomeone />}
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />

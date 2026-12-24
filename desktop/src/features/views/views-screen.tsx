@@ -151,7 +151,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
       actions={
         <>
           <RefreshButton busy={viewsQuery.isFetching} onClick={() => void viewsQuery.refetch()} />
-          <Button size="sm" onClick={startCreate}>
+          <Button size="sm" variant="outline" onClick={startCreate}>
             <Plus />
             New view
           </Button>
