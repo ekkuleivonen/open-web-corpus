@@ -539,6 +539,9 @@ class World:
         if code != 0:
             raise CommandFailed(["owc", *args], printed)
 
+    def replace_file(self, peer, path, text):
+        run("docker", "exec", "-i", self.container(peer), "sh", "-c", 'cat > "$0.new" && mv "$0.new" "$0"', path, input=text)
+
     def run_owc(self, peer, arguments, show_invitation=False, ticket=None):
         self.known(peer)
         prefix = ["docker", "exec", self.container(peer)]

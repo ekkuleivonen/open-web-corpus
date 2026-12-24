@@ -126,9 +126,6 @@ class ComparisonWorld(World):
         with ThreadPoolExecutor(6) as pool:
             return dict(zip(self.peers, pool.map(action, self.peers)))
 
-    def write(self, peer, path, text):
-        run('docker', 'exec', '-i', self.container(peer), 'tee', path, input=text)
-
     def membership(self, way):
         fixture = self.fixture
         directory = fixture.parent
@@ -163,7 +160,7 @@ class ComparisonWorld(World):
             settings = member['network']['protection']
             if way == 'origin-main' and 'copies' not in settings:
                 settings.update(copies=3, offline_grace_seconds=86400)
-                self.write(peer, path, json.dumps(member))
+                self.replace_file(peer, path, json.dumps(member))
             return member['peer']
 
         return self.each(identity)
@@ -239,7 +236,7 @@ class ComparisonWorld(World):
                     'netem', 'delay', '40ms', 'loss', '0.5%', 'rate', '10mbit')
             if self.scenario.network == 'unequal':
                 limits = {'cpu_millicores': 2000 if i % 2 else 500, 'disk_bytes': (256 if i % 2 else 4096) << 20}
-                self.write(peer, f'{DATA}/contribution.json', json.dumps(limits))
+                self.replace_file(peer, f'{DATA}/contribution.json', json.dumps(limits))
         self.owc(self.writer, 'peer', 'start')
         for peer in self.others:
             if peer != self.newcomer:
@@ -282,7 +279,7 @@ class ComparisonWorld(World):
             url = next(iter(pages))
             return sum(self.collect([url, '--limit', '1'], 1) for _ in range(self.scenario.pages))
         if load == 'small':
-            self.write(self.writer, '/tmp/sites', ''.join(f'{url} --limit 1\n' for url in pages))
+            self.replace_file(self.writer, '/tmp/sites', ''.join(f'{url} --limit 1\n' for url in pages))
             args = ['--file', '/tmp/sites']
         elif load == 'cross':
             args = ['http://*.test/*', '--from', 'http://status.test/redirect/other-site', '--limit', '2']

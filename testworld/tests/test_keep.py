@@ -25,8 +25,7 @@ class RankedWorld(WorldTest):
         ids = {}
         for peer in self.world.peers:
             container = self.world.container(peer)
-            run('docker', 'exec', '-i', container, 'tee', f'{self.root}/contribution.json',
-                input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30}))
+            self.world.replace_file(peer, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30}))
             ids[peer] = json.loads(run('docker', 'exec', container, 'cat', f'{self.root}/network.json'))['peer']
         return ids
 
@@ -238,8 +237,7 @@ class SingleHolder(RankedWorld):
         self.wait_for_count(peer, 'SELECT count(*) FROM pages', 1)
         self.world.owc(peer, 'peer', 'stop')
         for limit in [0, 1]:
-            run('docker', 'exec', '-i', self.world.container(peer), 'tee', f'{self.root}/contribution.json',
-                input=json.dumps({'cpu_millicores': limit}))
+            self.world.replace_file(peer, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': limit}))
             if not limit:
                 code, error = self.world.run_owc(peer, ['peer', 'start'])
                 self.assertNotEqual(code, 0, error)
@@ -281,8 +279,7 @@ class FourPeers(RankedWorld):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.2)
         self.world.cut([asker], [replacement])
-        run('docker', 'exec', '-i', self.world.container(asker), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'memory_bytes': 1, 'disk_bytes': 1}))
+        self.world.replace_file(asker, f'{self.root}/contribution.json', json.dumps({'memory_bytes': 1, 'disk_bytes': 1}))
         board = self.board(ids, (ids[asker], 1))
         indexes = self.ranking(others[0], board, ['big.test'], 'index')
         self.assertNotIn(ids[asker], indexes['big.test'])
@@ -351,8 +348,7 @@ class FourPeers(RankedWorld):
         self.assertIn(first[0], before)
         self.wait_for_count(returning, query, 2)
         displaced = next(p for p in ids if p != writer)
-        run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
+        self.world.replace_file(displaced, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
         self.assertEqual(settled(displaced, 2), before)
         self.wait_for_indexes(ids, ['big.test'])
 
@@ -406,13 +402,12 @@ class TwoFleets(RankedWorld):
         ids, mine, other = self.start(age=3)
         contribution = f'{self.root}/contribution.json'
         saved = run('docker', 'exec', self.world.container(other), 'cat', contribution)
-        run('docker', 'exec', '-i', self.world.container(other), 'tee', contribution,
-            input=json.dumps(json.loads(saved) | {'disk_bytes': 1}))
+        self.world.replace_file(other, contribution, json.dumps(json.loads(saved) | {'disk_bytes': 1}))
         self.board(ids, (ids[other], 1))
         name = self.crawl(mine[0], 'http://big.test/*', 4)
         self.wait_for_status(mine[0], name, lambda answer: self.one_fleet in answer)
         self.assertEqual(self.files(other), [])
-        run('docker', 'exec', '-i', self.world.container(other), 'tee', contribution, input=saved)
+        self.world.replace_file(other, contribution, saved)
         self.wait_for_status(mine[0], name, lambda answer: 'captures on 3 of 3 archivers;' in answer)
         self.world.owc(other, 'peer', 'stop')
         name = self.crawl(mine[0], 'http://big.test/*', 3)
@@ -514,8 +509,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             self.wait_for_indexes(ids, sites)
             self.assertFalse(crawl.done())
             limit = 16 << 20
-            run('docker', 'exec', '-i', self.world.container(archiver), 'tee', f'{self.root}/contribution.json',
-                input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': limit}))
+            self.world.replace_file(archiver, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': limit}))
             remaining = self.board(ids, (ids[archiver], limit))
             current = self.ranking(first, remaining, ['big.test'])['big.test']
             self.assertEqual(current[0], order[1])
@@ -533,8 +527,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         rest = [r for r in remaining if r['peerId'] != ids[displaced]]
         replacement, = set(self.ranking(first, rest, [site])[site]) - set(after[site])
         self.world.cut([displaced], [peers[replacement]])
-        run('docker', 'exec', '-i', self.world.container(displaced), 'tee', f'{self.root}/contribution.json',
-            input=json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
+        self.world.replace_file(displaced, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 1}))
         deadline = time.monotonic() + 30
         while True:
             entries = json.loads(self.world.owc(displaced, 'logs', '--json', '--limit', '100'))['entries']
