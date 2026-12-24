@@ -20,6 +20,7 @@ use crate::transport::{connect, socket_path};
 pub enum ClientError {
     NotRunning(PathBuf),
     Protocol(String),
+    Incompatible(u32),
     Remote(ControlError),
     Io(io::Error),
 }
@@ -33,6 +34,17 @@ impl fmt::Display for ClientError {
                 path.display()
             ),
             ClientError::Protocol(message) => f.write_str(message),
+            ClientError::Incompatible(version) => {
+                let update = if *version < PROTOCOL_VERSION {
+                    "update owc on the peer computer and restart the peer"
+                } else {
+                    "update this client"
+                };
+                write!(
+                    f,
+                    "control protocol mismatch: peer {version}, client {PROTOCOL_VERSION}; {update}"
+                )
+            }
             ClientError::Remote(error) => write!(f, "{error}"),
             ClientError::Io(error) => write!(f, "{error}"),
         }
@@ -48,17 +60,6 @@ impl From<FrameError> for ClientError {
             other => ClientError::Protocol(other.to_string()),
         }
     }
-}
-
-fn version_error(version: u32) -> ClientError {
-    let update = if version < PROTOCOL_VERSION {
-        "update owc on the peer computer and restart the peer"
-    } else {
-        "update this client"
-    };
-    ClientError::Protocol(format!(
-        "control protocol mismatch: peer {version}, client {PROTOCOL_VERSION}; {update}"
-    ))
 }
 
 pub enum StartedCrawl {
@@ -96,7 +97,7 @@ impl Client {
             ClientError::Protocol("peer closed the connection before finishing".to_owned())
         })?;
         if response.version != PROTOCOL_VERSION {
-            return Err(version_error(response.version));
+            return Err(ClientError::Incompatible(response.version));
         }
         Ok(response)
     }
@@ -155,7 +156,7 @@ impl Client {
                     .status
                     .ok_or_else(|| ClientError::Protocol("missing status payload".to_owned()))?;
                 if info.protocol_version != PROTOCOL_VERSION {
-                    return Err(version_error(info.protocol_version));
+                    return Err(ClientError::Incompatible(info.protocol_version));
                 }
                 Ok(info)
             }

@@ -20,8 +20,8 @@ use owc::format::{
 };
 use owc::network::{Membership, Network, Protection, SOLO_REFUSAL};
 use owc_control::{
-    Client, ClientError, CrawlArgs, DeleteViewRequest, QueryAnswer, SaveViewRequest, StatusInfo,
-    peer_dir, prepare_run_dir, resolve_data_dir,
+    Client, ClientError, CrawlArgs, DeleteViewRequest, PROTOCOL_VERSION, QueryAnswer,
+    SaveViewRequest, StatusInfo, peer_dir, prepare_run_dir, resolve_data_dir,
 };
 use owc_fetcher::Fetcher;
 use setup::Start;
@@ -328,6 +328,13 @@ enum PeerCommand {
     Run,
     /// Stop a running peer cleanly, keeping its data.
     Stop,
+    #[command(about = "Stop this computer’s peer and delete it with its captures")]
+    Delete {
+        #[arg(long, hide = true, conflicts_with = "reviewed")]
+        review: bool,
+        #[arg(long, hide = true)]
+        reviewed: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -494,6 +501,14 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
             return Err(format!("peer control socket for {network} is unresponsive"));
         }
         Err(ProbeError::NotRunning) => {}
+        Err(ProbeError::Failed(ClientError::Incompatible(version)))
+            if version < PROTOCOL_VERSION =>
+        {
+            return Err(
+                "an older peer is running; stop it with `owc peer stop`, then start it again"
+                    .into(),
+            );
+        }
         Err(ProbeError::Failed(error)) => return Err(error.to_string()),
     }
     let run_dir =
@@ -916,14 +931,9 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     }
                 }
             }
-            PeerCommand::Stop => {
-                Client::connect(&peer_dir)
-                    .await
-                    .map_err(client_error)?
-                    .stop()
-                    .await
-                    .map_err(client_error)?;
-                Ok(Some("peer stopped".to_owned()))
+            PeerCommand::Stop => replace::stop(&peer_dir, data_flag.as_deref()).await,
+            PeerCommand::Delete { review, reviewed } => {
+                replace::delete(&data, review, reviewed).await
             }
         },
         Command::Fleet { command } => match command {

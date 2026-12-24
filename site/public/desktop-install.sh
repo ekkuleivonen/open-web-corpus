@@ -75,15 +75,17 @@ install_browser() {
 
 stop_peer() {
   restart=""
-  [ -f "$1" ] || return 0
   said="$("$1" peer stop </dev/null 2>&1)" && stopped=0 || stopped=$?
   case "${stopped}:${said}" in
     0:*)
       printf 'Stopped the peer to upgrade it.\n'
       restart=1
       ;;
-    126:* | 127:* | *"peer is not running"*) ;;
-    *) fail "could not stop the running peer, so nothing was replaced: ${said}" ;;
+    *"peer is not running"*) ;;
+    *)
+      rm -rf "$staged"
+      fail "could not stop the running peer, so nothing was replaced: ${said}"
+      ;;
   esac
 }
 
@@ -131,7 +133,7 @@ install_macos() {
   backup="${app_dir}/.Open Web Corpus.app.old.$$"
   rm -rf "$staged" "$backup"
   cp -pR "$src_app" "$staged"
-  stop_peer "${dest}/Contents/MacOS/owc"
+  stop_peer "${staged}/Contents/MacOS/owc"
   if [ -e "$dest" ]; then
     mv "$dest" "$backup"
   fi
@@ -194,7 +196,7 @@ install_linux() {
   if [ -f "${tmp}/LICENSE" ]; then
     cp "${tmp}/LICENSE" "${staged}/LICENSE"
   fi
-  stop_peer "${desktop_dir}/owc"
+  stop_peer "${staged}/owc"
   if [ -e "$desktop_dir" ]; then
     mv "$desktop_dir" "$backup"
   fi
