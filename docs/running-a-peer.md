@@ -148,7 +148,7 @@ Your peer stores fleet views in `peer/fleet-views.json` (up to 256 active and de
 
 If you have Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) installed and signed in, you can investigate your connected peer in a desktop **Research**’s **Agent** view, or attach OWC to your own MCP client over stdio with `owc mcp`.
 
-In the desktop app, switch to **Agent** in the top bar (Ctrl+3 or Cmd+3), or click **Ask Agent** from a **Browse** page or an inspected row in **Rows** to switch to the research’s **Agent** view with that page or row attached as context. To discuss SQL, open **Agent** and attach it with **Context**.
+In the desktop app, switch to **Agent** in the top bar (Ctrl+3 or Cmd+3), or click **Ask Agent** from a **Browse** page or an inspected row in **Rows** to switch to the research’s **Agent** view with that page or row attached as context. To discuss an open page, SQL or one of your fleet views, choose **Context**, or type `@` in the message and pick it from the list. Picking a view with `@` also leaves its name in your message.
 
 - **Corpus-first and adaptive:** the agent checks what the network already holds with `sql`, sees your fleet’s saved `views.*` names, column metadata and descriptions in its instructions and `owc://schema` (documentation and columns, not raw SQL), surfaces coverage and gaps, and turns broad questions into concrete data checks before proposing new crawls.
 - **Explicit approval for mutations:** any `crawl`, `save_view` or `delete_view` call pauses for your approval or decline decision in the chat before requesting a crawl or modifying a fleet view.

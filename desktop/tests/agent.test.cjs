@@ -1650,6 +1650,64 @@ test("@ mention menu filters and attaches open Browse and SQL tabs, and removes 
   assert.ok(document.querySelector('[role="listbox"][aria-label="Attach context"]') === null);
 });
 
+test("@ mention attaches a fleet view and keeps its name in the message", async (t) => {
+  const view = (name) => ({
+    name,
+    sql: `SELECT site FROM pages WHERE site = '${name}'`,
+    description: "Sites with the most pages",
+    updated_at: 1,
+    author: "peer-1",
+    columns: [{ name: "site", data_type: "Utf8", description: null }],
+    uses: [],
+    used_by: [],
+    error: null,
+  });
+  const ui = await mountAgentWorkspace(t, {
+    controlImpl: { listViews: async () => [view("busiest_hosts"), view("recent_news")] },
+  });
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  const options = () => [...document.querySelectorAll('[role="listbox"] [role="option"]')];
+  await act(async () => {
+    ui.setInputValue(textarea, "Compare @busi");
+  });
+  await flush();
+  assert.equal(options().length, 1);
+  assert.match(options()[0].textContent, /views\.busiest_hosts/);
+
+  await act(async () => {
+    textarea.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
+  await flush();
+  assert.equal(options().length, 0);
+  assert.equal(ui.getResearch().active.agent.draft, "Compare views.busiest_hosts ");
+  assert.equal(textarea.selectionStart, "Compare views.busiest_hosts ".length);
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Compare views.busiest_hosts @views");
+  });
+  await flush();
+  assert.equal(options().length, 1);
+  assert.match(options()[0].textContent, /views\.recent_news/);
+
+  await act(async () => {
+    ui.setInputValue(textarea, "Compare views.busiest_hosts with last week");
+  });
+  await ui.click("Send");
+  const [sent] = ui.mockAgent.calls.prompt;
+  assert.match(JSON.stringify(sent), /Compare views\.busiest_hosts with last week/);
+  const contexts = sent.contexts;
+  assert.equal(contexts.length, 1);
+  assert.equal(contexts[0].kind, "view");
+  assert.equal(contexts[0].name, "busiest_hosts");
+  assert.equal(contexts[0].sql, view("busiest_hosts").sql);
+  assert.match(contexts[0].description, /Sites with the most pages/);
+});
+
 test("intent-aware timeline follow releases on upward wheel, shows debounced Jump to latest pill, and restores scroll position across tab switches", async (t) => {
   const ui = await mountAgentWorkspace(t);
 
