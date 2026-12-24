@@ -461,7 +461,7 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
         ids = self.prepare(20)
         first = self.world.peers[0]
         peers = {id: peer for peer, id in ids.items()}
-        board = [{'peerId': id, 'storageOffered': 1} for id in peers]
+        board = [{'peerId': id, 'fleetId': id, 'storageOffered': 1} for id in peers]
         order = self.ranking(first, board, ['big.test'])['big.test']
         newcomer = next(peers[id] for id in order[1:] if peers[id] != first)
         original = {p: id for p, id in ids.items() if p != newcomer}
