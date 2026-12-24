@@ -15,7 +15,9 @@ use iroh::{
     protocol::Router,
 };
 use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
-use owc_control::{Contribution, PROTOCOL_VERSION, SoloImportStatus, StatusInfo};
+use owc_control::{
+    Contribution, PROTOCOL_VERSION, SoloImportStatus, StatusInfo, reports::Connection,
+};
 use tokio::time::{Instant, interval, sleep_until};
 
 use self::contacts::Contacts;
@@ -25,6 +27,7 @@ use crate::replication::{
     self, Replication,
     fleet::{Admission, Fleets, GOSSIP_ALPN},
     management,
+    reports::connection,
 };
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
@@ -278,7 +281,16 @@ impl Discovery {
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
             solo_import: self.solo_import.lock().unwrap().clone(),
+            connections: BTreeMap::new(),
         }
+    }
+
+    pub async fn connections(&self) -> BTreeMap<String, Connection> {
+        self.active_neighbours()
+            .await
+            .iter()
+            .filter_map(|addr| Some((addr.id.to_string(), connection::of(addr)?)))
+            .collect()
     }
 
     pub async fn shutdown(&self) {
@@ -308,9 +320,13 @@ impl Discovery {
         self.replication.run().await;
     }
 
-    async fn refresh_contacts(&self, dir: &Path) {
+    async fn active_neighbours(&self) -> Vec<EndpointAddr> {
         let ids = self.neighbours().direct_ids().collect();
-        let active = Contacts::active(self.router.endpoint(), ids).await;
+        Contacts::active(self.router.endpoint(), ids).await
+    }
+
+    async fn refresh_contacts(&self, dir: &Path) {
+        let active = self.active_neighbours().await;
         self.save_contacts(dir, active).await;
     }
 
@@ -472,7 +488,9 @@ impl Discovery {
                 }
                 _ = sleep_until(refresh) => {
                     refresh = next_refresh();
-                    self.refresh_contacts(dir).await;
+                    let active = self.active_neighbours().await;
+                    self.replication.check_connections(&active);
+                    self.save_contacts(dir, active).await;
                 }
             }
             let mut own = self

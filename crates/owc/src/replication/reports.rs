@@ -1,3 +1,4 @@
+pub(crate) mod connection;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -11,7 +12,7 @@ use anyhow::{Result, ensure};
 use iroh::{EndpointId, SecretKey, Signature};
 use owc_control::{
     Contribution,
-    reports::{NetworkView, PeerReport, Usage},
+    reports::{Connection, NetworkView, PeerReport, Usage},
 };
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,7 @@ fn now() -> u64 {
 }
 
 const RENDERS_PAGES: &str = "renders_pages";
+const CONNECTION: &str = "connection";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
@@ -83,6 +85,18 @@ fn message(
     .unwrap()
 }
 
+fn fields(renders_pages: bool, connection: Option<Connection>) -> BTreeMap<String, String> {
+    let mut fields =
+        BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
+    if renders_pages {
+        fields.insert(RENDERS_PAGES.into(), "yes".into());
+    }
+    if let Some(connection) = connection {
+        fields.insert(CONNECTION.into(), connection.as_str().into());
+    }
+    fields
+}
+
 impl Signed {
     fn new(
         key: &SecretKey,
@@ -91,13 +105,8 @@ impl Signed {
         published: u64,
         contribution: Contribution,
         usage: Usage,
-        renders_pages: bool,
+        fields: BTreeMap<String, String>,
     ) -> Self {
-        let mut fields =
-            BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
-        if renders_pages {
-            fields.insert(RENDERS_PAGES.into(), "yes".into());
-        }
         let signature = key.sign(&message(
             &author,
             counter,
@@ -119,6 +128,11 @@ impl Signed {
 
     fn renders_pages(&self) -> bool {
         self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
+    }
+
+    fn connection(&self) -> Option<Connection> {
+        let value = self.fields.get(CONNECTION)?;
+        Connection::ALL.into_iter().find(|c| c.as_str() == value)
     }
 
     fn same_version(&self) -> bool {
@@ -179,6 +193,7 @@ pub(super) struct Reports {
     board_digest_only: BTreeMap<EndpointId, Instant>,
     revised: bool,
     counter: u64,
+    checks: connection::Checks,
     #[cfg(test)]
     time: Option<u64>,
 }
@@ -311,6 +326,7 @@ impl Replication {
                     usage: report.usage.clone(),
                     software_version: report.fields.get("software_version").cloned(),
                     renders_pages: report.renders_pages(),
+                    connection: report.connection(),
                 })
                 .collect(),
         }
@@ -351,6 +367,10 @@ impl Replication {
         best.map(|version| version.to_string())
     }
 
+    pub(crate) fn check_connections(&self, active: &[iroh::EndpointAddr]) {
+        self.peer_reports.lock().unwrap().checks.add(active);
+    }
+
     pub(crate) fn revise_report(&self) {
         self.peer_reports.lock().unwrap().revised = true;
         self.report_changed.notify_one();
@@ -387,6 +407,7 @@ impl Replication {
                 return;
             }
         };
+        let connection = self.peer_reports.lock().unwrap().checks.take();
         let signed = Signed::new(
             self.endpoint.secret_key(),
             self.fleets.own,
@@ -394,7 +415,7 @@ impl Replication {
             at,
             contribution,
             usage,
-            self.renders_pages(),
+            fields(self.renders_pages(), connection),
         );
         if signed
             .verify(self.fleets.own.binding.network_id, at, self.stay_up())

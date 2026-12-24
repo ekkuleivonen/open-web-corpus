@@ -19,7 +19,7 @@ impl Replication {
             now(),
             Contribution::default(),
             Usage::default(),
-            true,
+            fields(true, None),
         );
         report
             .fields
@@ -61,7 +61,7 @@ fn make(key: &SecretKey, fleet: &FleetSecret, time: u64, contribution: Contribut
         time,
         contribution,
         Usage::default(),
-        true,
+        fields(true, None),
     )
 }
 
@@ -138,7 +138,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
         at,
         Contribution::default(),
         Usage::default(),
-        true,
+        fields(true, None),
     );
     let cross = make(
         &key,
@@ -178,7 +178,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             }),
             ..Default::default()
         },
-        true,
+        fields(true, None),
     );
     for report in [&cross, &forged_binding, &oversized, &bad_usage] {
         receive(report.clone())?;
@@ -1008,7 +1008,7 @@ async fn board_comparison_works_across_old_and_new_digest_requests() -> Result<(
                 ..Default::default()
             },
             Usage::default(),
-            true,
+            fields(true, None),
         );
         older.current_reports(at).latest.insert(older_id, updated);
         timeout(
@@ -1155,7 +1155,7 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
             posted,
             Contribution::default(),
             Usage::default(),
-            true,
+            fields(true, None),
         );
         service.receive_reports(id, vec![report], false, at + 1)?;
     }
@@ -1640,5 +1640,58 @@ async fn newer_fleet_version_only_follows_active_peers_in_own_fleet() -> Result<
         service.newer_fleet_version("0.1.20"),
         Some("0.2.0".to_owned())
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let id = SecretKey::from_bytes(&[1; 32]).public();
+    let relay: iroh::RelayUrl = "https://relay.example".parse()?;
+    let relayed = iroh::EndpointAddr::new(id).with_relay_url(relay.clone());
+    let direct = relayed.clone().with_ip_addr("127.0.0.1:1".parse()?);
+    let check = |direct_checks: usize, relayed_checks: usize| {
+        let mut active = vec![direct.clone(); direct_checks];
+        active.extend(vec![relayed.clone(); relayed_checks]);
+        active.push(iroh::EndpointAddr::new(id));
+        service.check_connections(&active);
+    };
+    let posted = || {
+        let view = service.network_view();
+        (
+            service.peer_reports.lock().unwrap().counter,
+            view.reports[0].connection,
+        )
+    };
+    service.post_for_test();
+    assert_eq!(posted().1, None);
+    check(9, 0);
+    service.post_for_test();
+    assert_eq!(posted().1, None);
+    check(0, 1);
+    let before = posted();
+    assert_eq!(before.1, None);
+    assert!(!service.peer_reports.lock().unwrap().revised);
+    service.post_for_test();
+    assert!(posted().0 > before.0);
+    assert_eq!(posted().1, Some(Connection::Direct));
+    for (direct_checks, relayed_checks, expected) in [
+        (0, 9, Connection::Direct),
+        (0, 1, Connection::Relayed),
+        (89, 11, Connection::Mixed),
+        (11, 89, Connection::Mixed),
+        (10, 90, Connection::Relayed),
+        (90, 10, Connection::Direct),
+    ] {
+        check(direct_checks, relayed_checks);
+        service.post_for_test();
+        assert_eq!(
+            posted().1,
+            Some(expected),
+            "{direct_checks} {relayed_checks}"
+        );
+    }
     Ok(())
 }
