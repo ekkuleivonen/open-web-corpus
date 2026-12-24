@@ -12,8 +12,10 @@ import { control, type QueryResult, type Scope, type Value } from "@/lib/control
 import { toCsv } from "@/lib/csv";
 import { copyText, exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
+import { barMeasure, drawTiles, fitCounts } from "@/features/agent/chart-tiles";
 import {
   buildVegaLiteSpec,
+  chartInk,
   detectUrlColumn,
   isHttpUrl,
   rowsToObjects,
@@ -403,6 +405,7 @@ export function VisualCard({
             ) : (
               <VegaChart
                 spec={chartSpecResult.spec}
+                dark={dark}
                 onSwitchToTable={() => setView("table")}
                 onOpenSql={() => onOpenSql(visual.sql)}
               />
@@ -553,15 +556,18 @@ function ChartFallback({
   );
 }
 
-function VegaChart({
+export function VegaChart({
   spec,
+  dark,
   onSwitchToTable,
   onOpenSql,
 }: {
   spec: Record<string, unknown>;
+  dark: boolean;
   onSwitchToTable: () => void;
   onOpenSql: () => void;
 }) {
+  const [tileNote, setTileNote] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [rendered, setRendered] = useState(false);
@@ -571,6 +577,7 @@ function VegaChart({
     let finalize: (() => void) | null = null;
     setRenderError(null);
     setRendered(false);
+    setTileNote(null);
 
     const mount = async () => {
       const target = containerRef.current;
@@ -585,6 +592,16 @@ function VegaChart({
           return;
         }
         finalize = embedded.finalize;
+        const measure = barMeasure(spec);
+        if (measure) {
+          const { view } = embedded;
+          const draw = () => {
+            if (!cancelled) setTileNote(drawTiles(view, target, measure, chartInk(dark)));
+          };
+          await fitCounts(view, spec, measure);
+          draw();
+          for (const signal of ["width", "height"]) view.addSignalListener(signal, () => view.runAfter(draw));
+        }
         setRendered(true);
       } catch (error: unknown) {
         if (!cancelled) {
@@ -599,13 +616,18 @@ function VegaChart({
       cancelled = true;
       finalize?.();
     };
-  }, [spec]);
+  }, [spec, dark]);
 
   if (renderError) {
     return <ChartFallback message={renderError} onSwitchToTable={onSwitchToTable} onOpenSql={onOpenSql} />;
   }
 
-  return <div ref={containerRef} className={rendered ? "w-full overflow-x-auto" : "min-h-[240px] w-full overflow-x-auto"} />;
+  return (
+    <>
+      <div ref={containerRef} className={rendered ? "w-full overflow-x-auto" : "min-h-[240px] w-full overflow-x-auto"} />
+      {tileNote && <p className="type-telemetry pt-1.5 text-[10.5px] text-muted-foreground">{tileNote}</p>}
+    </>
+  );
 }
 
 function VisualTable({

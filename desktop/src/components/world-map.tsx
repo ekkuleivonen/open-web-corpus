@@ -1,6 +1,7 @@
 import { cn } from "cn";
 import world from "@/features/network/world.json";
 import { formatNumber } from "@/lib/text";
+import { tilePath } from "@/lib/tiles";
 
 const worldCountries = world as unknown as Record<string, [continent: string, tiles: number[]]>;
 const columns = 100;
@@ -10,7 +11,7 @@ const shades = [0.32, 0.52, 0.74, 0.96];
 function squares(tiles: number[], size: number) {
   const inset = (5 - size) / 2;
   return tiles
-    .map((tile) => `M${(tile % columns) * pitch + inset} ${Math.floor(tile / columns) * pitch + inset}h${size}v${size}h${-size}z`)
+    .map((tile) => tilePath((tile % columns) * pitch + inset, Math.floor(tile / columns) * pitch + inset, size))
     .join("");
 }
 

@@ -8,7 +8,7 @@ test("a small amount lights one tile, zero lights none and no amount overflows i
   for (const highest of [1, 8, 9, 158, 12_345]) {
     const amount = tileAmount(highest, 8);
     assert.ok(amount * 8 >= highest);
-    assert.ok(litTiles(highest, amount, 8) >= Math.min(highest, 4));
+    assert.ok(litTiles(highest, amount, 8) >= Math.min(highest, 5));
   }
   assert.equal(tileAmount(8, 8), 1);
   assert.equal(tileAmount(9, 8), 2);

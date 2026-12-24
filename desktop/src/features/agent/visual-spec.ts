@@ -1,4 +1,5 @@
 import type { QueryResult, Value } from "@/lib/control";
+import { defaultChartHeight } from "@/features/agent/chart-tiles";
 
 export type VisualKind = "chart" | "map" | "table";
 
@@ -57,7 +58,6 @@ const URL_COLUMN_NAMES = new Set([
   "canonical_url",
 ]);
 const HTTP_URL_PATTERN = /^https?:\/\/\S+$/i;
-const DEFAULT_CHART_HEIGHT = 240;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -307,12 +307,41 @@ function mergeConfig(base: Record<string, unknown>, override: unknown): Record<s
   return merged;
 }
 
-function themeConfig(dark: boolean): Record<string, unknown> {
+const GREYS = {
+  light: ["#8f8f96", "#6d6d74", "#4a4a50", "#121214"],
+  dark: ["#70707a", "#92929b", "#b9b9c1", "#ececef"],
+};
+
+function greys(dark: boolean, series: number) {
+  const [light, middle, strong, ink] = GREYS[dark ? "dark" : "light"];
+  return [[ink], [light, ink], [light, strong, ink], [light, middle, strong, ink]][series - 1];
+}
+
+export function chartInk(dark: boolean) {
+  return GREYS[dark ? "dark" : "light"][3];
+}
+
+function greySeries(spec: Record<string, unknown>, rows: Record<string, Value>[]): number | null {
+  const views = [spec, ...(Array.isArray(spec.layer) ? spec.layer.filter(isRecord) : [])];
+  const fields = views.flatMap(({ encoding }) =>
+    isRecord(encoding)
+      ? [encoding.color, encoding.fill, encoding.stroke].flatMap((channel) => (isRecord(channel) && typeof channel.field === "string" ? channel.field : []))
+      : [],
+  );
+  const counts = fields.map((field) => (rows.some((row) => field in row) ? new Set(rows.map((row) => row[field])).size : Infinity));
+  const most = Math.max(1, ...counts);
+  return most <= GREYS.light.length ? most : null;
+}
+
+function themeConfig(dark: boolean, series: number | null): Record<string, unknown> {
   const foreground = dark ? "#f5f5f5" : "#121214";
   const muted = dark ? "#afafaf" : "#59595f";
   const grid = dark ? "#2e2e32" : "#dedee1";
-  const accent = dark ? "#60a5fa" : "#1d4ed8";
-  const category = dark
+  const ink = chartInk(dark);
+  const ramp = [dark ? "#2a2a2e" : "#e4e4e7", ink];
+  const category = series !== null
+    ? greys(dark, series)
+    : dark
     ? ["#60a5fa", "#34d399", "#fbbf24", "#f87171", "#a78bfa", "#22d3ee", "#f472b6", "#a3e635"]
     : ["#2563eb", "#059669", "#d97706", "#dc2626", "#7c3aed", "#0891b2", "#db2777", "#65a30d"];
 
@@ -342,13 +371,19 @@ function themeConfig(dark: boolean): Record<string, unknown> {
       labelFont: sansFont,
       labelFontSize: 11,
     },
-    bar: {
-      cornerRadiusEnd: 2,
+    rect: {
+      cornerRadius: 1.5,
+    },
+    point: {
+      shape: "square",
+      filled: true,
     },
     scale: {
       bandPaddingInner: 0.3,
+      rectBandPaddingInner: 0.12,
     },
     legend: {
+      symbolType: "square",
       labelColor: muted,
       titleColor: foreground,
       labelFont: sansFont,
@@ -365,10 +400,13 @@ function themeConfig(dark: boolean): Record<string, unknown> {
       subtitleColor: muted,
     },
     mark: {
-      color: accent,
+      color: ink,
+      tooltip: true,
     },
     range: {
       category,
+      ramp,
+      heatmap: ramp,
     },
   };
 }
@@ -382,7 +420,7 @@ export function buildVegaLiteSpec(
   const height =
     typeof sanitized.height === "number" && Number.isFinite(sanitized.height) && sanitized.height > 0
       ? sanitized.height
-      : DEFAULT_CHART_HEIGHT;
+      : defaultChartHeight;
 
   return {
     ...sanitized,
@@ -390,6 +428,6 @@ export function buildVegaLiteSpec(
     width: "container",
     height,
     background: "transparent",
-    config: mergeConfig(themeConfig(dark), sanitized.config),
+    config: mergeConfig(themeConfig(dark, greySeries(sanitized, rows)), sanitized.config),
   };
 }

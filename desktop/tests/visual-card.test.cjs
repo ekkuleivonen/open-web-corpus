@@ -185,7 +185,12 @@ test("buildVegaLiteSpec rejects url keys, strips inline data, injects SQL rows, 
   assert.equal(light.config.axis.labelColor, "#59595f");
   assert.equal(light.config.axisX.labelAngle, 0);
   assert.equal(light.config.axisX.labelLimit, 120);
-  assert.equal(light.config.bar.cornerRadiusEnd, 2);
+  assert.deepEqual(light.config.range.category, ["#121214"]);
+  const series = (values) => buildVegaLiteSpec(
+    { mark: "line", encoding: { color: { field: "site" } } }, values.map((site) => ({ site })), false,
+  ).config.range.category;
+  assert.equal(new Set(series(["a", "b", "c", "d", "a"])).size, 4);
+  assert.equal(series(["a", "b", "c", "d", "e"]).length, 8);
   assert.equal(light.config.scale.bandPaddingInner, 0.3);
   assert.equal(rawSpec.data.values[0].site, "spoofed.test");
 
@@ -646,4 +651,65 @@ process.stdout.write(JSON.stringify({ svgCount }));
   );
   const parsed = JSON.parse(raw);
   assert.equal(parsed.svgCount, 1);
+});
+
+test("Agent bars become tiles that keep Vega's values, survive resizing and leave unsuitable charts alone", async (t) => {
+  setupDom(t);
+  for (const name of ["Node", "Element", "HTMLElement", "SVGElement", "ShadowRoot", "CSSStyleSheet", "getComputedStyle"]) {
+    const before = global[name];
+    global[name] = window[name];
+    t.after(() => { global[name] = before; });
+  }
+  const { default: embed } = await import("vega-embed");
+  const { visualSpec, visualCard } = loadVisualModules();
+  const { barMeasure, drawTiles, fitCounts } = loader({})("@/features/agent/chart-tiles");
+  const finalizers = [];
+  async function chart(spec, rows) {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const built = { ...visualSpec.buildVegaLiteSpec(spec, rows, false), width: 260 };
+    const { view, finalize } = await embed(target, built, visualCard.VEGA_EMBED_OPTIONS);
+    finalizers.push(finalize);
+    const measure = barMeasure(built);
+    if (measure) await fitCounts(view, built, measure);
+    const draw = () => measure && drawTiles(view, target, measure, "#121214");
+    const lit = () => [...target.querySelectorAll("[data-lit]")].map((bar) => [Number(bar.dataset.lit), bar.__data__.datum]);
+    return { target, view, draw, lit };
+  }
+  const encoding = { y: { field: "site", type: "nominal", sort: null }, x: { field: "pages", type: "quantitative", title: "Pages" } };
+  const sites = [["a", 1240], ["b", 610], ["c", 3], ["d", 0]].map(([site, pages]) => ({ site, pages }));
+
+  const across = await chart({ mark: "bar", encoding }, sites);
+  assert.match(across.draw(), /^Each column of tiles = 50 \(Pages\)$/);
+  assert.deepEqual(across.lit().map(([count, row]) => [count, row.pages]), [[25, 1240], [12, 610], [1, 3]]);
+  assert.match(across.target.querySelector(".mark-rect.role-mark").getAttribute("style"), /opacity:0/);
+  await across.view.width(700).runAsync();
+  assert.match(across.draw(), /= 20 /);
+  assert.equal(across.lit()[0][0], 62);
+  assert.equal(across.target.querySelectorAll("[data-chart-tiles]").length, 1);
+
+  const counts = [["old", 2025, 11], ["new", 2025, 6], ["old", 2026, 3], ["new", 2026, 8]].map(([way, year, n]) => ({ way, year, n }));
+  const upright = { x: { field: "way", type: "nominal" }, y: { field: "n", type: "quantitative" }, color: { field: "year", type: "nominal" } };
+  const grouped = await chart({ mark: "bar", encoding: { ...upright, xOffset: { field: "year" } } }, counts);
+  assert.match(grouped.draw(), /^Each row of tiles = 1 \(n\)$/);
+  assert.ok(grouped.lit().length === 4 && grouped.lit().every(([count, row]) => count === row.n));
+  const stacked = await chart({ mark: "bar", encoding: upright }, counts);
+  assert.match(stacked.draw(), /= 1 /);
+  assert.ok(stacked.lit().length === 4 && stacked.lit().every(([count, row]) => count === row.n));
+
+  const signed = await chart({ mark: "bar", encoding }, [{ site: "a", pages: -40 }, { site: "b", pages: 80 }]);
+  assert.ok(signed.draw());
+  const [[fall], [rise]] = signed.lit();
+  assert.equal(rise, fall * 2);
+
+  for (const spec of [
+    { mark: "line", encoding },
+    { mark: "bar", encoding: { ...encoding, x: { ...encoding.x, scale: { type: "log" } } } },
+    { mark: "bar", encoding: { x: { field: "pages", type: "quantitative", bin: true }, y: { field: "pages", type: "quantitative", bin: true } } },
+    { mark: "bar", encoding: { ...encoding, row: { field: "site" } } },
+  ]) assert.equal(barMeasure(spec), null);
+  const crowded = await chart({ mark: "bar", height: 60, encoding }, Array.from({ length: 40 }, (_, i) => ({ site: `s${i}`, pages: i })));
+  assert.equal(crowded.draw(), null);
+  assert.equal(crowded.target.querySelector(".mark-rect.role-mark").getAttribute("style"), null);
+  for (const finalize of finalizers) finalize();
 });
