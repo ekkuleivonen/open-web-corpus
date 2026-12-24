@@ -583,6 +583,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             state: owc_control::CrawlState::Finished,
                             partial: false,
                             captures: 1,
+                            places: 0,
                             redirects: 0,
                             flagged: 0,
                             moved: None,

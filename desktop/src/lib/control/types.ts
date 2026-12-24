@@ -194,6 +194,7 @@ export type CrawlStatus = Crawl & {
   captures: number;
   ready_captures: number;
   awaiting_indexing: number;
+  places: number;
   redirects: number;
   flagged: number;
   moved: string | null;

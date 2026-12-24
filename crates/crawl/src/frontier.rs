@@ -67,8 +67,8 @@ impl Frontier {
     pub fn open() -> Result<Arc<Self>> {
         let db = Connection::open("")?;
         db.execute_batch("PRAGMA cache_size=-2048;
-            CREATE TABLE pages(address TEXT PRIMARY KEY, linked TEXT NOT NULL, follows BLOB, result BLOB);
-            CREATE TABLE interests(want INTEGER, address TEXT, keep INTEGER, jump INTEGER, redirects INTEGER, start INTEGER, done INTEGER DEFAULT 0, UNIQUE(want,address));
+            CREATE TABLE pages(address TEXT PRIMARY KEY, result BLOB);
+            CREATE TABLE interests(want INTEGER, address TEXT, linked TEXT, follows BLOB, keep INTEGER, jump INTEGER, redirects INTEGER, start INTEGER, done INTEGER DEFAULT 0, UNIQUE(want,address));
             CREATE INDEX ready ON interests(want,done);
             CREATE INDEX wanted ON interests(address);")?;
         Ok(Arc::new(Self {
@@ -106,12 +106,17 @@ impl Frontier {
         Ok(crawl)
     }
 
-    pub fn register_link(self: &Arc<Self>, linked: Url) -> Result<Crawl> {
+    pub fn register_link(
+        self: &Arc<Self>,
+        linked: Url,
+        follows: Option<[u8; 32]>,
+        keep: bool,
+    ) -> Result<Crawl> {
         self.add_crawl(&Handoff {
             jump: false,
-            keep: true,
+            keep,
             linked,
-            follows: None,
+            follows,
             redirects: 0,
             start: false,
         })
@@ -137,22 +142,20 @@ impl Frontier {
 
 fn add(db: &Connection, id: i64, link: &Handoff) -> Result<bool> {
     db.execute(
-        "INSERT OR IGNORE INTO pages(address,linked,follows) VALUES (?,?,?)",
-        params![
-            normal_form(&link.linked).as_str(),
-            link.linked.as_str(),
-            link.follows
-        ],
+        "INSERT OR IGNORE INTO pages(address) VALUES (?)",
+        [normal_form(&link.linked).as_str()],
     )?;
     want(db, id, link, 0)
 }
 
 fn want(db: &Connection, id: i64, link: &Handoff, done: u8) -> Result<bool> {
     Ok(db.execute(
-        "INSERT OR IGNORE INTO interests(want,address,keep,jump,redirects,start,done) VALUES (?,?,?,?,?,?,?)",
+        "INSERT OR IGNORE INTO interests(want,address,linked,follows,keep,jump,redirects,start,done) VALUES (?,?,?,?,?,?,?,?,?)",
         params![
             id,
             normal_form(&link.linked).as_str(),
+            link.linked.as_str(),
+            link.follows,
             link.keep,
             link.jump,
             link.redirects,
@@ -299,13 +302,8 @@ impl Crawl {
         let next = match &capture.redirect {
             Some(target) => self.redirected(tx, request, capture, target, visited)?,
             None => {
-                if visited.start
-                    && visited.keep
-                    && visited.redirects > 0
-                    && request.pattern.has_wildcard()
-                    && !request.pattern.matches(&capture.address)
-                {
-                    self.tally.moved = Some(capture.address.clone());
+                if visited.start && visited.redirects > 0 {
+                    self.landed(request, capture, visited);
                 }
                 None
             }
@@ -328,6 +326,20 @@ impl Crawl {
         }
         ensure!(want(tx, self.id, &link, 1)?);
         Ok(Some(link))
+    }
+
+    fn landed(&mut self, request: &CrawlRequest, capture: &CaptureReport, visited: &Visited) {
+        let read_here = !visited.keep
+            && owc_fetcher::site(&capture.address)
+                == owc_fetcher::site(&request.starting_address());
+        if capture.flag.is_some() {
+            self.tally.lost = true;
+        } else if request.pattern.has_wildcard()
+            && !request.pattern.matches(&capture.address)
+            && !read_here
+        {
+            self.tally.moved = Some(capture.address.clone());
+        }
     }
 
     fn redirected(
@@ -355,18 +367,12 @@ impl Crawl {
             self.tally.lost |= visited.start;
             return Ok(None);
         }
-        if !visited.keep {
-            if matches {
-                if self.left == 0 {
-                    self.tally.capped = true;
-                    return Ok(None);
-                }
-                self.left -= 1;
-            } else if owc_fetcher::site(&address) != owc_fetcher::site(&request.starting_address())
-            {
-                self.tally.moved = Some(address);
+        if matches && !visited.keep {
+            if self.left == 0 {
+                self.tally.capped = true;
                 return Ok(None);
             }
+            self.left -= 1;
         }
         Ok(Some(Handoff {
             jump: true,
@@ -449,7 +455,7 @@ impl Crawl {
 impl Crawl {
     pub fn pending(&self) -> Result<Vec<Handoff>> {
         let db = self.frontier.db.lock().unwrap();
-        let mut select = db.prepare("SELECT linked,follows,keep,jump,redirects,start FROM interests JOIN pages USING(address) WHERE want=? AND done IS NOT 1 ORDER BY interests.rowid")?;
+        let mut select = db.prepare("SELECT linked,follows,keep,jump,redirects,start FROM interests WHERE want=? AND done IS NOT 1 ORDER BY interests.rowid")?;
         let mut rows = select.query([self.id])?;
         let mut pending = Vec::new();
         while let Some(row) = rows.next()? {
@@ -480,7 +486,10 @@ impl Crawl {
             .checked_sub(tally.matched)
             .context("invalid checkpoint count")?;
         self.tally = tally;
+        let start = normal_form(&request.starting_address());
+        let mut fresh = true;
         for address in visited {
+            fresh = false;
             self.front = None;
             tx.execute(
                 "INSERT INTO interests(want,address,keep,done) VALUES (?,?,0,1)",
@@ -489,7 +498,8 @@ impl Crawl {
         }
         let site = owc_fetcher::site(&request.starting_address());
         let mut links = Vec::new();
-        for link in pending {
+        for mut link in pending {
+            link.start |= fresh && normal_form(&link.linked) == start;
             ensure!(link.start || request.pattern.matches(&normal_form(&link.linked)) == link.keep);
             if link.keep {
                 ensure!(self.left > 0);
@@ -498,7 +508,7 @@ impl Crawl {
             if owc_fetcher::site(&link.linked) == site {
                 ensure!(add(&tx, self.id, &link)?);
             } else {
-                ensure!(link.keep && want(&tx, self.id, &link, 1)?);
+                ensure!((link.keep || link.start) && want(&tx, self.id, &link, 1)?);
                 links.push(link);
             }
         }
@@ -813,29 +823,110 @@ mod tests {
 
     #[test]
     fn a_start_read_only_for_links_is_followed_and_gives_its_place_to_no_redirect() -> Result<()> {
-        for (target, kept, moved) in [
-            ("https://a.test/items/1", Some(true), None),
-            ("https://a.test/home", Some(false), None),
-            ("https://b.test/", None, Some("https://b.test/")),
+        for (target, kept) in [
+            ("https://a.test/items/1", true),
+            ("https://a.test/home", false),
         ] {
             let frontier = Frontier::open()?;
             let request = request("https://a.test/items/*", Some("https://a.test/"), 1)?;
             let mut crawl = frontier.register(&request)?;
             let start = crawl.next_address()?.unwrap();
             assert!(!start.keep);
-            let mut page = answer(start.url, Some(target), &[])?;
-            page.capture.id = None;
-            let accepted = crawl.accept(&request, &page)?;
+            let accepted = crawl.accept(&request, &answer(start.url, Some(target), &[])?)?;
             assert!(!accepted.kept && accepted.links.is_empty());
-            let next = crawl.next_address()?;
-            assert_eq!(next.as_ref().map(|address| address.keep), kept, "{target}");
-            if let Some(next) = next {
-                crawl.accept(&request, &answer(next.url, None, &[])?)?;
-            }
-            assert_eq!(crawl.tally.captured, u64::from(kept == Some(true)));
-            let moved: Option<Url> = moved.map(str::parse).transpose()?;
-            assert_eq!(crawl.tally.moved, moved);
+            let next = crawl.next_address()?.unwrap();
+            assert_eq!(next.keep, kept, "{target}");
+            let links = ["https://a.test/items/2"];
+            crawl.accept(&request, &answer(next.url, None, &links)?)?;
+            assert_eq!(crawl.next_address()?.is_some(), !kept);
+            assert_eq!(crawl.tally.captured, u64::from(kept));
+            assert_eq!((&crawl.tally.moved, crawl.tally.lost), (&None, false));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_start_read_only_for_links_is_followed_through_another_site() -> Result<()> {
+        for (last, captured, moved) in [
+            (Some("https://a.test/items/1"), 1, None),
+            (None, 0, Some("https://b.test/hop")),
+        ] {
+            let frontier = Frontier::open()?;
+            let request = request("https://a.test/items/*", Some("https://a.test/"), 1)?;
+            let mut crawl = frontier.register(&request)?;
+            let start = crawl.next_address()?.unwrap().url;
+            let hop = "https://b.test/hop";
+            let link = crawl
+                .accept(&request, &answer(start, Some(hop), &[])?)?
+                .links
+                .pop()
+                .unwrap();
+            assert!(!link.keep);
+            let page = answer(link.linked, last, &[])?;
+            let accepted = crawl.accept_handed(&request, &page.capture)?;
+            assert!(!accepted.kept && accepted.links.is_empty());
+            while let Some(address) = crawl.next_address()? {
+                assert!(address.keep);
+                crawl.accept(&request, &answer(address.url, None, &[])?)?;
+            }
+            assert_eq!(crawl.tally.captured, captured);
+            assert_eq!(crawl.tally.moved, moved.map(str::parse).transpose()?);
+            assert!(!crawl.tally.lost);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_start_that_leads_to_a_flagged_capture_has_not_moved() -> Result<()> {
+        let frontier = Frontier::open()?;
+        let request = request("https://a.test/*", None, 5)?;
+        let mut crawl = frontier.register(&request)?;
+        let start = crawl.next_address()?.unwrap().url;
+        let link = crawl
+            .accept(&request, &answer(start, Some("https://b.test/"), &[])?)?
+            .links
+            .pop()
+            .unwrap();
+        let mut page = answer(link.linked, None, &[])?;
+        page.capture.flag = Some("refused".to_owned());
+        crawl.accept_handed(&request, &page.capture)?;
+        assert_eq!((&crawl.tally.moved, crawl.tally.lost), (&None, true));
+        assert_eq!((crawl.tally.redirects, crawl.tally.flagged), (1, 1));
+        Ok(())
+    }
+
+    #[test]
+    fn a_crawl_keeps_its_own_way_to_an_address_when_another_crawl_leaves() -> Result<()> {
+        let frontier = Frontier::open()?;
+        let direct = request("https://a.test/new", None, 1)?;
+        let moved = request("https://a.test/old", None, 1)?;
+        let first = frontier.register(&direct)?;
+        let mut second = frontier.register(&moved)?;
+        let old = second.next_address()?.unwrap().url;
+        second.accept(&moved, &answer(old, Some("https://a.test/new#part"), &[])?)?;
+        drop(first);
+        let next = second.next_address()?.unwrap();
+        assert_eq!(next.follows, Some([1; 32]));
+        assert_eq!(next.linked.as_str(), "https://a.test/new#part");
+        Ok(())
+    }
+
+    #[test]
+    fn a_start_saved_before_redirects_were_counted_is_still_the_start() -> Result<()> {
+        let frontier = Frontier::open()?;
+        let request = request("https://a.test/old", None, 1)?;
+        let mut crawl = frontier.register(&request)?;
+        let mut pending = crawl.pending()?;
+        pending[0].start = false;
+        crawl.restore(
+            &request,
+            std::iter::empty(),
+            Tally::default(),
+            pending.into_iter(),
+        )?;
+        let old = crawl.next_address()?.unwrap().url;
+        crawl.accept(&request, &answer(old, Some("https://a.test/new"), &[])?)?;
+        assert_eq!(crawl.next_address()?.unwrap().url.path(), "/new");
         Ok(())
     }
 

@@ -131,6 +131,7 @@ fn crawl_status_to_json(status: &CrawlStatus) -> serde_json::Value {
         "state": crawl_state_str(status.state),
         "partial": status.partial,
         "captures": status.captures,
+        "places": status.places,
         "redirects": status.redirects,
         "flagged": status.flagged,
         "moved": status.moved,

@@ -431,6 +431,35 @@ async fn the_logs_give_both_the_status_and_the_problem_of_a_fetch() {
 }
 
 #[tokio::test]
+async fn a_crawl_whose_saved_progress_is_full_ends_and_says_it_reached_its_limit() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new(&server).await;
+    let start = Some("size.test/links/count");
+    let crawl = server.crawl(&mut peer, "size.test/*", start, CEILING);
+    let report = timeout(Duration::from_secs(30), crawl)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((report.pages(), report.ending), (1, Ending::Capped));
+    let service = &peer.node.service;
+    let (site, name) = service.dispatch_keys().await.unwrap().remove(0);
+    let saved = service.local_dispatch(&site, &name).await.unwrap().unwrap();
+    assert!(saved.end.unwrap().capped && saved.checkpoint.pending.is_empty());
+}
+
+#[tokio::test]
+async fn a_capture_flagged_by_its_headers_is_not_counted_as_a_page() {
+    let server = TestServer::start().await;
+    let mut peer = Peer::new(&server).await;
+    let report = server
+        .crawl(&mut peer, "status.test/challenge", None, 1)
+        .await
+        .unwrap();
+    assert_eq!((report.pages(), report.flagged), (0, 1));
+    assert_eq!(peer.stored("status.test")[0].record.flags(), ["blocked"]);
+}
+
+#[tokio::test]
 async fn pages_with_real_content_are_told_from_those_without_and_the_flag_says_why() {
     let server = TestServer::start().await;
     let browsers = owc_browser::Browsers::new(std::path::Path::new("../../target"));

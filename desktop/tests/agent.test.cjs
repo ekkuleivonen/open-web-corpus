@@ -998,7 +998,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
         captures: 10,
         ready_captures: 10,
         awaiting_indexing: 0,
-        redirects: 0, flagged: 0, moved: null, lost: false,
+        places: 10, redirects: 0, flagged: 0, moved: null, lost: false,
         crawl_copies: 1,
         end_note_copies: 1,
         dispatchers: 1,
@@ -1999,7 +1999,7 @@ function makeCrawlStatus(overrides = {}) {
     captures: 12,
     ready_captures: 10,
     awaiting_indexing: 2,
-    redirects: 0, flagged: 0, moved: null, lost: false,
+    places: 10, redirects: 2, flagged: 0, moved: null, lost: false,
     crawl_copies: 1,
     end_note_copies: 0,
     dispatchers: 1,
@@ -2071,6 +2071,7 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   const eyeBtn = island.querySelector('button[aria-label="Stop watching crawl books.toscrape.com/k9f2a1"]');
   assert.ok(eyeBtn !== null);
   assert.equal(eyeBtn.getAttribute("aria-pressed"), "true");
+  assert.match(island.textContent, /10 \/ 50/);
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
 
   currentStatus = makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 18, awaiting_indexing: 2 });

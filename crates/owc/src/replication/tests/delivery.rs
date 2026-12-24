@@ -1163,9 +1163,40 @@ async fn a_holder_answers_for_exactly_the_captures_it_is_asked_about() -> Result
     let store = a.attach()?;
     let captures = [11, 12, 13].map(|at| prepare_capture(&store, TERMS, at));
     store.with_store(|s| s.archive_group(&captures))?;
-    let ids = Arc::new(vec![captures[2].id(), [9; 32], captures[0].id()]);
-    let bytes = a.service.progress("example.com".into(), ids).await?;
+    let ids = [captures[2].id(), [9; 32], captures[0].id()];
+    let own = a.id();
+    let bytes = a.service.holder_progress(own, "example.com", &ids).await?;
     assert_eq!(bytes[1..], [2, 0, 2]);
+    for reply in [vec![0, 0], vec![0; 5], vec![2, 0, 0, 0], vec![0, 0, 255, 0]] {
+        assert!(status::checked(reply.clone(), 3).is_err(), "{reply:?}");
+    }
+    assert!(status::checked(vec![1, 0, 3, 2], 3).is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_holder_takes_a_long_list_in_batches_and_none_while_it_is_busy() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let b = Peer::new(&network, &lookup).await;
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
+    }
+    let store = b.attach()?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    let mut ids = vec![[9; 32]; status::BATCH + 1];
+    ids.push(capture.id());
+    let ask = || a.service.holder_progress(b.id(), "example.com", &ids);
+    let reply = ask().await?;
+    assert_eq!(reply.len(), ids.len() + 1);
+    assert_eq!(reply.last(), Some(&2));
+    assert!(reply[1..=status::BATCH + 1].iter().all(|&flags| flags == 0));
+    let busy = b.service.inspections.acquire_many(4).await?;
+    assert!(timeout(Duration::from_secs(10), ask()).await?.is_err());
+    drop(busy);
+    assert!(ask().await.is_ok());
     Ok(())
 }
 
@@ -1839,6 +1870,10 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
             ..unfinished_crawl()
         };
         let mut state = service.save_dispatch(&service.new_dispatch(crawl)).await?;
+        let listed = [(TERMS.to_owned(), Some(Hash::from([1; 32])))];
+        state.checkpoint.visited = listed.into();
+        state.checkpoint.matched = 1;
+        state = service.save_dispatch(&state).await?;
         if let Some(capped) = capped {
             state.end = Some(owc_store::EndNote {
                 site: "example.com".into(),
@@ -1860,6 +1895,8 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
         assert_eq!(status.ended, capped.map(|_| 20));
         assert!(status.partial && status.text.contains("progress unknown"));
         assert_eq!(status.state, expected);
+        assert_eq!((status.captures, status.places), (1, 1));
+        assert_eq!((status.ready_captures, status.awaiting_indexing), (0, 1));
     }
     Ok(())
 }

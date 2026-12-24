@@ -48,7 +48,18 @@ pub(super) struct Checkpoint {
     pub lost: bool,
 }
 
+#[cfg(not(test))]
+const FULL: usize = 48 << 20;
+#[cfg(test)]
+const FULL: usize = 4 << 20;
+
 impl Checkpoint {
+    pub fn is_full(&self) -> bool {
+        let visited = self.visited.keys().map(|address| address.len() + 72);
+        let pending = self.pending.iter().map(|p| p.linked.as_str().len() + 160);
+        visited.chain(pending).sum::<usize>() > FULL
+    }
+
     pub fn tally(&self) -> Tally {
         Tally {
             matched: self.matched,

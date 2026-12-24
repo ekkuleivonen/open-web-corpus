@@ -427,6 +427,8 @@ pub struct CrawlStatus {
     pub partial: bool,
     #[n(10)]
     pub captures: u64,
+    #[n(30)]
+    pub places: u64,
     #[n(26)]
     pub redirects: u64,
     #[n(27)]

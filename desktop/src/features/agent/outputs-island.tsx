@@ -79,7 +79,7 @@ function CrawlOutputRow({
       tone = "info";
       const progress =
         entry.limit !== null
-          ? `${formatNumber(live.captures)} / ${formatNumber(entry.limit)}`
+          ? `${formatNumber(live.places)} / ${formatNumber(entry.limit)}`
           : `${formatNumber(live.captures)} captured`;
       metaText = live.awaiting_indexing > 0 ? `${progress} · ${formatNumber(live.awaiting_indexing)} idx` : progress;
     } else {

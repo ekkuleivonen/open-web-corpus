@@ -168,6 +168,8 @@ def make_status(app):
             code = int(path[6:])
             headers = [("Retry-After", "2")] if code == 429 else []
             return Response(code, headers, page(f"Status {code}", text="This page always answers with this status."), HTML)
+        if target == "/challenge":
+            return Response(202, [("x-amzn-waf-action", "challenge")], b"{}", "application/json")
         if path.startswith("/redirect/chain/") and path[16:].isdigit():
             left = int(path[16:])
             code = request.query_value("code", 302)

@@ -271,6 +271,7 @@ mod tests {
             state: CrawlState::Finished,
             partial: false,
             captures: 1,
+            places: 0,
             redirects: 0,
             flagged: 0,
             moved: None,

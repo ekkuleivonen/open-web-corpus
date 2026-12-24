@@ -1396,6 +1396,7 @@ mod tests {
             state: CrawlState::StillCollecting,
             partial: true,
             captures: 0,
+            places: 0,
             redirects: 0,
             flagged: 0,
             moved: None,

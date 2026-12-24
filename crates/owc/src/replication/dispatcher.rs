@@ -54,6 +54,7 @@ pub(super) enum Crawl {
     Link {
         address: Url,
         follows: Option<[u8; 32]>,
+        keep: bool,
         crawl: String,
     },
 }
@@ -302,11 +303,14 @@ impl Replication {
             Crawl::Link {
                 address,
                 follows,
+                keep,
                 crawl: name,
             } => {
                 let site = crawl.site()?;
                 self.dispatch_job(&site, 1).await?;
-                let capture = self.collect_link(&site, address, *follows, name).await?;
+                let capture = self
+                    .collect_link(&site, address, *follows, *keep, name)
+                    .await?;
                 *accepted = true;
                 let redirects = u64::from(capture.redirect.is_some());
                 let flagged = u64::from(redirects == 0 && capture.flag.is_some());
@@ -443,10 +447,11 @@ impl Replication {
         name: &str,
         linked: &Url,
         follows: Option<[u8; 32]>,
+        keep: bool,
         crawl: &str,
     ) -> Result<CaptureReport> {
         let frontier = self.keep.frontier(name)?;
-        let registration = frontier.register_link(linked.clone())?;
+        let registration = frontier.register_link(linked.clone(), follows, keep)?;
         let mut changes = registration.changes();
         let address = loop {
             changes.borrow_and_update();
@@ -455,7 +460,6 @@ impl Replication {
             }
             changes.changed().await?;
         };
-        let address = Address { follows, ..address };
         let page = self
             .collect_address(name, &frontier, address, crawl)
             .await?;
@@ -543,8 +547,23 @@ impl Replication {
                     }
                     Ok(())
                 };
+                let mut full = false;
                 if save {
                     checkpoint(&mut state)?;
+                    full = !done && state.checkpoint.is_full();
+                }
+                if full {
+                    let c = &mut state.checkpoint;
+                    tracing::warn!(site = %name, %crawl, waiting = c.pending.len(), "crawl stopped: its saved progress is full");
+                    c.pending.clear();
+                    c.capped = true;
+                    state.end = Some(owc_store::EndNote {
+                        site: name.clone(),
+                        name: crawl.clone(),
+                        began: state.crawl.began,
+                        ended: c.clock,
+                        capped: true,
+                    });
                 }
                 let ranks = self.keep.dispatchers(&name);
                 let ranks = if ranks.first() == Some(&self.endpoint.id()) {
@@ -563,6 +582,9 @@ impl Replication {
                     state = self.commit_dispatch(&state, &ranks).await?;
                     dirty = false;
                 }
+                if full {
+                    return Ok(Some(state.checkpoint.tally().into()));
+                }
                 flush = Instant::now() + Duration::from_millis(50);
             }
             if done {
@@ -574,6 +596,7 @@ impl Replication {
                 let handed = Crawl::Link {
                     address: link.linked.clone(),
                     follows: link.follows,
+                    keep: link.keep,
                     crawl: crawl.clone(),
                 };
                 let mut capture = None;
@@ -588,7 +611,8 @@ impl Replication {
                     })?;
                 let capture = capture.context("a handed link came back without its capture")?;
                 ensure!(
-                    capture.id.is_some() && capture.address == owc_parse::normal_form(&link.linked)
+                    (capture.id.is_some() || !link.keep)
+                        && capture.address == owc_parse::normal_form(&link.linked)
                 );
                 links.pop_front();
                 let accepted = registration.accept_handed(request, &capture)?;

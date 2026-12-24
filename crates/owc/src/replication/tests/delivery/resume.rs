@@ -937,6 +937,23 @@ async fn a_chain_of_redirects_crosses_sites_and_each_site_keeps_its_own_step() -
             "{}",
             status.text
         );
+
+        let on_the_way = || -> Result<usize> {
+            let mut most = 0;
+            for (store, _) in &world.stores {
+                let site = Segment::from_key("site-1.test");
+                most = most.max(store.with_store(|s| s.captures(&site))?.len());
+            }
+            Ok(most)
+        };
+        let before = on_the_way()?;
+        assert!(before > 0);
+        let start = "other.test/redirect/sites/2";
+        let (report, status) = crawl_from(&world, "site-0.test/*", start, 5).await?;
+        assert_eq!((report.pages(), report.captured), (1, 1));
+        assert_eq!((report.moved, report.lost), (None, false));
+        assert_eq!((status.captures, status.places), (1, 1));
+        assert_eq!(on_the_way()?, before);
         Ok(())
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(40),work)=>r?}

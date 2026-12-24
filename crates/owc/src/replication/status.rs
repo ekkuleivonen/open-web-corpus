@@ -9,30 +9,29 @@ use iroh::{
     endpoint::{RecvStream, SendStream},
 };
 use owc_control::{CrawlState, CrawlStatus, HolderJob, HolderReadiness};
-use owc_crawl::frontier::MAX_REDIRECTS;
 use owc_store::{ReadView, Segment};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Arc,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    time::Duration,
 };
-use tokio::{io::AsyncReadExt, io::AsyncWriteExt, time::timeout};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::OwnedSemaphorePermit,
+    time::timeout,
+};
 
 pub(super) const PROGRESS: u8 = 3;
 const INDEX_ERROR: u8 = 1;
 const READY: u8 = 1;
 const ARCHIVED: u8 = 2;
 const ID: usize = 32;
-const MAX_CAPTURES: u64 = owc_crawl::CEILING * (MAX_REDIRECTS as u64 + 1);
-
-type Ids = Arc<Vec<[u8; ID]>>;
+pub(super) const BATCH: usize = 1 << 16;
+const RECEIVE: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 struct Capture {
     holders: usize,
     fleets: BTreeSet<EndpointId>,
-    last: usize,
-    archived_here: bool,
-    ready_here: bool,
     ready: bool,
 }
 
@@ -53,6 +52,29 @@ struct Holder {
     separate: bool,
 }
 
+#[derive(Debug)]
+struct Unreachable;
+
+impl std::fmt::Display for Unreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("holder could not be reached")
+    }
+}
+
+impl std::error::Error for Unreachable {}
+
+pub(super) fn checked(reply: Vec<u8>, asked: usize) -> Result<Vec<u8>> {
+    ensure!(
+        reply.len() == asked + 1
+            && reply[0] & !INDEX_ERROR == 0
+            && reply[1..]
+                .iter()
+                .all(|flags| flags & !(READY | ARCHIVED) == 0),
+        "malformed crawl status reply"
+    );
+    Ok(reply)
+}
+
 impl Coverage {
     fn include(
         &mut self,
@@ -62,34 +84,24 @@ impl Coverage {
         fleet: Option<EndpointId>,
         archive: bool,
         index: bool,
-    ) -> Result<()> {
-        let holder = self.files.len() + 1;
+    ) {
         totals.flags |= bytes[0];
         totals.separate |= archive != index;
         totals.archive |= archive;
         totals.index |= index;
         for (id, &flags) in ids.iter().zip(&bytes[1..]) {
             let capture = self.captures.entry(*id).or_default();
-            if capture.last != holder {
-                capture.last = holder;
-                capture.archived_here = false;
-                capture.ready_here = false;
-            }
-            let archived = archive && flags & ARCHIVED != 0;
             totals.separate |= archive && flags == READY;
-            if archived && !capture.archived_here {
+            if archive && flags & ARCHIVED != 0 {
                 totals.archived += 1;
                 capture.holders += 1;
                 capture.fleets.extend(fleet);
-                capture.archived_here = true;
             }
-            if index && flags & READY != 0 && !capture.ready_here {
+            if index && flags & READY != 0 {
                 totals.indexed += 1;
-                capture.ready_here = true;
                 capture.ready = true;
             }
         }
-        Ok(())
     }
 
     fn record(&mut self, id: EndpointId, totals: Holder) {
@@ -128,22 +140,32 @@ impl Coverage {
 }
 
 impl Replication {
-    pub(super) async fn progress(&self, key: String, ids: Ids) -> Result<Vec<u8>> {
+    fn inspection(&self) -> Result<OwnedSemaphorePermit> {
         self.settings.read()?;
-        let _slot = self.inspections.try_acquire()?;
+        Ok(self.inspections.clone().try_acquire_owned()?)
+    }
+
+    async fn progress(
+        &self,
+        key: &str,
+        ids: Vec<[u8; ID]>,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<Vec<u8>> {
         let (root, number) =
-            owc_ranking::split_segment_key(&key).context("invalid segment in crawl status")?;
+            owc_ranking::split_segment_key(key).context("invalid segment in crawl status")?;
         if number > 0 {
             ensure!(number < self.segment_count(root).await?);
         }
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
         let own = self.endpoint.id();
-        let index = self.keep.indexers(&key).contains(&own);
-        let archive = self.keep.archivers(&key).contains(&own);
+        let index = self.keep.indexers(key).contains(&own);
+        let archive = self.keep.archivers(key).contains(&own);
         ensure!(index || archive);
-        let segment = Segment::from_key(&key);
+        let segment = Segment::from_key(key);
+        let key = key.to_owned();
         blocking(move || {
+            let _permit = permit;
             let guard = writer.readers().enter();
             let mut data = vec![0; ids.len() + 1];
             data[0] = u8::from(index && writer.readers().check_rows().is_err());
@@ -200,7 +222,7 @@ impl Replication {
         rx: &mut RecvStream,
         tx: &mut SendStream,
     ) -> Result<()> {
-        let (key, ids) = timeout(TRANSFER, async {
+        let key = timeout(HANDSHAKE, async {
             let version = self.requests.version();
             let mut prefix = vec![0; version.len()];
             rx.read_exact(&mut prefix).await?;
@@ -209,44 +231,60 @@ impl Replication {
             ensure!(length <= MAX_METADATA);
             let mut key = vec![0; length];
             rx.read_exact(&mut key).await?;
-            let count = rx.read_u64_le().await?;
-            ensure!(count <= MAX_CAPTURES);
-            let mut ids = Vec::new();
-            let mut id = [0; ID];
-            for _ in 0..count {
-                rx.read_exact(&mut id).await?;
-                ids.push(id);
-            }
-            anyhow::Ok((String::from_utf8(key)?, ids))
+            anyhow::Ok(String::from_utf8(key)?)
         })
         .await??;
-        let bytes = self.progress(key, Arc::new(ids)).await?;
-        timeout(TRANSFER, tx.write_all(&bytes)).await??;
+        let permit = self.inspection()?;
+        let bytes = timeout(RECEIVE, rx.read_to_end(BATCH * ID)).await??;
+        let (ids, rest) = bytes.as_chunks::<ID>();
+        ensure!(rest.is_empty());
+        let reply = self.progress(&key, ids.to_vec(), permit).await?;
+        timeout(RECEIVE, tx.write_all(&reply)).await??;
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
     }
 
-    async fn holder_progress(&self, id: EndpointId, key: &str, ids: &Ids) -> Result<Vec<u8>> {
+    async fn ask_progress(&self, id: EndpointId, key: &str, ids: &[[u8; ID]]) -> Result<Vec<u8>> {
         if id == self.endpoint.id() {
-            return self.progress(key.to_owned(), ids.clone()).await;
+            return self.progress(key, ids.to_vec(), self.inspection()?).await;
         }
-        let (_conn, mut tx, mut rx) =
-            timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
-        timeout(TRANSFER, async {
+        let opened = timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await;
+        let Ok(Ok((_conn, mut tx, mut rx))) = opened else {
+            return Err(Unreachable.into());
+        };
+        timeout(RECEIVE, async {
             tx.write_all(&[PROGRESS]).await?;
             tx.write_all(self.requests.version()).await?;
             tx.write_u32_le(key.len() as u32).await?;
             tx.write_all(key.as_bytes()).await?;
-            tx.write_u64_le(ids.len() as u64).await?;
             tx.write_all(ids.as_flattened()).await?;
             tx.finish()?;
             anyhow::Ok(())
         })
         .await??;
-        let data = timeout(TRANSFER, rx.read_to_end(ids.len() + 1)).await??;
-        ensure!(data.len() == ids.len() + 1);
-        Ok(data)
+        let reply = timeout(TRANSFER, rx.read_to_end(ids.len() + 1)).await??;
+        checked(reply, ids.len())
+    }
+
+    pub(super) async fn holder_progress(
+        &self,
+        id: EndpointId,
+        key: &str,
+        ids: &[[u8; ID]],
+    ) -> Result<Vec<u8>> {
+        let mut answer = vec![0];
+        let mut rest = ids;
+        loop {
+            let (batch, later) = rest.split_at(rest.len().min(BATCH));
+            let reply = self.ask_progress(id, key, batch).await?;
+            answer[0] |= reply[0];
+            answer.extend_from_slice(&reply[1..]);
+            rest = later;
+            if rest.is_empty() {
+                return Ok(answer);
+            }
+        }
     }
 
     pub(crate) async fn crawl_status(&self, key: &str) -> Result<CrawlStatus> {
@@ -284,6 +322,7 @@ impl Replication {
             state: CrawlState::Unknown,
             partial: true,
             captures: 0,
+            places: 0,
             redirects: 0,
             flagged: 0,
             moved: None,
@@ -323,6 +362,8 @@ impl Replication {
         result.updated = Some(end.unwrap_or_else(|| state.checkpoint.clock.max(crawl.began)));
         let tally = state.checkpoint.tally();
         result.captures = tally.captured;
+        result.awaiting_indexing = tally.captured;
+        result.places = tally.matched;
         result.redirects = tally.redirects;
         result.flagged = tally.flagged;
         result.moved = tally.moved.as_ref().map(ToString::to_string);
@@ -341,8 +382,11 @@ impl Replication {
         }
         let mut incomplete = false;
         let mut segments = 0;
-        let mut work = Vec::new();
-        let mut positions = HashMap::new();
+        let mut asked = HashSet::new();
+        let mut expected = HashSet::new();
+        let mut unreachable = HashSet::new();
+        let mut order = Vec::new();
+        let mut replies = HashMap::<_, Holder>::new();
         for (site, captures) in listed {
             let Ok(count) = self.segment_count(&site).await else {
                 incomplete = true;
@@ -361,56 +405,45 @@ impl Replication {
             }
             for (number, ids) in parts {
                 let key = owc_ranking::segment_key(&site, number);
-                let ids = Arc::new(ids);
                 let archives = self.keep.archivers(&key);
                 let indexes = self.keep.indexers(&key);
+                asked.extend(archives.iter().copied());
+                expected.extend(indexes.iter().copied());
                 for &id in archives
                     .iter()
                     .chain(indexes.iter().filter(|id| !archives.contains(id)))
                 {
-                    let pos = *positions.entry(id).or_insert_with(|| {
-                        work.push((id, Vec::new()));
-                        work.len() - 1
-                    });
-                    work[pos].1.push((
-                        key.clone(),
-                        ids.clone(),
-                        archives.contains(&id),
-                        indexes.contains(&id),
-                    ));
-                }
-            }
-        }
-        if work.is_empty() {
-            return Ok(result);
-        }
-        let mut asked = 0;
-        let mut expected = 0;
-        let mut answered = 0;
-        let mut indexed = 0;
-        for (id, parts) in work {
-            asked += usize::from(parts.iter().any(|p| p.2));
-            expected += usize::from(parts.iter().any(|p| p.3));
-            let mut totals = Holder::default();
-            let fleet = self.fleets.fleet_id(id);
-            for (key, ids, archive, index) in parts {
-                match self.holder_progress(id, &key, &ids).await {
-                    Ok(bytes) => read.include(&mut totals, &ids, &bytes, fleet, archive, index)?,
-                    Err(error) => {
-                        incomplete = true;
-                        if error.is::<tokio::time::error::Elapsed>()
-                            || error.is::<iroh::endpoint::ConnectError>()
-                        {
-                            break;
+                    if unreachable.contains(&id) {
+                        continue;
+                    }
+                    match self.holder_progress(id, &key, &ids).await {
+                        Ok(bytes) => {
+                            let totals = replies.entry(id).or_insert_with(|| {
+                                order.push(id);
+                                Holder::default()
+                            });
+                            let fleet = self.fleets.fleet_id(id);
+                            let (archive, index) = (archives.contains(&id), indexes.contains(&id));
+                            read.include(totals, &ids, &bytes, fleet, archive, index);
+                        }
+                        Err(error) => {
+                            incomplete = true;
+                            if error.is::<Unreachable>() {
+                                unreachable.insert(id);
+                            }
                         }
                     }
                 }
             }
-            answered += usize::from(totals.archive);
-            indexed += usize::from(totals.index);
-            if totals.archive || totals.index {
-                read.record(id, totals);
-            }
+        }
+        if asked.is_empty() {
+            return Ok(result);
+        }
+        let (asked, expected) = (asked.len(), expected.len());
+        let answered = replies.values().filter(|totals| totals.archive).count();
+        let indexed = replies.values().filter(|totals| totals.index).count();
+        for id in order {
+            read.record(id, replies.remove(&id).unwrap_or_default());
         }
         result.archivers = asked as u64;
         result.indexers = expected as u64;

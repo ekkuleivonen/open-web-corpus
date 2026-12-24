@@ -760,10 +760,9 @@ async fn progress_and_empty_segment_reject_out_of_range_and_invalid_segments() -
     peers[0].service.raise_segment_count(SITE, 2).await?;
     let holder_100 = peers[0].service.keep.archivers(&segment_key(SITE, 100))[0];
     let peer_100 = &peers[rank(&peers, holder_100)].service;
-    let ids = Arc::new(vec![[1; 32]]);
     assert!(
         peer_100
-            .progress(segment_key(SITE, 100), ids)
+            .holder_progress(holder_100, &segment_key(SITE, 100), &[[1; 32]])
             .await
             .is_err()
     );

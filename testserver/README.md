@@ -130,6 +130,7 @@ Addresses written in full carry the port the request came in on.
 | Path | What comes back |
 |---|---|
 | `/code/403`, `404`, `410`, `429`, `500`, `503` | That status. 429 carries `Retry-After: 2` |
+| `/challenge` | A 202 with a JSON body and `x-amzn-waf-action: challenge` |
 | `/redirect/chain/5` | Five redirects, then a page. `?code=301` (or 303, 307, 308) changes the kind |
 | `/redirect/loop/a`, `/redirect/self` | Redirects that never end |
 | `/redirect/relative`, `/redirect/no-location` | A relative `Location`, and none at all |

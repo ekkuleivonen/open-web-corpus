@@ -402,7 +402,7 @@ impl CrawlStore {
             address: job.address,
             observed_at_millis: record.observed_at.max(0) as u64 / 1_000_000,
             status: record.http_status,
-            flag: record.flag.clone(),
+            flag: record.flags().into_iter().next(),
             id: None,
             archive: Archive::NotKept,
             redirect: record.redirect_url.clone().map(|url| {

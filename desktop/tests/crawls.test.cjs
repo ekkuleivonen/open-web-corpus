@@ -16,7 +16,7 @@ const fleetCrawl = {
   began: "1798000000123456789", limit: 10, starter: "vps", fleet_id: "mine",
 };
 const progress = {
-  state: "Finished", partial: false, captures: 12, ready_captures: 9, awaiting_indexing: 3, redirects: 2, flagged: 1, moved: null, lost: false,
+  state: "Finished", partial: false, captures: 12, ready_captures: 9, awaiting_indexing: 3, places: 10, redirects: 2, flagged: 1, moved: null, lost: false,
   ended: "1798000060123456789", updated: "1798000060123456789", archive_answered: 2, archivers: 2,
   archive_copies: 1, archive_fleets: 1, indexers: 1, index_answered: 1, crawl_copies: 2, end_note_copies: 1,
   dispatchers: 2, dispatch_answered: 2, holders: [{ peer_id: "vps", job: "Both", ready: 9, archived: 12 }],
@@ -289,7 +289,7 @@ test("a lifecycle survives missing replies without claiming zero captures or ind
   const show = (status, starter = "vps") => renderToStaticMarkup(createElement(CrawlDetails, {
     crawl: summary({ ...fleetCrawl, starter }, status), peer, now: 1798000123000,
   }));
-  const none = { ...progress, partial: true, archive_answered: 0, redirects: 0, flagged: 0, moved: null, lost: false, captures: 0, ready_captures: 0 };
+  const none = { ...progress, partial: true, archive_answered: 0, places: 0, redirects: 0, flagged: 0, moved: null, lost: false, captures: 0, ready_captures: 0 };
   for (const state of ["StillCollecting", "LimitReached", "Finished"]) {
     const html = show({ ...none, state });
     assert.ok(html.includes(history.statuses[state] + " · Partial"));
