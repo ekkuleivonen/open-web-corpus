@@ -67,6 +67,14 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
 
   const activeSqlState = sqlState ?? research?.active.sql;
   const activeResearchId = researchId ?? research?.active.id;
+  const showing =
+    !research ||
+    (research.operationalView === null && research.active.id === activeResearchId && research.active.view === "sql");
+
+  useEffect(() => {
+    if (showing) editor.current?.focus();
+  }, [showing]);
+
   const sql = activeSqlState ? activeSqlState.sql : (draft?.sql ?? DEFAULT_SQL);
   const sqlHistory = activeSqlState?.history ?? [];
   const run = activeSqlState ? activeSqlState.run : sharedRun;

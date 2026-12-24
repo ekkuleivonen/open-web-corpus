@@ -320,12 +320,13 @@ async function mountAgentWorkspace(
       useTables: () => ({ data: [] }),
     },
     "@/features/query/sql-editor": {
-      SqlEditor: ({ value, onChange, children }) =>
+      SqlEditor: ({ ref, value, onChange, children }) =>
         createElement(
           "div",
           null,
           createElement("textarea", {
             "aria-label": "SQL editor",
+            ref,
             value,
             onChange: (event) => onChange(event.target.value),
           }),
@@ -2867,6 +2868,25 @@ async function mountFailedSql(t, options = {}) {
   const sqlState = () => ui.getResearch().active.sql;
   return { ui, ran, researchId, emit, reply, panel, sqlState };
 }
+
+test("the SQL editor takes focus each time the SQL view opens", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+  const focused = () => document.activeElement.getAttribute("aria-label");
+  assert.notEqual(focused(), "SQL editor");
+  await ui.click("SQL");
+  assert.equal(focused(), "SQL editor");
+  await ui.click("Browse");
+  await act(async () => document.activeElement.blur());
+  await ui.click("SQL");
+  assert.equal(focused(), "SQL editor");
+  await act(async () => {
+    document.activeElement.blur();
+    ui.getResearch().openOperational("crawls");
+  });
+  assert.notEqual(focused(), "SQL editor");
+  await act(async () => ui.getResearch().closeOperational());
+  assert.equal(focused(), "SQL editor");
+});
 
 test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft in history", async (t) => {
   const { ui, ran, emit, reply, panel, sqlState } = await mountFailedSql(t);
