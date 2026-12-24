@@ -11,15 +11,19 @@ use datafusion::arrow::array::{
 };
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef, TimeUnit};
 use datafusion::catalog::{Session, TableFunctionArgs, TableFunctionImpl, TableProvider};
+use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNodeRecursion};
 use datafusion::common::{DFSchema, ScalarValue, TableReference, plan_err};
 use datafusion::datasource::{TableType, provider_as_source, source_as_provider};
 use datafusion::error::{DataFusionError, Result};
+use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
-use datafusion::logical_expr::utils::conjunction;
+use datafusion::logical_expr::utils::{conjunction, split_conjunction_owned};
 use datafusion::logical_expr::{
-    Expr, Extension, LogicalPlan, TableProviderFilterPushDown, TableScan,
+    Expr, Extension, LogicalPlan, LogicalPlanBuilder, Operator, TableProviderFilterPushDown,
+    TableScan,
 };
+use datafusion::optimizer::AnalyzerRule;
 use datafusion::physical_expr::{
     EquivalenceProperties, PhysicalExpr, PhysicalSortExpr, expressions,
 };
@@ -30,9 +34,7 @@ use datafusion::physical_plan::{
 };
 use datafusion::prelude::SessionContext;
 use datafusion_proto::logical_plan::LogicalExtensionCodec;
-use owc_store::{
-    FoundPage, Match, ReaderGuard, Readers, Search, SearchedPages, Segment, WordCounts, hex,
-};
+use owc_store::{FoundPage, Match, ReaderGuard, Search, SearchedPages, Segment, WordCounts, hex};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use url::Url;
@@ -48,6 +50,7 @@ static SCHEMA: LazyLock<SchemaRef> = LazyLock::new(|| {
         Field::new("host", DataType::Utf8, true),
         Field::new("site", DataType::Utf8, true),
         Field::new("title", DataType::Utf8, true),
+        Field::new("format", DataType::Utf8, true),
         Field::new("capture_id", DataType::Utf8, false),
         Field::new(
             "observed_at",
@@ -70,10 +73,7 @@ struct Asked {
 }
 
 fn parse(text: &str) -> Result<Search> {
-    match Search::parse(text) {
-        Some(search) => Ok(search),
-        None => plan_err!("search('…') needs at least one word to look for"),
-    }
+    Search::parse(text).map_err(|why| DataFusionError::Plan(why.to_owned()))
 }
 
 #[derive(Debug)]
@@ -128,6 +128,37 @@ pub(crate) fn register(context: &SessionContext, source: Option<Arc<Source>>) {
     let function = Arc::new(SearchFunction(source));
     context.register_udtf(NAME, function.clone());
     context.register_udtf(&NAME.to_ascii_uppercase(), function);
+}
+
+#[derive(Debug)]
+pub(crate) struct NameSearches;
+
+impl AnalyzerRule for NameSearches {
+    fn name(&self) -> &str {
+        "name_searches"
+    }
+
+    fn analyze(&self, plan: LogicalPlan, _: &ConfigOptions) -> Result<LogicalPlan> {
+        plan.transform_up_with_subqueries(|node| {
+            let LogicalPlan::TableScan(mut scan) = node else {
+                return Ok(Transformed::no(node));
+            };
+            let own_name = table_of(&scan)
+                .map(|table| TableReference::bare(format!("{NAME}('{}')", table.asked.text)));
+            let Some(own_name) = own_name.filter(|name| *name != scan.table_name) else {
+                return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
+            };
+            let called = std::mem::replace(&mut scan.table_name, own_name.clone());
+            let schema =
+                DFSchema::try_from_qualified_schema(own_name, scan.projected_schema.as_arrow())?;
+            scan.projected_schema = Arc::new(schema);
+            LogicalPlanBuilder::from(LogicalPlan::TableScan(scan))
+                .alias(called)?
+                .build()
+                .map(Transformed::yes)
+        })
+        .map(|plan| plan.data)
+    }
 }
 
 pub(crate) fn texts(plan: &LogicalPlan) -> BTreeSet<String> {
@@ -185,12 +216,13 @@ fn replace(
 pub fn count_words(
     texts: &[String],
     segments: &[(Segment, u32)],
-    readers: &Arc<Readers>,
+    guard: &ReaderGuard,
+    carry_on: &dyn Fn() -> bool,
 ) -> io::Result<Vec<WordCounts>> {
-    let pages = SearchedPages::open(readers, segments)?;
+    let pages = SearchedPages::open(guard, segments)?;
     texts
         .iter()
-        .map(|text| pages.count(&parse(text).map_err(io::Error::other)?))
+        .map(|text| pages.count(&parse(text).map_err(io::Error::other)?, carry_on))
         .collect()
 }
 
@@ -247,6 +279,25 @@ fn pushable(filter: &Expr) -> bool {
             .all(|column| column.name != "snippet")
 }
 
+fn named_sites(filter: &Expr) -> Option<BTreeSet<String>> {
+    let text = |value: &Expr| match value {
+        Expr::Literal(ScalarValue::Utf8(Some(site)) | ScalarValue::Utf8View(Some(site)), _) => {
+            Some(site.clone())
+        }
+        _ => None,
+    };
+    let is_site = |column: &Expr| matches!(column, Expr::Column(c) if c.name == "site");
+    match filter {
+        Expr::BinaryExpr(b) if b.op == Operator::Eq && is_site(&b.left) => {
+            Some([text(&b.right)?].into())
+        }
+        Expr::InList(list) if !list.negated && is_site(&list.expr) => {
+            list.list.iter().map(text).collect()
+        }
+        _ => None,
+    }
+}
+
 #[async_trait]
 impl TableProvider for SearchTable {
     fn schema(&self) -> SchemaRef {
@@ -289,7 +340,20 @@ impl TableProvider for SearchTable {
             .iter()
             .map(crate::dom::unqualified)
             .collect::<Result<Vec<_>>>()?;
-        let filter = conjunction(filters)
+        let mut sites: Option<BTreeSet<String>> = None;
+        let mut others = Vec::new();
+        for filter in filters.into_iter().flat_map(split_conjunction_owned) {
+            match named_sites(&filter) {
+                Some(named) => {
+                    sites = Some(match sites {
+                        Some(sites) => sites.intersection(&named).cloned().collect(),
+                        None => named,
+                    });
+                }
+                None => others.push(filter),
+            }
+        }
+        let filter = conjunction(others)
             .map(|filter| state.create_physical_expr(filter, &DFSchema::try_from(schema())?))
             .transpose()?;
         let projected = Arc::new(SCHEMA.project(&columns)?);
@@ -301,6 +365,7 @@ impl TableProvider for SearchTable {
             asked: self.asked.clone(),
             source,
             columns,
+            sites,
             filter,
             most: limit,
             schema: projected,
@@ -319,6 +384,7 @@ struct SearchExec {
     asked: Asked,
     source: Arc<Source>,
     columns: Vec<usize>,
+    sites: Option<BTreeSet<String>>,
     filter: Option<Arc<dyn PhysicalExpr>>,
     most: Option<usize>,
     schema: SchemaRef,
@@ -328,9 +394,10 @@ struct SearchExec {
 struct Row {
     found: Match,
     page: Option<FoundPage>,
+    snippet: Option<String>,
 }
 
-fn columns_of(rows: &[Row], columns: &[usize], snippet: impl Fn(&str) -> String) -> Vec<ArrayRef> {
+fn columns_of(rows: &[Row], columns: &[usize]) -> Vec<ArrayRef> {
     let page = |row: &Row| row.page.as_ref().map(|page| page.url.clone());
     let hosts = || {
         rows.iter()
@@ -353,6 +420,11 @@ fn columns_of(rows: &[Row], columns: &[usize], snippet: impl Fn(&str) -> String)
                         .map(|page| page?.title.as_deref())
                         .collect::<StringArray>(),
                 ),
+                "format" => Arc::new(
+                    pages()
+                        .map(|page| page?.format.as_deref())
+                        .collect::<StringArray>(),
+                ),
                 "capture_id" => {
                     Arc::new(StringArray::from_iter_values(pages().map(|page| {
                         page.map_or_else(String::new, |p| hex(&p.capture_id))
@@ -367,61 +439,104 @@ fn columns_of(rows: &[Row], columns: &[usize], snippet: impl Fn(&str) -> String)
                 "score" => Arc::new(Float64Array::from_iter_values(
                     rows.iter().map(|row| row.found.score),
                 )),
-                _ => Arc::new(
-                    pages()
-                        .map(|page| Some(snippet(page?.text.as_deref()?)))
+                "snippet" => Arc::new(
+                    rows.iter()
+                        .map(|row| row.snippet.as_deref())
                         .collect::<StringArray>(),
                 ),
+                name => unreachable!("no column {name}"),
             }
         })
         .collect()
 }
 
 impl SearchExec {
-    fn run(&self, send: impl Fn(RecordBatch) -> bool) -> Result<()> {
-        let readers = self.source.guard.readers();
+    fn run(
+        &self,
+        memory: &MemoryReservation,
+        wanted: impl Fn() -> bool,
+        send: impl Fn(RecordBatch) -> bool,
+    ) -> Result<()> {
+        let guard = &self.source.guard;
         let search = parse(&self.asked.text)?;
-        let pages = SearchedPages::open(readers, &self.source.segments)?;
         let counts = match &self.asked.counts {
             Some(counts) => counts.clone(),
-            None => pages.count(&search)?,
+            None => {
+                let pages = SearchedPages::open(guard, &self.source.segments)?;
+                memory.try_resize(pages.bytes())?;
+                pages.count(&search, &wanted)?
+            }
         };
+        let searched: Vec<_> = self
+            .source
+            .segments
+            .iter()
+            .filter(|(segment, _)| {
+                let site = segment.site.split('/').next().unwrap_or_default();
+                self.sites.as_ref().is_none_or(|sites| sites.contains(site))
+            })
+            .cloned()
+            .collect();
+        let pages = SearchedPages::open(guard, &searched)?;
         let snippets = pages.snippets(&search, &counts);
-        let mut left = self.most.unwrap_or(usize::MAX);
         let needed = self.most.filter(|_| self.filter.is_none());
-        let found = pages.best(&search, &counts, needed)?;
+        let mut full = None;
+        let best = pages.best(&search, &counts, needed, |bytes| {
+            full = memory.try_resize(pages.bytes() + bytes).err();
+            full.is_none() && wanted()
+        });
+        if let Some(error) = full {
+            return Err(error);
+        }
+        let best = best?;
+        let mut left = self.most.unwrap_or(usize::MAX);
         let score = SCHEMA.index_of("score")?;
+        let snippet = SCHEMA.index_of("snippet")?;
         let read_pages = self.filter.is_some() || self.columns.iter().any(|&at| at != score);
-        let mut rest = found.as_slice();
+        let with_snippets = self.columns.contains(&snippet);
+        let mut rest = best.as_slice();
         let mut size = FIRST_BATCH;
         while !rest.is_empty() && left > 0 {
-            readers.wait_while_paused();
+            guard.readers().wait_while_paused();
             let (some, after) = rest.split_at(size.min(rest.len()));
             rest = after;
             size = (size * 2).min(LARGEST_BATCH);
-            let mut rows = some
-                .iter()
-                .map(|&found| {
-                    let page = read_pages.then(|| pages.page(found)).transpose()?;
-                    Ok(Row { found, page })
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let mut rows = Vec::with_capacity(some.len());
+            for &found in some {
+                if !wanted() {
+                    return Ok(());
+                }
+                let page = read_pages.then(|| pages.page(found, false)).transpose()?;
+                rows.push(Row {
+                    found,
+                    page,
+                    snippet: None,
+                });
+            }
             if let Some(filter) = &self.filter {
                 let every: Vec<usize> = (0..SCHEMA.fields().len()).collect();
-                let batch =
-                    RecordBatch::try_new(schema(), columns_of(&rows, &every, |_| String::new()))?;
+                let batch = RecordBatch::try_new(schema(), columns_of(&rows, &every))?;
                 let kept = filter.evaluate(&batch)?.into_array(rows.len())?;
                 let mut kept = kept.as_boolean().iter();
                 rows.retain(|_| kept.next().flatten() == Some(true));
             }
             rows.truncate(left);
             left -= rows.len();
+            if with_snippets {
+                for row in &mut rows {
+                    if !wanted() {
+                        return Ok(());
+                    }
+                    let text = pages.page(row.found, true)?.text;
+                    row.snippet = text.map(|text| snippets.of(&text));
+                }
+            }
             if rows.is_empty() {
                 continue;
             }
             let batch = RecordBatch::try_new_with_options(
                 Arc::clone(&self.schema),
-                columns_of(&rows, &self.columns, |text| snippets.of(text)),
+                columns_of(&rows, &self.columns),
                 &RecordBatchOptions::new().with_row_count(Some(rows.len())),
             )?;
             if !send(batch) {
@@ -437,6 +552,9 @@ impl DisplayAs for SearchExec {
         write!(f, "SearchExec: segments={}", self.source.segments.len())?;
         if let Some(most) = self.most {
             write!(f, ", most={most}")?;
+        }
+        if let Some(sites) = &self.sites {
+            write!(f, ", sites={}", sites.len())?;
         }
         if let Some(filter) = &self.filter {
             write!(f, ", filter={filter}")?;
@@ -486,14 +604,24 @@ impl ExecutionPlan for SearchExec {
         }))
     }
 
-    fn execute(&self, partition: usize, _: Arc<TaskContext>) -> Result<SendableRecordBatchStream> {
+    fn execute(
+        &self,
+        partition: usize,
+        context: Arc<TaskContext>,
+    ) -> Result<SendableRecordBatchStream> {
         if partition != 0 {
             return plan_err!("invalid search partition");
         }
         let (sender, receiver) = mpsc::channel(BATCHES_WAITING);
+        let memory = MemoryConsumer::new(NAME).register(context.memory_pool());
         let search = self.clone();
         tokio::task::spawn_blocking(move || {
-            if let Err(error) = search.run(|batch| sender.blocking_send(Ok(batch)).is_ok()) {
+            let sent = search.run(
+                &memory,
+                || !sender.is_closed(),
+                |batch| sender.blocking_send(Ok(batch)).is_ok(),
+            );
+            if let Err(error) = sent {
                 let _ = sender.blocking_send(Err(error));
             }
         });

@@ -516,8 +516,9 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 **Decided 24 December 2026.** Each indexer keeps one text index over the current capture of every page in its segments. It follows the tables and adds no job to the board. The Index ranking decides who holds and answers for a segment, exactly as for SQL.
 
 - **The asker first adds up word counts.** Each indexer counts the pages that have each word. The asker adds these up and sends the totals with the question, so every indexer scores pages in the same way.
-- **An indexer that cannot search is passed over.** The next in the Index ranking answers for its segments. If nobody is left, the question fails.
-- **After a split, only the new segment answers for a page that moved.** The asker sends the segment count with the question. The old indexers leave out pages that now belong elsewhere.
+- **An indexer that cannot search is passed over,** even if it fails after the words were counted. The next in the Index ranking answers for its segments, and the whole question starts again. If nobody is left, the question fails.
+- **After a split, only the new segment answers for a page that moved.** The asker finds out the segment count before it adds up the words, and sends it with the question. If no root archiver can say, it uses the highest segment number an indexer reported. The old indexers leave out pages that now belong elsewhere.
+- **A question uses the text index as it was when the question began,** the same moment as its tables.
 - **A damaged text index is rebuilt whole** from the saved inputs. Its segments wait until it catches up, and the coverage says so.
 
 ### Still to decide

@@ -62,7 +62,7 @@ hosts ──< pages ──1 captures ──1 documents
 - **`pages` is the present.** It has one row per address, pointing at that address's latest unflagged capture.
 - **`documents` holds the whole text of each kept capture**, whatever its format.
 - **`dom`, `links`, `json` and `csv` hold what the parsers made of it.** A capture that no parser reads has only its `documents` row. A failed parse also has only that row, with `parse_error` saying why. A successful parse can produce no rows in a particular table without an error.
-- **`search('…')` finds pages by their words**, best matches first. It covers the same captures as `pages`.
+- **`search('…')` finds pages by their words** and scores how well each one matches. It covers the same captures as `pages`.
 - All five content tables are keyed by `capture_id` and carry nothing else about the page. They cover kept captures regardless of whether `pages` points at them, so they hold history.
 - **Each answering peer pins the files for its part of a query.** There is no single observation time shared by all computers. Only ready captures appear, even in `captures`. Appending rows, sealing streams and [splitting the parsed index](running-a-peer.md#read-headings-while-a-crawl-runs) don’t change that read. Ready rows count before sealing.
 
@@ -182,16 +182,18 @@ LIMIT 20;
 | `host` | text | Its host name |
 | `site` | text | Its site |
 | `title` | text | The page’s title |
+| `format` | text | The format of that capture, as in [`captures`](#captures) |
 | `capture_id` | text | Its latest unflagged capture, the same one `pages` points at |
 | `observed_at` | timestamp | When that capture was made |
 | `score` | number | How well the page matches. Higher is better |
 | `snippet` | text | A short piece of the page’s visible text around the words. The start of the text if the words are only in the title or address |
 
-- **Words.** A page matches when its title, visible text or address has all the words. Capitals don’t matter. Text inside double quotes must appear as a phrase, in that order. Scripts, styles and hidden elements are not searched.
+- **Words.** A page matches when its title, visible text or address has all the words. Capitals don’t matter. Text inside double quotes must appear as a phrase, in that order. Without quotes, `low-cost` means the two words `low` and `cost`, anywhere on the page. Scripts, styles and hidden elements are not searched. If a page could not be parsed (see `documents.parse_error`), only its address is searched.
 - **Whole words only.** `search('arbitr')` does not find “arbitration”. Use `LIKE` or `ILIKE` on [`documents.text`](#documents) to look for part of a word, for markup or in earlier versions of a page. They compare every character, so they are much slower.
 - **Languages written without spaces.** Chinese, Japanese, Thai, Lao, Burmese and Khmer can be searched by any run of characters, down to a single one.
 - **Every match, unless you set a limit.** With `ORDER BY score DESC LIMIT 20`, each indexer sends only its best 20 matches. A condition such as `site = 'example.com'` is applied before the best are chosen.
 - **Scores.** A word counts for more when few pages have it. Pages that match equally well get very slightly different scores, so the order stays the same each time you ask. Compare scores only within one answer.
+- **Order.** Add `ORDER BY score DESC` to get the best matches first. As with any table, rows come in no fixed order without it, and a plain `LIMIT` can leave out better matches.
 - **Joining.** Name it to join it: `FROM search('refund') s JOIN dom d USING (capture_id)`.
 
 ### `captures`

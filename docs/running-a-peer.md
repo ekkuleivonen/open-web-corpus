@@ -191,7 +191,7 @@ After an interrupted write, the peer discards only the unpublished tail and retr
 
 ### If the text index is damaged
 
-`owc doctor` checks the [text index](glossary.md) that answers searches. If it is damaged, the peer deletes it and builds it again from the saved inputs. You don’t need to do anything. Searches fail or go to another indexer until the new one is open. Then the coverage shows how many captures it has reached.
+A peer checks each file of the [text index](glossary.md) before the first search that uses it, and again if the file changes. `owc doctor` checks them all. If the index is damaged, the peer deletes it and builds it again from the saved inputs. You don’t need to do anything. Searches fail or go to another indexer until the new one is open. Then the coverage shows how many captures it has reached.
 
 ### Recover a damaged parsed index
 

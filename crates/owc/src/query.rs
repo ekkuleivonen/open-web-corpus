@@ -118,8 +118,8 @@ where
 {
     let (mut rows, status) = ask(compiled.sql.clone()).await?;
     if compiled.searches && !rows.is_empty() {
-        let (kept, _) = ask(captures_of(&rows)?).await?;
-        rows = with_captures(rows, kept)?;
+        let (others, _) = ask(other_captures(&rows)?).await?;
+        rows = with_captures(rows, &others)?;
     }
     Ok(QueryReply {
         mode: compiled.mode,
@@ -132,43 +132,38 @@ where
     })
 }
 
-fn captures_of(found: &[Vec<Value>]) -> Result<String, String> {
+fn other_captures(found: &[Vec<Value>]) -> Result<String, String> {
     let mut urls = Vec::new();
     let mut ids = Vec::new();
     for row in found {
-        let [Value::Text(url), _, _, Value::Text(id), ..] = row.as_slice() else {
+        let [Value::Text(url), _, _, _, _, _, Value::Text(id)] = row.as_slice() else {
             return Err("unexpected search result".to_owned());
         };
         urls.push(sql_string(url));
         ids.push(sql_string(id));
     }
     Ok(format!(
-        "SELECT url, count(*), max(CASE WHEN capture_id IN ({}) THEN format END) \
-        FROM captures WHERE url IN ({}) GROUP BY url",
-        ids.join(", "),
-        urls.join(", ")
+        "SELECT url, count(*) FROM captures \
+        WHERE url IN ({}) AND capture_id NOT IN ({}) GROUP BY url",
+        urls.join(", "),
+        ids.join(", ")
     ))
 }
 
-fn with_captures(
-    found: Vec<Vec<Value>>,
-    captures: Vec<Vec<Value>>,
-) -> Result<Vec<Vec<Value>>, String> {
+fn with_captures(found: Vec<Vec<Value>>, others: &[Vec<Value>]) -> Result<Vec<Vec<Value>>, String> {
     found
         .into_iter()
-        .map(|row| {
-            let [url, site, title, _, observed_at, snippet]: [Value; 6] = row
-                .try_into()
-                .map_err(|_| "unexpected search column count".to_owned())?;
-            let Some([_, count, format]) = captures
-                .iter()
-                .map(Vec::as_slice)
-                .find(|kept| kept.first() == Some(&url))
-            else {
-                return Err("the captures of a found page could not be counted".to_owned());
+        .map(|mut row| {
+            let url = row.first();
+            let other = others.iter().find(|other| other.first() == url);
+            let captures = match other.and_then(|other| other.get(1)) {
+                Some(Value::Integer(count)) => count + 1,
+                Some(_) => return Err("unexpected capture count".to_owned()),
+                None => 1,
             };
-            let (count, format) = (count.clone(), format.clone());
-            Ok(vec![url, site, title, format, observed_at, count, snippet])
+            row.pop();
+            row.insert(5, Value::Integer(captures));
+            Ok(row)
         })
         .collect()
 }
@@ -373,8 +368,8 @@ fn parse_search(input: &str) -> Result<ParsedQuery, String> {
         if sites.is_empty() && pages.is_empty() && patterns.is_empty() {
             return Err("enter a URL or query terms".to_owned());
         }
-    } else if Search::parse(&search_text(&terms)).is_none() {
-        return Err("enter at least one word to look for".to_owned());
+    } else {
+        Search::parse(&search_text(&terms))?;
     }
     Ok(ParsedQuery::Search {
         sites,
@@ -757,7 +752,7 @@ fn compile_search(
     .flatten()
     .collect();
     format!(
-        "SELECT url, site, title, capture_id, observed_at, snippet FROM search({}){} \
+        "SELECT url, site, title, format, observed_at, snippet, capture_id FROM search({}){} \
         ORDER BY score DESC LIMIT {limit}",
         sql_string(&search_text(terms)),
         join_where(&filters)

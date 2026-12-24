@@ -823,10 +823,7 @@ impl Replication {
                 self.board_digest(peer, Some(blake3::Hash::from(remote)))?
             }
             Request::CanAnswer(sites) => self.can_answer(sites),
-            Request::CountWords(count) => match self.readers() {
-                Some(readers) => Reply::WordCounts(self.count_words(*count, &readers).await?),
-                None => Reply::Refused,
-            },
+            Request::CountWords(count) => self.answer_word_counts(*count).await?,
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {

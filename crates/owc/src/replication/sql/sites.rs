@@ -1,6 +1,7 @@
 use super::*;
 use crate::replication::{Request, protocol::blocking, reports};
 use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles, WordCounts};
+use tokio::sync::OwnedSemaphorePermit;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub(in crate::replication) struct Progress {
@@ -36,7 +37,13 @@ pub(in crate::replication) struct Count {
 #[derive(Serialize, Deserialize)]
 pub(in crate::replication) struct Counted {
     words: Vec<WordCounts>,
-    split: BTreeSet<String>,
+    split: SegmentCounts,
+}
+
+fn at_least(mut counts: SegmentCounts, (site, count): (String, u32)) -> SegmentCounts {
+    let known = counts.entry(site).or_insert(count);
+    *known = count.max(*known);
+    counts
 }
 
 fn segments_of_site(key: &str, segment_counts: &SegmentCounts) -> u32 {
@@ -121,19 +128,30 @@ impl Replication {
         Ok((segments, progress))
     }
 
-    pub(in crate::replication) async fn count_words(
+    pub(in crate::replication) async fn answer_word_counts(&self, count: Count) -> Result<Reply> {
+        let (Some(readers), Ok(working)) =
+            (self.readers(), self.sql.workers.clone().try_acquire_owned())
+        else {
+            return Ok(Reply::Busy);
+        };
+        let guard = readers.enter();
+        let counted = self.count_words(count, &guard, Some(working)).await?;
+        Ok(Reply::WordCounts(counted))
+    }
+
+    async fn count_words(
         &self,
         count: Count,
-        readers: &Arc<Readers>,
+        guard: &Arc<ReaderGuard>,
+        working: Option<OwnedSemaphorePermit>,
     ) -> Result<Counted> {
         let sites = self.assigned_sites(count.work).await?;
         let split = sites
             .iter()
-            .map(|key| owc_ranking::root_site(key))
-            .zip(&sites)
-            .filter(|(site, key)| site != key)
-            .map(|(site, _)| site.to_owned())
-            .collect();
+            .filter_map(|key| owc_ranking::split_segment_key(key))
+            .filter(|(_, number)| *number > 0)
+            .map(|(site, number)| (site.to_owned(), (number + 1).next_power_of_two()))
+            .fold(SegmentCounts::new(), at_least);
         let segments: Vec<_> = sites
             .iter()
             .map(|key| {
@@ -141,9 +159,14 @@ impl Replication {
                 (Segment::from_key(key), count)
             })
             .collect();
-        let readers = readers.clone();
-        let words = blocking(move || owc_query::count_words(&count.searches, &segments, &readers))
-            .await??;
+        let guard = guard.clone();
+        let (asking, asked) = tokio::sync::oneshot::channel::<()>();
+        let words = blocking(move || {
+            let _working = working;
+            owc_query::count_words(&count.searches, &segments, &guard, &|| !asking.is_closed())
+        })
+        .await??;
+        drop(asked);
         Ok(Counted { words, split })
     }
 
@@ -152,13 +175,46 @@ impl Replication {
         question: distributed::Question,
         assigned: &BTreeMap<EndpointId, Work>,
         segment_counts: &mut SegmentCounts,
-        readers: &Arc<Readers>,
+        guard: &Arc<ReaderGuard>,
         report: &mut Report,
     ) -> Result<distributed::Question> {
         let searches = question.searches();
         if searches.is_empty() {
             return Ok(question);
         }
+        loop {
+            let (totals, split) = self
+                .ask_word_counts(&searches, assigned, segment_counts, guard, report)
+                .await?;
+            let unknown: Vec<_> = split
+                .into_iter()
+                .filter(|(site, _)| !segment_counts.contains_key(site))
+                .collect();
+            if unknown.is_empty() {
+                return question
+                    .with_word_counts(&searches, &totals)
+                    .map_err(anyhow::Error::msg);
+            }
+            let mut counts = futures::stream::iter(unknown)
+                .map(|(site, seen)| async move {
+                    let count = self.segment_count(&site).await.unwrap_or(seen);
+                    (site, count)
+                })
+                .buffer_unordered(CONTACTS);
+            while let Some((site, count)) = counts.next().await {
+                segment_counts.insert(site, count);
+            }
+        }
+    }
+
+    async fn ask_word_counts(
+        &self,
+        searches: &[String],
+        assigned: &BTreeMap<EndpointId, Work>,
+        segment_counts: &SegmentCounts,
+        guard: &Arc<ReaderGuard>,
+        report: &mut Report,
+    ) -> Result<(Vec<WordCounts>, SegmentCounts)> {
         let own = self.endpoint.id();
         let requests: Vec<_> = assigned
             .iter()
@@ -166,18 +222,25 @@ impl Replication {
                 let count = Count {
                     work: work.clone(),
                     segment_counts: segment_counts.clone(),
-                    searches: searches.clone(),
+                    searches: searches.to_vec(),
                 };
                 (id, count)
             })
             .collect();
+        let budget = &report.budget;
         let mut replies = futures::stream::iter(requests)
             .map(|(id, count)| async move {
                 if id == own {
-                    return self.count_words(count, readers).await.context(id);
+                    return self.count_words(count, guard, None).await.context(id);
                 }
                 let request = Request::CountWords(Box::new(count));
-                match self.ask(self.address(id).await, request).await {
+                budget.charge(serde_json::to_vec(&request)?.len(), true)?;
+                let mut left = MAX_METADATA;
+                let reply = self
+                    .ask_bounded(self.address(id).await, request, &mut left)
+                    .await;
+                budget.charge(MAX_METADATA - left, false)?;
+                match reply {
                     Ok(Reply::WordCounts(counted)) => Ok(counted),
                     Ok(_) => Err(anyhow::anyhow!("unexpected word count reply").context(id)),
                     Err(error) => Err(error.context(id)),
@@ -185,8 +248,8 @@ impl Replication {
             })
             .buffer_unordered(CONTACTS);
         let mut totals = vec![WordCounts::default(); searches.len()];
-        let mut split = BTreeSet::new();
-        let mut failure: Option<anyhow::Error> = None;
+        let mut split = SegmentCounts::new();
+        let mut failures: Vec<anyhow::Error> = Vec::new();
         while let Some(reply) = replies.next().await {
             match reply {
                 Ok(counted) => {
@@ -197,31 +260,19 @@ impl Replication {
                     for (total, words) in totals.iter_mut().zip(&counted.words) {
                         total.add(words).context("invalid word counts")?;
                     }
-                    split.extend(counted.split);
+                    split = counted.split.into_iter().fold(split, at_least);
                 }
-                Err(error) => {
-                    if let Some(earlier) = failure.replace(error) {
-                        report
-                            .unavailable
-                            .extend(earlier.downcast_ref::<EndpointId>());
-                    }
-                }
+                Err(error) if error.is::<EndpointId>() => failures.push(error),
+                Err(error) => return Err(error),
             }
         }
         drop(replies);
-        if let Some(failure) = failure {
-            return Err(failure);
+        if let Some(last) = failures.pop() {
+            let others = failures.iter().filter_map(|error| error.downcast_ref());
+            report.unavailable.extend(others);
+            return Err(last);
         }
-        split.retain(|site| !segment_counts.contains_key(site));
-        let mut counts = futures::stream::iter(split)
-            .map(|site| async move { self.segment_count(&site).await.map(|count| (site, count)) })
-            .buffer_unordered(CONTACTS);
-        while let Some(count) = counts.next().await {
-            segment_counts.extend(count.ok());
-        }
-        question
-            .with_word_counts(&searches, &totals)
-            .map_err(anyhow::Error::msg)
+        Ok((totals, split))
     }
 
     async fn assigned_sites(&self, work: Work) -> Result<BTreeSet<String>> {
@@ -297,7 +348,7 @@ impl Replication {
                 }
                 let segment = Segment::from_key(&site);
                 let searched = searches
-                    .then(|| guard.readers().text_processed(&segment))
+                    .then(|| guard.text_processed(&segment))
                     .transpose()
                     .map_err(anyhow::Error::msg)?;
                 let (view, read) = ReadView::open(&dir, segment, Some(&guard))?;
@@ -377,8 +428,9 @@ impl Replication {
                 (assigned, vec![], expected)
             }
         };
+        let guard = readers.enter();
         let question = self
-            .add_word_counts(question, &assigned, &mut segment_counts, readers, report)
+            .add_word_counts(question, &assigned, &mut segment_counts, &guard, report)
             .await?;
         let searches = !question.searches().is_empty();
         let mut holders = BTreeMap::new();
@@ -394,7 +446,6 @@ impl Replication {
             captures: Default::default(),
             holders,
         };
-        let guard = readers.enter();
         let mut segments = Vec::new();
         if let Some(local) = assigned.remove(&own) {
             let named = matches!(local, Work::Sites { .. });

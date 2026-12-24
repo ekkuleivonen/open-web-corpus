@@ -1,9 +1,12 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 use std::fmt;
+use std::fs;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use tantivy::directory::error::OpenReadError;
 use tantivy::query::{
@@ -16,14 +19,15 @@ use tantivy::{
     DocAddress, DocId, DocSet, Searcher, SegmentReader, TERMINATED, TantivyDocument, Term,
 };
 
-use crate::readers::Readers;
-use crate::rows_folder::damage;
+use crate::readers::{ReaderGuard, Readers};
+use crate::rows_folder::{damage, stopped};
 use crate::segment::Segment;
 use crate::text::{Fields, PAGE, failed};
-use crate::words::{Words, asked};
+use crate::words::{Words, asked, has_too_long_word};
 
 const SNIPPET_BYTES: usize = 200;
 const PLACE_BITS: u32 = 29;
+const CHECK_EVERY: usize = 1024;
 
 pub struct Search {
     phrases: Vec<Vec<(usize, String)>>,
@@ -31,17 +35,27 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn parse(text: &str) -> Option<Search> {
+    pub fn parse(text: &str) -> Result<Search, &'static str> {
+        if has_too_long_word(text) {
+            return Err("a search cannot have a word of more than 128 characters");
+        }
         let mut phrases: Vec<Vec<(usize, String)>> = Vec::new();
         let mut rest = text.trim_start();
         while !rest.is_empty() {
-            let (phrase, after) = match rest.strip_prefix('"') {
-                Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
-                None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
+            let (found, after) = match rest.strip_prefix('"') {
+                Some(quoted) => {
+                    let (quoted, after) = quoted.split_once('"').unwrap_or((quoted, ""));
+                    (vec![asked(quoted).concat()], after)
+                }
+                None => {
+                    let (word, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                    (asked(word), after)
+                }
             };
-            let phrase = asked(phrase);
-            if !phrase.is_empty() && !phrases.contains(&phrase) {
-                phrases.push(phrase);
+            for phrase in found {
+                if !phrase.is_empty() && !phrases.contains(&phrase) {
+                    phrases.push(phrase);
+                }
             }
             rest = after.trim_start();
         }
@@ -51,7 +65,10 @@ impl Search {
                 words.push(word.clone());
             }
         }
-        (!words.is_empty()).then_some(Search { phrases, words })
+        if words.is_empty() {
+            return Err("a search needs at least one word to look for");
+        }
+        Ok(Search { phrases, words })
     }
 }
 
@@ -110,7 +127,11 @@ pub(crate) struct TextView {
     searcher: Searcher,
     fields: Fields,
     processed: Arc<HashMap<Segment, u64>>,
+    verified: Verified,
+    folder: PathBuf,
 }
+
+pub(crate) type Verified = Arc<Mutex<HashMap<PathBuf, (u64, SystemTime)>>>;
 
 impl fmt::Debug for TextView {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -123,49 +144,88 @@ impl TextView {
         searcher: Searcher,
         fields: Fields,
         processed: HashMap<Segment, u64>,
+        verified: Verified,
+        folder: PathBuf,
     ) -> Self {
         Self {
             searcher,
             fields,
             processed: Arc::new(processed),
+            verified,
+            folder,
         }
     }
 
-    fn check(&self) -> tantivy::Result<()> {
-        let index = self.searcher.index();
-        let files = index.directory().list_managed_files();
+    fn files(&self) -> Vec<PathBuf> {
+        let managed = self.searcher.index().directory().list_managed_files();
+        let mut files = Vec::new();
         for reader in self.searcher.segment_readers() {
-            let id = reader.segment_id();
-            let deletions = reader
-                .delete_opstamp()
-                .map(|at| format!("{}.{at}.del", id.uuid_string()));
-            for path in &files {
+            let id = reader.segment_id().uuid_string();
+            let deletions = reader.delete_opstamp().map(|at| format!("{id}.{at}.del"));
+            files.extend(managed.iter().filter(|path| {
                 let name = path.to_string_lossy();
-                let used = if name.ends_with(".del") {
+                if name.ends_with(".del") {
                     deletions.as_deref() == Some(&*name)
                 } else {
-                    name.starts_with(&id.uuid_string())
-                };
-                if !used {
-                    continue;
+                    name.starts_with(&id)
                 }
-                let sound = match index.directory().validate_checksum(path) {
-                    Err(OpenReadError::FileDoesNotExist(_)) => {
-                        let metas = index.load_metas()?.segments;
-                        !metas.iter().any(|meta| {
-                            meta.id() == id && meta.delete_opstamp() == reader.delete_opstamp()
-                        })
+            }));
+        }
+        files.into_iter().cloned().collect()
+    }
+
+    fn still_named(&self, file: &Path) -> tantivy::Result<bool> {
+        let metas = self.searcher.index().load_metas()?;
+        Ok(metas.segments.iter().any(|meta| {
+            let id = meta.id().uuid_string();
+            let name = file.to_string_lossy();
+            match meta.delete_opstamp() {
+                Some(at) if name.ends_with(".del") => *name == format!("{id}.{at}.del"),
+                _ => !name.ends_with(".del") && name.starts_with(&id),
+            }
+        }))
+    }
+
+    pub(crate) fn verify(&self) -> tantivy::Result<()> {
+        let index = self.searcher.index();
+        for file in self.files() {
+            let found = fs::metadata(self.folder.join(&file))
+                .and_then(|found| Ok((found.len(), found.modified()?)));
+            let sound = match found {
+                Ok(found) if self.verified.lock().unwrap().get(&file) == Some(&found) => continue,
+                Ok(found) => match index.directory().validate_checksum(&file) {
+                    Ok(true) => {
+                        self.verified.lock().unwrap().insert(file.clone(), found);
+                        true
                     }
+                    Err(OpenReadError::FileDoesNotExist(_)) => !self.still_named(&file)?,
                     result => result?,
-                };
-                if !sound {
-                    return Err(tantivy::TantivyError::InternalError(format!(
-                        "{name} is missing or does not match its checksum"
-                    )));
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    !self.still_named(&file)?
                 }
+                Err(error) => return Err(error.into()),
+            };
+            if !sound {
+                return Err(tantivy::TantivyError::InternalError(format!(
+                    "{} is missing or does not match its checksum",
+                    file.display()
+                )));
             }
         }
         Ok(())
+    }
+
+    pub(crate) fn forget_other_files(&self) {
+        let files = self.files();
+        let mut verified = self.verified.lock().unwrap();
+        verified.retain(|file, _| files.contains(file));
+    }
+
+    fn check(&self) -> tantivy::Result<()> {
+        self.verified.lock().unwrap().clear();
+        self.searcher.index().load_metas()?;
+        self.verify()
     }
 
     fn choose(
@@ -195,10 +255,9 @@ impl TextView {
                 continue;
             };
             if kinds.first(doc) == Some(PAGE)
-                && (count <= 1
-                    || places
-                        .first(doc)
-                        .is_some_and(|place| owc_ranking::segment_of_place(place, count) == number))
+                && places
+                    .first(doc)
+                    .is_some_and(|place| owc_ranking::segment_of_place(place, count) == number)
             {
                 chosen[doc as usize] = true;
                 pages += 1;
@@ -212,6 +271,7 @@ impl TextView {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Match {
     pub score: f64,
+    place: u64,
     at: DocAddress,
 }
 
@@ -221,6 +281,7 @@ impl Ord for Match {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.score
             .total_cmp(&other.score)
+            .then_with(|| self.place.cmp(&other.place))
             .then_with(|| self.at.cmp(&other.at))
     }
 }
@@ -234,6 +295,7 @@ impl PartialOrd for Match {
 pub struct FoundPage {
     pub url: String,
     pub title: Option<String>,
+    pub format: Option<String>,
     pub capture_id: [u8; 32],
     pub observed_at: i64,
     pub text: Option<String>,
@@ -284,8 +346,9 @@ fn read<T>(readers: &Readers, work: impl FnOnce() -> tantivy::Result<T>) -> io::
 }
 
 impl SearchedPages {
-    pub fn open(readers: &Arc<Readers>, segments: &[(Segment, u32)]) -> io::Result<Self> {
-        let view = readers.text().map_err(io::Error::other)?;
+    pub fn open(guard: &ReaderGuard, segments: &[(Segment, u32)]) -> io::Result<Self> {
+        let readers = guard.readers();
+        let view = guard.text().map_err(io::Error::other)?;
         let wanted: HashMap<String, (u32, u32)> = segments
             .iter()
             .filter_map(|(segment, count)| {
@@ -296,6 +359,7 @@ impl SearchedPages {
         let mut chosen = Vec::new();
         let (mut pages, mut words) = (0, 0);
         read(readers, || {
+            view.verify()?;
             for reader in view.searcher.segment_readers() {
                 let (some, more_pages, more_words) = view.choose(reader, &wanted)?;
                 chosen.push(some);
@@ -313,9 +377,9 @@ impl SearchedPages {
         })
     }
 
-    pub fn count(&self, search: &Search) -> io::Result<WordCounts> {
+    pub fn count(&self, search: &Search, carry_on: &dyn Fn() -> bool) -> io::Result<WordCounts> {
         let mut pages_with = vec![0; search.words.len()];
-        read(&self.readers, || {
+        let finished = read(&self.readers, || {
             for (reader, chosen) in self.readers_of_pages() {
                 let index = reader.inverted_index(self.view.fields.text)?;
                 for (word, pages) in search.words.iter().zip(&mut pages_with) {
@@ -325,19 +389,31 @@ impl SearchedPages {
                         continue;
                     };
                     let mut doc = found.doc();
+                    let mut seen = 0usize;
                     while doc != TERMINATED {
+                        if seen.is_multiple_of(CHECK_EVERY) && !carry_on() {
+                            return Ok(false);
+                        }
+                        seen += 1;
                         *pages += u64::from(chosen[doc as usize]);
                         doc = found.advance();
                     }
                 }
             }
-            Ok(())
+            Ok(true)
         })?;
+        if !finished {
+            return Err(stopped());
+        }
         Ok(WordCounts {
             pages: self.pages,
             words: self.words,
             pages_with,
         })
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.chosen.iter().map(Vec::len).sum()
     }
 
     fn readers_of_pages(&self) -> impl Iterator<Item = (&SegmentReader, &Vec<bool>)> {
@@ -386,13 +462,14 @@ impl SearchedPages {
         search: &Search,
         counts: &WordCounts,
         most: Option<usize>,
+        mut carry_on: impl FnMut(usize) -> bool,
     ) -> io::Result<Vec<Match>> {
         let most = most.unwrap_or(usize::MAX);
         if most == 0 {
             return Ok(Vec::new());
         }
         let mut best: BinaryHeap<Reverse<Match>> = BinaryHeap::new();
-        read(&self.readers, || {
+        let finished = read(&self.readers, || {
             let weights = self.weights(search, counts)?;
             for (ordinal, (reader, chosen)) in (0..).zip(self.readers_of_pages()) {
                 let places = reader.fast_fields().u64("place")?;
@@ -400,13 +477,19 @@ impl SearchedPages {
                     .iter()
                     .map(|weight| weight.scorer(reader, 1.0))
                     .collect::<tantivy::Result<Vec<_>>>()?;
-                each_common(&mut scorers, |doc, scorers| {
+                let finished = each_common(&mut scorers, |doc, scorers| {
+                    let Some(doc) = doc else {
+                        let most_held = best.capacity().max(best.len() + CHECK_EVERY);
+                        return carry_on(most_held * size_of::<Match>());
+                    };
                     if !chosen[doc as usize] {
-                        return;
+                        return true;
                     }
                     let sum: f64 = scorers.iter_mut().map(|s| f64::from(s.score())).sum();
+                    let place = places.first(doc).unwrap_or(0);
                     let found = Match {
-                        score: with_place(sum, places.first(doc).unwrap_or(0)),
+                        score: with_place(sum, place),
+                        place,
                         at: DocAddress::new(ordinal, doc),
                     };
                     if best.len() < most {
@@ -415,16 +498,23 @@ impl SearchedPages {
                         best.pop();
                         best.push(Reverse(found));
                     }
+                    true
                 });
+                if !finished {
+                    return Ok(false);
+                }
             }
-            Ok(())
+            Ok(true)
         })?;
+        if !finished {
+            return Err(stopped());
+        }
         let mut best: Vec<Match> = best.into_iter().map(|found| found.0).collect();
         best.sort_unstable_by(|a, b| b.cmp(a));
         Ok(best)
     }
 
-    pub fn page(&self, found: Match) -> io::Result<FoundPage> {
+    pub fn page(&self, found: Match, with_text: bool) -> io::Result<FoundPage> {
         let fields = self.view.fields;
         let page: TantivyDocument = read(&self.readers, || self.view.searcher.doc(found.at))?;
         let text = |field| Some(page.get_first(field)?.as_str()?.to_owned());
@@ -432,13 +522,14 @@ impl SearchedPages {
             Some(FoundPage {
                 url: text(fields.url)?,
                 title: text(fields.title),
+                format: text(fields.format),
                 capture_id: page
                     .get_first(fields.capture_id)?
                     .as_bytes()?
                     .try_into()
                     .ok()?,
                 observed_at: page.get_first(fields.observed_at)?.as_i64()?,
-                text: text(fields.visible),
+                text: with_text.then(|| text(fields.visible)).flatten(),
             })
         };
         read().ok_or_else(|| {
@@ -470,12 +561,17 @@ fn with_place(score: f64, place: u64) -> f64 {
 
 fn each_common(
     scorers: &mut [Box<dyn Scorer>],
-    mut each: impl FnMut(DocId, &mut [Box<dyn Scorer>]),
-) {
+    mut each: impl FnMut(Option<DocId>, &mut [Box<dyn Scorer>]) -> bool,
+) -> bool {
     let mut rarest: Vec<usize> = (0..scorers.len()).collect();
     rarest.sort_by_key(|&at| scorers[at].cost());
     let mut doc = scorers[rarest[0]].doc();
+    let mut steps = 0usize;
     'docs: while doc != TERMINATED {
+        if steps.is_multiple_of(CHECK_EVERY) && !each(None, scorers) {
+            return false;
+        }
+        steps += 1;
         for &at in &rarest {
             let scorer = &mut scorers[at];
             let reached = if scorer.doc() < doc {
@@ -488,19 +584,25 @@ fn each_common(
                 continue 'docs;
             }
         }
-        each(doc, scorers);
+        if !each(Some(doc), scorers) {
+            return false;
+        }
         doc = scorers[rarest[0]].advance();
     }
+    true
 }
 
 impl Readers {
     pub fn check_text(&self) -> Result<(), String> {
-        let Some(view) = self.open_text()? else {
-            return Ok(());
+        let view = match self.open_text() {
+            Some(view) => view?,
+            None => return Ok(()),
         };
         read(self, || view.check()).map_err(|error| error.to_string())
     }
+}
 
+impl ReaderGuard {
     pub fn text_processed(&self, segment: &Segment) -> Result<u64, String> {
         Ok(self.text()?.processed.get(segment).copied().unwrap_or(0))
     }

@@ -93,6 +93,9 @@ impl QueryLimits {
                 size(self.scratch)
             );
         }
+        if distributed::is_unreadable(error) {
+            return format!("this peer {}: {error}", distributed::UNREADABLE);
+        }
         match error.find_root() {
             DataFusionError::ResourcesExhausted(_) => format!(
                 "the query needed more than {} of memory, the most one query may use; narrow the query",
@@ -324,6 +327,7 @@ async fn context_over(
     fleet_views: &[views::FleetView],
     query_sql: Option<&str>,
 ) -> Result<(SessionContext, Vec<views::ResolvedView>), String> {
+    context.add_analyzer_rule(Arc::new(search::NameSearches));
     if context.table_function(search::NAME).is_err() {
         search::register(&context, None);
     }

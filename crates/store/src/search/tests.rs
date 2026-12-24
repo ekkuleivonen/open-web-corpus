@@ -36,10 +36,10 @@ fn best(
     most: Option<usize>,
 ) -> Vec<(u64, String)> {
     pages
-        .best(search, counts, most)
+        .best(search, counts, most, |_| true)
         .unwrap()
         .into_iter()
-        .map(|found| (found.score.to_bits(), pages.page(found).unwrap().url))
+        .map(|found| (found.score.to_bits(), pages.page(found, true).unwrap().url))
         .collect()
 }
 
@@ -68,11 +68,11 @@ fn the_order_is_the_same_however_the_segments_are_shared_out() {
     ] {
         let peers: Vec<SearchedPages> = groups
             .iter()
-            .map(|keys| SearchedPages::open(&readers, &segments(keys, 1)).unwrap())
+            .map(|keys| SearchedPages::open(&readers.enter(), &segments(keys, 1)).unwrap())
             .collect();
         let mut counts = WordCounts::default();
         for peer in &peers {
-            counts.add(&peer.count(&search).unwrap()).unwrap();
+            counts.add(&peer.count(&search, &|| true).unwrap()).unwrap();
         }
         assert_eq!(counts.pages, 60);
         assert_eq!(counts.pages_with, [60, 40]);
@@ -104,12 +104,13 @@ fn a_page_that_moved_in_a_split_is_answered_only_by_its_new_segment() {
     page(&mut store, "a.test", &moved, "words before");
     page(&mut store, "a.test/1", &moved, "words after");
     let readers = build(dir.path());
-    let both = SearchedPages::open(&readers, &segments(&["a.test", "a.test/1"], 2)).unwrap();
+    let both =
+        SearchedPages::open(&readers.enter(), &segments(&["a.test", "a.test/1"], 2)).unwrap();
     for (words, expected) in [("words", 1), ("after", 1), ("before", 0)] {
         let search = Search::parse(words).unwrap();
-        let counts = both.count(&search).unwrap();
+        let counts = both.count(&search, &|| true).unwrap();
         assert_eq!(counts.pages_with, [expected], "{words}");
-        let found = both.best(&search, &counts, None).unwrap();
+        let found = both.best(&search, &counts, None, |_| true).unwrap();
         assert_eq!(found.len() as u64, expected, "{words}");
     }
 }
@@ -127,7 +128,7 @@ fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
             .unwrap()
             .unwrap()
             .path();
-        let pages = SearchedPages::open(&readers, &segments(&["a.test"], 1)).unwrap();
+        let pages = SearchedPages::open(&readers.enter(), &segments(&["a.test"], 1)).unwrap();
         for entry in fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             if path.to_string_lossy().ends_with(ends) {
@@ -139,11 +140,11 @@ fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
         }
         let search = Search::parse("words").unwrap();
         let read = || {
-            let counts = pages.count(&search)?;
-            let found = pages.best(&search, &counts, None)?;
+            let counts = pages.count(&search, &|| true)?;
+            let found = pages.best(&search, &counts, None, |_| true)?;
             found
                 .iter()
-                .map(|&found| pages.page(found))
+                .map(|&found| pages.page(found, true))
                 .collect::<io::Result<Vec<_>>>()
         };
         let failure = read();
@@ -154,8 +155,12 @@ fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
             error.to_string().contains("search could not read"),
             "{error}"
         );
-        let pages = SearchedPages::open(&readers, &segments(&["a.test"], 1)).unwrap();
-        assert_eq!(pages.count(&search).unwrap().pages_with, [1], "{ends}");
+        let pages = SearchedPages::open(&readers.enter(), &segments(&["a.test"], 1)).unwrap();
+        assert_eq!(
+            pages.count(&search, &|| true).unwrap().pages_with,
+            [1],
+            "{ends}"
+        );
     }
 }
 
@@ -179,7 +184,7 @@ fn a_healthy_index_passes_its_check_while_captures_arrive() {
         let url = format!("https://a.test/{}", n % 7);
         page(&mut store, "a.test", &url, "words");
         let started = std::time::Instant::now();
-        while readers.text_processed(&segment).unwrap_or(0) < n {
+        while readers.enter().text_processed(&segment).unwrap_or(0) < n {
             readers.check_text().unwrap();
             assert!(
                 started.elapsed().as_secs() < 20,

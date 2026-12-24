@@ -122,7 +122,12 @@ impl Tokenizer for Words {
     }
 }
 
-pub(crate) fn asked(text: &str) -> Vec<(usize, String)> {
+pub(crate) fn has_too_long_word(text: &str) -> bool {
+    text.split(|c| !in_word(c) || written_without_spaces(c))
+        .any(|word| word.chars().nth(LONGEST_WORD).is_some())
+}
+
+pub(crate) fn asked(text: &str) -> Vec<Vec<(usize, String)>> {
     let mut tokens: Vec<Token> = Vec::new();
     Words
         .token_stream(text)
@@ -137,10 +142,20 @@ pub(crate) fn asked(text: &str) -> Vec<(usize, String)> {
                         && tokens[before].offset_to == tokens[at].offset_to
                 }))
     };
-    (0..tokens.len())
+    let mut runs: Vec<Vec<(usize, String)>> = Vec::new();
+    let mut end = None;
+    for token in (0..tokens.len())
         .filter(|&at| !covered(at))
-        .map(|at| (tokens[at].position, tokens[at].text.clone()))
-        .collect()
+        .map(|at| &tokens[at])
+    {
+        if end.is_none_or(|end| token.offset_from > end) {
+            runs.push(Vec::new());
+        }
+        let run = runs.last_mut().unwrap();
+        run.push((token.position, token.text.clone()));
+        end = Some(token.offset_to);
+    }
+    runs
 }
 
 #[cfg(test)]
@@ -195,8 +210,9 @@ mod tests {
     fn a_question_uses_pairs_and_falls_back_to_one_character() {
         assert_eq!(
             asked("東京都AI法"),
-            words(&[(0, "東京"), (1, "京都"), (3, "ai"), (4, "法")])
+            [words(&[(0, "東京"), (1, "京都"), (3, "ai"), (4, "法")])]
         );
-        assert_eq!(asked("京"), words(&[(0, "京")]));
+        assert_eq!(asked("京"), [words(&[(0, "京")])]);
+        assert_eq!(asked("a-b"), [words(&[(0, "a")]), words(&[(1, "b")])]);
     }
 }

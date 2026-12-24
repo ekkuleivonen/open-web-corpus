@@ -15,7 +15,7 @@ use iroh::{
 use owc_control::QueryStatus;
 use owc_query::{
     Answer, QueryLimits, Value,
-    distributed::{self, BoxCloneSyncChannel, Fragment},
+    distributed::{self, BoxCloneSyncChannel, Fragment, UNREADABLE},
 };
 use owc_store::Readers;
 use serde::{Deserialize, Serialize};
@@ -167,13 +167,20 @@ impl Running {
         limits: QueryLimits,
         error: String,
     ) -> Result<Self, String> {
-        let disconnected = self.remotes.iter().filter_map(|remote| {
-            let reason = remote.conn.close_reason()?;
-            (worker_error(reason) == "required SQL worker disconnected")
-                .then(|| remote.conn.remote_id())
+        let failed = self.remotes.iter().filter_map(|remote| {
+            let id = remote.conn.remote_id();
+            let disconnected = remote
+                .conn
+                .close_reason()
+                .is_some_and(|reason| worker_error(reason) == "required SQL worker disconnected");
+            let unreadable = error.contains(&format!("indexer {id} {UNREADABLE}"));
+            (disconnected || unreadable).then_some(id)
         });
         let before = self.report.unavailable.len();
-        self.report.unavailable.extend(disconnected);
+        self.report.unavailable.extend(failed);
+        if error.contains(&format!("this peer {UNREADABLE}")) {
+            self.report.unavailable.insert(peer.endpoint.id());
+        }
         if !matches!(self.status, QueryStatus::Holders { .. })
             || self.report.unavailable.len() == before
             || self.report.budget.traffic().exhausted
@@ -184,7 +191,9 @@ impl Running {
         drop(self.answer);
         drop(self.remotes);
         self.report.rows = 0;
-        peer.attempt(sql, readers, limits, self.report).await
+        peer.attempt(sql, readers, limits, self.report)
+            .await
+            .map_err(|again| format!("{again}; {error}"))
     }
 
     pub(crate) fn finish(&mut self, result: &Result<(), Option<String>>) {
@@ -470,6 +479,7 @@ impl Replication {
                             limits,
                             &guard,
                             job.message_bytes,
+                            self.endpoint.id().to_string(),
                         )
                         .await
                         .map_err(preparation_error)?,

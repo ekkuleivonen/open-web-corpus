@@ -26,7 +26,7 @@ use crate::chunk::{ChunkName, index_chunks_in};
 use crate::parsed::Index;
 use crate::readers::Readers;
 use crate::rows_folder::{damage, readable, stopped};
-use crate::search::TextView;
+use crate::search::{TextView, Verified};
 use crate::segment::Segment;
 use crate::store::{Stored, segments_on_disk};
 use crate::words::Words;
@@ -51,6 +51,7 @@ pub(crate) struct Fields {
     pub capture_id: Field,
     pub url: Field,
     pub title: Field,
+    pub format: Field,
     pub visible: Field,
     pub text: Field,
     progress: Field,
@@ -72,6 +73,7 @@ fn schema() -> (Schema, Fields) {
         capture_id: schema.add_bytes_field("capture_id", STORED),
         url: schema.add_text_field("url", STORED),
         title: schema.add_text_field("title", STORED),
+        format: schema.add_text_field("format", STORED),
         visible: schema.add_text_field("visible", STORED),
         text: schema.add_text_field("text", words),
         progress: schema.add_bytes_field("progress", STORED),
@@ -239,6 +241,7 @@ struct Builder {
     text: TextIndex,
     progress: HashMap<Segment, Progress>,
     cursors: HashMap<Segment, (u64, Cursor)>,
+    verified: Verified,
 }
 
 fn starts_with(chunks: &[crate::IndexChunk], tables: &Tables, progress: &[ChunkName]) -> bool {
@@ -269,12 +272,13 @@ impl Builder {
             text,
             progress,
             cursors: HashMap::new(),
+            verified: Verified::default(),
         };
-        builder.publish();
+        builder.publish()?;
         Ok(builder)
     }
 
-    fn publish(&self) {
+    fn publish(&self) -> io::Result<()> {
         let processed = self
             .progress
             .iter()
@@ -283,11 +287,17 @@ impl Builder {
                 (segment.clone(), count.sum())
             })
             .collect();
-        self.readers.publish_text(Ok(TextView::new(
+        let view = TextView::new(
             self.text.reader.searcher(),
             self.text.fields,
             processed,
-        )));
+            self.verified.clone(),
+            TextIndex::folder(&self.dir),
+        );
+        view.verify().map_err(failed)?;
+        view.forget_other_files();
+        self.readers.publish_text(Ok(view));
+        Ok(())
     }
 
     fn pass(&mut self, stop: &AtomicBool, report: &mut dyn FnMut(io::Error)) -> io::Result<bool> {
@@ -432,8 +442,7 @@ impl Builder {
         }
         self.progress.extend(batch.progress);
         self.cursors.extend(batch.cursors);
-        self.publish();
-        Ok(())
+        self.publish()
     }
 
     fn write(&mut self, batch: &Batch, stop: &AtomicBool) -> io::Result<()> {
@@ -457,6 +466,9 @@ impl Builder {
                     page.add_u64(fields.kind, PAGE);
                     page.add_u64(fields.place, owc_ranking::place_of_address(url));
                     page.add_text(fields.url, url);
+                    if let Some(format) = &row.record.format {
+                        page.add_text(fields.format, format);
+                    }
                     if let Some(title) = &text.title {
                         page.add_text(fields.title, title);
                         page.add_text(fields.text, title);
@@ -657,6 +669,9 @@ fn keep_up(
     };
     *builder = None;
     if !TextIndex::is_damaged(dir) {
+        if !readers.open_text().is_some_and(|text| text.is_ok()) {
+            readers.publish_text(Err(error.to_string()));
+        }
         return Err(error);
     }
     readers.publish_text(Err("the text index was damaged and is being rebuilt".into()));

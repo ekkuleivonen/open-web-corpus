@@ -1,4 +1,4 @@
-use super::{Expr, LogicalPlan, Operator, ScalarValue, Url, fragment};
+use super::{Expr, LogicalPlan, Operator, ScalarValue, TreeNode, TreeNodeRecursion, Url, fragment};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,10 +100,7 @@ impl super::Question {
     }
 
     pub async fn site_targets(&self) -> Option<SiteTargets> {
-        if super::has_subquery(&self.original) {
-            return None;
-        }
-        if let Some(names) = targets(&self.original, &[]) {
+        if let Some(names) = every_target(&self.original, &[]) {
             return Some(names);
         }
         let mut views = Vec::new();
@@ -113,8 +110,29 @@ impl super::Question {
                 views.push(view.into_owned());
             }
         }
-        targets(&self.original, &views).or_else(|| targets(&self.plan, &[]))
+        every_target(&self.original, &views).or_else(|| every_target(&self.plan, &[]))
     }
+}
+
+fn every_target(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<SiteTargets> {
+    let mut all = if super::scans_collection(plan, false) {
+        targets(plan, views)?
+    } else {
+        SiteTargets::new()
+    };
+    let mut every = Some(());
+    plan.apply(|node| {
+        node.apply_subqueries(|subquery| {
+            match every_target(subquery, views) {
+                Some(found) => all = union_targets(std::mem::take(&mut all), found),
+                None => every = None,
+            }
+            Ok(TreeNodeRecursion::Jump)
+        })?;
+        Ok(TreeNodeRecursion::Continue)
+    })
+    .ok()?;
+    every.map(|()| all)
 }
 
 fn targets(plan: &LogicalPlan, views: &[LogicalPlan]) -> Option<SiteTargets> {
@@ -176,6 +194,26 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
         ),
         (
             "SELECT * FROM captures WHERE site='a.test' AND capture_id IN (SELECT capture_id FROM dom)",
+            vec!["a.test"],
+        ),
+        (
+            "SELECT * FROM captures WHERE site='a.test' AND url IN (SELECT target_url FROM links)",
+            vec![],
+        ),
+        (
+            "SELECT * FROM captures WHERE site='a.test' AND capture_id NOT IN (SELECT capture_id FROM dom)",
+            vec![],
+        ),
+        (
+            "SELECT url FROM search('x') WHERE site='a.test' AND url IN (SELECT url FROM search('y') WHERE site='b.test')",
+            vec!["a.test", "b.test"],
+        ),
+        (
+            "SELECT (SELECT count(*) FROM search('x') WHERE site='a.test') AS x, (SELECT count(*) FROM search('y') WHERE site='b.test') AS y",
+            vec!["a.test", "b.test"],
+        ),
+        (
+            "SELECT (SELECT count(*) FROM search('x') WHERE site='a.test') AS x, (SELECT count(*) FROM search('y')) AS y",
             vec![],
         ),
         (

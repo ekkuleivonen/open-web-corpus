@@ -168,21 +168,20 @@ pub fn page_text(
     let read = catch_unwind(AssertUnwindSafe(|| match format {
         Format::Html | Format::Xml => {
             let tree = parse_tree(document, format, content_type, &limits, Some(stop))?;
-            Some(tree.ok().map(|dom| PageText {
-                title: title(&dom),
-                text: visible_text(&dom),
-            }))
+            Some(tree.map_or_else(
+                |_| PageText::default(),
+                |dom| PageText {
+                    title: title(&dom),
+                    text: visible_text(&dom),
+                },
+            ))
         }
-        _ => Some(None),
+        _ => Some(PageText {
+            title: None,
+            text: spaced(&characters(document, format, content_type).text),
+        }),
     }));
-    let read = match read {
-        Ok(read) => read?,
-        Err(_) => None,
-    };
-    Some(read.unwrap_or_else(|| PageText {
-        title: None,
-        text: spaced(&characters(document, format, content_type).text),
-    }))
+    read.unwrap_or_else(|_| Some(PageText::default()))
 }
 
 fn parse_inner(

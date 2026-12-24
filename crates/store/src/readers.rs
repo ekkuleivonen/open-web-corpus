@@ -36,6 +36,7 @@ pub struct Readers {
 pub struct ReaderGuard {
     readers: Arc<Readers>,
     number: u64,
+    text: Option<Result<TextView, String>>,
     retained: Mutex<Vec<Arc<FilePin>>>,
 }
 
@@ -68,6 +69,10 @@ pub struct Pause {
     readers: Arc<Readers>,
 }
 
+fn opened(text: Option<Result<TextView, String>>) -> Result<TextView, String> {
+    text.unwrap_or_else(|| Err("the text index is not open yet".into()))
+}
+
 impl Readers {
     pub fn new() -> Arc<Readers> {
         Arc::new(Readers::default())
@@ -87,6 +92,7 @@ impl Readers {
         Arc::new(ReaderGuard {
             readers: Arc::clone(self),
             number,
+            text: state.text.clone(),
             retained: Mutex::default(),
         })
     }
@@ -151,13 +157,8 @@ impl Readers {
         }
     }
 
-    pub(crate) fn open_text(&self) -> Result<Option<TextView>, String> {
-        self.state().text.clone().transpose()
-    }
-
-    pub(crate) fn text(&self) -> Result<TextView, String> {
-        self.open_text()?
-            .ok_or_else(|| "the text index is not open yet".into())
+    pub(crate) fn open_text(&self) -> Option<Result<TextView, String>> {
+        self.state().text.clone()
     }
 
     pub(crate) fn publish_text(&self, text: Result<TextView, String>) {
@@ -231,6 +232,10 @@ impl Readers {
 }
 
 impl ReaderGuard {
+    pub(crate) fn text(&self) -> Result<TextView, String> {
+        opened(self.text.clone())
+    }
+
     pub fn pin(&self, paths: Vec<PathBuf>) -> Arc<FilePin> {
         let mut state = self.readers.state();
         for path in &paths {

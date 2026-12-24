@@ -46,6 +46,7 @@ fn build(dir: &Path) {
 fn found(text: &TextIndex, words: &str) -> BTreeSet<String> {
     let terms: Vec<_> = crate::words::asked(words)
         .into_iter()
+        .flatten()
         .map(|(at, word)| (at, Term::from_field_text(text.fields.text, &word)))
         .collect();
     let query: Box<dyn Query> = match terms.as_slice() {

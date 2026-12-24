@@ -1,12 +1,15 @@
 mod fixture;
 
+use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use owc_query::views::{FleetView, validate_save};
-use owc_query::{QueryLimits, Value, ask, ask_with_views};
-use owc_store::{CaptureRecord, Readers, Segment, Store, build_missing_rows, build_missing_text};
+use owc_query::{QueryLimits, Value, ask, ask_snapshot, ask_with_views};
+use owc_store::{
+    CaptureRecord, ReadView, Readers, Segment, Store, build_missing_rows, build_missing_text,
+};
 use tempfile::TempDir;
 
 struct Pages {
@@ -106,7 +109,7 @@ async fn a_search_returns_the_pages_with_every_word_and_phrase_best_first() {
     let pages = legal();
     let rows = pages
         .ask(
-            "SELECT url, host, site, title, snippet, observed_at, score \
+            "SELECT url, format, site, title, snippet, observed_at, host, score \
              FROM search('\"mandatory arbitration\" privacy') ORDER BY score DESC",
         )
         .await
@@ -119,7 +122,7 @@ async fn a_search_returns_the_pages_with_every_word_and_phrase_best_first() {
         [
             vec![
                 words("https://b.test/terms"),
-                words("b.test"),
+                words("html"),
                 words("b.test"),
                 Value::Null,
                 words("Mandatory arbitration, mandatory arbitration, privacy"),
@@ -127,7 +130,7 @@ async fn a_search_returns_the_pages_with_every_word_and_phrase_best_first() {
             ],
             vec![
                 words("https://a.test/terms"),
-                words("a.test"),
+                words("html"),
                 words("a.test"),
                 words("Terms"),
                 words("You accept mandatory arbitration. Your privacy matters"),
@@ -254,4 +257,130 @@ async fn a_fleet_view_can_search() {
     .unwrap();
     let rows = answer.next_rows().await.unwrap().unwrap();
     assert_eq!(rows, [[Value::Text("https://a.test/terms".into())]]);
+}
+
+#[tokio::test]
+async fn different_searches_in_one_question_keep_their_own_words() {
+    let pages = legal();
+    let rows = pages
+        .ask(
+            "SELECT (SELECT count(*) FROM search('mandatory')) AS a, \
+             (SELECT count(*) FROM search('規約')) AS b, \
+             (SELECT count(*) FROM search('mandatory')) AS c",
+        )
+        .await
+        .unwrap();
+    let count = Value::Integer;
+    assert_eq!(rows, [[count(3), count(1), count(3)]]);
+    let either = "SELECT url FROM captures \
+        WHERE EXISTS (SELECT 1 FROM search('nowhere')) OR EXISTS (SELECT 1 FROM search('法'))";
+    assert_eq!(pages.urls(either).await.len(), 4);
+    let both = "SELECT url FROM search('arbitration') WHERE url IN \
+        (SELECT url FROM search('terms')) ORDER BY url";
+    let expected = ["https://a.test/terms", "https://b.test/terms"];
+    assert_eq!(pages.urls(both).await, expected);
+}
+
+#[tokio::test]
+async fn unquoted_words_are_separate_and_a_word_too_long_to_keep_is_refused() {
+    let pages = legal();
+    for (search, expected) in [
+        ("mandatory,privacy", 3),
+        ("mandatory-arbitration", 3),
+        ("\"mandatory-arbitration\"", 2),
+        ("利規", 0),
+    ] {
+        let sql = format!("SELECT url FROM search('{search}')");
+        assert_eq!(pages.urls(&sql).await.len(), expected, "{search}");
+    }
+    let long = format!("SELECT url FROM search('mandatory {}')", "a".repeat(129));
+    let error = pages.ask(&long).await.unwrap_err();
+    assert!(error.contains("more than 128 characters"), "{error}");
+}
+
+#[tokio::test]
+async fn a_page_the_parser_gave_up_on_never_shows_its_markup() {
+    let html = format!("<script>needle</script>{}shown", "<div>".repeat(520));
+    let pages = Pages::with(&[("https://a.test/deep", &html)]);
+    let found = pages.urls("SELECT url FROM search('needle')").await;
+    assert!(found.is_empty());
+    let by_address = "SELECT url FROM search('deep') WHERE snippet IS NULL";
+    assert_eq!(pages.urls(by_address).await, ["https://a.test/deep"]);
+}
+
+#[tokio::test]
+async fn a_search_reads_the_text_index_as_it_was_when_the_question_began() {
+    let mut pages = Pages::with(&[("https://a.test/", "before")]);
+    let guard = pages.readers.enter();
+    let segment = Segment::from_key("a.test");
+    let (_, read) = ReadView::open(pages.dir.path(), segment, Some(&guard)).unwrap();
+    let files = read.ready_files(&guard).unwrap();
+    pages.add("https://a.test/", 2, "after");
+    pages.build();
+    let limits = QueryLimits::of_this_machine().unwrap();
+    for (word, expected) in [("after", 0), ("before", 1)] {
+        let sql = format!("SELECT s.url FROM search('{word}') s JOIN captures USING (capture_id)");
+        let deadline = tokio::time::Instant::now() + limits.time;
+        let files = vec![files.clone()];
+        let mut answer = ask_snapshot(files, &sql, limits, deadline, guard.clone())
+            .await
+            .unwrap();
+        let mut rows = 0;
+        while let Some(batch) = answer.next_rows().await {
+            rows += batch.unwrap().len();
+        }
+        assert_eq!(rows, expected, "{word}");
+    }
+    assert_eq!(pages.urls("SELECT url FROM search('after')").await.len(), 1);
+}
+
+#[tokio::test]
+async fn damage_that_still_decodes_is_an_error_and_never_no_matches() {
+    use std::os::unix::fs::FileExt;
+    let pages = legal();
+    let sql = "SELECT url FROM search('privacy')";
+    assert_eq!(pages.urls(sql).await.len(), 3);
+    let folder = fs::read_dir(pages.dir.path().join("index/search"));
+    let folder = folder.unwrap().next().unwrap().unwrap().path();
+    let files = || fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path());
+    let postings = files().find(|p| p.extension().is_some_and(|e| e == "idx"));
+    let postings = postings.unwrap();
+    let byte = fs::read(&postings).unwrap()[0];
+    let file = fs::OpenOptions::new().write(true).open(&postings).unwrap();
+    file.write_all_at(&[byte ^ 1], 0).unwrap();
+    let error = pages.ask(sql).await.unwrap_err();
+    assert!(error.contains("does not match its checksum"), "{error}");
+    file.write_all_at(&[byte], 0).unwrap();
+    assert_eq!(pages.urls(sql).await.len(), 3);
+    pages.readers.check_text().unwrap();
+    fs::write(folder.join("meta.json"), b"broken").unwrap();
+    assert!(pages.readers.check_text().is_err());
+}
+
+#[tokio::test]
+async fn a_search_stays_within_the_memory_of_the_question() {
+    let mut pages = Pages::new();
+    for n in 0..100 {
+        pages.add(&format!("https://a.test/{n}"), 1, "widget");
+    }
+    pages.build();
+    let sql = "SELECT url FROM search('widget') WHERE url LIKE '%/7' ORDER BY score DESC LIMIT 1";
+    let plenty = QueryLimits::of_this_machine().unwrap();
+    for (memory, fits) in [(plenty.memory, true), (16 << 10, false)] {
+        let limits = QueryLimits { memory, ..plenty };
+        let mut answer = ask(pages.dir.path(), sql, limits, &pages.readers)
+            .await
+            .unwrap();
+        let first = answer.next_rows().await.unwrap();
+        assert_eq!(first.is_ok(), fits, "{first:?}");
+        if let Err(error) = first {
+            assert!(error.contains("of memory"), "{error}");
+        }
+    }
+    let one_site = "SELECT url FROM search('widget') WHERE site = 'a.test' LIMIT 3";
+    let (_, plan) = asked(pages.dir.path(), one_site, &pages.readers)
+        .await
+        .unwrap();
+    assert!(plan.contains("most=3, sites=1"), "{plan}");
+    assert!(!plan.contains("filter="), "{plan}");
 }

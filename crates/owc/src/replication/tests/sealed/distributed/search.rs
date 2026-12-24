@@ -185,7 +185,12 @@ async fn a_page_appears_once_while_its_old_segment_still_holds_it_after_a_split(
         build(peer, store, RowsPolicy::default()).await?;
         build_text(peer, store)?;
     }
+    let everywhere = "SELECT url, score FROM search('words')";
+    let without_a_count = collect(start(&reader, everywhere).await?).await?.0;
+    assert_eq!(without_a_count.len(), 1);
     a.service.raise_segment_count("site.test", 2).await?;
+    let with_a_count = collect(start(&reader, everywhere).await?).await?.0;
+    assert_eq!(with_a_count, without_a_count);
     for site in ["", " WHERE site = 'site.test'"] {
         for (words, expected) in [("words", 1), ("after", 1), ("before", 0)] {
             for peer in [&a, &b, &reader] {
@@ -224,5 +229,50 @@ async fn the_doctor_finds_a_damaged_text_index_and_has_it_rebuilt() -> Result<()
     assert!(a.doctor().await?.problems.is_empty());
     let run = start(&a, "SELECT url FROM search('words')").await?;
     assert_eq!(collect(run).await?.0.len(), 1);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_next_indexer_answers_when_one_cannot_read_a_page_it_found() -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    let ([a, b, reader], stores) = peers().await?;
+    let holders = [&a, &b];
+    share(&[&a, &b, &reader], &holders);
+    for (peer, store) in holders.into_iter().zip(&stores) {
+        add(store, "https://site.test/", 1, "some words")?;
+        build(peer, store, RowsPolicy::default()).await?;
+        build_text(peer, store)?;
+    }
+    let first = reader.service.keep.indexers("site.test")[0];
+    let first = if first == a.id() { &a } else { &b };
+    let limits = QueryLimits::of_this_machine().unwrap();
+    for sql in [
+        "SELECT snippet FROM search('words') WHERE site = 'site.test'",
+        "SELECT snippet FROM search('words')",
+    ] {
+        for asker in [&reader, first] {
+            let readers = asker.service.readers().unwrap();
+            let pause = first.service.readers().unwrap().pause();
+            let mut run = start(asker, sql).await?;
+            let folder = std::fs::read_dir(first.dir.path().join("index/search"))?;
+            let folder = folder.map(|entry| entry.unwrap().path()).next().unwrap();
+            let store = std::fs::read_dir(folder)?
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.extension().is_some_and(|ends| ends == "store"))
+                .unwrap();
+            let whole = std::fs::read(&store)?;
+            let file = std::fs::OpenOptions::new().write(true).open(&store)?;
+            file.write_all_at(&vec![0xff; whole.len()], 0)?;
+            drop(pause);
+            let error = run.next_rows().await.unwrap_err();
+            let run = run
+                .restart(&asker.service, sql, &readers, limits, error)
+                .await
+                .map_err(anyhow::Error::msg)?;
+            let rows = collect(run).await?.0;
+            assert_eq!(rows, [[Value::Text("some words".into())]], "{sql}");
+            file.write_all_at(&whole, 0)?;
+        }
+    }
     Ok(())
 }

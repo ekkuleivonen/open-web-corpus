@@ -68,9 +68,20 @@ impl ChannelResolver for Channels {
 
 type Failure = Arc<OnceLock<&'static str>>;
 
+pub const UNREADABLE: &str = "could not read its saved data";
+
+pub fn is_unreadable(error: &DataFusionError) -> bool {
+    match error.find_root() {
+        DataFusionError::IoError(_) => true,
+        DataFusionError::External(error) => error.is::<std::io::Error>(),
+        _ => false,
+    }
+}
+
 pub(super) struct Bound {
     pub plans: Vec<(Arc<dyn ExecutionPlan>, Failure)>,
     pub message_bytes: Option<usize>,
+    pub indexer: String,
     pub context: Arc<TaskContext>,
 }
 
@@ -96,7 +107,15 @@ fn flight_batches(batch: RecordBatch, limit: usize, out: &mut Vec<RecordBatch>) 
     Ok(())
 }
 
-fn worker_error(error: DataFusionError, failure: &OnceLock<&'static str>) -> DataFusionError {
+fn worker_error(
+    error: DataFusionError,
+    failure: &OnceLock<&'static str>,
+    indexer: &str,
+) -> DataFusionError {
+    if is_unreadable(&error) {
+        let _ = failure.set("failed");
+        return DataFusionError::Execution(format!("indexer {indexer} {UNREADABLE}"));
+    }
     let (outcome, message) = match error.find_root() {
         _ if error
             .to_string()
@@ -223,9 +242,10 @@ impl ExecutionPlan for SnapshotExec {
             return input;
         };
         let failure = failure.clone();
+        let indexer = bound.indexer.clone();
         let limit = message_bytes - (message_bytes / 4).min(16 << 10);
         let batches = input
-            .map_err(|e| worker_error(e, &failure))?
+            .map_err(|e| worker_error(e, &failure, &indexer))?
             .map_ok(move |batch| {
                 let mut pieces = Vec::new();
                 flight_batches(batch, limit, &mut pieces)?;
@@ -233,7 +253,7 @@ impl ExecutionPlan for SnapshotExec {
             })
             .map(|batch| batch.flatten())
             .try_flatten()
-            .map_err(move |e| worker_error(e, &failure));
+            .map_err(move |e| worker_error(e, &failure, &indexer));
         Ok(Box::pin(RecordBatchStreamAdapter::new(
             ExecutionPlan::schema(self),
             batches,
