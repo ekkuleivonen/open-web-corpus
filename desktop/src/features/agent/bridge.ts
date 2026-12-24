@@ -36,6 +36,45 @@ export type AgentEventEnvelope = {
   event: AgentEvent;
 };
 
+export type CrawlWakeupPromptContext = {
+  kind: "crawlWakeup";
+  crawlKey: string;
+  outcome: "finished" | "limitReached";
+  captures: number;
+  redirects?: number;
+  flagged?: number;
+  readyCaptures: number;
+  awaitingIndexing: number;
+  moved?: string | null;
+  lost?: boolean;
+  stalledIndexing?: boolean;
+  partial?: boolean;
+};
+
+export type AgentPromptContext =
+  | {
+      kind: "browse";
+      url: string;
+      site: string;
+      title?: string | null;
+      captureId?: string | null;
+      observedAt?: string | null;
+      row?: { table: string; fields: Record<string, string> } | null;
+    }
+  | {
+      kind: "sql";
+      sql: string;
+      summary?: string | null;
+      error?: string | null;
+    }
+  | {
+      kind: "view";
+      name: string;
+      sql?: string | null;
+      description?: string | null;
+    }
+  | CrawlWakeupPromptContext;
+
 export type StartSessionArgs = {
   tabId: string;
   generation: number;
@@ -46,7 +85,7 @@ export type StartSessionArgs = {
 export type AgentBridge = {
   harnesses: (refresh?: boolean) => Promise<HarnessInfo[]>;
   startSession: (args: StartSessionArgs) => Promise<string>;
-  prompt: (sessionId: string, prompt: string) => Promise<void>;
+  prompt: (sessionId: string, prompt: string, contexts?: readonly AgentPromptContext[]) => Promise<void>;
   respondPermission: (sessionId: string, requestId: string, allow: boolean) => Promise<void>;
   cancelTurn: (sessionId: string) => Promise<void>;
   closeSession: (sessionId: string) => Promise<void>;
@@ -62,7 +101,12 @@ const defaultBridge: AgentBridge = {
       networkId: args.networkId,
       harnessOverride: args.harnessOverride,
     }),
-  prompt: (sessionId, prompt) => invoke<void>("agent_prompt", { sessionId, prompt }),
+  prompt: (sessionId, prompt, contexts) =>
+    invoke<void>("agent_prompt", {
+      sessionId,
+      prompt,
+      contexts: contexts && contexts.length > 0 ? [...contexts] : undefined,
+    }),
   respondPermission: (sessionId, requestId, allow) =>
     invoke<void>("agent_respond_permission", { sessionId, requestId, allow }),
   cancelTurn: (sessionId) => invoke<void>("agent_cancel_turn", { sessionId }),
@@ -85,7 +129,7 @@ export function setAgentBridgeOverride(bridge: AgentBridge | null) {
 export const agentBridge: AgentBridge = {
   harnesses: (refresh) => (overrideBridge ?? defaultBridge).harnesses(refresh),
   startSession: (args) => (overrideBridge ?? defaultBridge).startSession(args),
-  prompt: (sessionId, prompt) => (overrideBridge ?? defaultBridge).prompt(sessionId, prompt),
+  prompt: (sessionId, prompt, contexts) => (overrideBridge ?? defaultBridge).prompt(sessionId, prompt, contexts),
   respondPermission: (sessionId, requestId, allow) =>
     (overrideBridge ?? defaultBridge).respondPermission(sessionId, requestId, allow),
   cancelTurn: (sessionId) => (overrideBridge ?? defaultBridge).cancelTurn(sessionId),

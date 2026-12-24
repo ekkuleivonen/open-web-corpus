@@ -1,4 +1,4 @@
-import { buildSqlContextChip, type SqlContextChip } from "@/features/agent/state";
+import { buildViewContextChip, type ViewContextChip } from "@/features/agent/state";
 import type { ViewInfo } from "@/lib/control";
 import { formatDataType } from "@/lib/sql";
 
@@ -54,8 +54,8 @@ export function viewPreviewSql(name: string): string {
   return `SELECT *\nFROM views.${stripViewSchema(name)}\nLIMIT 100`;
 }
 
-export function buildViewAgentContext(view: ViewInfo): SqlContextChip {
-  const parts: string[] = [`Fleet view views.${view.name}`];
+export function buildViewAgentContext(view: ViewInfo): ViewContextChip {
+  const parts: string[] = [];
   const summary = summaryLine(view.description);
   if (summary) parts.push(summary);
   if (view.columns.length > 0) {
@@ -68,13 +68,12 @@ export function buildViewAgentContext(view: ViewInfo): SqlContextChip {
       .join("; ");
     parts.push(`Columns: ${schema}`);
   }
-  return {
-    ...buildSqlContextChip({
-      sql: view.sql,
-      summary: parts.join(" · "),
-      error: view.error,
-      idSuffix: `view-${view.name}`,
-    }),
-    label: `views.${view.name}`,
-  };
+  if (view.error) {
+    parts.push(`Broken view: ${view.error}`);
+  }
+  return buildViewContextChip({
+    name: view.name,
+    sql: view.sql,
+    description: parts.length > 0 ? parts.join(" · ") : null,
+  });
 }

@@ -177,26 +177,6 @@ enum Command {
         #[command(flatten)]
         start: Start,
     },
-    #[command(about = "Ask a question about your network using your local AI harness")]
-    Ai {
-        #[arg(
-            long,
-            help = "Harness name (claude, codex, antigravity) or ACP agent command to use instead of automatic detection"
-        )]
-        agent: Option<String>,
-        #[arg(
-            long,
-            help = "Enable the crawl tool for this session (read-only by default)"
-        )]
-        allow_crawl: bool,
-        #[arg(
-            long,
-            help = "Enable the save_view and delete_view tools for this session (read-only by default)"
-        )]
-        allow_views: bool,
-        #[arg(required = true, num_args = 1.., help = "Question to ask")]
-        prompt: Vec<String>,
-    },
     #[command(
         about = "Run a stdio MCP server (sql, crawl, status, visualize, save_view, delete_view) for the connected peer"
     )]
@@ -1014,23 +994,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 ))
             }
         },
-        Command::Ai {
-            agent,
-            allow_crawl,
-            allow_views,
-            prompt,
-        } => {
-            owc::ai::run(owc::ai::RunOptions {
-                data_dir: data,
-                data_flag,
-                prompt: prompt.join(" "),
-                agent_override: agent,
-                allow_crawl,
-                allow_views,
-            })
-            .await?;
-            Ok(None)
-        }
         Command::Mcp {
             read_only,
             no_crawl,
