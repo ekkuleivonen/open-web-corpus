@@ -68,7 +68,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 - **Changes** is how often the fact moves. A fact every peer must agree on has to move slowly.
 - **Others can check** says whether another peer can observe the fact for itself, or has to take the peer’s word.
 
-[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known and software version. Section 2 explains when reports are posted and renewed. The tables below also include ideas that are not in the report.
+[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known, software version and connection. Section 2 explains when reports are posted and renewed. The tables below also include ideas that are not in the report.
 
 ### Capacity
 
@@ -256,6 +256,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | IP country | As in the glossary | Where a fetch comes from, and where copies sit |
 | Software version | The one version of the program | It tells others how this peer behaves. See section 4 |
 | CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can dispatch and fetch at once. Rendering pages in a browser needs both |
+| Connection | Whether the peer mostly reaches its neighbours directly or through a relay. Added 24 December 2026 | It shows how much a network depends on relays. No ranking uses it |
 | Renders pages | Whether the peer’s browser for its release has rendered a real page since the peer started. Added 20 December 2026 | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
 
 The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not current report fields. Section 6 describes the proposed use of fullness and running hours.
