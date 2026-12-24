@@ -506,13 +506,13 @@ fn validate_visualize_params(params: VisualizeParams) -> Result<ValidatedVisuali
     }
     let (amounts, below_zero) = kind.amounts();
     let mut columns = Vec::new();
-    for (field, value) in &spec {
-        if !field.ends_with("_column") {
+    for field in [required, optional].concat() {
+        let Some(value) = spec.get(field).filter(|_| field.ends_with("_column")) else {
             continue;
-        }
+        };
         let holds = if field == "time_column" {
             ColumnUse::Time
-        } else if amounts.contains(&field.as_str()) {
+        } else if amounts.contains(&field) {
             ColumnUse::Amount { below_zero }
         } else if matches!(kind, VisualizeKind::Bars) && field == "label_column" {
             ColumnUse::Name
@@ -521,7 +521,7 @@ fn validate_visualize_params(params: VisualizeParams) -> Result<ValidatedVisuali
         };
         columns.push(SpecColumn {
             name: value.as_str().unwrap_or_default().to_owned(),
-            field: field.clone(),
+            field: field.to_owned(),
             holds,
         });
     }
