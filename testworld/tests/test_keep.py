@@ -508,7 +508,9 @@ for file in pathlib.Path(sys.argv[1]).rglob('*.warc.gz'):
             self.check_sites(ids, after, names)
             self.wait_for_indexes(ids, sites)
             self.assertFalse(crawl.done())
-            limit = 16 << 20
+            limit = next(size for size in (16 << 20, 4 << 20, 1 << 20) if self.ranking(first, [
+                row | {'storageOffered': size} if row['peerId'] == ids[archiver] else row
+                for row in self.board(ids)], ['big.test'])['big.test'][0] == order[1])
             self.world.replace_file(archiver, f'{self.root}/contribution.json', json.dumps({'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': limit}))
             remaining = self.board(ids, (ids[archiver], limit))
             current = self.ranking(first, remaining, ['big.test'])['big.test']

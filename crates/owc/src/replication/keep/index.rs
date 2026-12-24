@@ -109,7 +109,12 @@ impl Keep {
                                     .is_some_and(|id| rest.contains(id))
                         })?;
                         let kept = s.sealed_chunks(&site)?;
-                        if !rest.is_empty() && !kept.is_empty() {
+                        let confirmed = |file: &ArchiveChunk| {
+                            forwarded
+                                .get(&(count, file.hash))
+                                .is_some_and(|id| rest.contains(id))
+                        };
+                        if !rest.is_empty() && !kept.iter().all(confirmed) {
                             announcements
                                 .unforwarded
                                 .lock()

@@ -688,12 +688,75 @@ async fn a_displaced_dispatcher_waits_for_the_page_it_lent_before_handing_back()
         assert_eq!(report?.captured, 1);
         let first = world.peer(world.keep().dispatchers(&site)[0]);
         wait(first, &site, &name, 1, true).await?;
+        let ended = first.service.local_dispatch(&site, &name).await?.unwrap();
+        assert_eq!(ended.author, old);
         assert_eq!(world.server.log().await.len(), 1);
         Ok(())
     };
     tokio::select! {
         _ = world.run(None) => unreachable!(),
         result = timeout(Duration::from_secs(30), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn dispatchers_wait_for_a_page_lent_by_one_that_left_the_ranking() -> Result<()> {
+    let world = World::new().await?;
+    let site = "big.test";
+    let ranks = world.keep().dispatchers(site);
+    let old = &world.peers[0];
+    let fetcher = world.peer(ranks[2]);
+    let mut board = world.board.clone();
+    board[0].cpu_millicores = 100_000;
+    board[0].memory_bytes = 200 << 30;
+    for peer in &world.peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    assert_eq!(world.keep().dispatchers(site)[..2], [old.id(), ranks[0]]);
+    assert!(!ranks.contains(&old.id()));
+    let url = (0..)
+        .map(|i| world.server.url(&format!("{site}/{i}")))
+        .find(|url| world.keep().fetch_ranking(url.as_str().as_bytes())[0] == fetcher.id())
+        .unwrap();
+    let request = CrawlRequest {
+        pattern: Pattern::parse(url.as_str())?,
+        from: None,
+        limit: 1,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let gate = fetcher.service.reply_gate.lock().await;
+        let run = old.service.register(&request, tx);
+        tokio::pin!(run);
+        let name =
+            tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=saved_name(&mut rx,site)=>r?};
+        tokio::select! {
+            r = &mut run => panic!("early end {r:?}"),
+            r = async {
+                wait(world.peer(ranks[0]), site, &name, 0, false).await?;
+                while world.server.log().await.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                anyhow::Ok(())
+            } => r?,
+        }
+        for peer in &world.peers {
+            peer.service.keep.refresh(world.board.clone());
+        }
+        let release = async {
+            tokio::time::sleep(Duration::from_secs(7)).await;
+            assert_eq!(world.server.log().await.len(), 1);
+            drop(gate);
+        };
+        let (report, ()) = tokio::join!(&mut run, release);
+        assert_eq!(report?.captured, 1);
+        wait(world.peer(ranks[0]), site, &name, 1, true).await?;
+        assert_eq!(world.server.log().await.len(), 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = world.run(None) => unreachable!(),
+        result = timeout(Duration::from_secs(40), work) => result?,
     }
 }
 

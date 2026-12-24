@@ -44,7 +44,7 @@ pub(super) struct Checkpoint {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Crawl {
-    author: EndpointId,
+    pub author: EndpointId,
     signature: Option<Signature>,
     revision: u64,
     #[serde(rename = "want")]
@@ -392,6 +392,12 @@ impl Replication {
         let Some(mut state) = self.dispatch_status(site, name).await? else {
             return Ok(None);
         };
+        if state.end.is_none()
+            && !ranks.contains(&state.author)
+            && self.dispatch_running(state.author, site, name).await
+        {
+            return Ok(None);
+        }
         if ranks.len() == 1 && state.author != self.endpoint.id() && state.end.is_none() {
             let mut view = self.keep.board_view();
             if tokio::time::timeout(

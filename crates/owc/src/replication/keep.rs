@@ -20,7 +20,7 @@ use owc_ranking::{Job, Offer, ranking_for, segment_key, segment_of_address, spli
 use owc_store::{ArchiveChunk, SignedCapture};
 pub(super) use split::Delivery;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io,
     sync::{Arc, Mutex, Weak, atomic::AtomicU64},
     time::Duration,
@@ -553,8 +553,21 @@ impl Keep {
 
     async fn repeat_offer(&self, peer: &Replication, id: Option<EndpointId>, site: &str) {
         let Some(id) = id else {
-            return self.tell_index(peer, site, false, None).await;
+            let waiting = self
+                .announcements
+                .unforwarded
+                .lock()
+                .unwrap()
+                .contains(site);
+            if waiting {
+                self.tell_index(peer, site, false, None).await;
+            }
+            return;
         };
+        let offer = (id, site.to_owned());
+        if !self.unconfirmed.lock().unwrap().contains(&offer) {
+            return;
+        }
         let ranks = self.archivers(site);
         if !ranks.contains(&id)
             || ranks.contains(&peer.endpoint.id())
@@ -562,10 +575,7 @@ impl Keep {
                 .archive_writer()
                 .is_ok_and(|w| w.with_store(|s| s.has_site(site) && !s.transient(site)))
         {
-            self.unconfirmed
-                .lock()
-                .unwrap()
-                .remove(&(id, site.to_owned()));
+            self.unconfirmed.lock().unwrap().remove(&offer);
             return;
         }
         let request = FrontierRequest::ArchiveOffer(site.to_owned());
@@ -575,27 +585,32 @@ impl Keep {
     async fn repeat_offers(&self, peer: &Replication) {
         let mut retry = tokio::time::interval(Duration::from_secs(10));
         let mut active = stream::FuturesUnordered::new();
+        let mut waiting = VecDeque::new();
         let mut repeating = BTreeSet::new();
-        let mut pending = BTreeSet::new();
         loop {
             tokio::select! {
                 Some(offer) = active.next() => { repeating.remove(&offer); }
                 _ = retry.tick() => {
-                    let unforwarded = self.announcements.unforwarded.lock().unwrap().clone();
-                    pending.extend(unforwarded.into_iter().map(|site| (None, site)));
                     let unconfirmed = self.unconfirmed.lock().unwrap().clone();
-                    pending.extend(unconfirmed.into_iter().map(|(id, site)| (Some(id), site)));
+                    let unforwarded = self.announcements.unforwarded.lock().unwrap().clone();
+                    let offers = unconfirmed
+                        .into_iter()
+                        .map(|(id, site)| (Some(id), site))
+                        .chain(unforwarded.into_iter().map(|site| (None, site)));
+                    for offer in offers {
+                        if repeating.insert(offer.clone()) {
+                            waiting.push_back(offer);
+                        }
+                    }
                 }
             }
             while active.len() < super::routes::MAX_ROOTS
-                && let Some(offer) = pending.pop_first()
+                && let Some(offer) = waiting.pop_front()
             {
-                if repeating.insert(offer.clone()) {
-                    active.push(async move {
-                        self.repeat_offer(peer, offer.0, &offer.1).await;
-                        offer
-                    });
-                }
+                active.push(async move {
+                    self.repeat_offer(peer, offer.0, &offer.1).await;
+                    offer
+                });
             }
         }
     }

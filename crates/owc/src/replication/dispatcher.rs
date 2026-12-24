@@ -551,10 +551,10 @@ impl Replication {
                 };
                 pending.push(self.collect_address(&name, &frontier, address, hop, &lending));
             }
-            let done = !lending.stopped()
-                && pending.is_empty()
+            let done = pending.is_empty()
                 && links.is_empty()
-                && !registration.waiting()?;
+                && !registration.waiting()?
+                && (!lending.stopped() || registration.pending()?.is_empty());
             if let Some(dispatch) = &mut state
                 && (lending.all_returned() || !lending.stopped())
                 && (done
