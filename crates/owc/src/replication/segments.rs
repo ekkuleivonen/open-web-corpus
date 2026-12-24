@@ -142,6 +142,10 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
 
 impl Replication {
     pub(super) async fn segment_count(&self, site: &str) -> Result<u32> {
+        Ok(self.route_segments(site, Action::Read).await?.count)
+    }
+
+    pub(super) async fn segment_count_to_read(&self, site: &str) -> Result<u32> {
         Ok(self.read_segments(site).await?.count)
     }
 
@@ -154,6 +158,9 @@ impl Replication {
         let own = self.endpoint.id();
         let mut unknown = None;
         for id in self.keep.archivers(root(key)?.0) {
+            if unknown.is_some() && self.unreachable.lock().unwrap().contains(&id) {
+                continue;
+            }
             let reply = if id == own {
                 self.answer_segments(own, key, Action::Read).await
             } else {
@@ -476,9 +483,9 @@ impl Replication {
         if ranks.last() == Some(&own)
             && !local.witnesses.iter().any(|w| self.fleets.removed(w.peer))
             && self
-                .route_segments(site, Action::Read)
+                .segment_count(site)
                 .await
-                .is_ok_and(|first| first.count == local.count)
+                .is_ok_and(|n| n == local.count)
         {
             return;
         }

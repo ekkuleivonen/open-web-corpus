@@ -320,7 +320,7 @@ impl Replication {
         } else {
             "; other sites not counted"
         };
-        let Ok(count) = self.segment_count(site).await else {
+        let Ok(count) = self.segment_count_to_read(site).await else {
             return Ok(result);
         };
         if count as usize > MAX_METADATA / size_of::<u32>() {

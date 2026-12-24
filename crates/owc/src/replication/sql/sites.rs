@@ -520,7 +520,7 @@ impl Replication {
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
         let mut counts = futures::stream::iter(targets)
             .map(|(site, scope)| async move {
-                self.segment_count(&site)
+                self.segment_count_to_read(&site)
                     .await
                     .map(|count| (site, scope, count))
             })

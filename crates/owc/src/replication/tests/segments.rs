@@ -469,8 +469,8 @@ async fn a_new_first_archiver_that_holds_nothing_yet_does_not_hide_the_other_seg
     assert_eq!(third.service.keep.archivers(SITE)[0], other.id());
     assert_eq!(local(&other).await?, 1);
     for asker in [&third, &other] {
-        assert_eq!(asker.service.segment_count(SITE).await?, 4);
-        assert_eq!(asker.service.segment_count("new.org").await?, 1);
+        assert_eq!(asker.service.segment_count_to_read(SITE).await?, 4);
+        assert_eq!(asker.service.segment_count_to_read("new.org").await?, 1);
     }
     let last = third.service.keep.archivers(SITE)[2];
     let (middle, last) = if last == second.id() {
