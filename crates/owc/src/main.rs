@@ -1,3 +1,4 @@
+mod computers;
 mod reads;
 mod replace;
 mod setup;
@@ -369,12 +370,10 @@ enum FleetCommand {
     Backup(PrivateFile),
     #[command(about = "Write a fleet invitation for your own computer. Contains your fleet secret")]
     Invite(FleetInvite),
-    #[command(about = "Review and add your own Linux computer to this fleet over verified SSH")]
-    Add(setup::Add),
-    #[command(
-        about = "Remove one peer ID in your fleet. Anyone with the fleet secret can still create a new peer"
-    )]
-    Remove { peer_id: String },
+    #[command(about = "Add your own Linux computer over SSH, installing OWC there if needed")]
+    Add(computers::Add),
+    #[command(about = "Remove one of your computers. With --over, OWC there is reset")]
+    Remove(computers::Remove),
 }
 
 #[derive(clap::Args)]
@@ -986,23 +985,8 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     Ok(Some("Fleet invitation saved. It contains your fleet secret. Transfer it privately to your own computer, then delete both copies.".into()))
                 }
             }
-            FleetCommand::Add(add) => add.run(&peer_dir).await,
-            FleetCommand::Remove { peer_id } => {
-                let (saved, _) = Membership::load(&peer_dir)?;
-                if saved.solo {
-                    return Err(SOLO_REFUSAL.into());
-                }
-                Client::connect(&peer_dir)
-                    .await
-                    .map_err(client_error)?
-                    .remove(peer_id)
-                    .await
-                    .map_err(client_error)?;
-                Ok(Some(
-                    "Peer ID removed. Anyone with the fleet secret can still create a new peer."
-                        .into(),
-                ))
-            }
+            FleetCommand::Add(add) => add.run(&data).await,
+            FleetCommand::Remove(remove) => remove.run(&data).await,
         },
         Command::Mcp {
             read_only,

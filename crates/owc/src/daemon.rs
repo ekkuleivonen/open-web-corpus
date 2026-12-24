@@ -259,14 +259,13 @@ where
             ))
         });
 
-    let solo_importer = (!solo)
+    let mover = (!solo)
         .then(|| data.parent().map(PathBuf::from))
         .flatten()
         .map(|root| {
-            tokio::spawn(crate::solo_import::run(
+            tokio::spawn(crate::moving::run(
                 root,
                 Arc::clone(&discovery),
-                Arc::clone(&crawl_store),
                 has_bootstrap,
                 cancel_rx.clone(),
             ))
@@ -376,7 +375,7 @@ where
         task.abort();
         let _ = timeout(Duration::from_secs(2), task).await;
     }
-    if let Some(mut task) = solo_importer
+    if let Some(mut task) = mover
         && timeout(Duration::from_secs(3), &mut task).await.is_err()
     {
         task.abort();

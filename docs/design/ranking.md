@@ -99,7 +99,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 | R4 | Hours of the day it usually runs | Choose holders whose hours cover each other | Weekly | Partly, as for R3 |
 | R5 | Restarts and crashes in the last week | A flaky computer | Daily | No |
 | R6 | Laptop or always-on; battery or mains | How likely it is to stop soon | On change | No |
-| R7 | Planned absence: back at a given time, taking no new work, or leaving for good | Wait instead of repairing, or hand its files on first | On event | No |
+| R7 | Planned absence: back at a given time, taking no new work, or leaving for good | Wait instead of repairing, or hand its files on first | On event | Leaving for good: yes, by offering no storage. The rest: no |
 | R8 | CPU busy over the last 24 hours | A smaller share of work for a busy peer | Daily | No |
 | R9 | CPU busy over the last 30 minutes | Which copy to query now | Minutes | Partly, by timing replies |
 | R10 | Memory in use | Whether a large capture or query fits now | Minutes | No |
@@ -631,7 +631,7 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 - **A peer that comes back rejoins in ranking order.** It catches up before taking new bytes. A returning first holder takes the work back as in section 9.
 - **A peer lets go of a segment only when two things are true.** It is no longer one of the segment’s holders, and the holders have confirmed that they hold everything it holds. Nobody ever drops the last copy.
 - **A segment is let go of as a whole,** never one chunk at a time. A peer that is still writing a segment keeps it until it stops. Section 6 describes how a segment itself splits.
-- **A peer leaving on purpose says so first.** It hands its sites over, then lets go.
+- **A peer leaving on purpose says so first.** It reports that it offers no storage, and every ranking then leaves it out. It hands its sites over like any other displaced holder, then lets go. **Remove** waits for that before it resets a computer.
 
 ### How long a report stays up is a network setting
 

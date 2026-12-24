@@ -4,7 +4,7 @@ mod test_peer;
 
 mod archive;
 mod capture;
-pub use capture::SignedCapture;
+pub use capture::{FormerPeer, SignedCapture};
 mod chunk;
 mod disk;
 mod documents;

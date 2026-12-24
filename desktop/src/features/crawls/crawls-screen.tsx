@@ -136,7 +136,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
           ])} />
       ) : (
         <EmptyState>{list.isPending ? "Looking up crawls…" : list.isError ? "No confirmed rows to show from this lookup."
-          : checking ? "Checking progress…" : crawls.length ? "No crawls match these filters." : "Start a crawl or watch a crawl key to add it to your fleet’s list."}</EmptyState>
+          : checking ? "Checking progress…" : crawls.length ? "No crawls match these filters." : "Start a crawl or watch a crawl key to add it to your list."}</EmptyState>
       )}
       <div className="flex items-center justify-end gap-3 border-t px-3 py-2 text-xs">
         {(list.isFetching || checking) && <span className="mr-auto text-muted-foreground">Updating…</span>}

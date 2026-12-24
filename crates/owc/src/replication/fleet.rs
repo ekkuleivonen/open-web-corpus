@@ -269,6 +269,13 @@ impl Fleets {
             .is_some_and(|known| known.removal.is_none() && known.signed == *signed)
     }
 
+    pub fn former_peer(&self, peer: EndpointId) -> std::io::Result<owc_store::FormerPeer> {
+        let seed = [self.secret.key.to_bytes().as_slice(), peer.as_bytes()].concat();
+        let key = SecretKey::from_bytes(&blake3::derive_key("owc former peer v1", &seed));
+        let fleet = self.secret.bind(key.public());
+        owc_store::FormerPeer::new(key, fleet)
+    }
+
     pub fn fleet_id(&self, peer: EndpointId) -> Option<EndpointId> {
         self.state
             .lock()

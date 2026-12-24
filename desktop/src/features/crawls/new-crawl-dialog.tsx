@@ -43,7 +43,7 @@ function RequestDialog({ initial, scope }: { initial: NewCrawl; scope: Scope }) 
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Watch a crawl</DialogTitle>
-            <DialogDescription>Adds a crawl someone else started to your fleet’s list.</DialogDescription>
+            <DialogDescription>Adds a crawl someone else started to your list.</DialogDescription>
           </DialogHeader>
           <WatchCrawl scope={scope} back={() => setWatching(false)} watched={(key) => {
             watchedCrawl.set(key);

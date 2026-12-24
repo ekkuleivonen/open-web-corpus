@@ -15,9 +15,7 @@ use iroh::{
     protocol::Router,
 };
 use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
-use owc_control::{
-    Contribution, PROTOCOL_VERSION, SoloImportStatus, StatusInfo, reports::Connection,
-};
+use owc_control::{Contribution, MoveStatus, PROTOCOL_VERSION, StatusInfo, reports::Connection};
 use tokio::time::{Instant, interval, sleep_until};
 
 use self::contacts::Contacts;
@@ -77,7 +75,7 @@ impl Neighbours {
 pub(crate) struct Discovery {
     network: Network,
     solo: bool,
-    pub(crate) solo_import: Arc<Mutex<Option<SoloImportStatus>>>,
+    pub(crate) moving: Arc<Mutex<Option<MoveStatus>>>,
     pub replication: Arc<Replication>,
     router: Router,
     gossip: Gossip,
@@ -232,7 +230,7 @@ impl Discovery {
         Ok(Self {
             network,
             solo,
-            solo_import: Arc::new(Mutex::new(None)),
+            moving: Arc::new(Mutex::new(None)),
             replication,
             router,
             gossip,
@@ -280,7 +278,7 @@ impl Discovery {
             browser: Some(self.replication.browser_check()),
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
-            solo_import: self.solo_import.lock().unwrap().clone(),
+            moving: self.moving.lock().unwrap().clone(),
             connections: BTreeMap::new(),
         }
     }

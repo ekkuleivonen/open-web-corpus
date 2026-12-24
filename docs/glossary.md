@@ -4,7 +4,11 @@
 
 **Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers. A peer in **solo mode** has not opened or joined a shareable network yet.
 
-**Solo mode** — A local-only peer on one computer that has not created or joined a network yet. It captures, crawls, indexes, queries and saves views locally, with networking disabled and invitations refused. Starting a network promotes it in place; joining a network replaces it in place and imports its local captures and views through the ranking.
+**Solo mode** — A local-only peer on one computer that has not created or joined a network yet. It captures, crawls, indexes, queries and saves views locally, with networking disabled and invitations refused. Adding a computer or inviting someone promotes it in place; joining a network **moves** it there.
+
+**Move** — What happens when a computer changes network. It gets a new peer ID, and the captures its fleet fetched are signed again and delivered through the new network’s ranking. Captures other fleets fetched stay in the network it leaves. In the desktop app all your computers move together.
+
+**Leaving peer** — A peer that reports it offers no storage. Every ranking leaves it out. It hands its sites to the current holders, and lets go when they have confirmed every capture. Removing a computer waits for this before resetting it.
 
 **Network ID** — The public identifier of one network. It doesn’t grant access to the network.
 
@@ -18,7 +22,7 @@
 
 For example, you manage the peers on your laptop and home server. Alice manages the peer on her desktop. If all three peers join the same network, your fleet still consists of just the two you manage.
 
-**Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**.
+**Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**. The desktop app calls the computers in your fleet **your computers**.
 
 **Invitation** — A signed message that lets a new peer join a network. It includes the network settings and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
 
@@ -114,7 +118,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
 
-**Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
+**Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. In the desktop app that is the peer on **this computer**, the one running the app.
 
 **AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex or Antigravity) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
 

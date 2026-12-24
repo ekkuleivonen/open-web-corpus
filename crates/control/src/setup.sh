@@ -24,7 +24,7 @@ case "$HOME" in /*) ;; *) exit 22 ;; esac
 for dir in "$HOME/.local" "$bin" "$HOME/.local/share" "$data"; do
   [ ! -L "$dir" ] || exit 22
 done
-[ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
+[ ! -L "$dest" ] || exit 22
 writable "$data"
 free=$(df -Pk "$parent" | awk 'END {print $4}')
 tmpbin=
@@ -39,7 +39,7 @@ else
   for tool in tar gzip mktemp ln; do command -v "$tool" >/dev/null || exit 21; done
 fi
 boot=$(cat /proc/sys/kernel/random/boot_id) || exit 21
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(id -un)" "$HOME" "$(uname -m)" "$(nproc)" "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" "$free" "$installed" "$boot"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(id -un)" "$HOME" "$(uname -m)" "$(nproc)" "$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)" "$free" "$installed" "$boot" "$(uname -n)"
 status() { "$1" --data "$2" status --json </dev/null || exit 23; }
 proceed() { read -r answer && [ "$answer" = yes ] || exit 24; }
 if [ "$1" = check ]; then
@@ -57,7 +57,6 @@ if [ "$installed" = 0 ]; then
   status "$tmpbin/owc" "$data"
   proceed
   "$tmpbin/owc" --data "$data" browser install </dev/null >/dev/null 2>&1 || exit 28
-  [ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
   ln -T "$tmpbin/owc" "$owc" || exit 26
   status "$owc" "$data"
   exit 0
@@ -67,22 +66,9 @@ exec 9<"$data"
 flock -n 9 || exit 26
 status "$owc" "$data"
 proceed
-[ ! -e "$dest" ] && [ ! -L "$dest" ] || exit 26
-if [ "$1" = join ]; then
-  shift
-  exec 9<&-
-  echo ready
-  "$owc" --data "$data" join --yes --stdin "$@" >/dev/null || exit 27
-  status "$owc" "$data"
-  exit 0
-fi
-stage=$(mktemp -d "$data/.first-peer.XXXXXXXX")
-trap 'rm -rf "$stage"' EXIT
-[ "$1" = create ] || exit 24
+[ "$1" = join ] || exit 24
 shift
-"$owc" --data "$stage" network create --yes --no-start "$@" </dev/null >/dev/null || exit 27
-status "$owc" "$stage"
-proceed
-mv -Tn "$stage/peer" "$dest"
-[ ! -e "$stage/peer" ] || exit 26
+exec 9<&-
+echo ready
+"$owc" --data "$data" join --yes --stdin "$@" >/dev/null || exit 27
 status "$owc" "$data"

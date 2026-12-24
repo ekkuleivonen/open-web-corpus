@@ -1332,14 +1332,14 @@ async fn a_failed_read_when_posting_stops_the_peer_even_if_repaired_before_the_n
     service.post_for_test();
     let first = service.own_peer_report().unwrap();
     let path = dir.path().join("contribution.json");
-    std::fs::write(&path, r#"{"disk_bytes":0}"#)?;
+    std::fs::write(&path, r#"{"cpu_millicores":0}"#)?;
     service.post_for_test();
     assert_eq!(service.own_peer_report().unwrap(), first);
     std::fs::write(path, "{}")?;
     let error = timeout(Duration::from_secs(5), local.exchange(dir.path()))
         .await?
         .unwrap_err();
-    assert!(error.to_string().contains("disk_bytes"));
+    assert!(error.to_string().contains("cpu_millicores"));
     Ok(())
 }
 

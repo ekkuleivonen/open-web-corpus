@@ -1,26 +1,15 @@
-import { Mail, Plus } from "lucide-react";
-import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
+import { Mail } from "lucide-react";
+import { type ReactNode, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { autoOpen } from "@/app/session";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
-import {
-  ComputerLabel,
-  computerName,
-  computers,
-  ConnectComputer,
-  ForgetComputer,
-  openComputer,
-  sameComputer,
-  thisComputer,
-  useComputer,
-} from "@/features/network/computers";
+import { Problem } from "@/features/computers/parts";
 import type { connectionState } from "@/features/network/connection-state";
 import { useChangeConnection, type useChoices } from "@/features/network/queries";
-import { RemoteUpdate } from "@/features/network/remote-update";
-import { DeletePeer, Heading, SetupFlow, SetupPage } from "@/features/network/setup";
+import { DeletePeer, Heading, JoinNetwork, SetupPage } from "@/features/network/setup";
 import { RunPeerAction } from "@/features/peer/peer-action";
 import type { useStatus } from "@/features/peer/queries";
-import { control, type Choices, type Connection, type Target } from "@/lib/control";
+import { control, type Choices } from "@/lib/control";
 import { useStore } from "@/lib/store";
 
 type Props = {
@@ -46,282 +35,154 @@ export function StartPage({ choices, status, state }: Props) {
         )}
       </SetupPage>
     );
-  const { selected } = choices.data;
-  return selected ? (
-    <Selected choices={choices.data} selected={selected} status={status} state={state} />
+  return choices.data.selected ? (
+    <Trouble choices={choices.data} status={status} state={state} />
   ) : (
-    <Choose choices={choices.data} />
+    <SetUp choices={choices.data} />
   );
 }
 
-function Choose({ choices }: { choices: Choices }) {
-  const [page, open] = useState<"join" | "delete" | "connect" | null>(null);
+function SetUp({ choices }: { choices: Choices }) {
+  const [joining, join] = useState(false);
   const auto = useStore(autoOpen);
   const change = useChangeConnection();
   const { generation, saved } = choices;
-  const here = saved.some(({ target }) => sameComputer(target, thisComputer));
-  const opening = auto && (here || !saved.length);
-  const local = useComputer(thisComputer, !opening);
+  const here = saved.find(({ target }) => !target.ssh);
   const opened = useRef<number | null>(null);
-  function start(target: Target) {
-    change.mutate(() => openComputer(choices, target), { onError: () => autoOpen.set(false) });
+  function start() {
+    change.mutate(() => (here ? control.selectConnection(here.target) : control.quickStart(generation)), {
+      onError: () => autoOpen.set(false),
+    });
   }
-  const startHere = useEffectEvent(() => start(thisComputer));
+  const startNow = useEffectEvent(start);
   useEffect(() => {
-    if (!opening || opened.current === generation) return;
+    if (!auto || opened.current === generation) return;
     opened.current = generation;
-    startHere();
-  }, [opening, generation]);
+    startNow();
+  }, [auto, generation]);
 
-  if (opening || change.isPending)
+  if (auto || change.isPending)
     return (
       <SetupPage>
         <Waiting>{here ? "Opening…" : "Setting up this computer…"}</Waiting>
       </SetupPage>
     );
-  if (page === "join")
+  if (joining)
     return (
       <SetupPage>
-        <SetupFlow page="join" generation={generation} leave={() => open(null)}>
+        <JoinNetwork generation={generation} leave={() => join(false)}>
           <Heading>Join a network</Heading>
-        </SetupFlow>
-      </SetupPage>
-    );
-  if (page === "delete")
-    return (
-      <SetupPage>
-        <Heading>Delete this computer’s peer?</Heading>
-        <DeletePeer generation={generation} close={() => open(null)} />
+        </JoinNetwork>
       </SetupPage>
     );
   return (
     <SetupPage>
-      <Heading>Choose a computer</Heading>
-      <Computers choices={choices} open={start} />
+      <Heading>OWC isn’t set up on this computer</Heading>
       <Problem error={change.error} />
-      <div className="flex flex-col items-start">
-        <Button variant="ghost" onClick={() => open("connect")}>
-          <Plus />
-          Connect to a computer over SSH…
+      <div className="flex flex-wrap gap-2">
+        <Button variant="outline" onClick={start}>
+          Set it up
         </Button>
-        <Button variant="ghost" onClick={() => open("join")}>
+        <Button variant="ghost" onClick={() => join(true)}>
           <Mail />
-          Join a network with an invitation…
+          I have an invitation
         </Button>
-        {(local.data || local.isError) && (
-          <Button variant="ghost" className="text-muted-foreground" onClick={() => open("delete")}>
-            Delete this computer’s peer…
-          </Button>
-        )}
       </div>
-      {page === "connect" && <ConnectComputer saved={saved} close={() => open(null)} />}
     </SetupPage>
   );
 }
 
-function Selected({
-  choices,
-  selected,
-  status,
-  state,
-}: Pick<Props, "status" | "state"> & { choices: Choices; selected: Target }) {
+function Trouble({ choices, status, state }: Omit<Props, "choices"> & { choices: Choices }) {
   const run = useContext(RunPeerAction);
   const change = useChangeConnection();
-  const [page, open] = useState<"update" | "delete" | "forget" | null>(null);
+  const [resetting, reset] = useState(false);
   const [updating, setUpdating] = useState(false);
   const { generation, saved } = choices;
-  const connection = saved.find(({ target }) => sameComputer(target, selected));
-  const local = useComputer(thisComputer, !selected.ssh && state === "local-error");
-  const missing = !selected.ssh && state === "local-error" && local.data === null;
-  const others = computers(choices).filter((target) => !sameComputer(target, selected));
-  const connecting = state === "connecting";
+  const here = saved.find(({ target }) => !target.ssh);
+  const gone = state === "local-error" && String(status.error).includes("The peer id changed");
 
-  if (updating)
+  if (updating || state === "connecting" || (change.isPending && !resetting))
     return (
       <SetupPage>
-        <Waiting>Updating the peer…</Waiting>
+        <Waiting>{updating ? "Updating OWC…" : "Opening…"}</Waiting>
       </SetupPage>
     );
-  if (page === "delete")
+  if (resetting)
     return (
       <SetupPage>
-        <Heading>Delete this computer’s peer?</Heading>
-        <DeletePeer generation={generation} close={() => open(null)} />
+        <Heading>Delete everything on this computer?</Heading>
+        <DeletePeer close={() => reset(false)} />
       </SetupPage>
     );
-  if (page === "update")
+  if (state === "confirm" && status.data?.confirm)
     return (
-      <SetupPage>
-        <RemoteUpdate ssh={selected.ssh!} back={() => open(null)} setPreparing={() => {}} />
-      </SetupPage>
+      <Stuck title="OWC was set up again on this computer" error={change.error}>
+        <Button variant="outline" onClick={() => change.mutate(() => control.confirmConnection(status.data!.confirm!))}>
+          Open it
+        </Button>
+      </Stuck>
     );
+  if (gone)
+    return (
+      <Stuck title="OWC isn’t set up on this computer" error={change.error}>
+        <Button
+          variant="outline"
+          onClick={() => {
+            autoOpen.set(true);
+            change.mutate(() => control.forgetConnection(here!));
+          }}
+        >
+          Set it up
+        </Button>
+      </Stuck>
+    );
+  if (state === "local-stopped")
+    return (
+      <Stuck title="OWC is stopped" error={change.error}>
+        <Button variant="outline" onClick={() => run("start")}>
+          Start it
+        </Button>
+      </Stuck>
+    );
+  if (state === "update-app")
+    return (
+      <Stuck title="Update the app" error={null}>
+        <p>OWC on this computer is newer than the app. Install the latest app, then open it again.</p>
+      </Stuck>
+    );
+  if (state === "update-peer")
+    return (
+      <Stuck title="OWC needs an update" error={change.error}>
+        <Button
+          variant="outline"
+          onClick={() => {
+            setUpdating(true);
+            change.mutate(() => control.peerAction("update", generation), { onSettled: () => setUpdating(false) });
+          }}
+        >
+          Update it
+        </Button>
+      </Stuck>
+    );
+  return (
+    <Stuck title="OWC isn’t answering" error={change.error ?? status.error}>
+      <Button variant="outline" onClick={() => change.mutate(() => control.selectConnection(choices.selected!))}>
+        Try again
+      </Button>
+      <Button variant="ghost" className="text-muted-foreground" onClick={() => reset(true)}>
+        Delete everything…
+      </Button>
+    </Stuck>
+  );
+}
+
+function Stuck({ title, error, children }: { title: string; error: unknown; children: ReactNode }) {
   return (
     <SetupPage>
-      {connecting ? (
-        <Waiting>{selected.ssh ? `Connecting to ${computerName(selected)}…` : "Opening…"}</Waiting>
-      ) : (
-        <>
-          {state !== "ssh-error" && <p className="text-muted-foreground">{computerName(selected)}</p>}
-          {state === "confirm" && status.data?.confirm ? (
-            <Confirm
-              found={status.data.confirm}
-              previous={connection?.peerId}
-              save={(found) => change.mutate(() => control.confirmConnection(found))}
-            />
-          ) : missing ? (
-            <>
-              <Heading>No peer on this computer</Heading>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  autoOpen.set(true);
-                  change.mutate(() => control.forgetConnection(connection!));
-                }}
-              >
-                Set up this computer
-              </Button>
-            </>
-          ) : state === "local-stopped" || state === "remote-stopped" ? (
-            <>
-              <Heading>Peer stopped</Heading>
-              <Button variant="outline" onClick={() => run("start")}>
-                Start peer
-              </Button>
-            </>
-          ) : state === "update-app" ? (
-            <>
-              <Heading>Update the desktop app</Heading>
-              <p>This peer is newer than the app. Install the latest Open Web Corpus app here, then reopen it.</p>
-            </>
-          ) : state === "update-peer" ? (
-            <>
-              <Heading>Update the peer</Heading>
-              {selected.data ? (
-                <p>
-                  Stop the older peer on {selected.ssh} and install a matching build of owc there. Keep older
-                  collections with the version that created them.
-                </p>
-              ) : (
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    if (selected.ssh) return open("update");
-                    setUpdating(true);
-                    change.mutate(() => control.peerAction("update", generation), {
-                      onSettled: () => setUpdating(false),
-                    });
-                  }}
-                >
-                  {selected.ssh ? "Update remote owc…" : "Update peer"}
-                </Button>
-              )}
-            </>
-          ) : (
-            <>
-              <Heading>{state === "ssh-error" ? `Can’t reach ${selected.ssh}` : "Peer not answering"}</Heading>
-              {state === "ssh-error" && <p>Its peer may still be running. Check that it’s on and that SSH works.</p>}
-              <Problem error={status.error} />
-              <Button variant="outline" onClick={() => change.mutate(() => control.selectConnection(selected))}>
-                Try again
-              </Button>
-            </>
-          )}
-        </>
-      )}
-      <Problem error={change.error} />
-      {others.length > 0 && (selected.ssh || !connecting) && (
-        <section className="space-y-2 pt-6">
-          <h2 className="text-xs text-muted-foreground">Your other computers</h2>
-          <Computers
-            choices={choices}
-            targets={others}
-            disabled={change.isPending}
-            open={(target) => change.mutate(() => openComputer(choices, target))}
-          />
-        </section>
-      )}
-      {!connecting && !missing && (
-        <Button
-          variant="ghost"
-          className="-ml-3 text-muted-foreground"
-          disabled={change.isPending}
-          onClick={() => open(selected.ssh ? "forget" : "delete")}
-        >
-          {selected.ssh ? `Forget ${computerName(selected)}…` : "Delete this computer’s peer…"}
-        </Button>
-      )}
-      {page === "forget" && connection && <ForgetComputer connection={connection} close={() => open(null)} />}
+      <Heading>{title}</Heading>
+      <Problem error={error} />
+      <div className="flex flex-wrap items-center gap-2">{children}</div>
     </SetupPage>
-  );
-}
-
-function Computers({
-  choices,
-  targets = computers(choices),
-  disabled,
-  open,
-}: {
-  choices: Choices;
-  targets?: Target[];
-  disabled?: boolean;
-  open: (target: Target) => void;
-}) {
-  return (
-    <ul className="space-y-2">
-      {targets.map((target) => (
-        <li key={computerName(target)}>
-          <Button
-            variant="outline"
-            className="h-auto w-full justify-start gap-3 px-4 py-3 text-left"
-            disabled={disabled}
-            onClick={() => open(target)}
-          >
-            <ComputerLabel target={target} />
-          </Button>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function Confirm({
-  found,
-  previous,
-  save,
-}: {
-  found: Connection;
-  previous?: string;
-  save: (found: Connection) => void;
-}) {
-  return (
-    <>
-      <Heading>This is a different peer</Heading>
-      <p>Its peer ID isn’t the one you saved. That’s expected if you reinstalled it or replaced its data.</p>
-      <dl className="space-y-2 rounded-lg border bg-muted/30 p-4 text-xs select-text">
-        {previous && (
-          <div>
-            <dt className="text-muted-foreground">Saved peer ID</dt>
-            <dd className="mt-1 font-mono break-all text-muted-foreground">{previous}</dd>
-          </div>
-        )}
-        <div>
-          <dt>New peer ID</dt>
-          <dd className="mt-1 font-mono break-all">{found.peerId}</dd>
-        </div>
-      </dl>
-      <Button variant="outline" onClick={() => save(found)}>
-        Use this peer
-      </Button>
-    </>
-  );
-}
-
-function Problem({ error }: { error: unknown }) {
-  if (!error) return null;
-  return (
-    <p role="alert" className="text-destructive-foreground select-text">
-      {String(error)}
-    </p>
   );
 }
 

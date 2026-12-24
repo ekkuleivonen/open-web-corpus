@@ -83,7 +83,7 @@ pub struct Offer<I> {
 
 impl<I> Offer<I> {
     pub fn takes(&self, job: Job) -> bool {
-        self.renders_pages || matches!(job, Job::Archive | Job::Index)
+        self.storage > 0 && (self.renders_pages || matches!(job, Job::Archive | Job::Index))
     }
 
     pub fn weight(&self, job: Job) -> u64 {
@@ -384,8 +384,9 @@ mod tests {
     fn unrestricted_questions_only_include_positive_offers_for_that_job() {
         let board = [
             offer("disk", 1, 0, 4),
-            offer("cpu", 0, 2, 4),
+            offer("cpu", 1, 2, 4),
             offer("no-ram", 1, 2, 0),
+            offer("leaving", 0, 2, 4),
         ];
         let ids = |job| {
             peers_for_everything(&weighted_peers(&board, job))
@@ -393,8 +394,8 @@ mod tests {
                 .map(|peer| *peer.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ids(Job::Archive), ["disk", "no-ram"]);
-        assert!(ids(Job::Index).is_empty());
+        assert_eq!(ids(Job::Archive), ["cpu", "disk", "no-ram"]);
+        assert_eq!(ids(Job::Index), ["cpu"]);
         assert_eq!(ids(Job::Dispatch), ["cpu"]);
         assert_eq!(ids(Job::Fetch), ["cpu"]);
     }
@@ -443,21 +444,6 @@ mod tests {
         assert!(moved > 0);
     }
 
-    #[test]
-    fn a_peer_that_offers_nothing_is_not_moved_up_for_its_fleet() {
-        let mut board = [
-            offer("a", 128, 1, 2),
-            offer("b", 128, 1, 2),
-            offer("empty", 0, 0, 0),
-        ];
-        board[2].fleet = "other";
-        for job in [Job::Archive, Job::Dispatch] {
-            for key in keys(50) {
-                assert_eq!(ranking_for(&board, job, key.as_bytes())[2], "empty");
-            }
-        }
-    }
-
     fn board(peers: &[(&'static str, u64)]) -> Vec<Peer<&'static str>> {
         peers
             .iter()
@@ -499,6 +485,14 @@ mod tests {
     fn one_peer_is_the_whole_ranking() {
         assert_eq!(ranking(&board(&[("a120", 1)]), b"example.com"), ["a120"]);
         assert!(ranking(&board(&[]), b"example.com").is_empty());
+    }
+
+    #[test]
+    fn a_peer_that_offers_no_storage_is_leaving_and_takes_no_work() {
+        let board = [offer("a", 10, 4, 8), offer("b", 0, 4, 8)];
+        for job in JOBS {
+            assert_eq!(ranking_for(&board, job, b"example.com"), ["a"]);
+        }
     }
 
     #[test]

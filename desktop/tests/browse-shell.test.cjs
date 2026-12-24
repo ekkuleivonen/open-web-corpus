@@ -164,13 +164,14 @@ async function mountBrowse(t, control, { browseFetchOptions } = {}) {
         },
       }),
     },
-    "@/features/network/network-switcher": {
-      NetworkSwitcher: () =>
+    "@/features/network/invitations": { InviteDialog: () => null, InviteSomeone: () => null },
+    "@/features/computers/menu": {
+      ComputersMenu: () =>
         createElement(
           "button",
           {
             type: "button",
-            "data-testid": "network-switcher",
+            "data-testid": "computers-menu",
           },
           "This computer",
         ),
@@ -413,8 +414,8 @@ test("ResearchHeader stays on top, Browse owns its toolbar with Back to Start Pa
   const ui = await mountBrowse(t, control);
   assert.ok(document.querySelector('[role="tablist"][aria-label="Research view"]'));
   assert.equal(document.querySelectorAll('[role="tablist"][aria-label="Research view"] [role="tab"]').length, 3);
-  assert.ok(document.querySelector('header [data-testid="network-switcher"]') === null);
-  assert.ok(document.querySelector('footer [data-testid="network-switcher"]'));
+  assert.ok(document.querySelector('header [data-testid="computers-menu"]') === null);
+  assert.ok(document.querySelector('footer [data-testid="computers-menu"]'));
 
   assert.ok(ui.headerInput() === null);
   assert.ok(ui.toolbar() === null);
@@ -1042,7 +1043,6 @@ test("navigation order, shortcuts, default redirect and native Go menu match Bro
       { command: "go-sql", to: "/sql", label: "SQL", key: "2" },
       { command: "go-agent", to: "/agent", label: "Agent", key: "3" },
       { command: "go-crawls", to: "/crawls", label: "Crawls", key: "4" },
-      { command: "go-peer", to: "/peer", label: "My fleet", key: "5" },
       { command: "go-logs", to: "/logs", label: "Logs", key: "6" },
       { command: "go-network", to: "/network", label: "Network", key: "7" },
       { command: "go-views", to: "/views", label: "Views", key: "8" },
@@ -1060,7 +1060,6 @@ test("navigation order, shortcuts, default redirect and native Go menu match Bro
     "@/features/network/network-screen": {},
     "@/features/crawls/crawls-screen": {},
     "@/features/logs/logs-screen": {},
-    "@/features/peer/peer-screen": {},
     "@/features/query/query-screen": {},
     "@/features/views/views-screen": {},
     "./shell": {},

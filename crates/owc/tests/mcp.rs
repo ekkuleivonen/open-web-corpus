@@ -552,7 +552,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             browser: Default::default(),
                             software_version: None,
                             solo: None,
-                            solo_import: None,
+                            moving: None,
                             connections: Default::default(),
                         }),
                     )

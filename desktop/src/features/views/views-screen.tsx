@@ -180,7 +180,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
       }
     >
       <div className="flex min-h-0 flex-1">
-        <aside aria-label="Fleet views" className="flex w-64 shrink-0 flex-col border-r bg-sidebar">
+        <aside aria-label="Views" className="flex w-64 shrink-0 flex-col border-r bg-sidebar">
           {views.length > 0 && (
             <div className="border-b p-2">
               <Input
@@ -317,7 +317,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                 >
                   <div className="min-w-0 space-y-0.5">
                     <p className="font-medium text-foreground">
-                      Delete <span className="type-telemetry">views.{deleteConfirm.name}</span> across your fleet?
+                      Delete <span className="type-telemetry">views.{deleteConfirm.name}</span> on all your computers?
                     </p>
                     {deleteConfirm.cascade && deleteConfirm.dependents.length > 0 && (
                       <p className="text-destructive-foreground">

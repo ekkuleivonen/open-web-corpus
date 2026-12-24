@@ -152,7 +152,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
           <CrawlStatus crawl={crawl} />
           {crawl.updated && <span className="text-muted-foreground"><Timestamp value={timestamp(crawl.updated)} now={now} /></span>}
         </div>
-        {stale && <p className="text-xs text-warning-foreground">Showing the last fleet crawl list.</p>}
+        {stale && <p className="text-xs text-warning-foreground">Showing the last list of crawls.</p>}
         <div className="grid grid-cols-3 gap-2 rounded-lg border border-border/60 bg-background/50 px-3 py-2.5 wrap-anywhere">
           {[["Saved", savedCount(crawl)], ["Indexed", indexedCount(crawl)], ["Limit", limit === null ? "—" : formatNumber(limit)]].map(([label, value]) => (
             <div key={label} className="space-y-0.5">
@@ -188,7 +188,7 @@ export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
           {starter === peer.peerId && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}
           {remote && <Button size="xs" variant="outline" aria-expanded={logs} onClick={() => showLogs(!logs)}>Starter logs</Button>}
         </div>
-        {starter && starter !== peer.peerId && !remote && <p className="text-xs">Starter logs unavailable outside your current fleet.</p>}
+        {starter && starter !== peer.peerId && !remote && <p className="text-xs">Logs are only available from your own computers.</p>}
       </InspectorSection>
       {logs && remote && <RemoteLogs member={{ ...scope, peerId: starter, fleetId: peer.fleetId }} />}
       <CaptureDetails scope={scope} crawl={crawl} fleet={peer.fleetId}>

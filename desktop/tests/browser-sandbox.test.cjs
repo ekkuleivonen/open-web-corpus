@@ -128,7 +128,8 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
     const { StatusBar } = loader({
       "@tanstack/react-router": { Link: "a" },
       "@/app/research": { useOptionalResearch: () => null },
-      "@/features/network/network-switcher": { NetworkSwitcher: () => null },
+      "@/features/network/invitations": { InviteDialog: () => null, InviteSomeone: () => null },
+    "@/features/computers/menu": { ComputersMenu: () => null },
       "@/features/network/queries": {
         useChoices: () => ({
           data: { selected: { ssh: null, data: null }, saved: [], generation: 3 },
@@ -152,8 +153,7 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
         }),
       },
       "@/lib/control": {},
-      "@/lib/store": { useStore: () => null },
-      "@/app/session": { lastActionError: {}, openSoloOnboarding: () => {} },
+      "@/app/session": { lastActionError: loader({})("@/lib/store").createStore(null) },
     })("@/app/status-bar");
     return renderToStaticMarkup(createElement(StatusBar));
   }
@@ -168,7 +168,7 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
 
   const readyHtml = renderStatus(completeWithoutSandbox);
   assert.match(readyHtml, /bg-success/);
-  assert.match(readyHtml, /Peer running/);
+  assert.match(readyHtml, />Running</);
 });
 
 test("BrowserStatusSection shows status details and toggles sandbox requirement", async (t) => {
@@ -217,7 +217,7 @@ test("BrowserStatusSection shows status details and toggles sandbox requirement"
     "./peer-action": { RunPeerAction: {} },
     "./queries": { useStatus: () => ({}) },
     "./remote": { RemoteControls: () => null },
-  })("@/features/peer/peer-screen");
+  })("@/features/peer/browser-status");
 
   const renderSection = (browser) =>
     act(async () =>

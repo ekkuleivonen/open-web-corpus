@@ -1111,7 +1111,7 @@ function viewToolTargetLabel(
   if (fallbackName && fallbackName.trim().length > 0) {
     return `views.${fallbackName.trim().replace(/^views\./, "")}`;
   }
-  return "fleet view";
+  return "view";
 }
 
 function viewToolSummary(

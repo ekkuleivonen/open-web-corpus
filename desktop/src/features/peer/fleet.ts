@@ -6,7 +6,6 @@ import {
   type Operation,
   type PeerDetails,
   type PeerStatus,
-  type Target,
 } from "@/lib/control";
 
 export function members(peer: PeerStatus) {
@@ -23,9 +22,9 @@ class UnsupportedProtocol extends Error {}
 export async function request(member: Member, operation: Operation) {
   const reply = await control.fleetPeer(member, operation);
   if (reply === "Rejected")
-    throw new Rejected("Could not verify both peers in this fleet. Check membership.");
+    throw new Rejected("It answered, but it isn’t one of your computers any more.");
   if (reply === "UnsupportedProtocol")
-    throw new UnsupportedProtocol("This peer doesn’t support this version of My fleet. Check for an OWC update.");
+    throw new UnsupportedProtocol("It has a different version of OWC.");
   if (reply === "Unreachable") throw new Unreachable("The peer didn’t answer.");
   if ("Failed" in reply) throw new Error(reply.Failed);
   if (reply.Details.peerId !== member.peerId) throw new Rejected("The peer ID changed.");
@@ -77,27 +76,4 @@ export function useKnownPeers(client: QueryClient) {
     [client],
   );
   return (member: Member) => known(client, member);
-}
-
-function sshKey(member: Member) {
-  return `ssh/${member.networkId}/${member.fleetId}/${member.peerId}`;
-}
-
-export function rememberSSH(member: Member, target: Target) {
-  try {
-    localStorage.setItem(sshKey(member), JSON.stringify(target));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function savedSSH(member: Member): Target | undefined {
-  try {
-    const target = JSON.parse(localStorage.getItem(sshKey(member)) ?? "null");
-    if (typeof target?.ssh === "string" && (target.data === null || typeof target.data === "string"))
-      return target;
-  } catch {
-    return undefined;
-  }
 }

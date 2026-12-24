@@ -10,9 +10,9 @@ import { Timestamp } from "@/components/timestamp";
 import { TileBar } from "@/components/tile-meters";
 import { WorldMap } from "@/components/world-map";
 import { InviteSomeone } from "@/features/network/invitations";
-import { Heading, RemoteSolo, SetupColumn, SetupFlow } from "@/features/network/setup";
+import { Heading, JoinNetwork, SetupColumn } from "@/features/network/setup";
 import { useStatus } from "@/features/peer/queries";
-import { control, type NetworkStatus, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
+import { control, type PeerReport as Report, type NetworkView, type Scope } from "@/lib/control";
 import { copyText } from "@/lib/native";
 import { useStore } from "@/lib/store";
 import { amount, count, formatNumber, networkLabel } from "@/lib/text";
@@ -28,9 +28,31 @@ export function NetworkScreen() {
   const status = useStatus();
   const joining = useStore(joiningIn);
   if (!status.isSuccess || !status.data.peer) return null;
-  const { peer, generation, network, ssh } = status.data;
-  if (peer.solo) return <SoloNetwork status={status.data} />;
-  if (joining === generation && !ssh) return <JoinAnother generation={generation} name={network} />;
+  const { peer, generation, network } = status.data;
+  if (peer.solo || joining === generation)
+    return (
+      <Screen
+        title="Network"
+        actions={peer.solo ? <InviteSomeone /> : undefined}
+      >
+        <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
+          <SetupColumn>
+            <JoinNetwork
+              generation={generation}
+              leave={peer.solo ? undefined : () => joiningIn.set(null)}
+              joined={() => joiningIn.set(null)}
+            >
+              <Heading>{peer.solo ? "Join a network" : "Join another network"}</Heading>
+              {!peer.solo && (
+                <p className="text-muted-foreground">
+                  Your computers leave {network} and bring the pages they fetched.
+                </p>
+              )}
+            </JoinNetwork>
+          </SetupColumn>
+        </div>
+      </Screen>
+    );
   return (
     <Network
       key={`${generation}/${peer.networkId}`}
@@ -38,51 +60,7 @@ export function NetworkScreen() {
       name={network}
       fleetId={peer.fleetId}
       removed={peer.removed}
-      local={!ssh}
     />
-  );
-}
-
-function SoloNetwork({ status }: { status: NetworkStatus }) {
-  const [page, open] = useState<"join" | "create">("join");
-  return (
-    <Screen title="Network">
-      {status.ssh ? (
-        <RemoteSolo ssh={status.ssh} />
-      ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
-          <SetupColumn>
-            <SetupFlow
-              key={page}
-              page={page}
-              generation={status.generation}
-              leave={page === "create" ? () => open("join") : undefined}
-              startOwn={() => open("create")}
-            >
-              <Heading>{page === "create" ? "Start your own network" : "You’re on your own. Join a network."}</Heading>
-            </SetupFlow>
-          </SetupColumn>
-        </div>
-      )}
-    </Screen>
-  );
-}
-
-function JoinAnother({ generation, name }: { generation: number; name: string }) {
-  return (
-    <Screen title="Network">
-      <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
-        <SetupColumn>
-          <SetupFlow page="join" generation={generation} leave={() => joiningIn.set(null)}>
-            <Heading>Join another network</Heading>
-            <p className="text-muted-foreground">
-              A computer is in one network at a time. Joining another deletes this computer’s peer in {name}. You’ll
-              see what goes before anything happens.
-            </p>
-          </SetupFlow>
-        </SetupColumn>
-      </div>
-    </Screen>
   );
 }
 
@@ -91,13 +69,11 @@ function Network({
   name,
   fleetId,
   removed,
-  local,
 }: {
   scope: Scope;
   name: string;
   fleetId: string;
   removed: string[];
-  local: boolean;
 }) {
   const query = useQuery({
     queryKey: ["peer-reports", scope],
@@ -111,7 +87,6 @@ function Network({
   const filteredReports = query.data
     ? query.data.reports.filter((report) => !excluded.has(report.peer_id))
     : null;
-  const isSolo = Boolean(query.data && !query.data.neighbours && filteredReports && filteredReports.length <= 1);
   return (
     <Screen title="Network" subtitle={networkLabel(name, scope.networkId)} actions={<>
       <Button
@@ -125,19 +100,17 @@ function Network({
         <Copy className="size-3" />
         Copy network ID
       </Button>
-      {local && (
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          onClick={() => joiningIn.set(scope.generation)}
-          className="text-muted-foreground hover:text-foreground"
-        >
-          <Mail className="size-3" />
-          Join another network…
-        </Button>
-      )}
-      {!isSolo && <InviteSomeone />}
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        onClick={() => joiningIn.set(scope.generation)}
+        className="text-muted-foreground hover:text-foreground"
+      >
+        <Mail className="size-3" />
+        Join another network…
+      </Button>
+      <InviteSomeone />
       <RefreshButton busy={query.isFetching} onClick={() => void query.refetch()} />
     </>}>
       {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
@@ -148,7 +121,7 @@ function Network({
 }
 
 function statement(reports: Report[]) {
-  return `${count(reports.length, "peer")} from ${count(new Set(reports.map((r) => r.fleet_id)).size, "fleet")}`;
+  return `${count(reports.length, "peer")} from ${count(new Set(reports.map((r) => r.fleet_id)).size, "person", "people")}`;
 }
 
 function GrowNetworkCard() {
@@ -157,7 +130,7 @@ function GrowNetworkCard() {
       <div className="space-y-1">
         <h2 className="text-base font-semibold tracking-tight text-foreground">Running on this computer only</h2>
         <p className="text-xs text-muted-foreground">
-          Invite someone, or add your own computers from My fleet.
+          Invite someone, or add another computer of yours at the bottom right.
         </p>
       </div>
       <div className="grid gap-3 @xl:grid-cols-3">
@@ -188,9 +161,6 @@ function GrowNetworkCard() {
             Browse, run SQL and ask Agent over the same archive together.
           </p>
         </div>
-      </div>
-      <div className="flex flex-wrap items-start gap-2 pt-1">
-        <InviteSomeone />
       </div>
     </section>
   );
@@ -429,7 +399,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
             <Input
               type="search"
               aria-label="Filter peers"
-              placeholder="Filter by peer ID, fleet, country, version or connection…"
+              placeholder="Filter by peer ID, owner, country, version or connection…"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
               className="h-7 max-w-sm text-xs"
@@ -454,7 +424,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
             <thead className={note}>
               <tr>
                 <th className="text-left">Peer</th>
-                <th className="pl-4 text-left">Fleet</th>
+                <th className="pl-4 text-left">Owner</th>
                 <th className="pl-4 text-left">Country</th>
                 <th className="pl-4 text-left">Version</th>
                 <th className="pl-4 text-left">Connection</th>
@@ -492,7 +462,7 @@ function BoardPeers({ reports, connected, fleetId }: { reports: Report[]; connec
                       <Copy className="size-3 opacity-45" />
                     </button>
                     {report.fleet_id === fleetId && (
-                      <span className="ml-1.5 font-sans text-[11px] font-medium text-foreground">My fleet</span>
+                      <span className="ml-1.5 font-sans text-[11px] font-medium text-foreground">Yours</span>
                     )}
                   </td>
                   <td className="text-left">{report.contribution.ip_country ?? "—"}</td>

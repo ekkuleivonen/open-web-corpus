@@ -13,6 +13,7 @@ export function useChangeConnection(mutationKey?: typeof replacingPeer) {
   const client = useQueryClient();
   return useMutation({
     mutationKey,
+    meta: { inlineError: true },
     networkMode: "always",
     mutationFn: (change: () => Promise<Choices>) => change(),
     onSuccess: (choices) => client.setQueryData(choicesKey, choices),

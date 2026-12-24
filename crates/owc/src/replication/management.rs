@@ -41,6 +41,21 @@ impl ProtocolHandler for Management {
     }
 }
 
+fn computer_name() -> String {
+    let system = rustix::system::uname();
+    let name = system.nodename().to_string_lossy();
+    let name = name.strip_suffix(".local").unwrap_or(&name);
+    let profile = Profile {
+        name: name.to_owned(),
+        ..Profile::default()
+    };
+    if profile.valid() {
+        profile.name
+    } else {
+        String::new()
+    }
+}
+
 impl Replication {
     async fn answer_fleet(self: &Arc<Self>, conn: Connection) -> Result<()> {
         let peer = conn.remote_id();
@@ -241,6 +256,12 @@ impl Replication {
         }
     }
 
+    fn save_limits(&self, limits: &crate::Limits) -> Result<(), String> {
+        disk::save(&self.dir.join("contribution.json"), limits).map_err(|_| SETTINGS)?;
+        self.limits_changed.notify_one();
+        Ok(())
+    }
+
     fn details(&self, peer: EndpointId, operation: Operation) -> Result<Details, String> {
         let profile = self.dir.join("peer-profile.json");
         let measured = Capacity::measure(&self.dir);
@@ -265,12 +286,17 @@ impl Replication {
                     disk_bytes,
                 } => {
                     limits.edit(&recommended, cpu_millicores, memory_bytes, disk_bytes)?;
-                    disk::save(&self.dir.join("contribution.json"), &limits)
-                        .map_err(|_| SETTINGS)?;
-                    self.limits_changed.notify_one();
+                    self.save_limits(&limits)?;
+                }
+                Operation::Leave => {
+                    limits.disk_bytes = Some(0);
+                    self.save_limits(&limits)?;
                 }
             }
-            let value = disk::read::<Profile>(&profile).map_err(|_| SETTINGS)?;
+            let mut value = disk::read::<Profile>(&profile).map_err(|_| SETTINGS)?;
+            if value.name.is_empty() {
+                value.name = computer_name();
+            }
             if !value.valid() {
                 return Err(SETTINGS.into());
             }
@@ -308,6 +334,10 @@ impl Replication {
                 .collect(),
             logs,
             stored_bytes,
+            sites_held: self
+                .archive_writer()
+                .ok()
+                .map(|writer| writer.with_store(|store| store.sites_held() as u64)),
         })
     }
 }

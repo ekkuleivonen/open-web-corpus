@@ -71,6 +71,8 @@ pub enum Operation {
         #[n(2)]
         disk_bytes: Limit,
     },
+    #[n(3)]
+    Leave,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
@@ -100,6 +102,8 @@ pub struct Details {
     pub logs: Option<Vec<String>>,
     #[n(11)]
     pub stored_bytes: u64,
+    #[n(12)]
+    pub sites_held: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]

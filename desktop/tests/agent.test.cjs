@@ -2732,7 +2732,7 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
   const deleteCard = document.querySelector('section[aria-label="Delete view approval for views.ok_pages"]');
   assert.ok(deleteCard !== null);
   assert.match(deleteCard.textContent, /Delete views\.ok_pages & dependents/);
-  assert.match(deleteCard.textContent, /Removes views\.ok_pages and any dependent views across your fleet\./);
+  assert.match(deleteCard.textContent, /Removes views\.ok_pages and any dependent views on all your computers\./);
 
   await ui.click("Decline");
   assert.deepEqual(ui.mockAgent.calls.respondPermission[1], {

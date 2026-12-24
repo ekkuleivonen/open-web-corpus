@@ -45,7 +45,7 @@ import type { OmniboxHit, OmniboxReply, QueryResult } from "@/lib/control";
 import { formatSql } from "@/lib/sql";
 
 export type ResearchView = "browse" | "sql" | "agent";
-export type OperationalView = "crawls" | "peer" | "logs" | "network" | "views";
+export type OperationalView = "crawls" | "logs" | "network" | "views";
 
 export type BrowseHistory = HistoryState;
 

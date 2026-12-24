@@ -158,7 +158,7 @@ pub struct StatusInfo {
     #[n(17)]
     pub solo: Option<bool>,
     #[n(18)]
-    pub solo_import: Option<SoloImportStatus>,
+    pub moving: Option<MoveStatus>,
     #[n(19)]
     #[cbor(default)]
     pub connections: std::collections::BTreeMap<String, crate::reports::Connection>,
@@ -175,7 +175,7 @@ impl StatusInfo {
 )]
 #[cbor(map)]
 #[serde(rename_all = "camelCase")]
-pub struct SoloImportStatus {
+pub struct MoveStatus {
     #[n(0)]
     pub imported: u64,
     #[n(1)]

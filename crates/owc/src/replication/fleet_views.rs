@@ -340,7 +340,7 @@ impl Replication {
         Ok(outcome)
     }
 
-    pub(crate) async fn import_solo_views(
+    pub(crate) async fn import_views(
         &self,
         incoming: Vec<StoredView>,
     ) -> Result<Vec<String>, ViewError> {

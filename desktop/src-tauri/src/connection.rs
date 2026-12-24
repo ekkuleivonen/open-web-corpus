@@ -39,6 +39,17 @@ impl Target {
 pub struct Connection {
     pub target: Target,
     pub(crate) peer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pending: Option<Pending>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) name: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pending {
+    Move,
+    Remove,
 }
 
 struct Selection {
@@ -280,6 +291,8 @@ impl Session {
         let found = Connection {
             target: target.clone(),
             peer_id: info.peer_id.clone(),
+            pending: None,
+            name: None,
         };
         if check && self.0.saved.as_ref() != Some(&found) {
             return Err(MISMATCH.into());
@@ -400,6 +413,14 @@ impl Connections {
                     .map(|c| c.target.clone());
             }
         }
+        let remote = book.selected.as_ref().is_some_and(|t| t.ssh.is_some());
+        if remote {
+            book.selected = book
+                .saved
+                .iter()
+                .find(|c| c.target == Target::local())
+                .map(|c| c.target.clone());
+        }
         let selected = book.selected.clone();
         let state = Self {
             path,
@@ -410,7 +431,7 @@ impl Connections {
                 generation: 0,
             }),
         };
-        state.replace(selected, None, None, None, dropped)?;
+        state.replace(selected, None, None, None, dropped || remote)?;
         Ok(state)
     }
 
@@ -481,11 +502,7 @@ impl Connections {
             .clone()
             .filter(|t| t.ssh.is_none() || book.saved.iter().any(|c| &c.target == t));
         if persist {
-            let parent = self.path.parent().unwrap();
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            let file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-            serde_json::to_writer(&file, &book).map_err(|e| e.to_string())?;
-            file.persist(&self.path).map_err(|e| e.to_string())?;
+            self.write(&book)?;
         }
         if let Some(old) = inner.active.take() {
             old.close();
@@ -514,16 +531,71 @@ impl Connections {
         }
     }
 
-    pub fn check_update(&self, generation: u64, ssh: &str) -> Result<(), String> {
-        self.check_generation(generation)?;
-        if self
-            .snapshot()
-            .saved
-            .iter()
-            .any(|c| c.target.ssh.as_deref() == Some(ssh) && c.target.data.is_some())
+    pub(crate) fn change_saved(
+        &self,
+        generation: u64,
+        change: impl FnOnce(&mut Vec<Connection>),
+    ) -> Result<Choices, String> {
         {
-            return Err("This computer has a saved custom data folder. Check every data folder and update manually.".into());
+            let mut inner = self.inner.lock().unwrap();
+            if inner.generation != generation {
+                return Err(CHANGED.into());
+            }
+            let mut saved = inner.book.saved.clone();
+            change(&mut saved);
+            let book = Book {
+                saved,
+                selected: inner.book.selected.clone(),
+            };
+            self.write(&book)?;
+            inner.book = book;
         }
+        Ok(self.snapshot())
+    }
+
+    pub(crate) fn record(
+        &self,
+        generation: u64,
+        here: String,
+        added: Option<Connection>,
+    ) -> Result<Choices, String> {
+        self.change_saved(generation, |saved| {
+            if let Some(added) = added {
+                saved.retain(|c| c.target != added.target && c.peer_id != added.peer_id);
+                saved.push(added);
+            }
+        })?;
+        let local = Connection {
+            target: Target::local(),
+            peer_id: here,
+            pending: None,
+            name: None,
+        };
+        if !self.snapshot().saved.contains(&local) {
+            self.replace(
+                Some(Target::local()),
+                Some(local),
+                None,
+                Some(generation),
+                true,
+            )?;
+        }
+        Ok(self.snapshot())
+    }
+
+    pub(crate) fn forget_local(&self, generation: u64) -> Result<Choices, String> {
+        let saved = self.snapshot().saved;
+        let local = saved.iter().find(|c| c.target == Target::local());
+        self.replace(None, None, local, Some(generation), true)?;
+        self.change_saved(self.snapshot().generation, Vec::clear)
+    }
+
+    fn write(&self, book: &Book) -> Result<(), String> {
+        let parent = self.path.parent().unwrap();
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let file = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&file, book).map_err(|e| e.to_string())?;
+        file.persist(&self.path).map_err(|e| e.to_string())?;
         Ok(())
     }
 
@@ -641,35 +713,6 @@ pub fn forget_connection(
     connection: Connection,
 ) -> Result<Choices, String> {
     state.forget(generation, &connection)?;
-    Ok(state.snapshot())
-}
-
-#[tauri::command]
-pub async fn save_connection(
-    state: State<'_, Connections>,
-    generation: u64,
-    connection: Connection,
-) -> Result<Choices, String> {
-    let target = &connection.target;
-    let found = if target.ssh.is_none() {
-        if target.data.is_some() {
-            return Err("Use the local data folder.".into());
-        }
-        crate::reads::local_peer(&state.local_data_dir()).await?
-    } else {
-        crate::reads::find(target).await?
-    }
-    .ok_or(MISMATCH)?;
-    if found.peer_id != connection.peer_id {
-        return Err(MISMATCH.into());
-    }
-    state.replace(
-        Some(target.clone()),
-        Some(connection),
-        None,
-        Some(generation),
-        true,
-    )?;
     Ok(state.snapshot())
 }
 

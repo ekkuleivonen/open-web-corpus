@@ -72,7 +72,7 @@ export function UpdatePillView({
           onClick={onApply}
           title={
             update.triggeredByFleet
-              ? `Your fleet moved to v${update.latestVersion}. Click to restart and finish updating.`
+              ? `Your other computers moved to v${update.latestVersion}. Click to restart and finish updating.`
               : `v${update.latestVersion} is ready. Click to restart and finish updating.`
           }
           className="flex shrink-0 items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"

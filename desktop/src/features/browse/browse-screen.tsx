@@ -10,8 +10,8 @@ import {
   isBlankBrowse,
   researchElementId,
 } from "@/app/research-state";
+import { openDialog } from "@/features/computers/list";
 import { joiningIn } from "@/app/session";
-import { useChoices } from "@/features/network/queries";
 import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import {
   CorpusTelemetry,
@@ -203,7 +203,6 @@ function BrowseContent({
   const toolbarInputRef = useRef<HTMLInputElement | null>(null);
   const corpus = useStartPageCorpus(scope, active && blank);
   const liveChips = buildBrowseCorpusChips(corpus);
-  const remote = !!useChoices().data?.selected?.ssh;
   const isSinglePeerNetwork = !corpus.solo && corpus.boardPeers !== null && corpus.boardPeers <= 1;
 
   useEffect(() => {
@@ -392,26 +391,22 @@ function BrowseContent({
                         <span>Running on one computer only.</span>
                         <button
                           type="button"
-                          onClick={() => openOperational("network")}
+                          onClick={() => openDialog.set({ add: null })}
                           className="font-medium text-info-foreground hover:underline"
                         >
-                          Add a peer for backups & faster crawls
+                          Add another for backups & faster crawls
                         </button>
-                        {!remote && (
-                          <>
-                            <span aria-hidden className="text-border">·</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                joiningIn.set(scope.generation);
-                                openOperational("network");
-                              }}
-                              className="hover:text-foreground hover:underline"
-                            >
-                              Have an invitation?
-                            </button>
-                          </>
-                        )}
+                        <span aria-hidden className="text-border">·</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            joiningIn.set(scope.generation);
+                            openOperational("network");
+                          }}
+                          className="hover:text-foreground hover:underline"
+                        >
+                          Have an invitation?
+                        </button>
                       </div>
                     )}
                   </div>

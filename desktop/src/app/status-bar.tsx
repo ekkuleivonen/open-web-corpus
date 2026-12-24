@@ -1,27 +1,25 @@
-import { Link } from "@tanstack/react-router";
 import { UserPlus, X } from "lucide-react";
 import { useOptionalResearch } from "@/app/research";
 import { PeerClusterTiles } from "@/components/tile-meters";
-import { NetworkSwitcher } from "@/features/network/network-switcher";
-import { useChoices } from "@/features/network/queries";
+import { openDialog } from "@/features/computers/list";
+import { ComputersMenu } from "@/features/computers/menu";
+import { InviteDialog } from "@/features/network/invitations";
 import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
-import { count, networkLabel } from "@/lib/text";
+import { count, formatNumber, networkLabel } from "@/lib/text";
 import { lastActionError } from "@/app/session";
 
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
-  const choices = useChoices().data;
   const actionError = useStore(lastActionError);
   const research = useOptionalResearch();
   const peer = data?.peer;
   const network = data?.network;
   const isSolo = Boolean(peer?.solo);
-  const isLocalSolo = isSolo && !choices?.selected?.ssh;
-  const soloImport = peer?.soloImport ?? null;
-  const skippedViews = soloImport?.skippedViews ?? [];
+  const moving = peer?.moving ?? null;
+  const skippedViews = moving?.skippedViews ?? [];
   const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
 
   const sandboxBlocked = isBrowserSandboxBlocked(peer?.browser);
@@ -46,43 +44,35 @@ export function StatusBar() {
       />
       <span className="font-mono text-[10.5px] tracking-[0.04em] uppercase text-foreground/85">
         {isPending
-          ? "Asking the peer…"
+          ? "Checking…"
           : isError
-            ? "Peer unreachable"
+            ? "Not answering"
             : checkingBrowser
               ? "Checking browser…"
               : sandboxBlocked
                 ? "Browser sandbox blocked"
                 : peer
-                  ? isSolo
-                    ? "Running"
-                    : "Peer running"
-                  : "No peer running"}
+                  ? "Running"
+                  : "Not running"}
       </span>
     </>
   );
 
   return (
     <footer className="type-telemetry flex h-6 shrink-0 items-center gap-2.5 overflow-hidden border-t bg-sidebar px-3 text-[11px] whitespace-nowrap text-muted-foreground">
-      {research ? (
-        <button
-          type="button"
-          onClick={() => research.openOperational("peer")}
-          className="flex shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap hover:text-foreground"
-        >
-          {peerLabel}
-        </button>
-      ) : (
-        <Link to="/peer" className="flex shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap hover:text-foreground">
-          {peerLabel}
-        </Link>
-      )}
+      <button
+        type="button"
+        onClick={() => peer && openDialog.set({ peerId: peer.peerId })}
+        className="flex shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap hover:text-foreground"
+      >
+        {peerLabel}
+      </button>
       {peer && (
         <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
           {isSolo ? (
             <span className="flex min-w-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-              {isLocalSolo && research ? (
+              {research && (
                 <button
                   type="button"
                   onClick={() => research.openOperational("network")}
@@ -93,10 +83,6 @@ export function StatusBar() {
                     Join a network
                   </span>
                 </button>
-              ) : (
-                <span className="font-sans text-[11px] tracking-normal text-muted-foreground">
-                  Not in a network
-                </span>
               )}
             </span>
           ) : (
@@ -117,7 +103,7 @@ export function StatusBar() {
                       {peer.boardPeers <= 1 && noNeighbours ? (
                         <>
                           <UserPlus className="size-3 text-info-foreground" />
-                          <span className="font-sans font-medium tracking-normal text-info-foreground">Invite a peer</span>
+                          <span className="font-sans font-medium tracking-normal text-info-foreground">Invite someone</span>
                         </>
                       ) : (
                         <span>{count(peer.boardPeers, "peer")}</span>
@@ -136,21 +122,21 @@ export function StatusBar() {
               <span className="whitespace-nowrap font-sans text-[11px] tracking-normal">Looking for other peers</span>
             </span>
           )}
-          {soloImport && (
+          {moving && (
             <span className="flex shrink-0 items-center gap-2.5">
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
               <span
-                role={soloImport.error ? "alert" : "status"}
+                role={moving.error ? "alert" : "status"}
                 title={
                   skippedViews.length > 0
-                    ? `Skipped views (existing fleet views kept): ${skippedViews.join(", ")}`
+                    ? `Views with a name that was taken: ${skippedViews.join(", ")}`
                     : undefined
                 }
-                className={`whitespace-nowrap font-sans text-[11px] tracking-normal ${soloImport.error ? "text-warning-foreground" : "text-info-foreground"}`}
+                className={`whitespace-nowrap font-sans text-[11px] tracking-normal ${moving.error ? "text-warning-foreground" : "text-info-foreground"}`}
               >
-                {soloImport.error
-                  ? `Moving captures paused: ${soloImport.error}`
-                  : `Moving your captures (${soloImport.imported}/${soloImport.total})…`}
+                {moving.error
+                  ? `Moving your pages paused: ${moving.error}`
+                  : `Moving your pages (${formatNumber(moving.imported)} of ${formatNumber(moving.total)})…`}
                 {skippedViews.length > 0 && ` · Skipped views: ${skippedViews.join(", ")}`}
               </span>
             </span>
@@ -190,7 +176,8 @@ export function StatusBar() {
         )}
         <UpdatePill peerVersion={peer?.softwareVersion} />
         <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
-        <NetworkSwitcher />
+        <ComputersMenu />
+        {data && peer && <InviteDialog alone={isSolo} generation={data.generation} />}
       </span>
     </footer>
   );

@@ -1,14 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::EndpointId;
-use owc_control::SoloImportStatus;
-use owc_crawl::{CrawlStore, Signal};
+use owc_control::MoveStatus;
+use owc_crawl::Signal;
 use owc_keys::replace_private;
-use owc_store::{CaptureRecord, Segment, SignedCapture, scan_capture_ranges, signed_capture};
+use owc_store::{
+    CaptureRecord, FormerPeer, Segment, SignedCapture, scan_capture_ranges, signed_capture,
+};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
@@ -16,6 +18,7 @@ use url::Url;
 
 use crate::discovery::Discovery;
 use crate::network::Membership;
+use crate::replication::fleet::Fleets;
 use crate::replication::fleet_views::{StoredView, ViewError};
 
 pub const STAGED_DIR: &str = "solo-import";
@@ -28,9 +31,11 @@ const MAX_CAPTURE_ATTEMPTS: usize = 4;
 const DEFERRED_CHUNK_PAUSE: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SoloImportManifest {
+pub struct MoveManifest {
     pub source_peer: EndpointId,
     pub source_network_id: [u8; 32],
+    #[serde(default)]
+    pub source_fleet_id: Option<EndpointId>,
     pub target_peer: EndpointId,
     pub target_network_id: [u8; 32],
     pub target_fleet_id: EndpointId,
@@ -48,7 +53,7 @@ pub fn staged_dir(data: &Path) -> PathBuf {
     data.join(STAGED_DIR)
 }
 
-pub fn write_manifest(dir: &Path, manifest: &SoloImportManifest) -> Result<(), String> {
+pub fn write_manifest(dir: &Path, manifest: &MoveManifest) -> Result<(), String> {
     let bytes = serde_json::to_vec(manifest).map_err(|e| e.to_string())?;
     replace_private(&dir.join(MANIFEST_FILE), &bytes).map_err(|e| e.to_string())
 }
@@ -61,7 +66,7 @@ pub fn remove_manifest(dir: &Path) -> Result<(), String> {
     }
 }
 
-pub fn read_manifest(dir: &Path) -> Result<Option<SoloImportManifest>, String> {
+pub fn read_manifest(dir: &Path) -> Result<Option<MoveManifest>, String> {
     let path = dir.join(MANIFEST_FILE);
     match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -72,13 +77,16 @@ pub fn read_manifest(dir: &Path) -> Result<Option<SoloImportManifest>, String> {
     }
 }
 
-pub fn seal_solo_store(peer_dir: &Path) -> Result<(), String> {
+pub fn seal_store(peer_dir: &Path) -> Result<(), String> {
     let (_, _, mut store) = Membership::open_store(peer_dir)?;
+    for segment in store.segments() {
+        store.seal_site(&segment.site).map_err(|e| e.to_string())?;
+    }
     while store.seal().map_err(|e| e.to_string())?.is_some() {}
     Ok(())
 }
 
-pub fn disk_status(data: &Path) -> Option<SoloImportStatus> {
+pub fn disk_status(data: &Path) -> Option<MoveStatus> {
     let staged = staged_dir(data);
     if !staged.exists() {
         return None;
@@ -89,24 +97,24 @@ pub fn disk_status(data: &Path) -> Option<SoloImportStatus> {
         .filter_map(|path| fs::metadata(path).ok().map(|m| m.len()))
         .sum();
     match read_manifest(&staged) {
-        Ok(Some(manifest)) => Some(SoloImportStatus {
+        Ok(Some(manifest)) => Some(MoveStatus {
             imported: manifest.imported_captures,
             total: manifest.total_captures,
             bytes_remaining,
             skipped_views: manifest.skipped_views,
             error: None,
         }),
-        Ok(None) => Some(SoloImportStatus {
+        Ok(None) => Some(MoveStatus {
             imported: 0,
             total: 0,
             bytes_remaining,
             skipped_views: Vec::new(),
             error: Some(format!(
-                "{} is missing its solo import manifest",
+                "{} is missing its moving manifest",
                 staged.display()
             )),
         }),
-        Err(error) => Some(SoloImportStatus {
+        Err(error) => Some(MoveStatus {
             imported: 0,
             total: 0,
             bytes_remaining,
@@ -193,18 +201,38 @@ fn verify_chunk_hash(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let expected = blake3::Hash::from_hex(stem)
         .map_err(|_| format!("invalid archive hash filename {}", path.display()))?;
     if blake3::hash(bytes) != expected {
-        return Err(format!("damaged solo archive chunk {}", path.display()));
+        return Err(format!("damaged old archive chunk {}", path.display()));
     }
     Ok(())
 }
 
-fn verify_source(record: &CaptureRecord, manifest: &SoloImportManifest) -> Result<(), String> {
-    if *record.peer != *manifest.source_peer.as_bytes()
-        || *record.network_id != manifest.source_network_id
-    {
-        return Err("solo archive contains a capture from a different peer or network".into());
+fn is_mine(record: &CaptureRecord, manifest: &MoveManifest) -> Result<bool, String> {
+    if *record.network_id != manifest.source_network_id {
+        return Err("the old archive contains a capture from a different network".into());
     }
-    Ok(())
+    Ok(match manifest.source_fleet_id {
+        Some(fleet) => *record.fleet_id == *fleet.as_bytes(),
+        None => *record.peer == *manifest.source_peer.as_bytes(),
+    })
+}
+
+struct FormerPeers {
+    same_fleet: bool,
+    fleets: Arc<Fleets>,
+    known: Mutex<BTreeMap<[u8; 32], Arc<FormerPeer>>>,
+}
+
+impl FormerPeers {
+    fn of(&self, record: &CaptureRecord) -> Result<Arc<FormerPeer>, String> {
+        let mut known = self.known.lock().unwrap();
+        if let Some(former) = known.get(&*record.peer) {
+            return Ok(former.clone());
+        }
+        let peer = EndpointId::from_bytes(&record.peer).map_err(|e| e.to_string())?;
+        let former = Arc::new(self.fleets.former_peer(peer).map_err(|e| e.to_string())?);
+        known.insert(*record.peer, former.clone());
+        Ok(former)
+    }
 }
 
 struct PlannedChunk {
@@ -223,8 +251,8 @@ struct Plan {
 
 fn build_plan(
     staged: &Path,
-    manifest: &SoloImportManifest,
-    crawl_store: &CrawlStore,
+    manifest: &MoveManifest,
+    former: &FormerPeers,
     shutdown: &watch::Receiver<Signal>,
 ) -> Result<Option<Plan>, String> {
     let mut follows_map = load_follows_map(staged)?;
@@ -247,7 +275,9 @@ fn build_plan(
         let mut captures = Vec::new();
         let mut site = String::new();
         for entry in scanned {
-            verify_source(&entry.record, manifest)?;
+            if !is_mine(&entry.record, manifest)? {
+                continue;
+            }
             if !seen_in_chunk.insert(entry.capture_id) {
                 continue;
             }
@@ -290,13 +320,7 @@ fn build_plan(
         if is_shutdown(shutdown) {
             return Ok(None);
         }
-        resolve_new_id(
-            id,
-            &records_by_id,
-            crawl_store,
-            &mut follows_map,
-            &mut visiting,
-        )?;
+        resolve_new_id(id, &records_by_id, former, &mut follows_map, &mut visiting)?;
     }
 
     let persisted_follows: BTreeMap<[u8; 32], [u8; 32]> = follows_map
@@ -318,7 +342,7 @@ fn build_plan(
 fn resolve_new_id(
     id: [u8; 32],
     records: &BTreeMap<[u8; 32], CaptureRecord>,
-    crawl_store: &CrawlStore,
+    former: &FormerPeers,
     map: &mut BTreeMap<[u8; 32], [u8; 32]>,
     visiting: &mut BTreeSet<[u8; 32]>,
 ) -> Result<Option<[u8; 32]>, String> {
@@ -329,7 +353,7 @@ fn resolve_new_id(
         return Ok(None);
     };
     if !visiting.insert(id) {
-        return Err("redirect cycle in solo archive".into());
+        return Err("redirect cycle in old archive".into());
     }
     let remapped_follows = match record.follows {
         Some(prev) => {
@@ -337,31 +361,34 @@ fn resolve_new_id(
             if let Some(&mapped) = map.get(&prev) {
                 Some(mapped)
             } else {
-                resolve_new_id(prev, records, crawl_store, map, visiting)?
+                resolve_new_id(prev, records, former, map, visiting)?
             }
         }
         None => None,
     };
     visiting.remove(&id);
-    let new_id =
-        crawl_store.with_store(|store| store.imported_capture_id(record, remapped_follows));
+    let new_id = if former.same_fleet {
+        id
+    } else {
+        former.of(record)?.capture_id(record, remapped_follows)
+    };
     map.insert(id, new_id);
     Ok(Some(new_id))
 }
 
-fn set_status(discovery: &Discovery, status: Option<SoloImportStatus>) {
-    *discovery.solo_import.lock().unwrap() = status;
+fn set_status(discovery: &Discovery, status: Option<MoveStatus>) {
+    *discovery.moving.lock().unwrap() = status;
 }
 
 fn update_status(
     discovery: &Discovery,
-    manifest: &SoloImportManifest,
+    manifest: &MoveManifest,
     bytes_remaining: u64,
     error: Option<String>,
 ) {
     set_status(
         discovery,
-        Some(SoloImportStatus {
+        Some(MoveStatus {
             imported: manifest.imported_captures,
             total: manifest.total_captures,
             bytes_remaining,
@@ -386,7 +413,7 @@ async fn wait_backoff(backoff: &mut Duration, shutdown: &mut watch::Receiver<Sig
 
 async fn migrate_views(
     staged: &Path,
-    manifest: &mut SoloImportManifest,
+    manifest: &mut MoveManifest,
     discovery: &Discovery,
     bytes_remaining: u64,
     shutdown: &mut watch::Receiver<Signal>,
@@ -399,16 +426,16 @@ async fn migrate_views(
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(views) => views,
             Err(error) => {
-                let msg = format!("reading solo views: {error}");
-                tracing::error!(error = %msg, "solo import failed");
+                let msg = format!("reading views: {error}");
+                tracing::error!(error = %msg, "moving pages failed");
                 update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                 return Some(msg);
             }
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => {
-            let msg = format!("reading solo views: {error}");
-            tracing::error!(error = %msg, "solo import failed");
+            let msg = format!("reading views: {error}");
+            tracing::error!(error = %msg, "moving pages failed");
             update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
             return Some(msg);
         }
@@ -419,7 +446,7 @@ async fn migrate_views(
             return None;
         }
         let outcome = tokio::select! {
-            result = discovery.replication.import_solo_views(views.clone()) => result,
+            result = discovery.replication.import_views(views.clone()) => result,
             _ = shutdown.changed() => return None,
         };
         match outcome {
@@ -427,8 +454,8 @@ async fn migrate_views(
                 manifest.views_done = true;
                 manifest.skipped_views = skipped;
                 if let Err(error) = write_manifest(staged, manifest) {
-                    let msg = format!("saving solo import state: {error}");
-                    tracing::error!(error = %msg, "solo import failed");
+                    let msg = format!("saving moving state: {error}");
+                    tracing::error!(error = %msg, "moving pages failed");
                     update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                     return Some(msg);
                 }
@@ -436,12 +463,12 @@ async fn migrate_views(
                 return None;
             }
             Err(ViewError::Invalid(msg)) => {
-                tracing::error!(error = %msg, "solo import failed");
+                tracing::error!(error = %msg, "moving pages failed");
                 update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                 return Some(msg);
             }
             Err(ViewError::Internal(msg)) => {
-                tracing::warn!(error = %msg, "solo import failed; retrying");
+                tracing::warn!(error = %msg, "moving pages failed; retrying");
                 update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
                 if attempt + 1 == MAX_VIEW_RETRIES {
                     return Some(msg);
@@ -463,7 +490,7 @@ enum ChunkOutcome {
 }
 
 struct ImportContext<'a> {
-    crawl_store: &'a Arc<CrawlStore>,
+    former: &'a Arc<FormerPeers>,
     follows_map: &'a Arc<BTreeMap<[u8; 32], [u8; 32]>>,
     discovery: &'a Discovery,
 }
@@ -471,7 +498,7 @@ struct ImportContext<'a> {
 async fn import_chunk(
     ctx: &ImportContext<'_>,
     chunk: &PlannedChunk,
-    manifest: &mut SoloImportManifest,
+    manifest: &mut MoveManifest,
     delivered_ids: &mut BTreeSet<[u8; 32]>,
     bytes_remaining: u64,
     shutdown: &mut watch::Receiver<Signal>,
@@ -486,7 +513,7 @@ async fn import_chunk(
     {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(error)) => {
-            tracing::error!(error = %error, "solo import failed");
+            tracing::error!(error = %error, "moving pages failed");
             update_status(
                 ctx.discovery,
                 manifest,
@@ -497,7 +524,7 @@ async fn import_chunk(
         }
         Err(error) => {
             let msg = error.to_string();
-            tracing::error!(error = %msg, "solo import failed");
+            tracing::error!(error = %msg, "moving pages failed");
             update_status(ctx.discovery, manifest, bytes_remaining, Some(msg.clone()));
             return ChunkOutcome::PermanentFailure(msg);
         }
@@ -514,8 +541,7 @@ async fn import_chunk(
         let range = range.clone();
         let bytes = Arc::clone(&chunk_bytes);
         let chunk_path = chunk.path.clone();
-        let chunk_manifest = manifest.clone();
-        let chunk_store = Arc::clone(ctx.crawl_store);
+        let chunk_former = Arc::clone(ctx.former);
         let chunk_follows = Arc::clone(ctx.follows_map);
         let capture = match tokio::task::spawn_blocking(move || {
             let slice = bytes
@@ -523,31 +549,35 @@ async fn import_chunk(
                 .ok_or_else(|| format!("{}: capture range out of bounds", chunk_path.display()))?;
             let original = signed_capture(slice, old_id)
                 .map_err(|e| format!("{}: {e}", chunk_path.display()))?;
-            verify_source(original.record(), &chunk_manifest)?;
             let remapped_follows = original
                 .record()
                 .follows
                 .and_then(|prev| chunk_follows.get(&*prev).copied());
-            let re_signed = chunk_store
-                .with_store(|store| store.re_sign_capture(&original, remapped_follows))
-                .map_err(|e| format!("re-signing solo capture: {e}"))?;
+            let moved = if chunk_former.same_fleet {
+                original
+            } else {
+                chunk_former
+                    .of(original.record())?
+                    .sign(&original, remapped_follows)
+                    .map_err(|e| format!("signing a moved capture: {e}"))?
+            };
             if let Some(&expected_id) = chunk_follows.get(&old_id)
-                && re_signed.id() != expected_id
+                && moved.id() != expected_id
             {
-                return Err("re-signed solo capture ID did not match follows map".into());
+                return Err("moved capture ID did not match follows map".into());
             }
-            SignedCapture::space_for(re_signed.encoded().len(), re_signed.body().len())
-                .map_err(|e| format!("solo capture cannot be stored: {e}"))?;
-            re_signed
+            SignedCapture::space_for(moved.encoded().len(), moved.body().len())
+                .map_err(|e| format!("moved capture cannot be stored: {e}"))?;
+            moved
                 .segment()
-                .map_err(|e| format!("solo capture has an invalid address: {e}"))?;
-            Ok::<_, String>(re_signed)
+                .map_err(|e| format!("moved capture has an invalid address: {e}"))?;
+            Ok::<_, String>(moved)
         })
         .await
         {
             Ok(Ok(capture)) => capture,
             Ok(Err(error)) => {
-                tracing::error!(error = %error, "solo import failed");
+                tracing::error!(error = %error, "moving pages failed");
                 update_status(
                     ctx.discovery,
                     manifest,
@@ -558,7 +588,7 @@ async fn import_chunk(
             }
             Err(error) => {
                 let msg = error.to_string();
-                tracing::error!(error = %msg, "solo import failed");
+                tracing::error!(error = %msg, "moving pages failed");
                 update_status(ctx.discovery, manifest, bytes_remaining, Some(msg.clone()));
                 return ChunkOutcome::PermanentFailure(msg);
             }
@@ -585,7 +615,7 @@ async fn import_chunk(
                 }
                 Err(error) => {
                     last_error = error.to_string();
-                    tracing::warn!(error = %last_error, "solo import failed; retrying");
+                    tracing::warn!(error = %last_error, "moving pages failed; retrying");
                     update_status(
                         ctx.discovery,
                         manifest,
@@ -611,7 +641,6 @@ async fn import_chunk(
 pub(crate) async fn run(
     data_dir: PathBuf,
     discovery: Arc<Discovery>,
-    crawl_store: Arc<CrawlStore>,
     has_bootstrap: bool,
     mut shutdown: watch::Receiver<Signal>,
 ) {
@@ -622,13 +651,13 @@ pub(crate) async fn run(
     let mut manifest = match read_manifest(&staged) {
         Ok(Some(manifest)) => manifest,
         Ok(None) => {
-            let msg = format!("{} is missing its solo import manifest", staged.display());
-            tracing::error!(error = %msg, "solo import failed");
+            let msg = format!("{} is missing its moving manifest", staged.display());
+            tracing::error!(error = %msg, "moving pages failed");
             set_status(&discovery, disk_status(&data_dir));
             return;
         }
         Err(error) => {
-            tracing::error!(error = %error, "solo import failed");
+            tracing::error!(error = %error, "moving pages failed");
             set_status(&discovery, disk_status(&data_dir));
             return;
         }
@@ -640,31 +669,36 @@ pub(crate) async fn run(
         || manifest.target_network_id != own_network
         || manifest.target_fleet_id != own_fleet
     {
-        let msg = "staged solo import belongs to a different peer or network".to_owned();
-        tracing::error!(error = %msg, "solo import failed");
+        let msg = "staged move belongs to a different peer or network".to_owned();
+        tracing::error!(error = %msg, "moving pages failed");
         update_status(&discovery, &manifest, 0, Some(msg));
         return;
     }
 
-    let plan_store = Arc::clone(&crawl_store);
+    let former = Arc::new(FormerPeers {
+        same_fleet: manifest.source_fleet_id == Some(manifest.target_fleet_id),
+        fleets: discovery.replication.fleets.clone(),
+        known: Mutex::default(),
+    });
+    let plan_former = Arc::clone(&former);
     let plan_staged = staged.clone();
     let plan_manifest = manifest.clone();
     let plan_shutdown = shutdown.clone();
     let Some(plan) = (match tokio::task::spawn_blocking(move || {
-        build_plan(&plan_staged, &plan_manifest, &plan_store, &plan_shutdown)
+        build_plan(&plan_staged, &plan_manifest, &plan_former, &plan_shutdown)
     })
     .await
     {
         Ok(Ok(Some(plan))) => Some(plan),
         Ok(Ok(None)) => return,
         Ok(Err(error)) => {
-            tracing::error!(error = %error, "solo import failed");
+            tracing::error!(error = %error, "moving pages failed");
             update_status(&discovery, &manifest, 0, Some(error));
             return;
         }
         Err(error) => {
             let message = error.to_string();
-            tracing::error!(error = %message, "solo import failed");
+            tracing::error!(error = %message, "moving pages failed");
             update_status(&discovery, &manifest, 0, Some(message));
             return;
         }
@@ -677,8 +711,8 @@ pub(crate) async fn run(
     if manifest.total_captures < manifest.imported_captures + plan.unique_captures {
         manifest.total_captures = manifest.imported_captures + plan.unique_captures;
         if let Err(error) = write_manifest(&staged, &manifest) {
-            let msg = format!("saving solo import state: {error}");
-            tracing::error!(error = %msg, "solo import failed");
+            let msg = format!("saving moving state: {error}");
+            tracing::error!(error = %msg, "moving pages failed");
             update_status(&discovery, &manifest, bytes_remaining, Some(msg));
             return;
         }
@@ -706,7 +740,7 @@ pub(crate) async fn run(
     }
 
     let ctx = ImportContext {
-        crawl_store: &crawl_store,
+        former: &former,
         follows_map: &follows_map,
         discovery: &discovery,
     };
@@ -732,11 +766,8 @@ pub(crate) async fn run(
             {
                 ChunkOutcome::Done => {
                     if let Err(error) = fs::remove_file(&chunk.path) {
-                        let msg = format!(
-                            "removing imported solo chunk {}: {error}",
-                            chunk.path.display()
-                        );
-                        tracing::error!(error = %msg, "solo import failed");
+                        let msg = format!("removing moved chunk {}: {error}", chunk.path.display());
+                        tracing::error!(error = %msg, "moving pages failed");
                         chunk_error = Some(msg.clone());
                         permanent_failures += 1;
                         update_status(&discovery, &manifest, bytes_remaining, Some(msg));
@@ -747,8 +778,8 @@ pub(crate) async fn run(
                     }
                     bytes_remaining = bytes_remaining.saturating_sub(chunk.size);
                     if let Err(error) = write_manifest(&staged, &manifest) {
-                        let msg = format!("saving solo import state: {error}");
-                        tracing::error!(error = %msg, "solo import failed");
+                        let msg = format!("saving moving state: {error}");
+                        tracing::error!(error = %msg, "moving pages failed");
                         chunk_error = Some(msg.clone());
                     }
                     update_status(
@@ -787,8 +818,8 @@ pub(crate) async fn run(
     }
 
     if let Err(error) = fs::remove_dir_all(&staged) {
-        let msg = format!("removing staged solo folder: {error}");
-        tracing::error!(error = %msg, "solo import failed");
+        let msg = format!("removing staged folder: {error}");
+        tracing::error!(error = %msg, "moving pages failed");
         update_status(&discovery, &manifest, 0, Some(msg));
         return;
     }
@@ -799,6 +830,6 @@ pub(crate) async fn run(
     tracing::info!(
         imported = manifest.imported_captures,
         skipped_views,
-        "solo import completed"
+        "moved pages"
     );
 }

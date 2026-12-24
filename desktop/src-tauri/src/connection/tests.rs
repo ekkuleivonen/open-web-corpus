@@ -26,7 +26,7 @@ fn status(peer: &str) -> Response {
         sql: None,
         neighbours: Default::default(),
         solo: None,
-        solo_import: None,
+        moving: None,
         connections: Default::default(),
     })
 }
@@ -338,7 +338,7 @@ async fn a_late_edit_cannot_replace_a_new_selection() {
     assert!(state.active().is_err());
     edit(state.snapshot().generation).unwrap();
     let reopened = Connections::load(state.path.clone(), state.local_data.clone()).unwrap();
-    assert_eq!(reopened.active().unwrap().target(), &next.target);
+    assert!(reopened.active().is_err());
     assert_eq!(reopened.snapshot().saved, vec![next]);
 }
 
@@ -401,6 +401,8 @@ async fn lifecycle_checks_the_folder_and_only_restarts_the_chosen_peer() {
     let saved = Connection {
         target: target.clone(),
         peer_id: entry.peer_id,
+        pending: None,
+        name: None,
     };
     {
         let bad = Connection {
@@ -501,7 +503,7 @@ async fn answer_as_older(listener: ControlListener, peer: crate::reads::Peer) {
 }
 
 #[tokio::test]
-async fn first_launch_updates_an_older_peer_and_deleting_it_keeps_other_connections() {
+async fn first_launch_updates_an_older_peer_and_deleting_it_leaves_nothing_saved() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let data = dir.path();
     let owc = crate::bundled_owc().unwrap();
@@ -562,6 +564,8 @@ async fn first_launch_updates_an_older_peer_and_deleting_it_keeps_other_connecti
             data: None,
         },
         peer_id: "remote".into(),
+        pending: None,
+        name: None,
     };
     assert_eq!(updated.selected, Some(Target::local()));
     state
@@ -596,7 +600,7 @@ async fn first_launch_updates_an_older_peer_and_deleting_it_keeps_other_connecti
     assert!(peer_dir(data).exists());
     let left = state.delete_peer(generation, fingerprint).await.unwrap();
     assert!(!peer_dir(data).exists());
-    assert_eq!(left.saved, [remote]);
+    assert!(left.saved.is_empty());
     assert_eq!(left.selected, None);
 }
 

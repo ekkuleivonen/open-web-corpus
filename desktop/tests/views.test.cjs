@@ -421,7 +421,7 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   await flush();
 
   assert.equal(deleteCalls.length, 0);
-  assert.match(document.body.textContent, /Delete views\.ok_pages across your fleet\?/);
+  assert.match(document.body.textContent, /Delete views\.ok_pages on all your computers\?/);
   assert.match(document.body.textContent, /Used by views\.broken_summary/);
 
   const depJump = [...document.querySelectorAll("section button")].find(
@@ -435,7 +435,7 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   await act(async () => deleteBrokenBtn.click());
   await flush();
   assert.equal(deleteCalls.length, 0);
-  assert.match(document.body.textContent, /Delete views\.broken_summary across your fleet\?/);
+  assert.match(document.body.textContent, /Delete views\.broken_summary on all your computers\?/);
 
   const confirmNormalBtn = [...document.querySelectorAll("button")].find(
     (btn) => btn.textContent.trim() === "Delete view",

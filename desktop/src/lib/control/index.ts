@@ -5,7 +5,6 @@ import type {
   BrowserCheck,
   DeleteReview,
   DeleteViewRequest,
-  FirstPeer,
   Member,
   Operation,
   FleetReply,
@@ -15,7 +14,6 @@ import type {
   SetupReview,
   Limits,
   UpdateReview,
-  RemoteCheck,
   Scope,
   Connection,
   Choices,
@@ -34,8 +32,9 @@ import type {
   OmniboxReply,
   TableInfo,
   ViewInfo,
-  ClipboardStatus,
-  ClearOutcome,
+  ComputerReview,
+  Pending,
+  SignIn,
 } from "./types";
 
 export type * from "./types";
@@ -154,10 +153,18 @@ export const control = {
   checkMember: (member: Member, destination: Target) => fleet<UpdateReview>("check_member", member, { destination }),
   changeMember: (member: Member, installed: UpdateReview["installed"], action: RemoteAction, recovery: boolean) =>
     fleet<void>("change_member", member, { installed, action, recovery }),
-  addComputer: (request: FirstPeer, expected: number) => {
-    if (generation !== expected) throw new Error("The connection changed.");
-    return workspace<string | null>("add_computer", { request });
-  },
+  sshHosts: () => invoke<{ name: string; address: string | null }[]>("ssh_hosts"),
+  signIn: (ssh: string, key: string | null, password: string | null) =>
+    invoke<SignIn>("sign_in", { ssh, key, password }),
+  reviewComputer: (ssh: string) => invoke<ComputerReview>("review_computer", { ssh }),
+  addComputer: (ssh: string, review: ComputerReview, keep: "mine" | "theirs" | null) =>
+    choices("add_computer", { generation, ssh, review, keep }),
+  removeComputer: (peerId: string, ssh: string | null, discard: boolean) =>
+    choices("remove_computer", { generation, peerId, ssh, discard }),
+  markComputers: (peerId: string | null, pending: Pending | null) =>
+    choices("mark_computers", { generation, peerId, pending }),
+  forgetComputer: (ssh: string) => choices("forget_computer", { generation, ssh }),
+  olderData: () => invoke<{ folder: string; bytes: number }[]>("older_data"),
   logs: (generation: number, level: LogLevel | null) => invoke<LogEntry[]>("logs", { generation, level }),
   status,
   setBrowserSandbox: (allowNoSandbox: boolean, expected: number) => {
@@ -168,29 +175,20 @@ export const control = {
     if (scope.generation !== generation) throw new Error("The connection changed.");
     return workspace<NetworkView>("peer_reports", { networkId: scope.networkId });
   },
-  chooseSetupFile: (recovery: boolean) => invoke<string | null>("choose_setup_file", { recovery }),
+  chooseSetupFile: () => invoke<string | null>("choose_setup_file"),
   reviewSetup: (input: SetupInput) => workspace<SetupReview>("review_setup", { input }),
   finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, replace: boolean, generation: number) =>
     choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace } }),
   quickStart: (generation: number) => choices("quick_start", { generation }),
   reviewDelete: () => workspace<DeleteReview | null>("review_delete"),
-  deletePeer: (fingerprint: string, generation: number) => choices("delete_peer", { fingerprint, generation }),
+  deletePeer: (fingerprint: string) => choices("delete_peer", { fingerprint, generation }),
   networkInvitation: () => workspace<string>("network_invitation"),
-  savePrivateFile: (kind: "invite" | "backup") => workspace<boolean>("save_private_file", { kind }),
-  copyPrivateInvitation: () => workspace<ClipboardStatus>("copy_private_invitation"),
-  clearPrivateInvitation: () => invoke<ClearOutcome>("clear_private_invitation"),
-  privateInvitationStatus: () => invoke<ClipboardStatus>("private_invitation_status"),
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target) => choices("select_connection", { target, generation }),
   confirmConnection: (connection: Connection) => choices("confirm_connection", { generation, connection }),
   peerAction: (action: "start" | "stop" | "restart" | "update", generation: number) => choices("peer_action", { action, generation }),
-  inspectUpdate: (ssh: string) => invoke<UpdateReview>("inspect_update", { ssh }),
-  updateRemote: (installed: UpdateReview["installed"]) => workspace<void>("update_remote", { installed }),
-  checkRemote: (ssh: string) => invoke<RemoteCheck>("check_remote", { ssh }),
-  prepareRemote: (request: FirstPeer) => workspace<Connection | null>("prepare_remote", { request }),
   discover: (ssh: string | null, data: string | null = null) => invoke<PeerEntry | null>("discover", { ssh, data }),
   forgetConnection: (connection: Connection) => choices("forget_connection", { generation, connection }),
-  saveConnection: (connection: Connection) => choices("save_connection", { generation, connection }),
   functions,
   tables,
   sql,
