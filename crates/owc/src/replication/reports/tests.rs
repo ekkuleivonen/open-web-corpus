@@ -1695,3 +1695,17 @@ async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_connection_is_repeated_between_reports_but_not_after_hours_without_checks() {
+    let id = SecretKey::from_bytes(&[1; 32]).public();
+    let direct = iroh::EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse().unwrap());
+    let mut checks = connection::Checks::default();
+    checks.add(&vec![direct; 10]);
+    assert_eq!(checks.take(0, PERIOD), Some(Connection::Direct));
+    assert_eq!(
+        checks.take(PERIOD / 2 - 1, PERIOD),
+        Some(Connection::Direct)
+    );
+    assert_eq!(checks.take(PERIOD / 2, PERIOD), None);
+}

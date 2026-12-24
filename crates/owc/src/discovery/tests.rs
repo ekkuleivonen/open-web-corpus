@@ -48,7 +48,7 @@ impl EndpointHooks for Only {
 }
 
 #[tokio::test]
-async fn status_lists_only_direct_neighbours_even_when_the_board_has_all_three_reports() {
+async fn status_lists_only_neighbours_even_when_the_board_has_all_three_reports() {
     timeout(Duration::from_secs(20), async {
         let dir = tempfile::tempdir().unwrap();
         let leaf_dir = tempfile::tempdir().unwrap();

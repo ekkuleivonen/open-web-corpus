@@ -288,7 +288,7 @@ impl Replication {
         self.neighbours
             .lock()
             .unwrap()
-            .direct_ids()
+            .ids()
             .map(|id| {
                 let contribution = reports.latest.get(&id).map(|r| r.contribution.clone());
                 (id.to_string(), contribution)
@@ -306,7 +306,7 @@ impl Replication {
                 .neighbours
                 .lock()
                 .unwrap()
-                .direct_ids()
+                .ids()
                 .any(|id| !self.fleets.removed(id));
         let reports = self.current_reports(self.report_time());
         NetworkView {
@@ -407,7 +407,8 @@ impl Replication {
                 return;
             }
         };
-        let connection = self.peer_reports.lock().unwrap().checks.take();
+        let period = self.report_period();
+        let connection = self.peer_reports.lock().unwrap().checks.take(at, period);
         let signed = Signed::new(
             self.endpoint.secret_key(),
             self.fleets.own,
@@ -449,7 +450,7 @@ impl Replication {
     }
 
     pub(super) fn report_neighbour(&self, peer: EndpointId) -> bool {
-        self.neighbours.lock().unwrap().direct(&peer)
+        self.neighbours.lock().unwrap().contains(&peer)
             && !self.fleets.removed(peer)
             && !self.fleets.removed(self.endpoint.id())
     }
@@ -531,14 +532,14 @@ impl Replication {
                 >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
             {
                 let neighbours = self.neighbours.lock().unwrap();
-                if !neighbours.direct(&id) {
+                if !neighbours.contains(&id) {
                     continue;
                 }
                 let oldest = reports
                     .latest
                     .iter()
                     .filter(|(author, _)| {
-                        **author != self.endpoint.id() && !neighbours.direct(author)
+                        **author != self.endpoint.id() && !neighbours.contains(author)
                     })
                     .min_by_key(|(_, r)| r.published)
                     .map(|(&id, _)| id);
@@ -793,7 +794,7 @@ impl Replication {
                         }
                         reports.board_digest_only.clone()
                     };
-                    for peer in self.neighbours.lock().unwrap().direct_ids() {
+                    for peer in self.neighbours.lock().unwrap().ids() {
                         if periodic && self.endpoint.id() > peer && !older.contains_key(&peer) {
                             continue;
                         }

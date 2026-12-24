@@ -34,7 +34,7 @@ pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
 
 #[derive(Default)]
 pub(crate) struct Neighbours {
-    direct: BTreeSet<EndpointId>,
+    connected: BTreeSet<EndpointId>,
     pub(crate) recommended: BTreeMap<EndpointId, Candidate>,
 }
 
@@ -47,15 +47,15 @@ pub(crate) struct Candidate {
 impl Neighbours {
     pub(crate) fn connected(&mut self, id: EndpointId) {
         self.recommended.remove(&id);
-        self.direct.insert(id);
+        self.connected.insert(id);
     }
 
-    pub(crate) fn direct_ids(&self) -> impl Iterator<Item = EndpointId> + Clone + '_ {
-        self.direct.iter().copied()
+    pub(crate) fn ids(&self) -> impl Iterator<Item = EndpointId> + Clone + '_ {
+        self.connected.iter().copied()
     }
 
-    pub(crate) fn direct(&self, id: &EndpointId) -> bool {
-        self.direct.contains(id)
+    pub(crate) fn contains(&self, id: &EndpointId) -> bool {
+        self.connected.contains(id)
     }
 
     pub(crate) fn contacts(&mut self) -> impl Iterator<Item = EndpointAddr> + '_ {
@@ -65,7 +65,7 @@ impl Neighbours {
     pub(crate) fn candidates(&mut self) -> impl Iterator<Item = Candidate> {
         let now = Instant::now();
         self.recommended.retain(|_, c| c.expires > now);
-        self.direct_ids()
+        self.ids()
             .map(move |id| Candidate {
                 addr: id.into(),
                 expires: now + LIFETIME,
@@ -321,7 +321,7 @@ impl Discovery {
     }
 
     async fn active_neighbours(&self) -> Vec<EndpointAddr> {
-        let ids = self.neighbours().direct_ids().collect();
+        let ids = self.neighbours().ids().collect();
         Contacts::active(self.router.endpoint(), ids).await
     }
 
@@ -421,7 +421,7 @@ impl Discovery {
                             if let Some(task) = sharing.remove(&id) {
                                 task.abort();
                             }
-                            self.neighbours().direct.remove(&id);
+                            self.neighbours().connected.remove(&id);
                             self.replication.board_changed.notify_one();
                             self.replication.changed.notify_one();
                             self.refresh_contacts(dir).await;
@@ -444,7 +444,7 @@ impl Discovery {
                             tracing::warn!("missed network events; listening again");
                             deliveries.abort_all();
                             sharing.clear();
-                            self.neighbours().direct.clear();
+                            self.neighbours().connected.clear();
                             self.replication.changed.notify_one();
                             events = subscribe().await?;
                             continue;
@@ -455,10 +455,10 @@ impl Discovery {
                 _ = fleets.changed.notified() => {
                     {
                         let mut peers = self.neighbours();
-                        peers.direct.retain(|id| !fleets.removed(*id));
+                        peers.connected.retain(|id| !fleets.removed(*id));
                         peers.recommended.retain(|id, _| !fleets.removed(*id));
                         sharing.retain(|id, task| {
-                            if peers.direct(id) {
+                            if peers.contains(id) {
                                 return true;
                             }
                             task.abort();

@@ -28,7 +28,7 @@ fn connected(a: &Discovery, b: &Discovery) -> bool {
             .neighbours
             .lock()
             .unwrap()
-            .direct(&to.replication.endpoint.id())
+            .contains(&to.replication.endpoint.id())
     })
 }
 
@@ -169,7 +169,7 @@ async fn a_returning_laptop_retries_an_interrupted_removal_with_only_the_middle_
         let id = laptop.replication.endpoint.id();
         laptop.shutdown().await;
         drop(laptop);
-        wait(|| !middle.replication.neighbours.lock().unwrap().direct(&id)).await;
+        wait(|| !middle.replication.neighbours.lock().unwrap().contains(&id)).await;
         let alice = start(alice_dir.path(), join()).await;
         run(&mut tasks, &alice);
         wait(|| connected(&middle, &alice)).await;

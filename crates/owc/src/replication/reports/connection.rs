@@ -19,7 +19,7 @@ pub(crate) fn of(active: &EndpointAddr) -> Option<Connection> {
 pub(super) struct Checks {
     direct: u32,
     total: u32,
-    last: Option<Connection>,
+    last: Option<(Connection, u64)>,
 }
 
 impl Checks {
@@ -30,18 +30,21 @@ impl Checks {
         }
     }
 
-    pub(super) fn take(&mut self) -> Option<Connection> {
+    pub(super) fn take(&mut self, at: u64, period: u64) -> Option<Connection> {
         if self.total >= ENOUGH {
-            self.last = Some(if self.direct * 10 >= self.total * 9 {
+            let connection = if self.direct * 10 >= self.total * 9 {
                 Connection::Direct
             } else if self.direct * 10 <= self.total {
                 Connection::Relayed
             } else {
                 Connection::Mixed
-            });
+            };
+            self.last = Some((connection, at));
             self.direct = 0;
             self.total = 0;
         }
         self.last
+            .filter(|(_, since)| at.abs_diff(*since) < period / 2)
+            .map(|(connection, _)| connection)
     }
 }

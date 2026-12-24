@@ -822,11 +822,11 @@ impl Replication {
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
-                ensure!(self.neighbours.lock().unwrap().direct(&peer));
+                ensure!(self.neighbours.lock().unwrap().contains(&peer));
                 Reply::MissingFleetUpdates(self.fleets.missing(entries)?)
             }
             Request::FleetUpdates(entries) => {
-                ensure!(self.neighbours.lock().unwrap().direct(&peer));
+                ensure!(self.neighbours.lock().unwrap().contains(&peer));
                 self.fleets.receive(peer, entries).await?
             }
             Request::AdmitGossip => self.fleets.approve(peer)?,
