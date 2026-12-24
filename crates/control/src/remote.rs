@@ -333,6 +333,7 @@ pub struct Status {
 pub enum PeerState {
     Running,
     Stopped,
+    Incompatible,
     Unresponsive,
 }
 
