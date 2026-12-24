@@ -469,14 +469,6 @@ impl Replication {
         if self.local_dispatch(site, name).await?.as_ref() != Some(&state) {
             return Ok(());
         }
-        let state = if state.author == self.endpoint.id() {
-            state
-        } else {
-            let ranks = self.keep.dispatchers(site);
-            let state = self.commit_dispatch(&state, &ranks).await?;
-            let _ = self.repair_dispatch(site, name, false).await;
-            state
-        };
         let request = requested(&state.crawl)?;
         self.collect_crawl(&request, &mut Progress::Observer(None), state)
             .await?;
@@ -550,7 +542,7 @@ impl Replication {
         let mut dirty = false;
         let mut full = false;
         let mut flush = Instant::now() + Duration::from_millis(50);
-        loop {
+        'collecting: loop {
             changes.borrow_and_update();
             while !lending.stopped() && links.is_empty() && pending.len() < parallel {
                 let Some(address) = registration.next_address()? else {
@@ -558,16 +550,15 @@ impl Replication {
                 };
                 pending.push(self.collect_address(&name, &frontier, address, &crawl, &lending));
             }
-            let done = pending.is_empty()
-                && links.is_empty()
-                && !registration.waiting()?
-                && (!lending.stopped() || full || registration.pending()?.is_empty());
-            let returned = if full {
-                pending.is_empty()
-            } else {
+            let done = if lending.stopped() && full {
                 lending.all_returned()
+            } else {
+                pending.is_empty()
+                    && links.is_empty()
+                    && !registration.waiting()?
+                    && (!lending.stopped() || registration.pending()?.is_empty())
             };
-            if (returned || !lending.stopped())
+            if (lending.all_returned() || !lending.stopped())
                 && (done
                     || lending.stopped()
                     || Instant::now() >= flush
@@ -618,8 +609,11 @@ impl Replication {
                     let leads = !lending.stopped()
                         && (ranks.first() == Some(&self.endpoint.id())
                             || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
-                    if !leads && !returned {
+                    if !leads && (!lending.all_returned() || (full && !done)) {
                         lending.stopped.store(true, Ordering::Relaxed);
+                        if lending.all_returned() {
+                            continue 'collecting;
+                        }
                         break;
                     }
                     let saved = if !leads {
