@@ -1670,12 +1670,12 @@ async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result
     check(9, 0);
     service.post_for_test();
     assert_eq!(posted().1, None);
-    let revised = || std::mem::take(&mut service.peer_reports.lock().unwrap().revised);
-    assert!(!revised());
+    let first_known = || std::mem::take(&mut service.peer_reports.lock().unwrap().connection_known);
+    assert!(!first_known());
     check(0, 1);
     let before = posted();
     assert_eq!(before.1, None);
-    assert!(revised());
+    assert!(first_known());
     service.post_for_test();
     assert!(posted().0 > before.0);
     assert_eq!(posted().1, Some(Connection::Direct));
@@ -1688,7 +1688,7 @@ async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result
         (90, 10, Connection::Direct),
     ] {
         check(direct_checks, relayed_checks);
-        assert!(!revised());
+        assert!(!first_known());
         service.post_for_test();
         assert_eq!(
             posted().1,
@@ -1714,4 +1714,29 @@ fn a_connection_is_repeated_between_reports_but_not_after_hours_without_checks()
     assert_eq!(checks.take(PERIOD / 2, PERIOD), None);
     checks.add(&vec![direct; 10]);
     assert!(!checks.first_known());
+}
+
+#[tokio::test]
+async fn posting_the_first_known_connection_repeats_the_offer_so_no_ranking_changes() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let start = PERIOD + service.report_offset() % PERIOD + 60;
+    service.peer_reports.lock().unwrap().time = Some(start);
+    let own = || service.network_view().reports[0].clone();
+    let id = SecretKey::from_bytes(&[1; 32]).public();
+    let direct = iroh::EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse()?);
+    let check = async {
+        wait(|| !service.network_view().reports.is_empty()).await;
+        let before = own();
+        let less = before.contribution.memory_bytes.map(|bytes| bytes / 2);
+        service.own_contribution.lock().unwrap().memory_bytes = less;
+        service.check_connections(&vec![direct; 10]);
+        wait(|| own().connection == Some(Connection::Direct)).await;
+        assert_eq!(own().contribution, before.contribution);
+        service.revise_report();
+        wait(|| own().contribution.memory_bytes == less).await;
+    };
+    tokio::select! { _ = local.reporting() => unreachable!(), () = check => Ok(()) }
 }

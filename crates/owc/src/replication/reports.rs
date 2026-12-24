@@ -192,6 +192,7 @@ pub(super) struct Reports {
     repair_from: BTreeMap<EndpointId, blake3::Hash>,
     board_digest_only: BTreeMap<EndpointId, Instant>,
     revised: bool,
+    connection_known: bool,
     counter: u64,
     checks: connection::Checks,
     #[cfg(test)]
@@ -368,13 +369,11 @@ impl Replication {
     }
 
     pub(crate) fn check_connections(&self, active: &[iroh::EndpointAddr]) {
-        let first_known = {
-            let mut reports = self.peer_reports.lock().unwrap();
-            reports.checks.add(active);
-            reports.checks.first_known()
-        };
-        if first_known {
-            self.revise_report();
+        let mut reports = self.peer_reports.lock().unwrap();
+        reports.checks.add(active);
+        if reports.checks.first_known() {
+            reports.connection_known = true;
+            self.report_changed.notify_one();
         }
     }
 
@@ -851,19 +850,21 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
-            let (published, due) = {
+            let (published, due, same_offer) = {
                 let mut reports = replication.peer_reports.lock().unwrap();
-                let published = reports
-                    .latest
-                    .get(&replication.endpoint.id())
-                    .map(|r| r.published);
-                let due = published.is_none_or(|time| {
+                let own = reports.latest.get(&replication.endpoint.id());
+                let published = own.map(|r| r.published);
+                let renew = published.is_none_or(|time| {
                     at < time || at >= next(time, offset, period) || reports.revised
-                }) && !replication.fleets.removed(replication.endpoint.id());
+                });
+                let same_offer = own.filter(|_| !renew).map(|r| r.contribution.clone());
+                let due = (renew || reports.connection_known)
+                    && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;
+                    reports.connection_known = false;
                 }
-                (published, due)
+                (published, due, same_offer)
             };
             if due || wake || at >= sample {
                 let contribution = self.contribution();
@@ -880,7 +881,7 @@ impl Discovery {
                 sample = at + 60;
                 if due {
                     let usage = totals.take(replication.used());
-                    replication.publish(at, contribution, usage);
+                    replication.publish(at, same_offer.unwrap_or(contribution), usage);
                 }
             }
             if wake {

@@ -156,7 +156,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 
 - At startup.
 - When its contribution or IP country changes, or its browser first renders a page.
-- Once after starting, as soon as it knows its connection.
+- Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no ranking.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
 Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
