@@ -976,6 +976,32 @@ const SHAPES: &[(&str, Option<&str>)] = &[
         "SELECT count(*) FROM (SELECT capture_id, node_index FROM dom WHERE name = 'h2' GROUP BY capture_id, node_index) x CROSS JOIN (SELECT capture_id, node_index FROM links LIMIT 1) l WHERE css('h2')",
         Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
     ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, CAST(node_index AS int) AS node_index FROM dom) x WHERE css('h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT DISTINCT capture_id, CAST(node_index AS int) AS node_index, name FROM dom WHERE name IN ('a', 'h2')) x WHERE css(name) AND css(CAST(x.node_index AS bigint), 'h2')",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE css(CAST(d.node_index AS smallint), 'h2') IS NULL",
+        Some("SELECT count(*) FROM dom WHERE node_index > 32767"),
+    ),
+    (
+        "SELECT DISTINCT ON (d.capture_id) d.capture_id, css(d.node_index, 'h2') AS hit FROM dom d WHERE css(d.node_index, 'h2') ORDER BY d.capture_id, d.node_index",
+        Some(
+            "SELECT DISTINCT capture_id, true AS hit FROM dom WHERE kind = 'element' AND name = 'h2'",
+        ),
+    ),
+    (
+        "SELECT DISTINCT ON (css(d.node_index, 'h2')) css(d.node_index, 'h2') AS hit FROM dom d WHERE d.kind = 'element' ORDER BY css(d.node_index, 'h2'), d.capture_id",
+        Some("SELECT DISTINCT name = 'h2' AS hit FROM dom WHERE kind = 'element'"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT DISTINCT ON (capture_id) capture_id, node_index FROM dom WHERE css('h2') ORDER BY capture_id, node_index) x WHERE css('h2')",
+        Some("SELECT count(DISTINCT capture_id) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1071,6 +1097,14 @@ async fn a_question_css_cannot_answer_says_why() {
             "name one, as in css(d.node_index, 'h2')",
         ),
         ("SELECT url FROM pages WHERE css('h2')", "do not have both"),
+        (
+            "SELECT count(*) FROM (SELECT capture_id, node_index / 2.0 AS node_index FROM dom) x WHERE css('h2')",
+            "a node_index of type Float64",
+        ),
+        (
+            "SELECT count(*) FROM (SELECT 5 AS capture_id, node_index FROM dom) x WHERE css('h2')",
+            "a capture_id of type Int64",
+        ),
         (
             "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
             "'a:hover': saved pages have no such state",

@@ -4,8 +4,9 @@ use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use datafusion::arrow::array::{Array, ArrayRef, AsArray, BooleanArray, Int64Array};
+use datafusion::arrow::compute::cast as cast_array;
 use datafusion::arrow::datatypes::{DataType, Field, FieldRef, Int64Type};
-use datafusion::common::{DataFusionError, Result, exec_err};
+use datafusion::common::{DataFusionError, Result, exec_err, plan_err};
 use datafusion::execution::memory_pool::{MemoryConsumer, MemoryPool, MemoryReservation};
 use datafusion::logical_expr::expr::WindowFunction;
 use datafusion::logical_expr::function::{PartitionEvaluatorArgs, WindowUDFFieldArgs};
@@ -135,11 +136,7 @@ impl Pages {
             pages: Arc::clone(self),
             may_be_unusable,
         })
-        .call(vec![
-            page,
-            cast(node, DataType::Int64),
-            cast(selector, DataType::Utf8),
-        ])
+        .call(vec![page, node, cast(selector, DataType::Utf8)])
     }
 }
 
@@ -239,6 +236,13 @@ struct MatchNode {
 
 compared_by!(MatchNode, signature, may_be_unusable);
 
+pub(super) fn is_whole(node: &DataType) -> Result<()> {
+    match node.is_integer() || node.is_null() {
+        true => Ok(()),
+        false => plan_err!("css cannot find a node by a node_index of type {node}"),
+    }
+}
+
 impl ScalarUDFImpl for MatchNode {
     fn name(&self) -> &str {
         "__css_match_node"
@@ -248,14 +252,16 @@ impl ScalarUDFImpl for MatchNode {
         &self.signature
     }
 
-    fn return_type(&self, _arguments: &[DataType]) -> Result<DataType> {
+    fn return_type(&self, arguments: &[DataType]) -> Result<DataType> {
+        is_whole(&arguments[1])?;
         Ok(DataType::Boolean)
     }
 
     fn invoke_with_args(&self, arguments: ScalarFunctionArgs) -> Result<ColumnarValue> {
         let columns = ColumnarValue::values_to_arrays(&arguments.args)?;
         let pages = columns[0].as_primitive::<Int64Type>();
-        let nodes = columns[1].as_primitive::<Int64Type>();
+        let nodes = cast_array(&columns[1], &DataType::Int64)?;
+        let nodes = nodes.as_primitive::<Int64Type>();
         let texts = columns[2].as_string::<i32>();
         let mut numbers: HashMap<&str, usize> = HashMap::new();
         let mut selectors = Vec::new();

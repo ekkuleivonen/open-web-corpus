@@ -18,8 +18,9 @@ use datafusion::logical_expr::expr::Case;
 use datafusion::logical_expr::simplify::SimplifyContext;
 use datafusion::logical_expr::utils::split_conjunction;
 use datafusion::logical_expr::{
-    ColumnarValue, Expr, GroupingSet, JoinType, LogicalPlan, LogicalPlanBuilder, Projection,
-    ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature, TableSource, Volatility, cast, lit,
+    ColumnarValue, Distinct, DistinctOn, Expr, ExprSchemable, GroupingSet, JoinType, LogicalPlan,
+    LogicalPlanBuilder, Projection, ScalarFunctionArgs, ScalarUDF, ScalarUDFImpl, Signature,
+    TableSource, Volatility, cast, lit, try_cast,
 };
 use datafusion::optimizer::AnalyzerRule;
 use datafusion::optimizer::simplify_expressions::ExprSimplifier;
@@ -349,6 +350,14 @@ impl Rewrite<'_> {
     }
 
     fn written_out(&self, plan: LogicalPlan, outer: Scopes) -> Result<LogicalPlan> {
+        let mut asked = false;
+        each_call(&plan, &mut |_| {
+            asked = true;
+            Ok(())
+        })?;
+        if !asked {
+            return Ok(plan);
+        }
         let near = inputs(&plan);
         let write_out = |expr: Expr| {
             if !is_call(&expr) {
@@ -462,6 +471,14 @@ impl Rewrite<'_> {
                 (None, Some(node)) => Expr::Column(node.clone()),
                 (None, None) => Expr::Column(shown(Extra::Column("node_index"))?),
             };
+            let input = inputs[target.input].schema();
+            let known = Expr::Column(capture.clone()).get_type(input)?;
+            if !known.is_string() && !known.is_null() {
+                return plan_err!("css cannot find a page by a capture_id of type {known}");
+            }
+            if let Some(column) = target.node.as_ref().filter(|node| input.has_column(node)) {
+                live::is_whole(&Expr::Column(column.clone()).get_type(input)?)?;
+            }
             elsewhere.push((site, target, capture, node));
         }
         let mut answers = answers
@@ -520,12 +537,24 @@ impl Rewrite<'_> {
         name: &str,
         on: &[(&str, Column)],
     ) -> Result<LogicalPlan> {
-        let on: (Vec<Column>, Vec<Column>) = on
-            .iter()
-            .map(|(what, key)| (key.clone(), self.column(name, what)))
-            .unzip();
+        let on = on.iter().map(|(what, key)| {
+            let found = Expr::Column(self.column(name, what));
+            let of = read
+                .schema()
+                .qualified_field_from_column(&self.column(name, what))?;
+            let key = Expr::Column(key.clone());
+            let known = key.get_type(input.schema())?;
+            let same = known == *of.1.data_type();
+            let key = if same {
+                key
+            } else {
+                try_cast(key, of.1.data_type().clone())
+            };
+            Ok((key, found))
+        });
+        let on: (Vec<Expr>, Vec<Expr>) = on.collect::<Result<Vec<_>>>()?.into_iter().unzip();
         LogicalPlanBuilder::from(input.clone())
-            .join(read, JoinType::Left, on, None)?
+            .join_with_expr_keys(read, JoinType::Left, on, None)?
             .build()
     }
 
@@ -647,6 +676,27 @@ fn rebuilt(
             false => expr,
         })
     };
+    if let LogicalPlan::Distinct(Distinct::On(on)) = plan {
+        let [input] = <[LogicalPlan; 1]>::try_from(inputs)
+            .map_err(|_| DataFusionError::Plan("css lost the rows of a DISTINCT ON".into()))?;
+        let keys = on.on_expr.into_iter().map(&change).collect::<Result<_>>()?;
+        let shown = on.select_expr.into_iter().map(|expr| {
+            let (relation, name) = expr.qualified_name();
+            let expr = change(expr)?;
+            let same = expr.qualified_name() == (relation.clone(), name.clone());
+            Ok(match same {
+                true => expr,
+                false => expr.alias_qualified(relation, name),
+            })
+        });
+        let shown = shown.collect::<Result<_>>()?;
+        let mut order = on.sort_expr;
+        for sort in order.iter_mut().flatten() {
+            sort.expr = change(sort.expr.clone())?;
+        }
+        let on = DistinctOn::try_new(keys, shown, order, Arc::new(input))?;
+        return Ok(LogicalPlan::Distinct(Distinct::On(on)));
+    }
     let exprs = plan.expressions().into_iter().map(|expr| match expr {
         Expr::GroupingSet(sets) => {
             let each = |exprs: Vec<Expr>| exprs.into_iter().map(one).collect::<Result<Vec<_>>>();
