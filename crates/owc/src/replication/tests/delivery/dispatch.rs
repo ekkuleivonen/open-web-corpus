@@ -290,7 +290,7 @@ async fn a_displaced_dispatcher_passes_the_only_copy_of_an_ended_crawl_to_a_newc
     state.checkpoint = progress();
     state.end = Some(end());
     let saved = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, NAME, false).await?;
+    assert!(a.service.repair_dispatch(SITE, NAME, false).await.is_err());
     for peer in [&a, &b, &c, &d] {
         peer.service.keep.refresh(board.clone());
         assert_eq!(
@@ -434,7 +434,7 @@ async fn a_full_first_dispatcher_gives_way_and_accepts_a_missing_copy_from_anoth
     b.service
         .save_dispatch(&b.service.new_dispatch(crawl()))
         .await?;
-    b.service.repair_dispatch(SITE, NAME, false).await?;
+    assert!(b.service.repair_dispatch(SITE, NAME, false).await.is_err());
     let saved = here(&b).await?.unwrap();
     assert_eq!(here(&c).await?, Some(saved.clone()));
     assert_eq!(here(&a).await?, None);
@@ -946,4 +946,29 @@ async fn the_last_replica_can_resume_when_no_other_report_arrives() -> Result<()
     let recovered = timeout(protocol::HANDSHAKE + Duration::from_secs(2), resume(&b)).await??;
     assert_eq!(recovered, Some(saved));
     Ok(())
+}
+
+#[tokio::test]
+async fn a_first_dispatcher_that_missed_the_handover_gets_it_without_waiting_for_the_next_round()
+-> Result<()> {
+    let (_, _, [first, old, _third]) = ranked().await?;
+    let refuses = &first.service.requests.other_version;
+    refuses.store(true, Ordering::Relaxed);
+    let mut state = old.service.new_dispatch(crawl());
+    state = old.service.save_dispatch(&state).await?;
+    state.checkpoint = progress();
+    let saved = old.service.save_dispatch(&state).await?;
+    let returns = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(here(&first).await?, None);
+        refuses.store(false, Ordering::Relaxed);
+        while here(&first).await?.as_ref() != Some(&saved) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = old.service.run_dispatch() => unreachable!(),
+        result = timeout(Duration::from_secs(12), returns) => result?,
+    }
 }

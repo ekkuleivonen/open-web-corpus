@@ -912,18 +912,19 @@ async fn interrupted_handback(first_returns: bool) -> Result<()> {
             tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=saved_name(&mut rx,SITE)=>r?};
         tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(&old,SITE,&name,1,false)=>r?}
         let before = old.service.local_dispatch(SITE, &name).await?.unwrap();
+        let repair = old.service.run_dispatch();
+        tokio::pin!(repair);
         {
             let _held = first.service.reply_gate.lock().await;
             old.service.keep.refresh(board);
             tokio::select! {
+                _ = &mut repair => unreachable!(),
                 r = &mut run => panic!("no handback {r:?}"),
                 _ = first.service.reached_gate.notified() => (),
             }
             old.service.keep.refresh(offers(&[first.id()]));
             first.router.shutdown().await?;
         }
-        let repair = old.service.run_dispatch();
-        tokio::pin!(repair);
         tokio::select! {
             _ = &mut repair => unreachable!(),
             r = &mut run => panic!("lost the starter {r:?}"),
