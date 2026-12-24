@@ -16,18 +16,11 @@ pub(super) enum Target {
     Keys(Box<Keys>),
 }
 
-#[derive(Clone, PartialEq)]
 pub(super) struct Keys {
     pub input: usize,
     pub capture: Expr,
     pub node: Expr,
-}
-
-impl Keys {
-    pub fn known(&self) -> Expr {
-        let capture = self.capture.clone().is_not_null();
-        capture.and(self.node.clone().is_not_null())
-    }
+    pub in_the_corpus: bool,
 }
 
 pub(super) fn has_columns(plan: &LogicalPlan, expr: &Expr) -> bool {
@@ -52,40 +45,45 @@ pub(super) fn resolve(
         ))
     };
     let (input, node) = match node {
+        Some(node) if node.column_refs().is_empty() => {
+            let shows = |input: &LogicalPlan| named(input, "capture_id").next().is_some();
+            (inputs.iter().position(shows).ok_or_else(nameless)?, node)
+        }
         Some(node) => {
             let input = inputs.iter().position(|input| has_columns(input, &node));
             (input.ok_or_else(nameless)?, node)
         }
         None => {
-            let mut shown: Vec<(usize, usize)> = inputs
+            let shown = inputs
                 .iter()
                 .enumerate()
-                .flat_map(|(input, plan)| named(plan, "node_index").map(move |at| (input, at)))
-                .collect();
-            if shown.len() > 1 {
-                shown.retain(|&(input, at)| {
-                    origin(&inputs[input], at).is_some_and(|origin| origin.is("dom", "node_index"))
-                });
-                if shown.len() != 1 {
-                    return Err(unclear());
-                }
-            }
-            let Some((input, at)) = shown.pop() else {
+                .flat_map(|(input, plan)| named(plan, "node_index").map(move |at| (input, at)));
+            let (mut nodes, mut others): (Vec<_>, Vec<_>) =
+                shown.partition(|&(input, at)| comes_from_dom(&inputs[input], at, ours));
+            if nodes.is_empty() {
                 let mut reads: Vec<(usize, Vec<usize>)> = inputs
                     .iter()
                     .enumerate()
                     .flat_map(|(input, plan)| {
-                        dom_reads(plan, ours)
-                            .into_iter()
-                            .map(move |path| (input, path))
+                        let reads = dom_reads(plan, ours).into_iter();
+                        reads.map(move |path| (input, path))
                     })
                     .collect();
-                return match (reads.pop(), reads.is_empty()) {
-                    (Some((input, path)), true) => Ok(Target::Row { input, path }),
-                    (Some(_), false) => Err(unclear()),
-                    (None, _) => Err(nameless()),
-                };
-            };
+                match (reads.pop(), reads.is_empty()) {
+                    (Some((input, path)), true) => return Ok(Target::Row { input, path }),
+                    (Some(_), false) => return Err(unclear()),
+                    (None, _) => nodes.append(&mut others),
+                }
+            }
+            if nodes.len() > 1 {
+                nodes.retain(|&(input, at)| {
+                    origin(&inputs[input], at).is_some_and(|origin| origin.is("dom", "node_index"))
+                });
+                if nodes.len() != 1 {
+                    return Err(unclear());
+                }
+            }
+            let (input, at) = nodes.pop().ok_or_else(nameless)?;
             let column = Column::from(inputs[input].schema().qualified_field(at));
             (input, Expr::Column(column))
         }
@@ -119,10 +117,17 @@ pub(super) fn resolve(
         });
     }
     let capture = capture.ok_or_else(nameless)?;
+    let node_at = match &node {
+        Expr::Column(column) => schema.maybe_index_of_column(column),
+        _ => None,
+    };
+    let in_the_corpus = node_at
+        .is_some_and(|at| in_the_corpus(plan, &[(capture, "capture_id"), (at, "node_index")]));
     Ok(Target::Keys(Box::new(Keys {
         input,
         capture: Expr::Column(Column::from(schema.qualified_field(capture))),
         node,
+        in_the_corpus,
     })))
 }
 
@@ -228,20 +233,56 @@ fn dom_reads(plan: &LogicalPlan, ours: &str) -> Vec<Vec<usize>> {
     reads.collect()
 }
 
-fn from_the_corpus(plan: &LogicalPlan, at: usize) -> bool {
+fn comes_from_dom(plan: &LogicalPlan, at: usize, ours: &str) -> bool {
+    match (plan, below(plan, at)) {
+        (_, Some((input, at))) => comes_from_dom(plan.inputs()[input], at, ours),
+        (LogicalPlan::TableScan(scan), None) => corpus_table(scan) == Some("dom"),
+        (LogicalPlan::Projection(projection), None) => {
+            !dom_reads(&projection.input, ours).is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn in_the_corpus(plan: &LogicalPlan, columns: &[(usize, &str)]) -> bool {
+    let grouped = |expr: Option<&Expr>, input: &LogicalPlan| match expr {
+        Some(Expr::Column(column)) => input.schema().maybe_index_of_column(column),
+        _ => None,
+    };
     match plan {
         LogicalPlan::TableScan(scan) => {
-            corpus_table(scan).is_some() && scan.projected_schema.field(at).name() == "capture_id"
+            matches!(
+                corpus_table(scan),
+                Some("captures" | "documents" | "dom" | "links" | "json" | "csv")
+            ) && columns
+                .iter()
+                .all(|&(at, name)| scan.projected_schema.field(at).name() == name)
         }
         LogicalPlan::Aggregate(aggregate) => {
-            matches!(aggregate.group_expr.get(at), Some(Expr::Column(column))
-                if aggregate.input.schema().maybe_index_of_column(column)
-                    .is_some_and(|at| from_the_corpus(&aggregate.input, at)))
+            let input = &aggregate.input;
+            let below = columns
+                .iter()
+                .map(|&(at, name)| Some((grouped(aggregate.group_expr.get(at), input)?, name)))
+                .collect::<Option<Vec<_>>>();
+            below.is_some_and(|columns| in_the_corpus(input, &columns))
         }
-        LogicalPlan::Distinct(Distinct::All(input)) => from_the_corpus(input, at),
-        LogicalPlan::Union(union) => union.inputs.iter().all(|input| from_the_corpus(input, at)),
+        LogicalPlan::Distinct(Distinct::All(input)) => in_the_corpus(input, columns),
+        LogicalPlan::Union(union) => {
+            let mut inputs = union.inputs.iter();
+            inputs.all(|input| in_the_corpus(input, columns))
+        }
         plan => {
-            below(plan, at).is_some_and(|(input, at)| from_the_corpus(plan.inputs()[input], at))
+            let mut inputs = Vec::new();
+            let mut within = Vec::new();
+            for &(at, name) in columns {
+                let Some((input, at)) = below(plan, at) else {
+                    return false;
+                };
+                inputs.push(input);
+                within.push((at, name));
+            }
+            inputs.dedup();
+            matches!(inputs.as_slice(), [input] if in_the_corpus(plan.inputs()[*input], &within))
         }
     }
 }
@@ -261,7 +302,7 @@ pub(crate) fn strays(plan: &LogicalPlan) -> Result<bool> {
             {
                 let input = &inputs[keys.input];
                 let at = input.schema().maybe_index_of_column(capture);
-                strays |= !at.is_some_and(|at| from_the_corpus(input, at));
+                strays |= !at.is_some_and(|at| in_the_corpus(input, &[(at, "capture_id")]));
             }
             Ok(())
         })?;

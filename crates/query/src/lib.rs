@@ -34,7 +34,7 @@ use owc_store::{
 };
 use tokio::time::{Instant, timeout_at};
 
-use crate::dom::DomTable;
+use crate::dom::{DomFile, DomTable};
 use crate::rows::{documents_table, rows_table};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -218,10 +218,14 @@ async fn over_segments(
     if pending {
         guard.readers().check_rows()?;
     }
-    let mut rows = Vec::new();
+    let mut rows: Vec<owc_store::RowsFile> = Vec::new();
+    let mut dom = Vec::new();
     let mut documents: Vec<(Segment, DocumentsOf)> = Vec::new();
     for files in segments {
-        rows.extend(files.ranges.into_iter().flatten());
+        for range in files.ranges {
+            dom.extend(DomFile::in_range(&range));
+            rows.extend(range);
+        }
         for of in files.archives {
             if !of.files.is_empty() {
                 documents.push((files.segment.clone(), of));
@@ -236,14 +240,7 @@ async fn over_segments(
     };
     let mut base: Vec<(&str, Arc<dyn TableProvider>)> = vec![
         ("documents", documents_table(documents, guard)),
-        (
-            "dom",
-            Arc::new(DomTable::new(
-                files_for(RowsTable::Dom),
-                files_for(RowsTable::Captures),
-                guard,
-            )),
-        ),
+        ("dom", Arc::new(DomTable::new(dom, guard))),
     ];
     for table in ROWS_TABLES {
         base.push((table.name(), rows_table(table, files_for(table), guard)));
@@ -332,7 +329,7 @@ async fn context_over(
     };
     let (dom, captures) = (corpus("dom").await?, corpus("captures").await?);
     let memory = Arc::clone(&context.runtime_env().memory_pool);
-    context.add_analyzer_rule(Arc::new(css::CssRule::new(dom, captures, memory)));
+    context.add_analyzer_rule(Arc::new(css::CssRule::new(dom, captures, &memory)));
     for (name, sql) in VIEWS {
         let frame = context
             .sql(sql)

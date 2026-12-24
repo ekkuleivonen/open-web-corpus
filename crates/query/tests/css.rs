@@ -207,6 +207,8 @@ async fn xml_names_keep_their_case() {
         ("P", 1),
         ("body > *", 3),
         ("[*|lang]", 1),
+        ("[xmlns]", 0),
+        ("[*|xmlns]", 1),
         ("[lang]", 0),
     ] {
         assert_eq!(matched(&one[0], selector).await, expected, "{selector}");
@@ -269,6 +271,8 @@ async fn a_selector_written_in_the_question_is_checked_before_any_indexer_is_ask
         "SELECT 1 FROM dom WHERE css('a:' || 'hover')",
         "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
         "SELECT 1 FROM links WHERE css('a:hover')",
+        "SELECT count(*) FROM dom WHERE css((SELECT 'a:hover'))",
+        "SELECT 1 FROM dom CROSS JOIN (VALUES ('x0'), ('x1'), ('x2'), ('x3'), ('x4'), ('x5'), ('x6'), ('x7'), ('x8'), ('x9'), ('x10'), ('x11'), ('x12'), ('x13'), ('x14'), ('x15'), ('x16'), ('x17'), ('x18'), ('x19'), ('x20'), ('x21'), ('x22'), ('x23'), ('x24'), ('x25'), ('x26'), ('x27'), ('x28'), ('x29'), ('x30'), ('x31'), ('x32'), ('x33'), ('x34'), ('x35'), ('x36'), ('x37'), ('x38'), ('x39'), ('x40'), ('x41'), ('x42'), ('x43'), ('x44'), ('x45'), ('x46'), ('x47'), ('x48'), ('x49'), ('x50'), ('x51'), ('x52'), ('x53'), ('x54'), ('x55'), ('x56'), ('x57'), ('x58'), ('x59'), ('x60'), ('x61'), ('x62'), ('x63'), ('x64'), ('a:hover')) s(sel) WHERE css(s.sel)",
     ] {
         let error = question_with_views(sql, limits, &[]).await.err();
         assert!(
@@ -729,6 +733,108 @@ const SHAPES: &[(&str, Option<&str>)] = &[
         "SELECT count(*) FROM captures c CROSS JOIN (VALUES (CAST(NULL AS varchar))) s(sel) WHERE NOT EXISTS (SELECT 1 FROM dom d WHERE d.capture_id = c.capture_id AND css(d.node_index, s.sel))",
         Some("SELECT count(*) FROM captures"),
     ),
+    (
+        "SELECT count(*) FROM dom d WHERE EXISTS (SELECT 1 FROM (VALUES ('h2')) s(sel) WHERE css(d.node_index, s.sel)) OR EXISTS (SELECT 1 FROM (VALUES ('title')) s(sel) WHERE css(d.node_index, s.sel))",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name IN ('h2', 'title')"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE css(d.node_index, CASE WHEN random() < 0.5 THEN 'h2' ELSE '*' END) IS NULL",
+        Some("SELECT count(*) FROM dom WHERE 1 = 0"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE d.name = 'h2' AND css(d.node_index, CASE WHEN random() < 0.5 THEN 'h2' ELSE '*' END)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE d.name = 'h2' AND css(d.node_index, 'h' || CAST(1 + floor(random() * 2) AS bigint)) IS NULL",
+        Some("SELECT count(*) FROM dom WHERE 1 = 0"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, 9999999 AS node_index FROM dom) t WHERE css('*') IS NULL",
+        Some("SELECT count(*) FROM dom"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE css(node_index + 9999999, '*') IS NULL",
+        Some("SELECT count(*) FROM dom"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, 9999999 AS node_index, name FROM dom) t WHERE css(CASE WHEN name = 'h2' THEN name ELSE left('*', 1) END) IS NULL",
+        Some("SELECT count(*) FROM dom"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT 'none' AS capture_id, node_index FROM dom) t WHERE css('*') IS NULL",
+        Some("SELECT count(*) FROM dom"),
+    ),
+    (
+        "SELECT count(*) FROM links l WHERE NOT css(l.node_index, 'a')",
+        Some(
+            "SELECT count(*) FROM links l JOIN dom d ON d.capture_id = l.capture_id AND d.node_index = l.node_index WHERE d.name <> 'a'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT node_index AS idx, name, capture_id AS c FROM dom) d JOIN links l ON l.capture_id = d.c WHERE d.name = 'title' AND css('title')",
+        Some(
+            "SELECT count(*) FROM dom d JOIN links l ON l.capture_id = d.capture_id WHERE d.kind = 'element' AND d.name = 'title'",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE d.kind = 'element' AND EXISTS (SELECT 1 FROM (SELECT max(x.name) AS sel FROM dom x WHERE x.capture_id = d.capture_id AND x.name = 'h2') z WHERE css(d.node_index, z.sel))",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE css(d.node_index, (SELECT max(x.name) FROM dom x WHERE x.capture_id = d.capture_id AND x.name IN ('h2', 'title')))",
+        Some(
+            "SELECT count(*) FROM dom d WHERE d.kind = 'element' AND d.name = (SELECT max(x.name) FROM dom x WHERE x.capture_id = d.capture_id AND x.name IN ('h2', 'title'))",
+        ),
+    ),
+    (
+        "SELECT css(d.node_index, 'h2') AS hit, count(*) FROM dom d WHERE d.kind = 'element' GROUP BY GROUPING SETS ((css(d.node_index, 'h2')), ())",
+        Some(
+            "SELECT d.name = 'h2' AS hit, count(*) FROM dom d WHERE d.kind = 'element' GROUP BY GROUPING SETS ((d.name = 'h2'), ())",
+        ),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN (SELECT v FROM (VALUES ('2'), ('bad')) s(v) WHERE v = '2') t WHERE css(d.node_index, 'h' || CAST(CAST(v AS bigint) AS varchar))",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN (SELECT v FROM (VALUES ('h2'), ('a:hover')) s(v) WHERE v = 'h2') t WHERE css(d.node_index, t.v)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d JOIN (VALUES ('h', '2'), ('titl', 'e'), ('x', ':hover')) s(a, b) ON s.a <> 'x' WHERE css(d.node_index, s.a || s.b)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name IN ('h2', 'title')"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE css(CAST(NULL AS bigint), '*') IS NULL",
+        Some("SELECT count(*) FROM dom"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE css(9999999, '*') IS NULL",
+        Some("SELECT count(*) FROM dom"),
+    ),
+    (
+        "SELECT count(*) FROM dom WHERE css(1, lower('HTML') || left(text_direct, 0)) IS NOT NULL",
+        Some("SELECT count(*) FROM dom WHERE text_direct IS NOT NULL"),
+    ),
+    (
+        "SELECT count(*) FROM dom d WHERE css(d.node_index, (SELECT 'h2'))",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM dom d CROSS JOIN (VALUES ('x0'), ('x1'), ('x2'), ('x3'), ('x4'), ('x5'), ('x6'), ('x7'), ('x8'), ('x9'), ('x10'), ('x11'), ('x12'), ('x13'), ('x14'), ('x15'), ('x16'), ('x17'), ('x18'), ('x19'), ('x20'), ('x21'), ('x22'), ('x23'), ('x24'), ('x25'), ('x26'), ('x27'), ('x28'), ('x29'), ('x30'), ('x31'), ('x32'), ('x33'), ('x34'), ('x35'), ('x36'), ('x37'), ('x38'), ('x39'), ('x40'), ('x41'), ('x42'), ('x43'), ('x44'), ('x45'), ('x46'), ('x47'), ('x48'), ('x49'), ('x50'), ('x51'), ('x52'), ('x53'), ('x54'), ('x55'), ('x56'), ('x57'), ('x58'), ('x59'), ('x60'), ('x61'), ('x62'), ('x63'), ('x64'), ('h2')) s(sel) WHERE css(d.node_index, s.sel)",
+        Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
+    ),
+    (
+        "SELECT count(*) FROM (SELECT capture_id, node_index FROM dom WHERE css('h2') UNION ALL SELECT capture_id, node_index FROM links) x WHERE NOT css(x.node_index, 'h2')",
+        Some("SELECT count(*) FROM links"),
+    ),
+    (
+        "SELECT count(*) FROM captures c JOIN dom d ON d.capture_id = c.capture_id AND css(d.node_index, left(d.name, 2)) AND d.name IN ('h2', 'a') LEFT JOIN links l ON l.capture_id = c.capture_id AND css(l.node_index, d.name) AND l.node_index = d.node_index WHERE l.node_index IS NULL",
+        Some(
+            "SELECT count(*) FROM dom d LEFT JOIN links l ON l.capture_id = d.capture_id AND l.node_index = d.node_index AND d.name = 'a' WHERE d.name IN ('h2', 'a') AND l.node_index IS NULL",
+        ),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -827,10 +933,6 @@ async fn a_question_css_cannot_answer_says_why() {
         (
             "SELECT 1 FROM dom CROSS JOIN (VALUES ('h2'), ('a:hover')) s(sel) WHERE css(s.sel)",
             "'a:hover': saved pages have no such state",
-        ),
-        (
-            "SELECT 1 FROM dom d WHERE css(d.node_index, '.x' || CAST(floor(random() * 1000000) AS bigint))",
-            "give css selectors that stay the same",
         ),
         (
             "SELECT 1 FROM (SELECT name, count(*) FROM dom GROUP BY name) WHERE css('h2')",

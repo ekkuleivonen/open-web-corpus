@@ -131,6 +131,12 @@ pub(crate) fn selector(text: &str) -> Result<Selector, String> {
     })
 }
 
+pub(crate) fn no_format(capture_id: &str) -> String {
+    format!(
+        "the index has no capture row for the page {capture_id}, so css cannot tell HTML from XML"
+    )
+}
+
 #[derive(Debug, Default)]
 struct Node {
     index: i64,
@@ -147,6 +153,7 @@ struct Node {
 
 pub(crate) struct Page {
     xml: bool,
+    nodes: i64,
     elements: Vec<Node>,
     open: Vec<(i64, Option<usize>)>,
     skip_to: i64,
@@ -159,6 +166,7 @@ impl Page {
     pub fn new(xml: bool) -> Page {
         Page {
             xml,
+            nodes: 0,
             elements: Vec::new(),
             open: Vec::new(),
             skip_to: -1,
@@ -172,6 +180,7 @@ impl Page {
 
     pub fn add(&mut self, rows: &NodeRows, row: usize) {
         let index = rows.node_index.value(row);
+        self.nodes = index + 1;
         if index <= self.skip_to {
             return;
         }
@@ -221,28 +230,55 @@ impl Page {
         }
     }
 
+    pub fn matching(&self) -> Matching<'_> {
+        Matching {
+            page: self,
+            caches: SelectorCaches::default(),
+        }
+    }
+
     pub fn matches(&self, selector: &Selector, stop: &dyn Fn() -> bool) -> Vec<i64> {
-        let mut caches = SelectorCaches::default();
-        let mut context = MatchingContext::new(
-            MatchingMode::Normal,
-            None,
-            &mut caches,
-            QuirksMode::NoQuirks,
-            NeedsSelectorFlags::No,
-            MatchingForInvalidation::No,
-        );
+        let mut matching = self.matching();
         let mut found = Vec::new();
         for (at, node) in self.elements.iter().enumerate() {
             if at.is_multiple_of(CHECK_EVERY) && stop() {
                 break;
             }
-            let element = At { page: self, at };
-            let mut any = selector.slice().iter();
-            if any.any(|one| matches_selector(one, 0, None, element, &mut context)) {
+            if matching.element(at, selector) {
                 found.push(node.index);
             }
         }
         found
+    }
+}
+
+pub(crate) struct Matching<'a> {
+    page: &'a Page,
+    caches: SelectorCaches,
+}
+
+impl Matching<'_> {
+    pub fn node(&mut self, index: i64, selector: &Selector) -> Option<bool> {
+        if !(0..self.page.nodes).contains(&index) {
+            return None;
+        }
+        let elements = &self.page.elements;
+        let at = elements.binary_search_by_key(&index, |node| node.index);
+        Some(at.is_ok_and(|at| self.element(at, selector)))
+    }
+
+    fn element(&mut self, at: usize, selector: &Selector) -> bool {
+        let mut context = MatchingContext::new(
+            MatchingMode::Normal,
+            None,
+            &mut self.caches,
+            QuirksMode::NoQuirks,
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        let page = self.page;
+        let mut any = selector.slice().iter();
+        any.any(|one| matches_selector(one, 0, None, At { page, at }, &mut context))
     }
 }
 
@@ -308,6 +344,22 @@ impl NodeRows {
         })
     }
 
+    pub fn bytes(&self) -> usize {
+        let used = |texts: &StringArray, from: usize, to: usize| {
+            let offsets = texts.value_offsets();
+            (offsets[to] - offsets[from]) as usize
+        };
+        let rows = self.node_index.len();
+        let offsets = self.attributes.value_offsets();
+        let (from, to) = (offsets[0] as usize, offsets[rows] as usize);
+        rows * size_of::<Node>()
+            + (to - from) * size_of::<(String, String)>()
+            + used(&self.name, 0, rows)
+            + used(&self.namespace, 0, rows)
+            + used(self.attributes.keys().as_string(), from, to)
+            + used(self.attributes.values().as_string(), from, to)
+    }
+
     fn attributes_of(&self, row: usize) -> Vec<(String, String)> {
         if self.attributes.is_null(row) {
             return Vec::new();
@@ -340,8 +392,11 @@ impl<'a> At<'a> {
     }
 
     fn local_in_a_namespace(&self, name: &'a str) -> Option<&'a str> {
-        let (prefix, local) = name.split_once(':')?;
         let foreign = self.node().namespace.0 != XHTML;
+        if name == "xmlns" {
+            return (self.page.xml || foreign).then_some(name);
+        }
+        let (prefix, local) = name.split_once(':')?;
         let has_one = self.page.xml
             || foreign
                 && match prefix {
