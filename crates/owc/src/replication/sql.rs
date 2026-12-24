@@ -2,7 +2,7 @@ use super::routes::CONTACTS;
 use std::sync::Weak;
 mod grpc;
 mod sites;
-pub(super) use sites::Progress;
+pub(super) use sites::{Count, Counted, Progress};
 mod stats;
 mod wire;
 
@@ -34,6 +34,8 @@ use wire::{Budget, Wire};
 
 pub(super) const MIN_MEMORY: u64 = 32 << 20;
 
+pub(super) type SegmentCounts = BTreeMap<String, u32>;
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Work {
@@ -50,12 +52,14 @@ struct Tasks {
     segments: Vec<owc_store::SegmentFiles>,
     guard: Arc<owc_store::ReaderGuard>,
     work: BTreeMap<EndpointId, (EndpointAddr, Work)>,
+    segment_counts: SegmentCounts,
     status: QueryStatus,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Job {
     pub work: Work,
+    pub segment_counts: SegmentCounts,
     pub fragments: Vec<Fragment>,
     pub message_bytes: usize,
 }
@@ -265,15 +269,23 @@ impl Replication {
         deadline: Instant,
         report: &mut Report,
     ) -> Result<(Answer, Vec<Remote>, QueryStatus)> {
+        let mut earlier: Option<anyhow::Error> = None;
         loop {
             let result = self.ask_sites(sql, readers, limits, deadline, report).await;
-            if let Err(error) = &result
-                && let Some(&id) = error.downcast_ref::<EndpointId>()
+            let error = match result {
+                Ok(answer) => return Ok(answer),
+                Err(error) => error,
+            };
+            if let Some(&id) = error.downcast_ref::<EndpointId>()
                 && report.unavailable.insert(id)
             {
+                earlier = Some(error);
                 continue;
             }
-            return result;
+            return Err(match earlier {
+                Some(earlier) => anyhow::anyhow!("{error:#}; {earlier:#}"),
+                None => error,
+            });
         }
     }
     async fn execute_tasks(
@@ -288,6 +300,7 @@ impl Replication {
             segments,
             guard,
             work,
+            segment_counts,
             mut status,
         } = tasks;
         let own = self.endpoint.id();
@@ -310,6 +323,7 @@ impl Replication {
         for (_, (address, work)) in work {
             let request = Session::Sql(Job {
                 work,
+                segment_counts: segment_counts.clone(),
                 fragments: plan.fragments.clone(),
                 message_bytes: buffer,
             });
@@ -438,7 +452,12 @@ impl Replication {
                     return Err(Reply::SqlError(Failure::Streams));
                 }
                 let (segments, progress) = self
-                    .site_inputs(job.work, &guard)
+                    .site_inputs(
+                        job.work,
+                        &job.segment_counts,
+                        job.fragments.iter().any(|fragment| fragment.searches),
+                        &guard,
+                    )
                     .await
                     .map_err(|_| Reply::Stale)?;
                 let holder = if job.fragments.is_empty() {

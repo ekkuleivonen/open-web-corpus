@@ -158,3 +158,34 @@ fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
         assert_eq!(pages.count(&search).unwrap().pages_with, [1], "{ends}");
     }
 }
+
+#[test]
+fn a_healthy_index_passes_its_check_while_captures_arrive() {
+    let dir = crate::test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let readers = Readers::new();
+    readers.check_text().unwrap();
+    let fail = |error: io::Error| panic!("{error}");
+    let text = crate::TextBuilder::start(dir.path().into(), readers.clone(), fail);
+    let rows = crate::RowsBuilder::start_with(
+        dir.path().into(),
+        readers.clone(),
+        crate::RowsPolicy::default(),
+        fail,
+    );
+    store.tell_when_changed(rows.waker());
+    let segment = Segment::from_key("a.test");
+    for n in 1..=60 {
+        let url = format!("https://a.test/{}", n % 7);
+        page(&mut store, "a.test", &url, "words");
+        let started = std::time::Instant::now();
+        while readers.text_processed(&segment).unwrap_or(0) < n {
+            readers.check_text().unwrap();
+            assert!(
+                started.elapsed().as_secs() < 20,
+                "capture {n} was not indexed"
+            );
+        }
+    }
+    drop((rows, text));
+}

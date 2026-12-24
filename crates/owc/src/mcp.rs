@@ -581,7 +581,7 @@ impl OwcMcp {
 impl OwcMcp {
     #[tool(
         name = "sql",
-        description = "Run a read-only SQL query over OWC tables (hosts, pages, captures, documents, links, dom, json, csv). Returns rows and completeness metadata.",
+        description = "Run a read-only SQL query over OWC tables (hosts, pages, captures, documents, links, dom, json, csv). Find pages by their words with FROM search('words \"a phrase\"'), which returns url, title, score and snippet, best first with ORDER BY score DESC. Returns rows and completeness metadata.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

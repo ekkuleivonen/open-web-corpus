@@ -1,4 +1,5 @@
 mod parity;
+mod search;
 
 use super::super::super::sql::Running;
 use super::*;
@@ -125,6 +126,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         work: Work::Sites {
             sites: [SITE.to_string()].into(),
         },
+        segment_counts: Default::default(),
         fragments: owc_query::distributed::question(SQL, QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap()
@@ -946,18 +948,27 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
 
     build(&a, &store_a, RowsPolicy::default()).await?;
     build(&b, &store_b, RowsPolicy::default()).await?;
+    search::build_text(&a, &store_a)?;
+    search::build_text(&b, &store_b)?;
 
     let run_omnibox = |input: &str| {
         let reader = &reader;
         let compiled = crate::query::compile_omnibox(input, None).unwrap();
         async move {
-            let run = start(reader, &compiled.sql).await?;
-            let workers = run.workers();
-            let status = run.status.clone();
-            let (rows, _) = collect(run).await?;
-            let reply =
-                crate::query::build_reply(&compiled, rows, status).map_err(anyhow::Error::msg)?;
-            Ok::<_, anyhow::Error>((reply, workers))
+            let workers = std::sync::Mutex::new(Vec::new());
+            let reply = crate::query::answer(&compiled, |sql| {
+                let workers = &workers;
+                async move {
+                    let run = start(reader, &sql).await.map_err(|e| e.to_string())?;
+                    workers.lock().unwrap().push(run.workers());
+                    let status = run.status.clone();
+                    let (rows, _) = collect(run).await.map_err(|e| e.to_string())?;
+                    Ok((rows, status))
+                }
+            })
+            .await
+            .map_err(anyhow::Error::msg)?;
+            Ok::<_, anyhow::Error>((reply, workers.into_inner().unwrap().remove(0)))
         }
     };
 

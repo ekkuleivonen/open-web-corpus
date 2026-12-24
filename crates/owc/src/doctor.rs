@@ -44,6 +44,13 @@ pub(crate) async fn examine(
                 }
             }
         };
+        if let Err(detail) = readers.check_text() {
+            problems.push(Problem {
+                what: "text index".into(),
+                detail,
+                next: "nothing: the peer is building it again from the saved inputs".into(),
+            });
+        }
         let sealed = files
             .sealed_chunks(&mut problems)
             .map_err(|error| format!("listing sealed chunks: {error:#}"))?;

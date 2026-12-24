@@ -83,7 +83,7 @@ pub(crate) struct Source {
 }
 
 #[derive(Debug)]
-pub(crate) struct SearchFunction(pub Option<Arc<Source>>);
+struct SearchFunction(Option<Arc<Source>>);
 
 impl TableFunctionImpl for SearchFunction {
     fn call_with_args(&self, args: TableFunctionArgs) -> Result<Arc<dyn TableProvider>> {
@@ -118,6 +118,16 @@ pub(crate) struct SearchTable {
 fn table_of(scan: &TableScan) -> Option<SearchTable> {
     let provider = source_as_provider(&scan.source).ok()?;
     provider.downcast_ref::<SearchTable>().cloned()
+}
+
+pub(crate) fn is_search(scan: &TableScan) -> bool {
+    table_of(scan).is_some()
+}
+
+pub(crate) fn register(context: &SessionContext, source: Option<Arc<Source>>) {
+    let function = Arc::new(SearchFunction(source));
+    context.register_udtf(NAME, function.clone());
+    context.register_udtf(&NAME.to_ascii_uppercase(), function);
 }
 
 pub(crate) fn texts(plan: &LogicalPlan) -> BTreeSet<String> {
@@ -199,11 +209,11 @@ impl LogicalExtensionCodec for SearchCodec {
     fn try_decode_table_provider(
         &self,
         bytes: &[u8],
-        table: &TableReference,
+        _: &TableReference,
         table_schema: SchemaRef,
         _: &TaskContext,
     ) -> Result<Arc<dyn TableProvider>> {
-        if table.table() != NAME || table_schema != schema() {
+        if table_schema != schema() {
             return plan_err!("unrecognised remote SQL table");
         }
         let asked: Asked =
@@ -277,7 +287,7 @@ impl TableProvider for SearchTable {
             projection.map_or_else(|| (0..SCHEMA.fields().len()).collect(), <[usize]>::to_vec);
         let filters = filters
             .iter()
-            .map(|filter| crate::dom::unqualified(filter))
+            .map(crate::dom::unqualified)
             .collect::<Result<Vec<_>>>()?;
         let filter = conjunction(filters)
             .map(|filter| state.create_physical_expr(filter, &DFSchema::try_from(schema())?))

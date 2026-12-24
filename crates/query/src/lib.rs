@@ -188,6 +188,7 @@ fn type_name(data_type: &DataType) -> String {
     match data_type {
         DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => "text".to_owned(),
         DataType::Int64 => "integer".to_owned(),
+        DataType::Float64 => "number".to_owned(),
         DataType::Boolean => "boolean".to_owned(),
         DataType::Timestamp(..) => "timestamp".to_owned(),
         DataType::List(item) | DataType::LargeList(item) => {
@@ -258,10 +259,7 @@ async fn over_segments(
         Some(ctx) => session_with_runtime(limits, ctx.runtime_env()),
         None => session(limits)?,
     };
-    context.register_udtf(
-        search::NAME,
-        Arc::new(search::SearchFunction(Some(Arc::new(source)))),
-    );
+    search::register(&context, Some(Arc::new(source)));
     let (context, resolved) = context_over(context, base, fleet_views, query_sql).await?;
     Ok((context, resolved, pending))
 }
@@ -327,7 +325,7 @@ async fn context_over(
     query_sql: Option<&str>,
 ) -> Result<(SessionContext, Vec<views::ResolvedView>), String> {
     if context.table_function(search::NAME).is_err() {
-        context.register_udtf(search::NAME, Arc::new(search::SearchFunction(None)));
+        search::register(&context, None);
     }
     for (name, table) in base {
         context

@@ -1139,7 +1139,20 @@ async fn run_query(
     let compiled = crate::query::compile_omnibox(&input, limit)?;
     let limits = QueryLimits::of_this_machine()?;
     let deadline = tokio::time::Instant::now() + limits.time;
-    let mut running = peer.sql(&compiled.sql, readers, limits).await?;
+    crate::query::answer(&compiled, |sql| async move {
+        whole_answer(peer, &sql, readers, limits, deadline).await
+    })
+    .await
+}
+
+async fn whole_answer(
+    peer: &crate::replication::Replication,
+    sql: &str,
+    readers: &Arc<Readers>,
+    limits: QueryLimits,
+    deadline: tokio::time::Instant,
+) -> Result<(Vec<Vec<owc_query::Value>>, owc_control::QueryStatus), String> {
+    let mut running = peer.sql(sql, readers, limits).await?;
     loop {
         let holders = matches!(running.status, owc_control::QueryStatus::Holders { .. });
         let result = tokio::time::timeout_at(deadline, collect_query_rows(&mut running))
@@ -1148,13 +1161,11 @@ async fn run_query(
         match result {
             Ok(rows) => {
                 running.finish(&Ok(()));
-                return crate::query::build_reply(&compiled, rows, running.status);
+                return Ok((rows, running.status.clone()));
             }
             Err(error) => {
                 if holders {
-                    running = running
-                        .restart(peer, &compiled.sql, readers, limits, error)
-                        .await?;
+                    running = running.restart(peer, sql, readers, limits, error).await?;
                     continue;
                 }
                 running.finish(&Err(Some(error.clone())));

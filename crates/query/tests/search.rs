@@ -4,7 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use owc_query::{QueryLimits, Value, ask};
+use owc_query::views::{FleetView, validate_save};
+use owc_query::{QueryLimits, Value, ask, ask_with_views};
 use owc_store::{CaptureRecord, Readers, Segment, Store, build_missing_rows, build_missing_text};
 use tempfile::TempDir;
 
@@ -229,4 +230,28 @@ async fn a_search_that_cannot_be_answered_is_an_error_and_never_an_empty_answer(
     .await
     .unwrap_err();
     assert!(error.contains("text index is not open"), "{error}");
+}
+
+#[tokio::test]
+async fn a_fleet_view_can_search() {
+    let pages = legal();
+    let view = FleetView {
+        name: "arbitration".into(),
+        sql: "SELECT url, site, score FROM search('\"mandatory arbitration\"')".into(),
+        description: String::new(),
+        column_descriptions: Default::default(),
+    };
+    validate_save(&[], &view).await.unwrap();
+    let limits = QueryLimits::of_this_machine().unwrap();
+    let mut answer = ask_with_views(
+        pages.dir.path(),
+        "SELECT url FROM views.arbitration WHERE site = 'a.test'",
+        limits,
+        &pages.readers,
+        &[view],
+    )
+    .await
+    .unwrap();
+    let rows = answer.next_rows().await.unwrap().unwrap();
+    assert_eq!(rows, [[Value::Text("https://a.test/terms".into())]]);
 }

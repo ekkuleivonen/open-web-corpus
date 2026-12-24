@@ -3,6 +3,7 @@ use std::net::Ipv4Addr;
 use owc_control::{QueryHit, QueryMode, QueryReply, QueryStatus};
 use owc_crawl::{Pattern, split_scheme};
 use owc_query::Value;
+use owc_store::Search;
 use url::{Host, Url};
 
 pub const DEFAULT_LIMIT: u32 = 50;
@@ -40,6 +41,7 @@ pub struct CompiledQuery {
     pub mode: QueryMode,
     pub target_url: Option<String>,
     pub sql: String,
+    pub searches: bool,
 }
 
 pub fn parse_omnibox(input: &str) -> Result<ParsedQuery, String> {
@@ -87,6 +89,7 @@ pub fn compile_parsed(parsed: &ParsedQuery, limit: u32) -> CompiledQuery {
             mode: QueryMode::Navigation,
             target_url: Some(url.clone()),
             sql: compile_navigation(url, site, *explicit_scheme, limit),
+            searches: false,
         },
         ParsedQuery::Search {
             sites,
@@ -96,26 +99,78 @@ pub fn compile_parsed(parsed: &ParsedQuery, limit: u32) -> CompiledQuery {
         } => CompiledQuery {
             mode: QueryMode::Search,
             target_url: None,
-            sql: compile_search(sites, pages, patterns, terms, limit),
+            searches: !terms.is_empty(),
+            sql: if terms.is_empty() {
+                compile_filters(sites, pages, patterns, limit)
+            } else {
+                compile_search(sites, pages, patterns, terms, limit)
+            },
         },
     }
 }
 
-pub fn build_reply(
+pub async fn answer<Ask>(
     compiled: &CompiledQuery,
-    rows: Vec<Vec<Value>>,
-    status: QueryStatus,
-) -> Result<QueryReply, String> {
-    let mut results = Vec::with_capacity(rows.len());
-    for row in rows {
-        results.push(hit_from_row(row)?);
+    mut ask: impl FnMut(String) -> Ask,
+) -> Result<QueryReply, String>
+where
+    Ask: Future<Output = Result<(Vec<Vec<Value>>, QueryStatus), String>>,
+{
+    let (mut rows, status) = ask(compiled.sql.clone()).await?;
+    if compiled.searches && !rows.is_empty() {
+        let (kept, _) = ask(captures_of(&rows)?).await?;
+        rows = with_captures(rows, kept)?;
     }
     Ok(QueryReply {
         mode: compiled.mode,
         target_url: compiled.target_url.clone(),
-        results,
+        results: rows
+            .into_iter()
+            .map(hit_from_row)
+            .collect::<Result<_, _>>()?,
         status,
     })
+}
+
+fn captures_of(found: &[Vec<Value>]) -> Result<String, String> {
+    let mut urls = Vec::new();
+    let mut ids = Vec::new();
+    for row in found {
+        let [Value::Text(url), _, _, Value::Text(id), ..] = row.as_slice() else {
+            return Err("unexpected search result".to_owned());
+        };
+        urls.push(sql_string(url));
+        ids.push(sql_string(id));
+    }
+    Ok(format!(
+        "SELECT url, count(*), max(CASE WHEN capture_id IN ({}) THEN format END) \
+        FROM captures WHERE url IN ({}) GROUP BY url",
+        ids.join(", "),
+        urls.join(", ")
+    ))
+}
+
+fn with_captures(
+    found: Vec<Vec<Value>>,
+    captures: Vec<Vec<Value>>,
+) -> Result<Vec<Vec<Value>>, String> {
+    found
+        .into_iter()
+        .map(|row| {
+            let [url, site, title, _, observed_at, snippet]: [Value; 6] = row
+                .try_into()
+                .map_err(|_| "unexpected search column count".to_owned())?;
+            let Some([_, count, format]) = captures
+                .iter()
+                .map(Vec::as_slice)
+                .find(|kept| kept.first() == Some(&url))
+            else {
+                return Err("the captures of a found page could not be counted".to_owned());
+            };
+            let (count, format) = (count.clone(), format.clone());
+            Ok(vec![url, site, title, format, observed_at, count, snippet])
+        })
+        .collect()
 }
 
 fn hit_from_row(row: Vec<Value>) -> Result<QueryHit, String> {
@@ -314,8 +369,12 @@ fn parse_search(input: &str) -> Result<ParsedQuery, String> {
             }
         }
     }
-    if sites.is_empty() && pages.is_empty() && patterns.is_empty() && terms.is_empty() {
-        return Err("enter a URL or query terms".to_owned());
+    if terms.is_empty() {
+        if sites.is_empty() && pages.is_empty() && patterns.is_empty() {
+            return Err("enter a URL or query terms".to_owned());
+        }
+    } else if Search::parse(&search_text(&terms)).is_none() {
+        return Err("enter at least one word to look for".to_owned());
     }
     Ok(ParsedQuery::Search {
         sites,
@@ -596,6 +655,92 @@ fn compile_navigation(url: &str, site: &str, explicit_scheme: bool, limit: u32) 
     )
 }
 
+fn compile_filters(
+    sites: &[String],
+    pages: &[PageFilter],
+    patterns: &[Pattern],
+    limit: u32,
+) -> String {
+    let unique_sites = dedup_strings(sites.iter().cloned());
+    let page_preds: Vec<String> = [
+        sql_equals_or_in("site", &unique_sites),
+        pages_predicate("url", pages),
+        join_or(patterns.iter().map(page_pattern_predicate).collect()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let capture_preds: Vec<String> = [
+        sql_equals_or_in("c.site", &unique_sites),
+        pages_predicate("c.url", pages),
+        join_or(patterns.iter().map(capture_pattern_predicate).collect()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let pages_where = join_where(&page_preds);
+    let captures_where = join_where(&capture_preds);
+    let joined = capture_preds.join(" AND ");
+    format!(
+        "WITH current_pages AS (\
+            SELECT url, host, site, capture_id, observed_at \
+            FROM pages{pages_where}\
+        ), \
+        matched AS (\
+            SELECT c.capture_id, c.format \
+            FROM captures c{captures_where}\
+        ), \
+        counts AS (\
+            SELECT c.url, count(*) AS captures \
+            FROM captures c{captures_where} \
+            GROUP BY c.url\
+        ), \
+        titles AS (\
+            SELECT d.capture_id, d.text AS title, \
+            row_number() OVER (PARTITION BY d.capture_id ORDER BY d.node_index) AS first_title \
+            FROM dom d \
+            JOIN captures c USING (capture_id) \
+            WHERE {joined} AND d.kind = 'element' AND d.name = 'title'\
+        ) \
+        SELECT p.url, p.site, t.title, COALESCE(m.format, 'unparsed') AS format, \
+        p.observed_at, counts.captures, CAST(NULL AS VARCHAR) AS snippet \
+        FROM current_pages p \
+        JOIN matched m ON m.capture_id = p.capture_id \
+        JOIN counts ON counts.url = p.url \
+        LEFT JOIN titles t ON t.capture_id = p.capture_id AND t.first_title = 1 \
+        ORDER BY p.observed_at DESC, p.url ASC \
+        LIMIT {limit}"
+    )
+}
+
+fn search_text(terms: &[String]) -> String {
+    let terms: Vec<String> = terms
+        .iter()
+        .map(|term| {
+            if term.contains(char::is_whitespace) {
+                format!("\"{term}\"")
+            } else {
+                term.clone()
+            }
+        })
+        .collect();
+    terms.join(" ")
+}
+
+const PATH_AND_QUERY: &str = "substr(url, strpos(substr(url, 9), '/') + 8)";
+
+fn search_pattern_predicate(pattern: &Pattern) -> String {
+    let page = page_pattern_predicate(pattern);
+    match pattern.path_and_query() {
+        "/*" => page,
+        path if path.contains('*') => format!(
+            "({page} AND {PATH_AND_QUERY} LIKE {} ESCAPE '\\')",
+            sql_string(&escape_like_wildcard(path))
+        ),
+        path => format!("({page} AND {PATH_AND_QUERY} = {})", sql_string(path)),
+    }
+}
+
 fn compile_search(
     sites: &[String],
     pages: &[PageFilter],
@@ -603,97 +748,19 @@ fn compile_search(
     terms: &[String],
     limit: u32,
 ) -> String {
-    let unique_sites = dedup_strings(sites.iter().cloned());
-
-    let mut page_preds = Vec::new();
-    let mut capture_preds = Vec::new();
-    if let Some(site_pred) = sql_equals_or_in("site", &unique_sites) {
-        page_preds.push(site_pred);
-    }
-    if let Some(site_pred) = sql_equals_or_in("c.site", &unique_sites) {
-        capture_preds.push(site_pred);
-    }
-    if let Some(page_pred) = pages_predicate("url", pages) {
-        page_preds.push(page_pred);
-    }
-    if let Some(page_pred) = pages_predicate("c.url", pages) {
-        capture_preds.push(page_pred);
-    }
-    if let Some(pattern_pred) = join_or(patterns.iter().map(page_pattern_predicate).collect()) {
-        page_preds.push(pattern_pred);
-    }
-    if let Some(pattern_pred) = join_or(patterns.iter().map(capture_pattern_predicate).collect()) {
-        capture_preds.push(pattern_pred);
-    }
-
-    let pages_where = join_where(&page_preds);
-    let captures_where = join_where(&capture_preds);
-
-    let matched_cte = if terms.is_empty() {
-        format!(
-            "SELECT c.capture_id, c.format, CAST(NULL AS VARCHAR) AS snippet \
-            FROM captures c{captures_where}"
-        )
-    } else {
-        let mut doc_preds = capture_preds.clone();
-        for term in terms {
-            let like = format!("%{}%", escape_like_literal(term));
-            let pattern = sql_string(&like);
-            doc_preds.push(format!(
-                "(c.url ILIKE {pattern} ESCAPE '\\' OR doc.text ILIKE {pattern} ESCAPE '\\')"
-            ));
-        }
-        let doc_where = join_where(&doc_preds);
-        let first = sql_string(&terms[0]);
-        format!(
-            "SELECT c.capture_id, c.format, \
-            CASE \
-                WHEN strpos(lower(doc.text), lower({first})) > 60 \
-                    THEN substr(doc.text, strpos(lower(doc.text), lower({first})) - 60, 180) \
-                ELSE substr(doc.text, 1, 180) \
-            END AS snippet \
-            FROM documents doc \
-            JOIN captures c USING (capture_id){doc_where}"
-        )
-    };
-
-    let titles_cte = if capture_preds.is_empty() {
-        "SELECT d.capture_id, d.text AS title, \
-            row_number() OVER (PARTITION BY d.capture_id ORDER BY d.node_index) AS first_title \
-            FROM dom d \
-            WHERE d.kind = 'element' AND d.name = 'title'"
-            .to_owned()
-    } else {
-        let joined = capture_preds.join(" AND ");
-        format!(
-            "SELECT d.capture_id, d.text AS title, \
-            row_number() OVER (PARTITION BY d.capture_id ORDER BY d.node_index) AS first_title \
-            FROM dom d \
-            JOIN captures c USING (capture_id) \
-            WHERE {joined} AND d.kind = 'element' AND d.name = 'title'"
-        )
-    };
-
+    let filters: Vec<String> = [
+        sql_equals_or_in("site", &dedup_strings(sites.iter().cloned())),
+        pages_predicate("url", pages),
+        join_or(patterns.iter().map(search_pattern_predicate).collect()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     format!(
-        "WITH current_pages AS (\
-            SELECT url, host, site, capture_id, observed_at \
-            FROM pages{pages_where}\
-        ), \
-        matched AS ({matched_cte}), \
-        counts AS (\
-            SELECT c.url, count(*) AS captures \
-            FROM captures c{captures_where} \
-            GROUP BY c.url\
-        ), \
-        titles AS ({titles_cte}) \
-        SELECT p.url, p.site, t.title, COALESCE(m.format, 'unparsed') AS format, \
-        p.observed_at, counts.captures, m.snippet \
-        FROM current_pages p \
-        JOIN matched m ON m.capture_id = p.capture_id \
-        JOIN counts ON counts.url = p.url \
-        LEFT JOIN titles t ON t.capture_id = p.capture_id AND t.first_title = 1 \
-        ORDER BY p.observed_at DESC, p.url ASC \
-        LIMIT {limit}"
+        "SELECT url, site, title, capture_id, observed_at, snippet FROM search({}){} \
+        ORDER BY score DESC LIMIT {limit}",
+        sql_string(&search_text(terms)),
+        join_where(&filters)
     )
 }
 
@@ -712,7 +779,9 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use owc_query::{QueryLimits, ask, distributed};
-    use owc_store::{CaptureRecord, Readers, Segment, Store, build_missing_rows};
+    use owc_store::{
+        CaptureRecord, Readers, Segment, Store, build_missing_rows, build_missing_text,
+    };
 
     use super::*;
 
@@ -1037,9 +1106,10 @@ mod tests {
         );
         drop(store);
 
-        build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
-
         let readers = Readers::new();
+        let running = AtomicBool::new(false);
+        build_missing_rows(dir.path(), &running).unwrap();
+        build_missing_text(dir.path(), &readers, &running).unwrap();
         let limits = QueryLimits::of_this_machine().unwrap();
         let run = |input: &str| {
             let dir = dir.path().to_path_buf();
@@ -1047,14 +1117,25 @@ mod tests {
             let input = input.to_owned();
             async move {
                 let compiled = compile_omnibox(&input, None).unwrap();
-                let mut answer = ask(&dir, &compiled.sql, limits, &readers).await.unwrap();
-                let mut rows = Vec::new();
-                while let Some(batch) = answer.next_rows().await {
-                    rows.extend(batch.unwrap());
-                }
-                build_reply(&compiled, rows, QueryStatus::Local).unwrap()
+                answer(&compiled, |sql| {
+                    let (dir, readers) = (dir.clone(), Arc::clone(&readers));
+                    async move {
+                        let mut answer = ask(&dir, &sql, limits, &readers).await?;
+                        let mut rows = Vec::new();
+                        while let Some(batch) = answer.next_rows().await {
+                            rows.extend(batch?);
+                        }
+                        Ok((rows, QueryStatus::Local))
+                    }
+                })
+                .await
+                .unwrap()
             }
         };
+
+        let store_page = run("store").await;
+        assert_eq!(store_page.results.len(), 1);
+        assert_eq!(store_page.results[0].captures, 2);
 
         let bare = run("books.test").await;
         assert_eq!(bare.mode, QueryMode::Navigation);
@@ -1082,12 +1163,12 @@ mod tests {
         let search_all = run(r#""light in the attic""#).await;
         assert_eq!(search_all.mode, QueryMode::Search);
         assert_eq!(search_all.results.len(), 3);
-        let formats: Vec<&str> = search_all
+        let formats: BTreeSet<&str> = search_all
             .results
             .iter()
             .map(|hit| hit.format.as_str())
             .collect();
-        assert_eq!(formats, vec!["csv", "json", "html"]);
+        assert_eq!(formats, BTreeSet::from(["csv", "json", "html"]));
         assert!(search_all.results.iter().all(|hit| hit.snippet.is_some()));
 
         let csv_name = run("terms.csv").await;
@@ -1101,6 +1182,16 @@ mod tests {
 
         let not_wildcard = run("1000").await;
         assert!(not_wildcard.results.is_empty());
+
+        for (input, expected) in [
+            ("pattern:*.books.test/catalog* attic", 1),
+            ("pattern:*.books.test/catalog.json attic", 1),
+            ("pattern:*.books.test/other* attic", 0),
+            ("pattern:data.test/* pattern:api.books.test/*.json attic", 2),
+        ] {
+            assert_eq!(run(input).await.results.len(), expected, "{input}");
+        }
+        assert!(parse_omnibox("site:books.test &").is_err());
 
         let site_only = run("site:api.books.test").await;
         assert_eq!(site_only.results.len(), 3);

@@ -118,7 +118,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Search** — Finding pages by the words and phrases in their current capture, best matches first. SQL calls it as `search('…')`. **Query** uses it for plain text. Distinct from `LIKE`, which compares characters in every capture.
 
-**Text index** — One index on each indexer of the words in the current capture of every page it holds, across all its segments. It answers **search**, and can be rebuilt from the same inputs as the tables.
+**Text index** — One index on each indexer of the words in the current capture of every page it holds, across all its segments. It also keeps the **visible text** for snippets. It answers **search**, and can be rebuilt from the same inputs as the tables.
 
 **Visible text** — The text a reader of a page would see, without its title, scripts, styles or hidden elements. The **text index** holds its words, and snippets are cut from it.
 

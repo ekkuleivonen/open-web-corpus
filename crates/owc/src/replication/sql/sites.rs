@@ -1,6 +1,6 @@
 use super::*;
 use crate::replication::{Request, protocol::blocking, reports};
-use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles};
+use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles, WordCounts};
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub(in crate::replication) struct Progress {
@@ -24,6 +24,24 @@ impl Progress {
             .context("invalid archive count")?;
         Ok(())
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(in crate::replication) struct Count {
+    work: Work,
+    segment_counts: SegmentCounts,
+    searches: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(in crate::replication) struct Counted {
+    words: Vec<WordCounts>,
+    split: BTreeSet<String>,
+}
+
+fn segments_of_site(key: &str, segment_counts: &SegmentCounts) -> u32 {
+    let site = owc_ranking::root_site(key);
+    segment_counts.get(site).copied().unwrap_or(1)
 }
 
 impl Replication {
@@ -89,8 +107,124 @@ impl Replication {
     pub(super) async fn site_inputs(
         &self,
         work: Work,
+        segment_counts: &SegmentCounts,
+        searches: bool,
         guard: &Arc<ReaderGuard>,
     ) -> Result<(Vec<SegmentFiles>, Progress)> {
+        let named = matches!(work, Work::Sites { .. });
+        let sites = self.assigned_sites(work).await?;
+        let expected = sites.len();
+        let (segments, progress) = self
+            .read_sites(sites, segment_counts.clone(), searches, guard)
+            .await?;
+        ensure!(!named || segments.len() == expected, "missing site files");
+        Ok((segments, progress))
+    }
+
+    pub(in crate::replication) async fn count_words(
+        &self,
+        count: Count,
+        readers: &Arc<Readers>,
+    ) -> Result<Counted> {
+        let sites = self.assigned_sites(count.work).await?;
+        let split = sites
+            .iter()
+            .map(|key| owc_ranking::root_site(key))
+            .zip(&sites)
+            .filter(|(site, key)| site != key)
+            .map(|(site, _)| site.to_owned())
+            .collect();
+        let segments: Vec<_> = sites
+            .iter()
+            .map(|key| {
+                let count = segments_of_site(key, &count.segment_counts);
+                (Segment::from_key(key), count)
+            })
+            .collect();
+        let readers = readers.clone();
+        let words = blocking(move || owc_query::count_words(&count.searches, &segments, &readers))
+            .await??;
+        Ok(Counted { words, split })
+    }
+
+    async fn add_word_counts(
+        &self,
+        question: distributed::Question,
+        assigned: &BTreeMap<EndpointId, Work>,
+        segment_counts: &mut SegmentCounts,
+        readers: &Arc<Readers>,
+        report: &mut Report,
+    ) -> Result<distributed::Question> {
+        let searches = question.searches();
+        if searches.is_empty() {
+            return Ok(question);
+        }
+        let own = self.endpoint.id();
+        let requests: Vec<_> = assigned
+            .iter()
+            .map(|(&id, work)| {
+                let count = Count {
+                    work: work.clone(),
+                    segment_counts: segment_counts.clone(),
+                    searches: searches.clone(),
+                };
+                (id, count)
+            })
+            .collect();
+        let mut replies = futures::stream::iter(requests)
+            .map(|(id, count)| async move {
+                if id == own {
+                    return self.count_words(count, readers).await.context(id);
+                }
+                let request = Request::CountWords(Box::new(count));
+                match self.ask(self.address(id).await, request).await {
+                    Ok(Reply::WordCounts(counted)) => Ok(counted),
+                    Ok(_) => Err(anyhow::anyhow!("unexpected word count reply").context(id)),
+                    Err(error) => Err(error.context(id)),
+                }
+            })
+            .buffer_unordered(CONTACTS);
+        let mut totals = vec![WordCounts::default(); searches.len()];
+        let mut split = BTreeSet::new();
+        let mut failure: Option<anyhow::Error> = None;
+        while let Some(reply) = replies.next().await {
+            match reply {
+                Ok(counted) => {
+                    ensure!(
+                        counted.words.len() == totals.len(),
+                        "unexpected word count reply"
+                    );
+                    for (total, words) in totals.iter_mut().zip(&counted.words) {
+                        total.add(words).context("invalid word counts")?;
+                    }
+                    split.extend(counted.split);
+                }
+                Err(error) => {
+                    if let Some(earlier) = failure.replace(error) {
+                        report
+                            .unavailable
+                            .extend(earlier.downcast_ref::<EndpointId>());
+                    }
+                }
+            }
+        }
+        drop(replies);
+        if let Some(failure) = failure {
+            return Err(failure);
+        }
+        split.retain(|site| !segment_counts.contains_key(site));
+        let mut counts = futures::stream::iter(split)
+            .map(|site| async move { self.segment_count(&site).await.map(|count| (site, count)) })
+            .buffer_unordered(CONTACTS);
+        while let Some(count) = counts.next().await {
+            segment_counts.extend(count.ok());
+        }
+        question
+            .with_word_counts(&searches, &totals)
+            .map_err(anyhow::Error::msg)
+    }
+
+    async fn assigned_sites(&self, work: Work) -> Result<BTreeSet<String>> {
         match work {
             Work::Sites { sites } => {
                 ensure!(!sites.is_empty(), "empty SQL assignment");
@@ -101,10 +235,7 @@ impl Replication {
                         .all(|site| self.keep.indexers(site).contains(&own)),
                     "not a holder"
                 );
-                let expected = sites.len();
-                let (segments, progress) = self.read_sites(Some(sites), |_| true, guard).await?;
-                ensure!(segments.len() == expected, "missing site files");
-                Ok((segments, progress))
+                Ok(sites)
             }
             Work::All { peers } => {
                 let own = self.endpoint.id();
@@ -122,28 +253,35 @@ impl Replication {
                 let view = self.keep.board_view();
                 let local = own;
                 let own = own.to_string();
-                self.read_sites(
-                    None,
-                    move |site| {
-                        view.borrow().indexes(site).contains(&local)
-                            && owc_ranking::ranking(
-                                &board,
-                                &owc_ranking::Job::Index.key(site.as_bytes()),
-                            )
-                            .first()
-                                == Some(&own)
-                    },
-                    guard,
-                )
-                .await
+                let include = move |site: &str| {
+                    view.borrow().indexes(site).contains(&local)
+                        && owc_ranking::ranking(
+                            &board,
+                            &owc_ranking::Job::Index.key(site.as_bytes()),
+                        )
+                        .first()
+                            == Some(&own)
+                };
+                let writer = self.archive_writer()?;
+                Ok(blocking(move || {
+                    writer
+                        .with_store(|s| s.segments())
+                        .into_iter()
+                        .filter(|segment| *segment == Segment::from_key(&segment.site))
+                        .map(|segment| segment.site)
+                        .filter(|site| include(site) && writer.with_store(|s| s.indexed(site)))
+                        .collect()
+                })
+                .await?)
             }
         }
     }
 
     async fn read_sites(
         &self,
-        sites: Option<BTreeSet<String>>,
-        include: impl Fn(&str) -> bool + Send + 'static,
+        sites: BTreeSet<String>,
+        segment_counts: SegmentCounts,
+        searches: bool,
         guard: &Arc<ReaderGuard>,
     ) -> Result<(Vec<SegmentFiles>, Progress)> {
         let guard = guard.clone();
@@ -151,25 +289,23 @@ impl Replication {
         let writer = self.archive_writer()?;
         blocking(move || {
             ensure!(!writer.is_broken(), "store write failed");
-            let sites = sites.unwrap_or_else(|| {
-                writer
-                    .with_store(|s| s.segments())
-                    .into_iter()
-                    .filter(|segment| *segment == Segment::from_key(&segment.site))
-                    .map(|segment| segment.site)
-                    .filter(|site| include(site))
-                    .collect()
-            });
             let mut progress = Progress::default();
             let mut segments = Vec::new();
             for site in sites {
                 if !writer.with_store(|s| s.indexed(&site)) {
                     continue;
                 }
-                let (view, read) = ReadView::open(&dir, Segment::from_key(&site), Some(&guard))?;
-                progress.ready += view.ready;
+                let segment = Segment::from_key(&site);
+                let searched = searches
+                    .then(|| guard.readers().text_processed(&segment))
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?;
+                let (view, read) = ReadView::open(&dir, segment, Some(&guard))?;
+                progress.ready += searched.map_or(view.ready, |ready| ready.min(view.ready));
                 progress.archived += view.committed;
-                segments.push(read.ready_files(&guard)?);
+                let mut files = read.ready_files(&guard)?;
+                files.segments_of_site = segments_of_site(&site, &segment_counts);
+                segments.push(files);
             }
             Ok((segments, progress))
         })
@@ -202,10 +338,13 @@ impl Replication {
             return Ok((answer, vec![], QueryStatus::Local));
         }
         let own = self.endpoint.id();
+        let mut segment_counts = SegmentCounts::new();
         let (mut assigned, missing, expected) = match question.site_targets().await {
             Some(targets) if !targets.is_empty() => {
                 ensure!(self.keep.has_holders(), "the board names no holder");
-                let (assigned, missing) = self.named_sites(targets, report).await?;
+                let (assigned, missing) = self
+                    .named_sites(targets, &mut segment_counts, report)
+                    .await?;
                 let expected = assigned.len() + missing.len();
                 (assigned, missing, expected)
             }
@@ -238,6 +377,10 @@ impl Replication {
                 (assigned, vec![], expected)
             }
         };
+        let question = self
+            .add_word_counts(question, &assigned, &mut segment_counts, readers, report)
+            .await?;
+        let searches = !question.searches().is_empty();
         let mut holders = BTreeMap::new();
         for (id, work) in &assigned {
             if let Work::Sites { sites } = work {
@@ -255,7 +398,9 @@ impl Replication {
         let mut segments = Vec::new();
         if let Some(local) = assigned.remove(&own) {
             let named = matches!(local, Work::Sites { .. });
-            let inputs = self.site_inputs(local, &guard).await;
+            let inputs = self
+                .site_inputs(local, &segment_counts, searches, &guard)
+                .await;
             let (files, progress) = if named { inputs.context(own)? } else { inputs? };
             progress.add_to(&mut status)?;
             segments = files;
@@ -282,6 +427,7 @@ impl Replication {
                 segments,
                 guard,
                 work,
+                segment_counts,
                 status,
             },
             limits,
@@ -313,6 +459,7 @@ impl Replication {
     async fn named_sites(
         &self,
         targets: distributed::SiteTargets,
+        segment_counts: &mut SegmentCounts,
         report: &mut Report,
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
         let mut counts = futures::stream::iter(targets)
@@ -323,12 +470,11 @@ impl Replication {
             })
             .buffer_unordered(CONTACTS);
         let mut remaining = BTreeMap::new();
-        let mut split = BTreeSet::new();
         let mut bytes = 0;
         while let Some(result) = counts.next().await {
             let (site, scope, count) = result?;
             if count > 1 {
-                split.insert(site.clone());
+                segment_counts.insert(site.clone(), count);
             }
             let segments: Vec<u32> = match scope {
                 distributed::SiteScope::Urls(urls) if !urls.is_empty() => urls
@@ -388,7 +534,9 @@ impl Replication {
         }
         let mut unknown = Vec::new();
         for key in missing {
-            if !split.contains(owc_ranking::root_site(&key)) || !self.confirmed_empty(&key).await {
+            if !segment_counts.contains_key(owc_ranking::root_site(&key))
+                || !self.confirmed_empty(&key).await
+            {
                 unknown.push(key);
             }
         }

@@ -398,7 +398,7 @@ fn scans_collection(plan: &LogicalPlan) -> bool {
         plan.apply_with_subqueries(|n| {
             if let LogicalPlan::TableScan(scan) = n {
                 let name = scan.table_name.table();
-                if name == search::NAME
+                if search::is_search(scan)
                     || tables.iter().any(|(n, _)| *n == name)
                     || super::VIEWS.iter().any(|(n, _)| *n == name)
                 {

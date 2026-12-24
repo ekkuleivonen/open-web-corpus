@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use datafusion::common::{Result, ScalarValue, TableReference, plan_err};
 use datafusion::datasource::provider_as_source;
-use datafusion::logical_expr::{Distinct, Expr, JoinType, LogicalPlan, Operator, SubqueryAlias};
+use datafusion::logical_expr::{
+    Distinct, Expr, JoinType, LogicalPlan, Operator, SubqueryAlias, TableScan,
+};
 use datafusion::prelude::SessionContext;
 use datafusion_proto::logical_plan::AsLogicalPlan;
 use datafusion_proto::protobuf::{
@@ -42,6 +44,7 @@ pub(super) enum Kind {
 pub struct Fragment {
     plan: Vec<u8>,
     kind: Kind,
+    pub searches: bool,
 }
 
 fn capture_key(keys: &[LogicalExprNode]) -> bool {
@@ -85,13 +88,7 @@ fn check_proto(
             if *scans > MAX_SCANS {
                 return plan_err!("too many remote SQL scans");
             }
-            if let Some(name) = &s.table_name
-                && let Ok(name) = TableReference::try_from(name.clone())
-                && name == TableReference::bare(search::NAME)
-            {
-                return Ok(());
-            }
-            return plan_err!("unrecognised remote SQL table");
+            return Ok(());
         }
         Some(Projection(p)) if p.expr.len() <= 64 => &p.input,
         Some(Selection(s)) if s.expr.is_some() => &s.input,
@@ -336,7 +333,11 @@ impl Fragment {
         if bytes.len() > MAX_FRAGMENT_BYTES {
             return plan_err!("remote SQL fragment too large");
         }
-        Ok(Self { plan: bytes, kind })
+        Ok(Self {
+            plan: bytes,
+            kind,
+            searches: !search::texts(&stripped).is_empty(),
+        })
     }
 
     pub fn plan_bytes(&self) -> &[u8] {
@@ -376,7 +377,7 @@ impl Fragment {
             .transform_up(|node| {
                 if let LogicalPlan::TableScan(mut scan) = node {
                     let name = scan.table_name.table().to_owned();
-                    if name == search::NAME {
+                    if search::is_search(&scan) {
                         return Ok(Transformed::no(LogicalPlan::TableScan(scan)));
                     }
                     let Some(source) = sources.get(&name) else {
@@ -423,14 +424,15 @@ fn preserves_column(expr: &Expr, name: &str) -> bool {
     }
 }
 
-fn holds_captures(table: &str) -> bool {
-    table == search::NAME || empty_tables().iter().any(|(name, _)| *name == table)
+fn holds_captures(scan: &TableScan) -> bool {
+    let table = scan.table_name.table();
+    search::is_search(scan) || empty_tables().iter().any(|(name, _)| *name == table)
 }
 
 fn alignment(plan: &LogicalPlan) -> Option<Alignment> {
     match plan {
         LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
-            holds_captures(s.table_name.table()).then_some(Alignment::Capture)
+            holds_captures(s).then_some(Alignment::Capture)
         }
         LogicalPlan::Join(j)
             if matches!(
@@ -510,7 +512,7 @@ fn joins_on_capture_id(j: &datafusion::logical_expr::Join) -> bool {
 pub(super) fn same_site_with_views(plan: &LogicalPlan, views: &[LogicalPlan]) -> bool {
     match plan {
         LogicalPlan::TableScan(s) if s.skip.unwrap_or_default() == 0 && s.filters.is_empty() => {
-            holds_captures(s.table_name.table())
+            holds_captures(s)
         }
         LogicalPlan::Join(j)
             if matches!(
@@ -628,6 +630,7 @@ mod tests {
         let fragment = Fragment {
             plan: plan.encode_to_vec(),
             kind: Kind::Rows,
+            searches: false,
         };
         let error = fragment.bind(&SessionContext::new()).await.unwrap_err();
         assert!(
@@ -695,6 +698,7 @@ mod tests {
         let deep = Fragment {
             plan: node.encode_to_vec(),
             kind: Kind::Rows,
+            searches: false,
         };
         let error = deep.bind(&ctx).await.unwrap_err();
         assert!(error.to_string().contains("too deep"), "{error}");

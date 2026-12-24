@@ -189,6 +189,10 @@ Leave room for the replacement files alongside the old ones until earlier querie
 
 After an interrupted write, the peer discards only the unpublished tail and retries from the saved capture. If a failure holds up new captures, SQL reports an error rather than silently omitting them. This can affect even a count of `captures`. If the disk fills, free space and restart the peer to retry. Converting and splitting don’t fetch or parse pages again or change the original evidence.
 
+### If the text index is damaged
+
+`owc doctor` checks the [text index](glossary.md) that answers searches. If it is damaged, the peer deletes it and builds it again from the saved inputs. You don’t need to do anything. Searches fail or go to another indexer until the new one is open. Then the coverage shows how many captures it has reached.
+
 ### Recover a damaged parsed index
 
 If the error names a missing or damaged parsed file, run `owc doctor` while the peer is running. If it names damaged captures, sealed chunks or SQLite files, keep the data folder as it is and check your backup. Don’t try to repair the archive by moving index files.
@@ -395,7 +399,7 @@ owc query 'site:example.com "privacy notice"'
 
 In the desktop app, each **Research**’s **Browse** view starts on the **Start Page** and shows its own omnibox toolbar with **Back** and **Forward** once you navigate (press Ctrl+L or Cmd+L to switch to **Browse** and focus the omnibox, or **Back** to step all the way back to the **Start Page**):
 
-- **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `page:example.com/pricing` or `pattern:*.example.com/docs/*`. Repeating a filter kind matches any of those values; combining different kinds narrows to pages matching all of them. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results.
+- **Search saved pages.** Type words, quoted phrases or filters such as `site:example.com`, `page:example.com/pricing` or `pattern:*.example.com/docs/*`. Repeating a filter kind matches any of those values; combining different kinds narrows to pages matching all of them. Matching pages appear in a ranked list with title, address, format, capture count, latest observation time and a text snippet, along with coverage above the results. Words must match whole words in the current version of a page. The best matches come first, using the same [`search`](schema.md#search) as SQL.
 - **Open a URL directly.** Paste or enter a web address in the omnibox, or follow a link from a saved page, to open its page view straight away. If the URL has no captures in the network yet, Browse automatically requests a single-page crawl (`limit = 1`) through the normal ranked dispatcher and shows a loading state until the capture is indexed and ready.
 - **Timeline.** The left rail lists every capture of the current URL newest first, including failed, flagged and redirected attempts, with dots showing whether the kept document bytes changed compared with the previous capture. The newest unflagged capture is selected by default. Choose **Fetch now** to collect a fresh capture through the site’s dispatcher; Browse adds a loading entry at the top of the timeline and polls until the new capture arrives.
 - **Content.** Reads the selected capture offline: HTML and XML render in a sanitised reader where links navigate inside Browse (scripts, forms and external subresources are stripped), JSON renders as a collapsible tree, CSV and TSV render as a grid without assuming a header row, and unparsed formats show the kept text. Redirects, flagged captures and parse errors are called out clearly before showing any kept text.

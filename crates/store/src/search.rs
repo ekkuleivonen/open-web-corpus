@@ -5,6 +5,7 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use tantivy::directory::error::OpenReadError;
 use tantivy::query::{
     Bm25StatisticsProvider, EnableScoring, PhraseQuery, Query, Scorer, TermQuery, Weight,
 };
@@ -128,6 +129,43 @@ impl TextView {
             fields,
             processed: Arc::new(processed),
         }
+    }
+
+    fn check(&self) -> tantivy::Result<()> {
+        let index = self.searcher.index();
+        let files = index.directory().list_managed_files();
+        for reader in self.searcher.segment_readers() {
+            let id = reader.segment_id();
+            let deletions = reader
+                .delete_opstamp()
+                .map(|at| format!("{}.{at}.del", id.uuid_string()));
+            for path in &files {
+                let name = path.to_string_lossy();
+                let used = if name.ends_with(".del") {
+                    deletions.as_deref() == Some(&*name)
+                } else {
+                    name.starts_with(&id.uuid_string())
+                };
+                if !used {
+                    continue;
+                }
+                let sound = match index.directory().validate_checksum(path) {
+                    Err(OpenReadError::FileDoesNotExist(_)) => {
+                        let metas = index.load_metas()?.segments;
+                        !metas.iter().any(|meta| {
+                            meta.id() == id && meta.delete_opstamp() == reader.delete_opstamp()
+                        })
+                    }
+                    result => result?,
+                };
+                if !sound {
+                    return Err(tantivy::TantivyError::InternalError(format!(
+                        "{name} is missing or does not match its checksum"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn choose(
@@ -456,6 +494,13 @@ fn each_common(
 }
 
 impl Readers {
+    pub fn check_text(&self) -> Result<(), String> {
+        let Some(view) = self.open_text()? else {
+            return Ok(());
+        };
+        read(self, || view.check()).map_err(|error| error.to_string())
+    }
+
     pub fn text_processed(&self, segment: &Segment) -> Result<u64, String> {
         Ok(self.text()?.processed.get(segment).copied().unwrap_or(0))
     }

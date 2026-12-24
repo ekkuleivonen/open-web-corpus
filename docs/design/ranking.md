@@ -511,9 +511,14 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 - A question about a big site goes to one holder of each segment.
 - A question that reads the collection without limiting every input to named sites asks every peer with positive Index weight on the asker’s board. A question that reads no collection data stays local.
 
-### Later
+### Text search
 
-Text search is for later. However it is done, it needs its own index. Where that index lives is not decided.
+**Decided 24 December 2026.** Each indexer keeps one text index over the current capture of every page in its segments. It follows the tables and adds no job to the board. The Index ranking decides who holds and answers for a segment, exactly as for SQL.
+
+- **The asker first adds up word counts.** Each indexer counts the pages that have each word. The asker adds these up and sends the totals with the question, so every indexer scores pages in the same way.
+- **An indexer that cannot search is passed over.** The next in the Index ranking answers for its segments. If nobody is left, the question fails.
+- **After a split, only the new segment answers for a page that moved.** The asker sends the segment count with the question. The old indexers leave out pages that now belong elsewhere.
+- **A damaged text index is rebuilt whole** from the saved inputs. Its segments wait until it catches up, and the coverage says so.
 
 ### Still to decide
 

@@ -151,11 +151,13 @@ impl Readers {
         }
     }
 
+    pub(crate) fn open_text(&self) -> Result<Option<TextView>, String> {
+        self.state().text.clone().transpose()
+    }
+
     pub(crate) fn text(&self) -> Result<TextView, String> {
-        self.state()
-            .text
-            .clone()
-            .unwrap_or_else(|| Err("the text index is not open yet".into()))
+        self.open_text()?
+            .ok_or_else(|| "the text index is not open yet".into())
     }
 
     pub(crate) fn publish_text(&self, text: Result<TextView, String>) {

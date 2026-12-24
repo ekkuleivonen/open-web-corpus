@@ -1,0 +1,228 @@
+use super::*;
+use std::sync::atomic::AtomicBool;
+
+fn add(store: &CrawlStore, url: &str, at: i64, html: &str) -> Result<()> {
+    let segment = Segment::of(&url.parse().unwrap())?;
+    add_to(store, &segment, url, at, html)
+}
+
+fn add_to(store: &CrawlStore, segment: &Segment, url: &str, at: i64, html: &str) -> Result<()> {
+    let mut record = CaptureRecord::new(url, at, "search");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let body = Some(html.as_bytes());
+    store.with_store(|s| s.record_response(segment, record, body, body))?;
+    Ok(())
+}
+
+pub(super) fn build_text(peer: &Peer, store: &CrawlStore) -> Result<()> {
+    let running = AtomicBool::new(false);
+    Ok(owc_store::build_missing_text(
+        peer.dir.path(),
+        store.readers(),
+        &running,
+    )?)
+}
+
+fn share(peers: &[&Peer], holders: &[&Peer]) {
+    let ids: Vec<_> = holders.iter().map(|peer| peer.id()).collect();
+    for peer in peers {
+        let mut offers = offers(&ids);
+        for offer in &mut offers {
+            offer.storage = 1 << 40;
+        }
+        peer.service.keep.refresh(offers);
+    }
+}
+
+async fn peers<const N: usize>() -> Result<([Peer; N], Vec<Arc<CrawlStore>>)> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = Vec::new();
+    for _ in 0..N {
+        let peer = Peer::new(&net, &lookup).await;
+        peers.push(with_board(peer, &[], &net, &lookup).await?);
+    }
+    let stores = peers.iter().map(attach).collect::<Result<_>>()?;
+    let Ok(peers) = peers.try_into() else {
+        unreachable!()
+    };
+    Ok((peers, stores))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_gives_the_same_answer_however_many_indexers_share_it() -> Result<()> {
+    let ([a, b, c, reader], stores) = peers().await?;
+    let holders = [&a, &b, &c];
+    for (peer, store) in holders.into_iter().zip(&stores) {
+        for n in 0..48 {
+            let html = format!(
+                "<title>Page {n}</title><p>{} {}</p>",
+                "rare ".repeat(n % 3),
+                "common other ".repeat(1 + n % 5)
+            );
+            add(store, &format!("https://site{}.test/{n}", n % 12), 1, &html)?;
+        }
+        build(peer, store, RowsPolicy::default()).await?;
+        build_text(peer, store)?;
+    }
+    let best = "SELECT url, title, score, snippet FROM search('common rare') \
+                ORDER BY score DESC LIMIT 7";
+    let sites = "SELECT url, score FROM search('common') \
+                 WHERE site IN ('site1.test', 'site2.test', 'site3.test') ORDER BY score DESC LIMIT 5";
+    let every = "SELECT count(*) FROM search('rare')";
+    let joined = "SELECT s.url, d.text FROM search('\"rare common\"') s \
+                  JOIN dom d USING (capture_id) WHERE d.name = 'title' ORDER BY s.url";
+    let mut answers = Vec::new();
+    for count in 1..=3 {
+        share(&[&a, &b, &c, &reader], &holders[..count]);
+        for (at, (sql, rows)) in [(best, 7), (sites, 5), (every, 1), (joined, 32)]
+            .into_iter()
+            .enumerate()
+        {
+            let run = start(&reader, sql).await?;
+            let workers = run.workers().len();
+            assert!(workers == count || at == 1, "{workers} of {count}: {sql}");
+            let status = run.status.to_string();
+            let captures = if at == 1 { "12 of 12" } else { "48 of 48" };
+            assert!(status.contains(captures), "{status}");
+            let found = collect(run).await?.0;
+            assert_eq!(found.len(), rows, "{sql}");
+            match answers.get(at) {
+                Some(first) => assert_eq!(&found, first, "{count}: {sql}"),
+                None => answers.push(found),
+            }
+        }
+    }
+    assert_eq!(answers[2], [[Value::Integer(32)]]);
+    let plans: String = holders
+        .iter()
+        .map(|peer| peer.service.sql.plans.lock().unwrap().join("\n"))
+        .collect();
+    assert!(plans.contains("most=7"), "{plans}");
+    assert!(plans.contains("most=5"), "{plans}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_says_how_far_the_text_index_has_got() -> Result<()> {
+    let ([a, reader], stores) = peers().await?;
+    share(&[&a, &reader], &[&a]);
+    add(&stores[0], "https://site.test/1", 1, "some words")?;
+    build(&a, &stores[0], RowsPolicy::default()).await?;
+    build_text(&a, &stores[0])?;
+    add(&stores[0], "https://site.test/2", 1, "some words")?;
+    build(&a, &stores[0], RowsPolicy::default()).await?;
+    for site in ["", " WHERE site = 'site.test'"] {
+        for (sql, ready, rows) in [
+            (format!("SELECT url FROM search('words'){site}"), 1, 1),
+            (format!("SELECT url FROM captures{site}"), 2, 2),
+        ] {
+            for peer in [&a, &reader] {
+                let run = start(peer, &sql).await?;
+                let status = run.status.to_string();
+                assert!(status.contains(&format!("{ready} of 2")), "{sql}: {status}");
+                assert_eq!(collect(run).await?.0.len(), rows, "{sql}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_indexer_that_cannot_search_is_passed_over_and_never_counts_as_no_matches() -> Result<()>
+{
+    let ([a, b, reader], stores) = peers().await?;
+    let holders = [&a, &b];
+    share(&[&a, &b, &reader], &holders);
+    for (peer, store) in holders.into_iter().zip(&stores) {
+        for n in 0..8 {
+            add(store, &format!("https://site{n}.test/"), 1, "some words")?;
+        }
+        build(peer, store, RowsPolicy::default()).await?;
+    }
+    build_text(&a, &stores[0])?;
+    let everywhere = "SELECT count(*) FROM search('words')";
+    for peer in [&reader, &a, &b] {
+        let run = start(peer, everywhere).await?;
+        let status = run.status.to_string();
+        assert!(status.starts_with("1 of 2 peers answered"), "{status}");
+        assert_eq!(collect(run).await?.0, [[Value::Integer(8)]]);
+    }
+    for n in 0..8 {
+        let sql = format!("{everywhere} WHERE site = 'site{n}.test'");
+        let run = start(&b, &sql).await?;
+        assert_eq!(collect(run).await?.0, [[Value::Integer(1)]]);
+    }
+    share(&[&b, &reader], &[&b]);
+    fails(&b, everywhere, "text index is not open").await;
+    fails(&reader, everywhere, "0 of 1 peers answered").await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_appears_once_while_its_old_segment_still_holds_it_after_a_split() -> Result<()> {
+    let ([a, b, reader], stores) = peers().await?;
+    let holders = [&a, &b];
+    share(&[&a, &b, &reader], &holders);
+    for peer in [&a, &b, &reader] {
+        for other in [&a, &b, &reader] {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+    }
+    let moved = (0..)
+        .map(|n| format!("https://site.test/{n}"))
+        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
+        .unwrap();
+    for (peer, store) in holders.into_iter().zip(&stores) {
+        for (key, at, words) in [
+            ("site.test", 1, "words before"),
+            ("site.test/1", 2, "words after"),
+        ] {
+            add_to(store, &Segment::from_key(key), &moved, at, words)?;
+        }
+        build(peer, store, RowsPolicy::default()).await?;
+        build_text(peer, store)?;
+    }
+    a.service.raise_segment_count("site.test", 2).await?;
+    for site in ["", " WHERE site = 'site.test'"] {
+        for (words, expected) in [("words", 1), ("after", 1), ("before", 0)] {
+            for peer in [&a, &b, &reader] {
+                let sql = format!("SELECT url FROM search('{words}'){site}");
+                let found = collect(start(peer, &sql).await?).await?.0;
+                assert_eq!(found.len(), expected, "{sql}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_doctor_finds_a_damaged_text_index_and_has_it_rebuilt() -> Result<()> {
+    let ([a], stores) = peers().await?;
+    share(&[&a], &[&a]);
+    add(&stores[0], "https://site.test/", 1, "some words")?;
+    build(&a, &stores[0], RowsPolicy::default()).await?;
+    build_text(&a, &stores[0])?;
+    assert!(a.doctor().await?.problems.is_empty());
+    let versions = a.dir.path().join("index/search");
+    let folder = std::fs::read_dir(versions)?.next().unwrap()?.path();
+    for file in std::fs::read_dir(folder)? {
+        let path = file?.path();
+        if path.extension().is_some_and(|ends| ends == "store") {
+            use std::os::unix::fs::FileExt;
+            let first = std::fs::read(&path)?[0];
+            let file = std::fs::OpenOptions::new().write(true).open(&path)?;
+            file.write_all_at(&[first ^ 1], 0)?;
+        }
+    }
+    let problems = a.doctor().await?.problems;
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].what, "text index");
+    assert!(build_text(&a, &stores[0]).is_err());
+    assert!(a.doctor().await?.problems.is_empty());
+    let run = start(&a, "SELECT url FROM search('words')").await?;
+    assert_eq!(collect(run).await?.0.len(), 1);
+    Ok(())
+}
