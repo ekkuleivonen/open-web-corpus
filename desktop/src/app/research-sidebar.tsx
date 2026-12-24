@@ -1,6 +1,5 @@
 import {
   Layers,
-  Lock,
   Pin,
   PinOff,
   Plus,
@@ -140,7 +139,6 @@ export function ResearchSidebar() {
   const holdOpenRef = useRef(false);
   const status = useStatus();
   const activeCrawls = status.data?.peer?.activeCrawls ?? 0;
-  const isSolo = Boolean(status.data?.peer?.solo);
   const closeTimerRef = useRef<number | null>(null);
   const openedByHoverRef = useRef(false);
   const wasOpenRef = useRef(sidebarOpen);
@@ -315,12 +313,11 @@ export function ResearchSidebar() {
           </div>
 
           <div className="mt-2 shrink-0 border-t pt-2">
-            <p className="type-label mb-1 px-1.5">{isSolo ? "Tools" : "Peer & network"}</p>
+            <p className="type-label mb-1 px-1.5">Peer & network</p>
             <nav aria-label="Peer and network" className="space-y-0.5">
               {OPERATIONAL_ITEMS.map((item) => {
                 const Icon = item.icon;
-                const locked = isSolo && (item.view === "peer" || item.view === "network");
-                const active = !locked && operationalView === item.view;
+                const active = operationalView === item.view;
                 return (
                   <button
                     key={item.view}
@@ -329,18 +326,13 @@ export function ResearchSidebar() {
                     onClick={() => openOperational(item.view)}
                     className={cn(
                       "flex h-7 w-full cursor-default items-center gap-2 rounded-[var(--control-radius)] px-2 text-left text-xs transition-colors",
-                      locked
-                        ? "text-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-foreground"
-                        : active
-                          ? "bg-background font-semibold text-foreground shadow-xs dark:bg-selected"
-                          : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
+                      active
+                        ? "bg-background font-semibold text-foreground shadow-xs dark:bg-selected"
+                        : "text-muted-foreground hover:bg-sidebar-row-hover hover:text-foreground",
                     )}
                   >
                     <Icon className="size-3.5 shrink-0" aria-hidden="true" />
                     <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    {locked && (
-                      <Lock className="size-3 shrink-0 text-muted-foreground/75" aria-label="Requires a network" />
-                    )}
                     {item.view === "crawls" && activeCrawls > 0 && (
                       <span className="rounded-full bg-info/15 px-1.5 py-0.5 text-[10.5px] font-medium text-info-foreground tabular-nums">
                         {activeCrawls}

@@ -268,26 +268,13 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo
     );
   }
 
-  let onboardingOpened = 0;
-  let setSuspendedExternal = null;
-
   function Root() {
-    const [suspended, setSuspended] = useState(false);
-    setSuspendedExternal = setSuspended;
     return createElement(
       QueryClientProvider,
       { client },
       createElement(
         ResearchProvider,
-        {
-          scope,
-          solo,
-          suspended,
-          onOpenSoloOnboarding: () => {
-            onboardingOpened += 1;
-            setSuspended(true);
-          },
-        },
+        { scope },
         createElement(Harness),
       ),
     );
@@ -346,8 +333,6 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo
     submitBrowse,
     menu: (id) => act(async () => menuListener(id)),
     visible,
-    onboardingOpened: () => onboardingOpened,
-    setSuspended: (next) => act(async () => setSuspendedExternal(next)),
   };
 }
 
@@ -778,25 +763,16 @@ test("formatSql breaks single-line clauses and long WHERE conditions while prese
   );
 });
 
-test("solo mode gates Network and My fleet behind onboarding and suspends workspace shortcuts while open", async (t) => {
+test("My fleet and Network open in solo mode and the status bar leads to Network", async (t) => {
   const ui = await mountWorkspace(t, {}, { solo: true });
-  await ui.keydown({ key: "t", ctrlKey: true });
-  assert.equal(ui.api().researches.length, 2);
-
-  await ui.keydown({ key: "\\", ctrlKey: true });
-  const nav = document.querySelector('nav[aria-label="Peer and network"]');
-  assert.ok(nav !== null);
-  const netBtn = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes("Network"));
-  assert.ok(netBtn !== undefined);
-  await act(async () => netBtn.click());
-  assert.equal(ui.onboardingOpened(), 1);
-  assert.equal(ui.api().operationalView, null);
-  assert.equal(ui.api().researches.length, 2);
-
-  await ui.keydown({ key: "w", ctrlKey: true });
-  assert.equal(ui.api().researches.length, 2);
-
-  await ui.setSuspended(false);
-  await ui.keydown({ key: "w", ctrlKey: true });
-  assert.equal(ui.api().researches.length, 1);
+  for (const [label, view] of [["My fleet", "peer"], ["Network", "network"]]) {
+    await ui.keydown({ key: "\\", ctrlKey: true });
+    const nav = document.querySelector('nav[aria-label="Peer and network"]');
+    const button = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes(label));
+    await act(async () => button.click());
+    assert.equal(ui.api().operationalView, view);
+  }
+  await act(async () => ui.api().closeOperational());
+  await ui.click("Join a network");
+  assert.equal(ui.api().operationalView, "network");
 });

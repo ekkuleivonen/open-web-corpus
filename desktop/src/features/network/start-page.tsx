@@ -3,7 +3,7 @@ import { Laptop, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { setupIntent } from "@/app/session";
 import { RemoteUpdate } from "@/features/network/remote-update";
-import { Setup, type Completion } from "@/features/network/setup";
+import { Setup } from "@/features/network/setup";
 import { FirstRemotePeer } from "@/features/network/first-remote-peer";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { LoadingTiles } from "@/components/loading-progress";
@@ -19,7 +19,6 @@ import { useStore } from "@/lib/store";
 import { UpdatePill } from "@/features/update/update-pill";
 
 type Props = {
-  finish: (done: Completion) => void;
   choices: ReturnType<typeof useChoices>;
   status: ReturnType<typeof useStatus>;
   state: ReturnType<typeof connectionState>;
@@ -31,7 +30,7 @@ function name(target: Target) {
   return `${target.ssh ?? "This computer"}${target.data ? ` · ${target.data}` : ""}`;
 }
 
-export function StartPage({ choices, status, state, finish }: Props) {
+export function StartPage({ choices, status, state }: Props) {
   const intent = useStore(setupIntent);
   const [picker, setPicker] = useState(intent === "picker");
   const [remote, setRemote] = useState(intent === "remote");
@@ -141,7 +140,6 @@ export function StartPage({ choices, status, state, finish }: Props) {
         initialPage={intent === "join" ? "join" : "welcome"}
         connect={() => setPicker(true)}
         remote={() => setRemote(true)}
-        finish={finish}
       />
     );
   }

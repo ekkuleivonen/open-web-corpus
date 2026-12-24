@@ -2,6 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowLeft, ArrowRight, Check, Laptop, Mail, Plus, Server } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { completedSetup, type CompletedSetup } from "@/app/session";
 import { OwcLogo } from "@/components/brand/owc-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,20 +13,15 @@ import { useChangeConnection } from "@/features/network/queries";
 import { control, type Limits, type NetworkStatus, type Replaces, type SetupInput, type SetupReview } from "@/lib/control";
 import { amount, count } from "@/lib/text";
 
-export type Completion = { generation: number; action: SetupReview["action"] };
-
 type Props = {
   generation: number;
   connect: () => void;
   saved: number;
   remote: () => void;
-  finish: (done: Completion) => void;
   initialPage?: "welcome" | "join" | "create";
-  solo?: boolean;
-  cancel?: () => void;
 };
 
-function SetupPage({ step, busy, children }: { step: number; busy?: boolean; children: React.ReactNode }) {
+function SetupPage({ step, children }: { step: number; children: React.ReactNode }) {
   return (
     <main className="flex h-screen flex-col bg-background text-sm text-foreground">
       <div data-tauri-drag-region className="flex h-16 shrink-0 items-center px-5 mac:pl-23">
@@ -35,11 +31,17 @@ function SetupPage({ step, busy, children }: { step: number; busy?: boolean; chi
         <Steps step={step} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <fieldset disabled={busy} className="mx-auto w-full max-w-lg min-w-0 space-y-4 px-6 pt-1 pb-10 wrap-anywhere" aria-live="polite">
-          {children}
-        </fieldset>
+        <SetupColumn>{children}</SetupColumn>
       </div>
     </main>
+  );
+}
+
+export function SetupColumn({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mx-auto w-full max-w-lg min-w-0 space-y-4 px-6 pt-1 pb-10 text-sm wrap-anywhere" aria-live="polite">
+      {children}
+    </div>
   );
 }
 
@@ -64,13 +66,92 @@ function Steps({ step }: { step: number }) {
   );
 }
 
-function Heading({ children }: { children: React.ReactNode }) {
+export function Heading({ children }: { children: React.ReactNode }) {
   return <h1 className="text-2xl font-semibold tracking-tight text-balance">{children}</h1>;
 }
 
-export function Setup({ generation, connect, finish, remote, saved, initialPage = "welcome", solo = false, cancel }: Props) {
-  const [page, setPage] = useState<"welcome" | "join" | "create">(initialPage);
-  const [name, setName] = useState("");
+export function Setup({ generation, connect, remote, saved, initialPage = "welcome" }: Props) {
+  const [page, setPage] = useState(initialPage);
+  return (
+    <SetupPage step={page === "welcome" ? 0 : 1}>
+      {page === "welcome" ? (
+        <>
+        <Heading>Welcome to Open Web Corpus</Heading>
+        <p className="text-base text-muted-foreground">
+          Collect public pages together and explore how they change over time.
+        </p>
+        <div className="mt-6 grid gap-3">
+          <Button className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={() => setPage("join")}>
+            <Mail className="shrink-0" />
+            <span className="min-w-0">
+              <span className="block font-medium">Join a network</span>
+              <span className="block text-xs font-normal text-primary-foreground/75">Use an invitation from someone or another computer</span>
+            </span>
+            <ArrowRight className="ml-auto! shrink-0" />
+          </Button>
+          <Button
+            className="h-auto justify-start px-4 py-3 text-left text-sm"
+            variant="outline"
+            onClick={() => setPage("create")}
+          >
+            <Plus className="shrink-0" />
+            <span className="min-w-0">
+              <span className="block font-medium">Start a new network</span>
+              <span className="block text-xs font-normal text-muted-foreground">Create a new collection on this computer</span>
+            </span>
+          </Button>
+          <Button variant="outline" className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={connect}>
+            <Laptop className="shrink-0" />
+            <span className="min-w-0">
+              <span className="block font-medium">Connect to an existing peer</span>
+              <span className="block text-xs font-normal text-muted-foreground">Open a local or SSH peer already set up</span>
+            </span>
+          </Button>
+          {saved > 0 && (
+            <Button variant="link" onClick={connect}>
+              Saved connections ({saved})
+            </Button>
+          )}
+        </div>
+        </>
+      ) : (
+        <SetupFlow
+          key={page}
+          page={page}
+          generation={generation}
+          connect={connect}
+          remote={remote}
+          leave={() => setPage("welcome")}
+        >
+          <Heading>{page === "create" ? "Start a new network" : "Join a network"}</Heading>
+        </SetupFlow>
+      )}
+    </SetupPage>
+  );
+}
+
+export function SetupFlow({
+  page,
+  generation,
+  connect,
+  remote,
+  leave,
+  startOwn,
+  initialName = "",
+  addComputer,
+  children,
+}: {
+  page: "join" | "create";
+  generation: number;
+  connect?: () => void;
+  remote?: () => void;
+  leave?: () => void;
+  startOwn?: () => void;
+  initialName?: string;
+  addComputer?: boolean;
+  children: React.ReactNode;
+}) {
+  const [name, setName] = useState(initialName);
   const [review, setReview] = useState<SetupReview | null>(null);
   const [limits, setLimits] = useState<Limits>({});
   const [checking, setChecking] = useState(false);
@@ -85,10 +166,7 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
   const change = useChangeConnection();
   const busy = checking || change.isPending;
   function back() {
-    if (!review) {
-      setPage("welcome");
-      setLimits({});
-    }
+    if (!review) leave?.();
     input.current = null;
     setReview(null);
     setError("");
@@ -136,106 +214,19 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
         generation,
       );
       input.current = null;
-      finish({ generation: choices.generation, action: review.action });
+      completedSetup.set({ generation: choices.generation, action: review.action, addComputer });
       return choices;
     });
   }
   return (
-    <SetupPage step={page === "welcome" ? 0 : 1} busy={busy}>
-      {page !== "welcome" ? (
+    <fieldset disabled={busy} className="min-w-0 space-y-4">
+      {(review || leave) && (
         <Button className="-ml-2" size="sm" variant="ghost" onClick={back}>
           <ArrowLeft />
           Back
         </Button>
-      ) : cancel ? (
-        <Button className="-ml-2" size="sm" variant="ghost" onClick={cancel}>
-          <ArrowLeft />
-          Back to workspace
-        </Button>
-      ) : null}
-      {page === "welcome" ? (
-        solo ? (
-          <>
-            <Heading>Start or join a network</Heading>
-            <p className="text-base text-muted-foreground">
-              Choose whether to start your own network with what you’ve captured here, or join someone else’s.
-            </p>
-            <div className="mt-6 grid gap-3">
-              <Button className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={() => setPage("create")}>
-                <Plus className="shrink-0" />
-                <span className="min-w-0">
-                  <span className="block font-medium">Start your own network</span>
-                  <span className="block text-xs font-normal text-primary-foreground/75">
-                    Name your network and keep everything you’ve captured here
-                  </span>
-                </span>
-                <ArrowRight className="ml-auto! shrink-0" />
-              </Button>
-              <Button
-                className="h-auto justify-start px-4 py-3 text-left text-sm"
-                variant="outline"
-                onClick={() => setPage("join")}
-              >
-                <Mail className="shrink-0" />
-                <span className="min-w-0">
-                  <span className="block font-medium">Join a network</span>
-                  <span className="block text-xs font-normal text-muted-foreground">
-                    Use an invitation — your captures and views move over automatically
-                  </span>
-                </span>
-                <ArrowRight className="ml-auto! shrink-0" />
-              </Button>
-              <Button variant="outline" className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={connect}>
-                <Laptop className="shrink-0" />
-                <span className="min-w-0">
-                  <span className="block font-medium">Connect to an existing peer</span>
-                  <span className="block text-xs font-normal text-muted-foreground">Open a local or SSH peer already set up</span>
-                </span>
-              </Button>
-            </div>
-          </>
-        ) : (
-          <>
-            <Heading>Welcome to Open Web Corpus</Heading>
-            <p className="text-base text-muted-foreground">
-              Collect public pages together and explore how they change over time.
-            </p>
-            <div className="mt-6 grid gap-3">
-              <Button className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={() => setPage("join")}>
-                <Mail className="shrink-0" />
-                <span className="min-w-0">
-                  <span className="block font-medium">Join a network</span>
-                  <span className="block text-xs font-normal text-primary-foreground/75">Use an invitation from someone or another computer</span>
-                </span>
-                <ArrowRight className="ml-auto! shrink-0" />
-              </Button>
-              <Button
-                className="h-auto justify-start px-4 py-3 text-left text-sm"
-                variant="outline"
-                onClick={() => setPage("create")}
-              >
-                <Plus className="shrink-0" />
-                <span className="min-w-0">
-                  <span className="block font-medium">Start a new network</span>
-                  <span className="block text-xs font-normal text-muted-foreground">Create a new collection on this computer</span>
-                </span>
-              </Button>
-              <Button variant="outline" className="h-auto justify-start px-4 py-3 text-left text-sm" onClick={connect}>
-                <Laptop className="shrink-0" />
-                <span className="min-w-0">
-                  <span className="block font-medium">Connect to an existing peer</span>
-                  <span className="block text-xs font-normal text-muted-foreground">Open a local or SSH peer already set up</span>
-                </span>
-              </Button>
-              {saved > 0 && (
-                <Button variant="link" onClick={connect}>
-                  Saved connections ({saved})
-                </Button>
-              )}
-            </div>
-          </>
-        )
-      ) : review ? (
+      )}
+      {review ? (
         <>
           <Heading>
             {review.action === "create" || review.action === "promote" ? "Start" : "Join"} {review.name}?
@@ -251,7 +242,8 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
           </p>
           {review.migratesSolo && (
             <div className="rounded-lg border bg-muted/30 p-3 text-sm text-muted-foreground">
-              Your captures and saved views will move into {review.name} automatically. Crawl history won’t transfer.
+              Your captures and saved views will move into {review.name}, where other peers may store them. Crawl
+              history won’t transfer.
             </div>
           )}
           {review.action === "network" && (
@@ -270,7 +262,7 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
             limits={limits}
             save={setLimits}
           />
-          <Button className="w-full" size="lg" variant={review.replaces ? "destructive" : "default"} onClick={start}>
+          <Button className="w-full" size="lg" variant={review.replaces ? "destructive" : "outline"} onClick={start}>
             {change.isPending
               ? "Starting peer…"
               : `${review.replaces ? "Delete and " : ""}${review.action === "create" || review.action === "promote" ? "start network" : "join network"}`.replace(/^./, (c) => c.toUpperCase())}
@@ -279,7 +271,7 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
         </>
       ) : page === "create" ? (
         <>
-          <Heading>Start a new network</Heading>
+          {children}
           <form
             className="space-y-4"
             onSubmit={(e) => {
@@ -299,23 +291,30 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
             </label>
             <p className="text-xs text-muted-foreground">People you invite will see this name.</p>
             {error && <p role="alert" className="text-destructive-foreground select-text">{error}</p>}
-            <Button className="w-full" disabled={!name.trim()}>
+            <Button className="w-full" variant="outline" disabled={!name.trim()}>
               Review network
               <ArrowRight />
             </Button>
           </form>
-          <Button variant="outline" className="w-full" onClick={remote}>
-            <Server />
-            Start a new network on a remote computer
-          </Button>
+          {remote && (
+            <Button variant="outline" className="w-full" onClick={remote}>
+              <Server />
+              Start a new network on a remote computer
+            </Button>
+          )}
         </>
       ) : (
         <>
-          <Heading>Join a network</Heading>
+          {children}
           <p className="text-muted-foreground">
-            Use an invitation to see which network and fleet you’ll join before you confirm.
+            You need an invitation from someone in the network, or from your other computer.
           </p>
           <InvitationInput busy={busy} inspect={inspect} fail={setError} />
+          {startOwn && (
+            <Button variant="link" className="h-auto px-0" onClick={startOwn}>
+              Start your own network
+            </Button>
+          )}
         </>
       )}
       {checking && <p role="status">Checking setup…</p>}
@@ -324,12 +323,12 @@ export function Setup({ generation, connect, finish, remote, saved, initialPage 
           {error || String(change.error)}
         </p>
       )}
-      {change.error && (
+      {change.error && connect && (
         <Button variant="outline" onClick={connect}>
           Check for an existing peer
         </Button>
       )}
-    </SetupPage>
+    </fieldset>
   );
 }
 
@@ -342,11 +341,14 @@ function InvitationInput({
   inspect: (source?: SetupInput["source"]) => Promise<void>;
   fail: (message: string) => void;
 }) {
+  const own = useRef<HTMLInputElement>(null);
   const accept = useEffectEvent((source: SetupInput["source"]) => {
     if (!busy) void inspect(source);
   });
   useEffect(() => {
     function paste(event: ClipboardEvent) {
+      const field = (event.target as Element | null)?.closest?.("input, textarea, [contenteditable]");
+      if (field && field !== own.current) return;
       const text = event.clipboardData?.getData("text/plain");
       event.preventDefault();
       if (text) accept({ paste: text });
@@ -385,6 +387,7 @@ function InvitationInput({
     <div className="grid justify-items-center gap-3 rounded-xl border border-dashed border-input bg-muted/30 p-6">
       <Mail className="size-6 text-primary" />
       <Input
+        ref={own}
         autoFocus
         type="password"
         autoComplete="off"
@@ -395,7 +398,7 @@ function InvitationInput({
         onChange={() => fail("Paste the entire invitation at once or open it as a file.")}
       />
       <div className="flex flex-wrap justify-center gap-2">
-        <Button type="button" onClick={() => void pasteFromClipboard()}>
+        <Button type="button" variant="outline" onClick={() => void pasteFromClipboard()}>
           Paste invitation
         </Button>
         <Button type="button" variant="outline" onClick={() => void inspect()}>
@@ -409,10 +412,12 @@ function InvitationInput({
 export function Finish({
   status,
   action,
+  addComputer,
   done,
 }: {
   status: NetworkStatus;
-  action: Completion["action"];
+  action: CompletedSetup["action"];
+  addComputer?: boolean;
   done: () => void;
 }) {
   const navigate = useNavigate();
@@ -440,7 +445,11 @@ export function Finish({
         </p>
       )}
       <InviteSomeone />
-      <Invitations status={status} newFleet={action === "network" || action === "create" || action === "promote"} />
+      <Invitations
+        status={status}
+        newFleet={action === "network" || action === "create" || action === "promote"}
+        adding={addComputer}
+      />
       <div className="mt-3 flex flex-col gap-2">
         <Button
           className="w-full"
@@ -465,6 +474,14 @@ export function Finish({
         </Button>
       </div>
     </SetupPage>
+  );
+}
+
+export function RemoteSolo({ ssh }: { ssh: string }) {
+  return (
+    <p className="m-auto max-w-md p-6 text-center text-[13px] text-muted-foreground">
+      {ssh} isn’t in a network yet. Run <code>owc join</code> or <code>owc network create</code> there.
+    </p>
   );
 }
 
