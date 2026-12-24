@@ -12,15 +12,22 @@ use super::{Call, columns, each_call, function, inputs, is_from_outside, page};
 use crate::dom::DomTable;
 
 pub(super) enum Target {
-    Row {
-        input: usize,
-        path: Vec<usize>,
-    },
-    Keys {
-        input: usize,
-        capture: Expr,
-        node: Expr,
-    },
+    Row { input: usize, path: Vec<usize> },
+    Keys(Keys),
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Keys {
+    pub input: usize,
+    pub capture: Expr,
+    pub node: Expr,
+}
+
+impl Keys {
+    pub fn known(&self) -> Expr {
+        let capture = self.capture.clone().is_not_null();
+        capture.and(self.node.clone().is_not_null())
+    }
 }
 
 pub(super) fn has_columns(plan: &LogicalPlan, expr: &Expr) -> bool {
@@ -112,11 +119,11 @@ pub(super) fn resolve(
         });
     }
     let capture = capture.ok_or_else(nameless)?;
-    Ok(Target::Keys {
+    Ok(Target::Keys(Keys {
         input,
         capture: Expr::Column(Column::from(schema.qualified_field(capture))),
         node,
-    })
+    }))
 }
 
 fn named<'a>(plan: &'a LogicalPlan, name: &'a str) -> impl Iterator<Item = usize> + 'a {
@@ -249,7 +256,7 @@ pub(crate) fn strays(plan: &LogicalPlan) -> Result<bool> {
                 strays = true;
                 return Ok(());
             }
-            if let Ok(Target::Keys { input, capture, .. }) =
+            if let Ok(Target::Keys(Keys { input, capture, .. })) =
                 resolve(&inputs, call.node.clone(), &call, "__css")
                 && let Expr::Column(capture) = capture
             {

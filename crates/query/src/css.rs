@@ -25,7 +25,7 @@ use datafusion::prelude::col;
 
 pub(crate) use page::{NodeRows, Page, Selector};
 pub(crate) use target::strays;
-use target::{Extra, Target, expose, has_columns, resolve};
+use target::{Extra, Keys, Target, expose, has_columns, resolve};
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 struct Css {
@@ -349,7 +349,10 @@ impl Rewrite<'_> {
                     let matched_first = site.inside.is_none()
                         && is_from_outside(&site.call.selector)
                         && is_required(&plan, &site.written);
-                    if let Some(known) = known.as_ref().filter(|_| !matched_first) {
+                    if let Some(known) = known
+                        .as_ref()
+                        .filter(|known| !matched_first || known.is_empty())
+                    {
                         answers.push((site.written, one_of(&site.call, known)?));
                     } else {
                         joined.push((site, target, matched_first, known));
@@ -371,86 +374,125 @@ impl Rewrite<'_> {
                 joined.push((site, target, false, None));
             }
         }
+        let mut shown: Vec<((usize, Vec<usize>), Keys)> = Vec::new();
         let mut keyed = Vec::new();
         for (site, target, matched_first, known) in joined {
             let keys = match target {
-                Target::Keys {
-                    input,
-                    capture,
-                    node,
-                } => (input, capture, node),
+                Target::Keys(keys) => keys,
                 Target::Row { input, path } => {
-                    let mut key = |column| {
-                        let name = self.names.next();
-                        let (exposed, key) =
-                            expose(&inputs[input], &path, Extra::Column(column), &name)?;
-                        inputs[input] = exposed;
-                        Ok::<_, DataFusionError>(Expr::Column(key))
-                    };
-                    (input, key("capture_id")?, key("node_index")?)
+                    let row = (input, path);
+                    match shown.iter().find(|(known, _)| *known == row) {
+                        Some((_, keys)) => keys.clone(),
+                        None => {
+                            let mut key = |column| {
+                                let name = self.names.next();
+                                let extra = Extra::Column(column);
+                                let (exposed, key) = expose(&inputs[input], &row.1, extra, &name)?;
+                                inputs[input] = exposed;
+                                Ok::<_, DataFusionError>(Expr::Column(key))
+                            };
+                            let keys = Keys {
+                                input,
+                                capture: key("capture_id")?,
+                                node: key("node_index")?,
+                            };
+                            shown.push((row, keys.clone()));
+                            keys
+                        }
+                    }
                 }
             };
             keyed.push((site, keys, matched_first, known));
         }
-        for (site, (input, capture, node), matched_first, known) in keyed {
+        let mut listed: Vec<(Keys, Vec<Site>)> = Vec::new();
+        for (site, keys, matched_first, known) in keyed {
             let name = self.names.next();
-            let of = |column: String| Expr::Column(Column::new(Some(name.as_str()), column));
-            let keys = |column| of(self.names.of(column));
-            let found = (
-                vec![capture.clone(), node.clone()],
-                vec![keys("capture"), keys("node")],
-            );
-            let known_node = capture.is_not_null().and(node.is_not_null());
+            let input = keys.input;
             if let Some(selector) = text(&site.call.selector) {
                 let matched = self.matched(selector, &name)?;
-                inputs[input] = LogicalPlanBuilder::from(inputs[input].clone())
-                    .join_with_expr_keys(matched, JoinType::Left, found, None)?
-                    .build()?;
-                let answer = when(known_node, keys("capture").is_not_null()).end()?;
+                inputs[input] =
+                    self.beside(&inputs[input], &keys, matched, &name, JoinType::Left)?;
+                let found = self.column(&name, "capture").is_not_null();
+                let answer = when(keys.known(), found).end()?;
                 answers.push((site.written.clone(), placed(&site, answer, &inputs)?));
                 continue;
             }
             let sources = Sources::new(&site, &here, outer);
             let selector = &site.call.selector;
-            if matched_first && (known.is_some() || sources.stay_the_same(selector)) {
-                let checked = match &known {
-                    Some(_) => cast(selector.clone(), DataType::Utf8),
-                    None => computed::checked(selector.clone()),
-                };
-                let pairs = match &known {
-                    Some(known) => self.known_pairs(known, &name)?,
-                    None => {
-                        let every = sources.every(selector, &mut self.names)?;
-                        computed::pairs(self.rule, every, &self.names, &name)?
-                    }
-                };
-                inputs[input] = LogicalPlanBuilder::from(inputs[input].clone())
-                    .join_with_expr_keys(pairs, JoinType::Inner, found, None)?
-                    .build()?;
-                let matching = of(self.names.of("selector"));
-                answers.push((site.written.clone(), matching.eq(checked)));
+            if !matched_first || known.is_none() && !sources.stay_the_same(selector) {
+                match listed.iter_mut().find(|(known, _)| *known == keys) {
+                    Some((_, sites)) => sites.push(site),
+                    None => listed.push((keys, vec![site])),
+                }
                 continue;
             }
-            let every = sources.every(selector, &mut self.names)?;
+            let (pairs, wanted) = match &known {
+                Some(known) => {
+                    let wanted = cast(selector.clone(), DataType::Utf8);
+                    (self.known_pairs(known, &name)?, wanted)
+                }
+                None => {
+                    let every = sources.every(selector, &mut self.names)?;
+                    let every = computed::gathered(every, &self.names)?;
+                    let pairs = computed::pairs(self.rule, every, &self.names, &name)?;
+                    (pairs, computed::checked(selector.clone()))
+                }
+            };
+            inputs[input] = self.beside(&inputs[input], &keys, pairs, &name, JoinType::Inner)?;
+            let matching = self.column(&name, "selector").eq(wanted);
+            answers.push((site.written, matching));
+        }
+        for (keys, sites) in listed {
+            let mut every: Option<LogicalPlanBuilder> = None;
+            for site in &sites {
+                let sources = Sources::new(site, &here, outer);
+                let more = sources.every(&site.call.selector, &mut self.names)?;
+                every = Some(match every {
+                    Some(every) => every.union(more.build()?)?,
+                    None => more,
+                });
+            }
+            let every = every.unwrap_or_else(|| LogicalPlanBuilder::empty(false));
+            let every = computed::gathered(every, &self.names)?;
+            let (name, every_name) = (self.names.next(), self.names.next());
             let pairs = computed::pairs(self.rule, every.clone(), &self.names, &name)?;
             let lists = computed::lists(pairs, &self.names, &name)?;
-            let every_name = self.names.next();
-            inputs[input] = LogicalPlanBuilder::from(every)
+            let input = &mut inputs[keys.input];
+            let joined = self.beside(input, &keys, lists, &name, JoinType::Left)?;
+            *input = LogicalPlanBuilder::from(every)
                 .alias(every_name.as_str())?
-                .cross_join(
-                    LogicalPlanBuilder::from(inputs[input].clone())
-                        .join_with_expr_keys(lists, JoinType::Left, found, None)?
-                        .build()?,
-                )?
+                .cross_join(joined)?
                 .build()?;
-            let every = Column::new(Some(every_name), self.names.of("every"));
-            let every = placed(&site, Expr::Column(every), &inputs)?;
-            let selectors = placed(&site, of(self.names.of("selectors")), &inputs)?;
-            let known_node = placed(&site, known_node, &inputs)?;
-            let among = computed::among(every, selectors, selector.clone());
-            answers.push((site.written, when(known_node, among).end()?));
+            for site in sites {
+                let every = placed(&site, self.column(&every_name, "every"), &inputs)?;
+                let selectors = placed(&site, self.column(&name, "selectors"), &inputs)?;
+                let known = placed(&site, keys.known(), &inputs)?;
+                let among = computed::among(every, selectors, site.call.selector.clone());
+                answers.push((site.written, when(known, among).end()?));
+            }
         }
         replaced(plan, inputs, &answers)
+    }
+
+    fn column(&self, relation: &str, what: &str) -> Expr {
+        Expr::Column(Column::new(Some(relation), self.names.of(what)))
+    }
+
+    fn beside(
+        &self,
+        input: &LogicalPlan,
+        keys: &Keys,
+        found: LogicalPlan,
+        name: &str,
+        join: JoinType,
+    ) -> Result<LogicalPlan> {
+        let on = (
+            vec![keys.capture.clone(), keys.node.clone()],
+            vec![self.column(name, "capture"), self.column(name, "node")],
+        );
+        LogicalPlanBuilder::from(input.clone())
+            .join_with_expr_keys(found, join, on, None)?
+            .build()
     }
 
     fn simplified(&self, selector: Expr) -> Result<Expr> {

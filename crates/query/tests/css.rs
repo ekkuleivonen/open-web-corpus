@@ -723,6 +723,10 @@ const SHAPES: &[(&str, Option<&str>)] = &[
         "SELECT count(*) FROM dom d CROSS JOIN (VALUES ('h2', true), ('zzz', false)) s(sel, ok) WHERE CASE WHEN s.ok THEN css(d.node_index, s.sel) ELSE css(d.node_index, s.sel) IS NULL END",
         Some("SELECT count(*) FROM dom WHERE kind = 'element' AND name = 'h2'"),
     ),
+    (
+        "SELECT count(*) FROM captures c CROSS JOIN (VALUES (CAST(NULL AS varchar))) s(sel) WHERE NOT EXISTS (SELECT 1 FROM dom d WHERE d.capture_id = c.capture_id AND css(d.node_index, s.sel))",
+        Some("SELECT count(*) FROM captures"),
+    ),
 ];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

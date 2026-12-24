@@ -87,6 +87,7 @@ impl<'a> Sources<'a> {
                 let Some((plan, at)) = self.of(expr) else {
                     return plan_err!("css cannot find where its selector comes from: {selector}");
                 };
+                let (plan, at) = lowest(plan, at);
                 let column = Column::from(plan.schema().qualified_field(at));
                 references.push((expr.clone(), plan, column));
             }
@@ -111,7 +112,7 @@ impl<'a> Sources<'a> {
             })
     }
 
-    pub fn every(&self, selector: &Expr, names: &mut Names) -> Result<LogicalPlan> {
+    pub fn every(&self, selector: &Expr, names: &mut Names) -> Result<LogicalPlanBuilder> {
         let references = self.references(selector)?;
         let mut plans: Vec<&LogicalPlan> = Vec::new();
         for (_, plan, _) in &references {
@@ -147,13 +148,25 @@ impl<'a> Sources<'a> {
         let name = names.of("selector");
         all.project([cast(selector.data, DataType::Utf8).alias(name.as_str())])?
             .filter(col(name.as_str()).is_not_null())?
-            .distinct()?
-            .aggregate(
-                Vec::<Expr>::new(),
-                [array_agg(col(name.as_str())).alias(names.of("every"))],
-            )?
-            .build()
+            .distinct()
     }
+}
+
+fn lowest(plan: &LogicalPlan, at: usize) -> (&LogicalPlan, usize) {
+    match below(plan, at) {
+        Some((input, at)) => lowest(plan.inputs()[input], at),
+        None => (plan, at),
+    }
+}
+
+pub(super) fn gathered(every: LogicalPlanBuilder, names: &Names) -> Result<LogicalPlan> {
+    every
+        .distinct()?
+        .aggregate(
+            Vec::<Expr>::new(),
+            [array_agg(col(names.of("selector"))).alias(names.of("every"))],
+        )?
+        .build()
 }
 
 fn closed(plan: LogicalPlan) -> Result<LogicalPlan> {
