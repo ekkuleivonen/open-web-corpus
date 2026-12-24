@@ -2,12 +2,32 @@ import { cn } from "cn";
 import world from "@/features/network/world.json";
 import { formatNumber } from "@/lib/text";
 
-export const worldCountries: Record<string, string[]> = world;
+const worldCountries = world as unknown as Record<string, [continent: string, tiles: number[]]>;
+const columns = 100;
+const pitch = 7;
+const shades = [0.32, 0.52, 0.74, 0.96];
+
+function squares(tiles: number[], size: number) {
+  const inset = (5 - size) / 2;
+  return tiles
+    .map((tile) => `M${(tile % columns) * pitch + inset} ${Math.floor(tile / columns) * pitch + inset}h${size}v${size}h${-size}z`)
+    .join("");
+}
+
+const tiledCountries = Object.entries(worldCountries)
+  .filter(([, [, tiles]]) => tiles.length)
+  .sort(([, [, a]], [, [, b]]) => b.length - a.length)
+  .map(([id, [continent, tiles]]) => ({
+    id,
+    continent,
+    tiles: squares(tiles, 5),
+    target: squares(tiles, tiles.length === 1 ? 11 : pitch),
+  }));
 
 const regions = new Intl.DisplayNames("en-GB", { type: "region" });
 
 export function isKnownCountryCode(code: string): boolean {
-  return Object.prototype.hasOwnProperty.call(worldCountries, code) && Boolean(worldCountries[code]?.[1]);
+  return Object.prototype.hasOwnProperty.call(worldCountries, code) && worldCountries[code][1].length > 0;
 }
 
 export function regionName(code: string): string {
@@ -51,8 +71,8 @@ export function WorldMap({
   formatValue = (value) => (value === null ? "Unknown" : formatNumber(value)),
   formatLabel = regionName,
   noDataLabel = "No data",
-  legendNoDataLabel = "Grey: no reading",
-  legendZeroLabel = "Blue: zero",
+  legendNoDataLabel = "Faint: no reading",
+  legendZeroLabel = "Outlined: zero",
   legendEmptyLabel = "No mapped countries",
   legendNoAmountsLabel = "No known values",
   ariaLabel,
@@ -63,8 +83,8 @@ export function WorldMap({
     0,
     ...[...entries.values()].map((value) => (value !== null && Number.isFinite(value) ? Math.max(0, value) : 0)),
   );
-  const tint = (value: number) =>
-    `color-mix(in srgb, var(--info-foreground) ${22 + 78 * (maximum ? Math.max(0, value) / maximum : 0)}%, var(--background))`;
+  const level = (value: number | null | undefined) =>
+    value == null ? null : value > 0 && maximum ? Math.ceil(shades.length * Math.sqrt(value / maximum)) : 0;
   const byContinent = groupBy === "continent";
   const label = ariaLabel ?? (byContinent ? "World map by continent" : "World map by country");
 
@@ -72,33 +92,39 @@ export function WorldMap({
     <>
       <svg
         className={cn("mx-auto block h-[clamp(14rem,43vh,32rem)] w-full", className)}
-        viewBox="0 0 2000 1060"
+        viewBox="0 7 698 292"
         role="img"
         aria-label={label}
       >
-        {Object.entries(worldCountries).map(([id, [continent, path]]) => {
-          if (!path) return null;
+        {tiledCountries.map(({ id, continent, tiles, target }) => {
           const key = byContinent ? continent : id;
           const value = entries.get(key);
           const active = Boolean(selected) && key === selected;
           const clickable = value !== undefined && Boolean(onSelect);
+          const shade = level(value);
           return (
-            <path
+            <g
               key={id}
               data-country={id}
               data-region={key}
-              d={path}
-              fillRule="evenodd"
-              fill={value == null ? "color-mix(in srgb, var(--foreground) 11%, var(--background))" : tint(value)}
-              stroke={active ? "var(--foreground)" : "var(--background)"}
-              strokeWidth={active ? 4 : 1.6}
-              className={clickable ? "cursor-pointer hover:stroke-foreground" : undefined}
+              data-shade={shade ?? "none"}
+              data-selected={active}
+              className={cn(
+                active ? "text-info-foreground" : "text-foreground",
+                clickable && "cursor-pointer hover:text-info-foreground",
+              )}
               onClick={clickable ? () => onSelect?.(key) : undefined}
             >
               <title>
                 {formatLabel(key)} · {value === undefined ? noDataLabel : formatValue(value)}
               </title>
-            </path>
+              <path d={target} fill="transparent" />
+              {shade === 0 ? (
+                <path d={tiles} fill="none" stroke="currentColor" strokeWidth="0.8" opacity="0.6" />
+              ) : (
+                <path d={tiles} fill="currentColor" opacity={shade === null ? 0.1 : shades[shade - 1]} />
+              )}
+            </g>
           );
         })}
       </svg>
@@ -115,10 +141,10 @@ export function WorldMap({
         ) : (
           <span className="flex items-center gap-2">
             0
-            <span
-              className="h-2 w-24 rounded-xs"
-              style={{ background: `linear-gradient(to right, ${tint(0)}, ${tint(maximum)})` }}
-            />
+            <span className="size-[7px] rounded-[1px] border border-foreground/60" />
+            {shades.map((opacity) => (
+              <span key={opacity} className="size-[7px] rounded-[1px] bg-foreground" style={{ opacity }} />
+            ))}
             {formatValue(maximum)}
           </span>
         )}

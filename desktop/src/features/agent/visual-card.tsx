@@ -427,7 +427,7 @@ export function VisualCard({
                   onSelect={(code) => setSelectedCountry((current) => (current === code ? null : code))}
                   formatValue={(value) => formatMapMetric(value, visual.spec.unit)}
                   formatLabel={(code) => mapData.labels.get(code) ?? regionName(code)}
-                  legendNoDataLabel="Grey: no reading · Map: Natural Earth"
+                  legendNoDataLabel="Faint: no reading · Map: Natural Earth"
                   ariaLabel={`${visual.title} world map`}
                   className={expanded ? "h-96" : "h-60"}
                 />

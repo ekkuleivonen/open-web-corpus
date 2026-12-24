@@ -205,43 +205,36 @@ test("buildVegaLiteSpec rejects url keys, strips inline data, injects SQL rows, 
   assert.equal(detectUrlColumn(["title", "target"], [["Hi", "javascript:alert(1)"]]), null);
 });
 
-test("WorldMap renders Natural Earth countries and fires onSelect for populated regions", async (t) => {
+test("WorldMap gives every mapped country its own tiles, selects the smallest and tells zero from missing readings", async (t) => {
   const { render } = setupDom(t);
   const { worldMap } = loadVisualModules();
   const { WorldMap } = worldMap;
+  const world = require("../src/features/network/world.json");
+  const mapped = Object.keys(world).filter((code) => world[code][1].length);
+  assert.deepEqual(Object.keys(world).filter((code) => !mapped.includes(code)), ["AQ", "BV", "GI", "UM"]);
+  const tiles = mapped.flatMap((code) => world[code][1]);
+  assert.equal(new Set(tiles).size, tiles.length);
 
   const selected = [];
-  await render(
-    createElement(WorldMap, {
-      values: new Map([
-        ["DE", 42],
-        ["FI", 7],
-      ]),
-      selected: "DE",
-      onSelect: (code) => selected.push(code),
-      ariaLabel: "Sample world map",
-    }),
-  );
-
-  const svg = document.querySelector("svg[role='img']");
-  assert.ok(svg !== null);
-  assert.equal(svg.getAttribute("aria-label"), "Sample world map");
-  assert.equal(document.querySelectorAll("svg[role='img'] path").length > 200, true);
-
-  const dePath = document.querySelector("path[data-country='DE']");
-  const frPath = document.querySelector("path[data-country='FR']");
-  assert.ok(dePath !== null);
-  assert.ok(frPath !== null);
-  assert.equal(dePath.getAttribute("stroke-width"), "4");
-  assert.match(dePath.textContent, /Germany · 42/);
-  assert.match(frPath.textContent, /France · No data/);
-
+  const map = (values, chosen) => render(createElement(WorldMap, {
+    values, selected: chosen, onSelect: (code) => selected.push(code), ariaLabel: "Sample world map",
+  }));
+  const country = (code) => document.querySelector(`[data-country='${code}']`);
+  await map(new Map(mapped.map((code) => [code, 1])), "");
   await act(async () => {
-    dePath.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
-    frPath.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    for (const code of mapped) country(code).dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
   });
-  assert.deepEqual(selected, ["DE"]);
-  assert.match(document.body.textContent, /Grey: no reading.*0.*42/);
+  assert.deepEqual(selected, mapped);
+
+  await map(new Map([["DE", 42], ["FI", 7], ["VA", 0.1], ["SE", 0], ["NO", null]]), "DE");
+  assert.equal(document.querySelector("svg[role='img']").getAttribute("aria-label"), "Sample world map");
+  assert.deepEqual(["DE", "FI", "VA", "SE", "NO", "FR"].map((code) => country(code).dataset.shade), ["4", "2", "1", "0", "none", "none"]);
+  assert.deepEqual([...document.querySelectorAll("[data-selected='true']")].map((g) => g.dataset.country), ["DE"]);
+  assert.match(country("DE").textContent, /Germany · 42/);
+  assert.match(country("FR").textContent, /France · No data/);
+  await act(async () => country("FR").dispatchEvent(new window.MouseEvent("click", { bubbles: true })));
+  assert.equal(selected.length, mapped.length);
+  assert.match(document.body.textContent, /Faint: no reading.*0.*42/);
 });
 
 test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, and reports partial coverage", async (t) => {
@@ -384,9 +377,9 @@ test("VisualCard maps countries, filters selected country rows in table, and not
   );
 
   assert.match(document.body.textContent, /1 row with unmapped or unknown country codes not shown on the map/);
-  assert.match(document.body.textContent, /Grey: no reading · Map: Natural Earth/);
+  assert.match(document.body.textContent, /Faint: no reading · Map: Natural Earth/);
 
-  const dePath = document.querySelector("path[data-country='DE']");
+  const dePath = document.querySelector("[data-country='DE']");
   assert.ok(dePath !== null);
   await act(async () => {
     dePath.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));

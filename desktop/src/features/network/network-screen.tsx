@@ -262,9 +262,9 @@ function World({ groups, continents, metric, place, choose }: WorldProps) {
       formatValue={(value) => display(metric, value)}
       formatLabel={placeName}
       noDataLabel="No reports"
-      legendNoDataLabel="Grey: no reading"
+      legendNoDataLabel="Faint: no reading"
       legendEmptyLabel="No known IP countries"
-      legendZeroLabel="Blue: zero reported"
+      legendZeroLabel="Outlined: zero reported"
       legendNoAmountsLabel="No known amounts"
       ariaLabel={`${names[metric]} by ${continents ? "continent" : "IP country"}. Use Show figures for to select a place.`}
     />
