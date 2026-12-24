@@ -78,7 +78,7 @@ impl Peer {
             .bind()
             .await
             .unwrap();
-        lookup.add_endpoint_info(endpoint.addr());
+        lookup.set_endpoint_info(endpoint.addr());
         let service =
             Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
         service.set_browser_check(owc_control::BrowserCheck {
