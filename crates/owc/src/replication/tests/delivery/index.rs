@@ -926,17 +926,49 @@ async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()
     assert_eq!((status.captures, status.archive_copies), (2, 2));
     assert_eq!(status.archive_fleets, 2);
     assert!(status.text.contains("captures on 2 of 2 archivers;"));
-    let mut one_fleet = offers(&[a.id(), i.id()]);
-    for offer in &mut one_fleet {
-        offer.fleet = "mine".into();
+    Ok(())
+}
+
+#[tokio::test]
+async fn status_names_captures_with_every_copy_in_one_fleet_beside_a_single_copy() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&network, &lookup).await;
+    let b = a.in_fleet(&network, &lookup).await?;
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
     }
-    a.service.keep.refresh(one_fleet);
+    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        &a
+    } else {
+        &b
+    };
+    primary
+        .service
+        .save_dispatch(&primary.service.new_dispatch(unfinished_crawl()))
+        .await?;
+    let (source, copy) = (a.attach()?, b.attach()?);
+    let pages = [11, 12].map(|at| prepare_capture(&source, TERMS, at));
+    source.with_store(|s| s.archive_group(&pages[..1]))?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
+    assert!(status.text.contains("1 of 2 archivers, not durable yet;"));
+    source.with_store(|s| s.archive_group(&pages[1..]))?;
+    copy.with_store(|s| s.archive_group(&pages[1..]))?;
+    let status = a.service.crawl_status("example.com/news").await?;
+    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
+    assert!(
+        status
+            .text
+            .contains("1 of 2 archivers, not durable yet, some with every copy in one fleet;")
+    );
+    copy.with_store(|s| s.archive_group(&pages[..1]))?;
     let status = a.service.crawl_status("example.com/news").await?;
     assert_eq!((status.archive_copies, status.archive_fleets), (2, 1));
     assert!(
         status
             .text
-            .contains("captures on 2 of 2 archivers, some with every copy in one fleet;")
+            .contains("2 of 2 archivers, some with every copy in one fleet;")
     );
     Ok(())
 }
