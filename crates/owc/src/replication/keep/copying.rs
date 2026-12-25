@@ -44,7 +44,7 @@ impl Keep {
 }
 
 impl Replication {
-    pub(super) fn copying_segment(&self, site: &str) -> Option<Arc<()>> {
+    pub(in crate::replication) fn copying_segment(&self, site: &str) -> Option<Arc<()>> {
         let own = self.endpoint.id();
         let board = self.keep.board();
         let archive = holders(&board, site).contains(&own);
@@ -74,7 +74,12 @@ impl Replication {
     pub(in crate::replication) fn check_copies(&self, writer: &owc_crawl::CrawlStore) {
         let (mut tables, restarted) = {
             let mut copying = self.keep.copying.lock().unwrap();
-            if copying.jobs() == [false, false] || Arc::strong_count(&copying.transfers) > 1 {
+            if copying.jobs() == [false, false] {
+                return;
+            }
+            if Arc::strong_count(&copying.transfers) > 1 {
+                copying.archive = copying.archive.map(|_| Instant::now());
+                copying.index = copying.index.map(|_| Instant::now());
                 return;
             }
             (

@@ -255,6 +255,7 @@ impl Replication {
         };
         let read = async {
             let mut partial = BTreeMap::new();
+            let mut copies = BTreeMap::new();
             loop {
                 let mut length = [0; 2];
                 rx.read_exact(&mut length).await?;
@@ -270,7 +271,15 @@ impl Replication {
                         continue;
                     }
                     Frame::Site(site, file, hash, copying) => {
-                        self.attach_site(id, site, file, Some(hash), copying).await
+                        let result = self.attach_site(id, site.clone(), file, Some(hash)).await;
+                        if copying
+                            && matches!(result, Ok(Reply::Ready(None)))
+                            && let Some(transfer) = self.copying_segment(&site)
+                        {
+                            ensure!(copies.len() < TRANSFERS);
+                            copies.insert(site, transfer);
+                        }
+                        result
                     }
                     Frame::Position(site, file) => self.position(id, site, file).await,
                     Frame::Data(site, file, offset, sealed) => {
@@ -305,6 +314,9 @@ impl Replication {
                             conn.close(0u32.into(), b"interrupted");
                             let _ = done.send(());
                             return Ok(());
+                        }
+                        if !matches!(result, Ok(Reply::More)) {
+                            copies.remove(&site);
                         }
                         if result.is_err() {
                             partial.remove(&site);
@@ -658,7 +670,6 @@ impl Replication {
         site: String,
         file: Option<u64>,
         hash: Option<Hash>,
-        copying: bool,
     ) -> Result<Reply> {
         #[cfg(test)]
         self.keep.offers.fetch_add(1, Ordering::Relaxed);
@@ -673,9 +684,6 @@ impl Replication {
             );
         }
         ensure!(self.receives_from(id, &site));
-        if copying {
-            self.copying_segment(&site);
-        }
 
         let writer = self.archive_writer()?;
         let name = site.clone();
@@ -783,9 +791,7 @@ impl Replication {
                     .is_some_and(|f| f.id == file.id && f.end == offset)
             })
         {
-            return self
-                .attach_site(id, site.into(), Some(file.id), None, false)
-                .await;
+            return self.attach_site(id, site.into(), Some(file.id), None).await;
         }
         if bytes.is_empty() && !sealed {
             ensure!(

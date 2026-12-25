@@ -2417,3 +2417,25 @@ async fn different_archivers_can_confirm_different_files_of_the_same_segment() -
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_slow_copy_keeps_the_report_between_offers_then_expires_if_the_sender_stops() -> Result<()>
+{
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    let store = peer.attach()?;
+    service.keep.refresh(offers(&[peer.id()]));
+    tokio::time::pause();
+    let transfer = service.copying_segment("example.com").unwrap();
+    tokio::time::advance(Duration::from_secs(10) * 2).await;
+    service.check_copies(&store);
+    assert_eq!(service.keep.copying(), [true, true]);
+    drop(transfer);
+    tokio::time::advance(Duration::from_secs(10) / 2).await;
+    service.check_copies(&store);
+    assert_eq!(service.keep.copying(), [true, true]);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    service.check_copies(&store);
+    assert_eq!(service.keep.copying(), [false, false]);
+    Ok(())
+}
