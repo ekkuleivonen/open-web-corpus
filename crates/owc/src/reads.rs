@@ -148,6 +148,9 @@ pub fn board(
                     "holdsArchive": report.holds_archive,
                     "holdsIndex": report.holds_index,
                     "notReady": report.not_ready,
+                    "reliabilityStep": report.reliability_step,
+                    "totalStep": report.total_step,
+                    "totalBytes": report.total_step.map(owc_ranking::total_bytes),
                     "connection": report.connection,
                     "dataCentre": report.data_centre,
                 })
@@ -245,13 +248,14 @@ fn render_board(
             .set_content_arrangement(ContentArrangement::Disabled);
         table.set_header([
             "Peer",
-            "Cores",
+            "CPU",
             "Memory",
             "Storage",
             "Stored",
             "Version",
             "Connection",
             "Holds",
+            "On",
             "Age",
         ]);
 
@@ -302,7 +306,11 @@ fn render_board(
             };
             let archive = held(report.holds_archive, 'A');
             let index = held(report.holds_index, 'I');
-            let posted = format_relative_age(report.published, now);
+            let age = format_relative_age(report.published, now);
+            let posted = match age.as_str() {
+                "just now" => "now".into(),
+                age => age.trim_end_matches(" ago").to_owned(),
+            };
             table.add_row([
                 peer_cell,
                 cores,
@@ -312,14 +320,17 @@ fn render_board(
                 version,
                 connection.to_owned(),
                 format!("{archive}{index}"),
+                report
+                    .reliability_step
+                    .map_or("?".into(), |step| step.to_string()),
                 posted,
             ]);
         }
 
         for (index, column) in table.column_iter_mut().enumerate() {
-            let right = if index == 8 { 0 } else { 1 };
+            let right = if index == 9 { 0 } else { 1 };
             column.set_padding((0, right));
-            if matches!(index, 1 | 2 | 3 | 4 | 8) {
+            if matches!(index, 1 | 2 | 3 | 4 | 8 | 9) {
                 column.set_cell_alignment(CellAlignment::Right);
             }
         }
@@ -342,9 +353,10 @@ fn render_board(
                 ));
             }
         }
-        sections.push(
-            theme.muted("! cannot render pages · Holds: A archive, I index, – none, ? unknown"),
-        );
+        sections.push(theme.muted(
+            "! cannot render pages · Holds: A archive, I index, – none, ? unknown\n\
+                 On: reliability step from 0 to 3, 3 for a peer that is nearly always on",
+        ));
         if shown.iter().any(|report| report.data_centre == Some(true)) {
             sections.push(theme.muted("# known to be in a data centre"));
         }
@@ -406,6 +418,15 @@ fn render_board(
             format_bytes(total_stored),
         );
         sections.push(wrap_prose(&summary, width));
+        let own = sorted
+            .iter()
+            .find(|report| report.peer_id == view.connected_peer);
+        if let Some(total) = own.and_then(|report| report.total_step) {
+            sections.push(format!(
+                "This peer’s estimate of one copy of everything: {}",
+                format_bytes(owc_ranking::total_bytes(total))
+            ));
+        }
     }
 
     let (sync_plain, sync_styled) = if caught_up {
@@ -1370,6 +1391,8 @@ mod tests {
                     vec![]
                 },
                 connection: Connection::ALL.get(i % 4).copied(),
+                reliability_step: [Some(3), Some(0), Some(1), None][i % 4],
+                total_step: [Some(262), None][i % 2],
                 data_centre: (i == 3).then_some(true),
             });
         }
@@ -1556,12 +1579,23 @@ mod tests {
         assert_eq!(json["board"][1]["holdsArchive"], true);
         assert_eq!(json["board"][1]["holdsIndex"], false);
         assert!(json["board"][3]["holdsIndex"].is_null());
+        assert_eq!(json["board"][0]["reliabilityStep"], 3);
+        assert_eq!(json["board"][0]["totalStep"], 262);
+        assert_eq!(json["board"][0]["totalBytes"], 433_243_677_190u64);
+        for field in ["reliabilityStep", "totalStep", "totalBytes"] {
+            assert!(json["board"][3][field].is_null());
+        }
+        assert!(four.contains("Holds On"), "{four}");
+        assert!(
+            four.contains("This peer’s estimate of one copy of everything: 403.5 GiB"),
+            "{four}"
+        );
+        assert!(four.contains(" CPU "), "{four}");
         assert_eq!(json["board"][3]["dataCentre"], true);
         assert!(json["board"][0]["dataCentre"].is_null());
         assert_eq!(four.matches("# known to be in a data centre").count(), 1);
         assert_eq!(four.matches('#').count(), 2, "{four}");
         assert!(!two.contains('#'), "{two}");
-        assert!(four.contains("Cores"), "{four}");
         assert!(four.contains(" 0.5 "), "{four}");
         for connection in ["direct", "mixed", "relayed", "—"] {
             assert!(four.contains(&format!(" {connection} ")), "{four}");
@@ -1576,6 +1610,19 @@ mod tests {
                 "board line exceeded 80 columns ({}): {line}",
                 line.chars().count()
             );
+        }
+
+        let mut marked = sample_board(4, 1);
+        for report in &mut marked.reports {
+            report.renders_pages = false;
+            report.data_centre = Some(true);
+            report.contribution.cpu_millicores = Some(19_500);
+            report.connection = Some(Connection::Relayed);
+        }
+        let marked = render_board(&marked, false, false, true, 80, now, &plain);
+        assert!(marked.contains(" *!# "), "{marked}");
+        for line in marked.lines() {
+            assert!(line.chars().count() <= 80, "{marked}");
         }
 
         let many_view = sample_board(120, 1);

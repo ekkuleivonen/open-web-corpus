@@ -57,6 +57,8 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
             holds_archive: None,
             holds_index: None,
             not_ready: Vec::new(),
+            reliability_step: None,
+            total_step: None,
             no_answer: false,
             data_centre: false,
             id: id.to_string(),
@@ -71,6 +73,29 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
             },
         })
         .collect()
+}
+
+#[test]
+fn different_weights_of_peers_outside_a_question_are_noticed() {
+    let ids = [1, 2, 3, 4].map(|n| iroh::SecretKey::from_bytes(&[n; 32]).public());
+    let board = |total| {
+        let mut board = offers(&ids);
+        for (offer, step) in board.iter_mut().zip([3, 3, 3, 1]) {
+            offer.storage = 1 << 40;
+            offer.reliability_step = Some(step);
+            offer.holds_index = Some(offer.id == ids[3].to_string());
+        }
+        board[0].total_step = total;
+        let keep = keep::Keep::new();
+        keep.refresh(board);
+        keep.board()
+    };
+    let (asker, holder) = (board(Some(240)), board(None));
+    let (asked, expected) = asker.peers_for_everything();
+    assert_eq!((asked.len(), expected), (1, 1));
+    let question = asker.question(&asked);
+    assert!(asker.same_indexers(&question));
+    assert!(!holder.same_indexers(&question));
 }
 
 #[test]

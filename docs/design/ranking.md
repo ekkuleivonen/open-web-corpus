@@ -76,6 +76,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 |---|---|---|---|---|
 | C1 | Storage offered | How much storage counts towards Archive and Index | Rarely | Partly: a full peer refuses |
 | C2 | Bytes stored | How much it already carries | Hourly | No |
+| C15 | A **sketch** of the archive segments it holds | How much data the network holds, however many copies there are | Hourly | No |
 | C3 | Bytes stored by kind: originals, copies of sealed chunks, parsed parts, crawl records | What is filling it | Hourly | No |
 | C4 | CPU contributed | How much fetching, parsing and SQL it can run | Rarely | No |
 | C5 | Memory contributed | The largest capture or query it can take | Rarely | No |
@@ -95,7 +96,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 |---|---|---|---|---|
 | R1 | Running since | Peers that have run for long tend to keep running | On start | Partly: others can note when they first reached it |
 | R2 | First seen in this network | Don’t lean on a newcomer yet | Never | Yes: others saw its fleet binding arrive |
-| R3 | Share of time on over 24 hours, 7 days and 30 days | How many copies its files need | Daily | Partly, by contacting it now and then |
+| R3 | Share of time on over 7 days and 30 days. On the board only as a **reliability step** from 0 to 3 | Who keeps the data first | Daily at most | Partly, by contacting it now and then |
 | R4 | Hours of the day it usually runs | Choose holders whose hours cover each other | Weekly | Partly, as for R3 |
 | R5 | Restarts and crashes in the last week | A flaky computer | Daily | No |
 | R6 | Laptop or always-on; battery or mains | How likely it is to stop soon | On change | No |
@@ -112,7 +113,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 
 #### The uptime record
 
-Each peer keeps its own [uptime record](../glossary.md) for R3. For now only its owner sees it. It is not in the peer report, on the board or in any ranking.
+Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner sees it. The board shows a single number worked out from it, the [reliability step](#the-reliability-step).
 
 - **It starts when the peer creates or joins the network**, even if it is first run later. Earlier time counts as neither on nor off. An existing peer starts its record when it upgrades. A peer that joins another network gets a new folder and so a new record. A peer in solo mode keeps none.
 - **Once a minute the peer checks whether it is on.** It is on if its home relay is connected or a neighbour has an active connection. Iroh drops a connection that has been silent for about 30 seconds. The check sends no traffic of its own.
@@ -125,7 +126,24 @@ Each peer keeps its own [uptime record](../glossary.md) for R3. For now only its
 - **It is saved at every start, every five minutes and on a clean stop**, which includes stopping for an update. After a crash, the time since the last save counts as off.
 - **A damaged file is set aside and the record starts again.** A file that cannot be read, for example because of its permissions, is left as it is. The peer then shows no uptime and saves none until a restart can read it.
 
-`uptime.json` holds the last 30 days as a list of stretches in order, in seconds. A positive number is time on and a negative one is time off. Beside it are when the record began, up to when it is confirmed, the computer’s clock at the last check, the starts still waiting for a confirmed time and the version that wrote it. A hash is saved with them to show damage. Two neighbouring stretches of under a minute are joined to the ones beside them, which keeps the totals and moves time by less than a minute. A computer that sleeps twice a day has about 120 stretches, under 1 KiB. If the internet came and went every minute for 30 days, the file would be about 150 KiB. What waits for a confirmed time is limited to 5,000 entries. Beyond that the oldest are joined: their totals stay right, but not the order within them, and an update among them counts as off. The file then always stays small enough to read back.
+`uptime.json` holds the last 30 days as a list of stretches in order, in seconds. A positive number is time on and a negative one is time off. Beside it are when the record began, up to when it is confirmed, the computer’s clock at the last check, the starts still waiting for a confirmed time, the version that wrote it and the present step. A hash is saved with them to show damage. Two neighbouring stretches of under a minute are joined to the ones beside them, which keeps the totals and moves time by less than a minute. A computer that sleeps twice a day has about 120 stretches, under 1 KiB. If the internet came and went every minute for 30 days, the file would be about 150 KiB. What waits for a confirmed time is limited to 5,000 entries. Beyond that the oldest are joined: their totals stay right, but not the order within them, and an update among them counts as off. The file then always stays small enough to read back.
+
+#### The reliability step
+
+**Decided 25 December 2026**, after simulating a family, a university, a company and a public network. Each peer works out its own step once for every 24 hours in its record.
+
+| Step | Goes up to it when on for at least | And in the last 7 days at least | Leaves it when on for less than |
+|---:|---:|---:|---:|
+| 3 | 95% | 95% of 168 hours, about 160 | 85% |
+| 2 | 55% | 55%, about 92 hours | 45% |
+| 1 | 25% | 25%, 42 hours | 15% |
+| 0 | – | – | – |
+
+- **Both periods count.** The share must reach the line over the last 7 days and over the last 30 days. Both start when the peer joins.
+- **A newcomer starts at step 1,** level with a laptop. One that is always on reaches step 2 after 4 days and step 3 after 7.
+- **A bad weekend moves nothing.** A step goes down only if at least 5 of the last 30 days were below the line for leaving it.
+- **It goes out with the next renewal and causes no report of its own,** with one exception. A peer that starts again posts its last step first, because it can’t check the time off before its clock is confirmed. If the step turns out to be lower, it renews its report once, at once.
+- **An old step doesn’t outlive what it was based on.** If the clock has not been confirmed for a day of running, or the record has not been readable for a day, the peer leaves the step out. That counts as step 1.
 
 ### What it holds now
 Use `owc status` to check the local peer. Not everything it shows is posted on the board.
@@ -182,6 +200,8 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
 Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
+
+The reliability step, the total step and the sketch change at a renewal and at no other time. A peer without a total renews once, early, when its board first matches a neighbour’s. Any other report repeats the last ones, because they can move data.
 
 A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. This release keeps reports for three days and renews them every six hours, as section 10 sets out.
 
@@ -288,7 +308,7 @@ In the test world, with real admission and five runs at each size, measured on a
 - **Looking for lost peers costs at most four requests each time a peer renews its report.** With a renewal every six hours that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
-- **One signed report is about 1.4 KB without notes.** A report holds as many no-answer notes as fit within 2,048 bytes. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
+- **One signed report is about 1.8 KB without notes,** 350 bytes of it for the sketch. The largest possible one takes 2,147 bytes. A report holds as many no-answer notes as fit within 2,560 bytes, at least 17. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
 
 ### Tried and set aside
 
@@ -312,7 +332,10 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Holds archive | Whether the peer keeps any original captures in the archive. Temporary inputs for building tables do not count | Who to ask for original pages |
 | Holds index | Whether the peer has published tables for any segment | Who to ask about the tables |
 | Not ready | The jobs the peer needs time to take on. An empty or missing field means ready for all four | Try ready peers first while keeping the same holders |
-| Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly |
+| Reliability step | A number from 0 to 3, worked out by the peer from its [uptime record](#the-reliability-step). Added 25 December 2026 | The Archive and Index rankings fill the highest step first. Dispatch counts step 3 twice. A missing step counts as step 1 |
+| Total step | The peer’s estimate of the size of one copy of everything. Step 0 is one byte and each step is 10% larger. Added 25 December 2026 | [The plan](#the-plan) needs to know how much there is to place. A missing one is left out of the middle value |
+| Sketch | 256 bytes worked out from the archive segments the peer holds, or held in the last three days. Added 25 December 2026 | Together the sketches on the board show how much data there is, counting each segment once. See [the plan](#the-plan) |
+| Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly. |
 | CPU and memory usage | CPU time and resident memory over measured periods | How much of its contribution the peer uses |
 | Fleet ID | The peer’s fleet | Peers in one fleet tend to fail together |
 | IP country | As in the glossary | Where a fetch comes from, and where copies sit |
@@ -324,7 +347,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | No-answer notes | Peers that gave this one no answer, each with its renewal number. Added 25 December 2026 | The rankings try those peers last within each group. Fetch names them separately. See [section 2](#no-answer-notes) |
 | Handed over | Only a peer offering no storage can sign `handed_over`. It does so when it holds no more sites, using the same count as `owc fleet remove` | Until then a question can miss pages that only this peer has |
 
-The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not current report fields. Section 6 describes the proposed use of fullness and running hours.
+The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not report fields. The plan leaves a fifth of every disk free instead, and the reliability step replaces running hours.
 
 ## 4. One version
 
@@ -359,11 +382,11 @@ choose(ranking, enough, fits = any) -> [peer ID]
     walk the ranking, taking peers that fit, until `enough` says the peers taken will do
 ```
 
-`enough` can be a plain count, or a rule about the peers taken so far. Today the ranking names the first three holders for Archive, Index and Dispatch. For a site’s segment count it can also name the next three root archivers to ask. Fetch keeps nothing and uses the whole order.
+`enough` can be a plain count, or a rule about the peers taken so far. Today the ranking names the first three holders for Archive, Index and Dispatch. For Archive and Index the number of copies is one value in [the plan](#the-plan). For a site’s segment count it can also name the next three root archivers to ask. Fetch keeps nothing and uses the whole order.
 
 - A question uses one reading of the board to choose the holders, decide who to ask first and count the computers handing over pages.
 - The same board and the same purpose give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
-- **Who keeps data** depends on the offers. The ranking ignores whether a peer already holds data or is ready for the job. An empty peer can receive its first copy. Handover, repair and copying use the same holders and order as before.
+- **Who keeps data** depends on [the plan](#the-plan), which uses the offers, the reliability steps and the total. The ranking ignores whether a peer already holds data or is ready for the job. An empty peer can receive its first copy. Handover, repair and copying use the same holders and order as before.
 - **Who to ask** depends on the job. For tables the ranking leaves out peers that say they hold no index data. For original pages it does the same for archive data. It chooses a segment’s holders before applying this rule, so it never promotes a fourth holder.
 - If no eligible peer on the board reports the data, the ranking leaves everyone in. An older report can lack either field. The ranking keeps that peer in for the missing field because it might have data.
 - **Who does the work now** comes from the same ranking. It tries peers ready for that job first, then the others. It keeps the order within each group, including no-answer notes. A named question can still reach a ready copy with a note before trying a peer that may lack the segment. A question about everything first uses the notes to decide who to contact.
@@ -379,19 +402,83 @@ A report says nothing about a particular segment. To find out whether a peer has
 
 What a peer does is decided by the algorithm, not by its owner. An owner sets what the peer offers: storage, CPU and memory. The program suggests all three from the computer’s hardware, and most owners never change them. Someone who knows what they want can, for example by offering a big disk and little CPU to help with the archive. Owners do not select jobs. If peers turn out to be overloaded, the ranking is adjusted.
 
-Archive and Index divide the storage offered as section 15 describes. Setup saves the agreed storage contribution in `contribution.json` (by default half of the available space on the data filesystem, rounded to whole GiB when at least 1 GiB), and the peer reports and weighs that exact total everywhere. It includes OWC usage already stored and does not fall as the peer fills or as other files use the disk, so filling up moves no site. Systems that place data by weight, such as Ceph and Swift, use a stable storage weight for the same reason. If `contribution.json` omits `disk_bytes`, the peer measures `(available + stored_bytes) / 2` once at startup as a stable in-memory baseline instead of half the filesystem size. Whether a peer has room for a capture is still checked against both the remaining storage contribution and half of the live free space.
+### The plan
 
-In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has left moved 2,423 copies as peers filled. Weighing by capacity moved none. A peer halving its offer moved 717, and a peer joining moved 2,685, which is about its share. Section 15 divides that capacity between the archive and the tables. Dispatchers and fetchers are weighed by CPU and memory offered, not by disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it.
+**Decided 25 December 2026.** Data goes to the peers that are nearly always on first, and to the others only when it no longer fits there. Every peer works out the same plan from its board, once for each change of the board and not for each segment. The plan names no segment. It gives each peer a **share** for the archive and one for the tables, and the draw for each segment uses those as weights.
+
+```
+ one copy  = the lower middle value of the total steps on the board
+ archive   = one fifth of it, tables = four fifths
+ copies    = 3, or the number of peers if there are fewer
+
+ tables a peer can take  = up to 256 GiB per core and 128 GiB per GiB of memory,
+                           at most 90% of its storage
+ room for tables         = 80% of that
+ room for the archive    = 80% of its storage, less the room for tables
+
+ for the archive and for the tables
+     from step 3 down to step 0
+         share what is left in proportion to room
+         no peer gets more than one full copy or more than its room
+
+ order   1. peers given a full copy    drawn by the weights in section 15
+         2. peers given less           drawn by their share
+         3. peers given nothing        drawn by the weights in section 15
+```
+
+- **Tables and archive share a disk.** Within each step the tables get no more than makes four fifths of that step’s disks, so there is room for the archive too.
+- **The table limit rises only when it has to.** If all the steps together can’t take the tables, the limit goes up by 10% at a time, by the same factor for everyone.
+- **An equal newcomer takes its fair share,** about 9% when an eleventh joins ten. That spreads the risk and the work of answering.
+- **Whole numbers only.** Shares, rooms and limits are rounded down to a byte. The sizes of the total steps are rounded up. There is no floating point, so every computer gets the same plan.
+- **Small networks need no rule of their own.** With three peers or fewer everyone is a holder. The plan then only decides who comes first.
+
+**What a missing or zero value means.** A peer without a step counts as a newcomer. One without a total has no say in the middle value. If nobody has posted a total, there is no plan and the weights in section 15 decide alone. A network with less than 1 MiB is planned as if it had 1 MiB. A leaving peer has no room and no say, but the data it still holds counts.
+
+**How a peer estimates the total.** The count must not depend on who holds what, or it can chase its own tail: data moves, so the count changes, so the plan changes, so data moves again. Each peer therefore reports a **sketch** of the archive segments it holds. For each segment, 256 numbers are drawn from its key and its size, and in each of the 256 places the highest number wins. Merging two sketches keeps the higher number in each place. A segment then counts once, whoever holds it and however many copies there are.
+
+At a renewal, and at a start as described below, the peer merges the sketches on its board with its own present one and reads the size of one copy of the archive from the result. Five times that is one copy of everything, because the archive is one fifth and the tables are built from it. The estimate is within a quarter of the true size at least 19 times in 20. The error stays the same while the data does, so it moves nothing. For one segment a sketch is accurate up to about 512 TiB. Above that it reads too low.
+
+- **A peer remembers what it let go for as long as a report stays up,** three days in this release. A handover and the reports on the board can take days, so nothing may disappear earlier. `held.json` keeps the key, last size and time of every segment it let go, and what it holds now, so that a restart or a crash loses nothing. A segment the peer still holds counts at its present size, or at the last known size while part of it can’t be read. Until the clock is checked nothing is forgotten. Once it is, the peer forgets what is too old and saves that for its next start, without another report.
+- **Data that is deleted leaves the total after three days.**
+- **A peer never posts without a sketch.** It works one out for the report at each start, before anyone can count without it.
+- **After a split the total is too high for a while.** The other holders’ reports show the segment at its old size until they renew, usually within six hours. A peer that let the segment go around then remembers the old size for three days. In a small network that can move an unrelated site out and back once. We accept that, because it ends by itself and loses nothing.
+- **The total never exceeds what all the peers on the board offer together.** That is the only limit on a made-up sketch. Peers that lie are not yet a concern.
+- **It is worked out at each start and renewal,** and at renewals away from other work. It takes about 11 ms for 5,000 segments.
+- **It feeds only the peer’s own estimate, never the plan.** This is the one place with floating point. Two kinds of computer could draw slightly different numbers for the same segment, which changes a vote by a hair and no plan.
+
+The quiet test runs the program’s own functions for the memory, the sketch, the renewal, the vote and the ranking. Each peer has its own board and daily hours, starts or sleeps, copies slowly and can run out of room. After 20 days nothing may move for the next 40.
+
+| Rule | Random networks where data keeps moving | Larger peers on by day only |
+|---|---:|---:|
+| A sketch of what a peer holds now or held at its last renewal | 0 of 14,000 | 23 of 13,000 |
+| A sketch of what it holds now or held in the last three days | 0 of 25,000 | 0 of 13,000 |
+
+In 3 of the 25,000 the named holders alternated for an hour or so each day, although no data moved. Their peers meet only in a chain, so a report can expire before a newer one arrives.
+
+Counts that depend on who holds what were tried before. Stored bytes divided by the copies looped in 6 of 3,000 simpler networks.
+
+The peer moves its total step only when the size is a quarter of a step past the edge between two steps. It posts no total until its board has matched a neighbour’s once, so a newcomer with an empty board doesn’t report an empty network. As soon as it has matched, it renews its report once to post its first total. The offers alone therefore decide for seconds, not for hours. A peer alone posts none and needs none, because it holds everything. A peer that has posted a total before also votes in its report at each start, from its saved board. Otherwise one that is never on at its renewal hour would keep its first total for ever. In 46 of 3,000 random networks that left the total off by more than half.
+
+**What it costs.** With 1,000 peers a plan takes 0.13 ms and one ranking 0.29 ms, measured on a twelve-core computer. About half of the peers would have to be wrong before the middle value moves the plan.
+
+Section 15 gives the weights for the first and last group.
+
+### Storage offered
+
+Setup saves the agreed storage contribution in `contribution.json` (by default half of the available space on the data filesystem, rounded to whole GiB when at least 1 GiB), and the peer reports and weighs that exact total everywhere. It includes OWC usage already stored and does not fall as the peer fills or as other files use the disk, so filling up lowers no peer’s weight. Systems that place data by weight, such as Ceph and Swift, use a stable storage weight for the same reason. If `contribution.json` omits `disk_bytes`, the peer measures `(available + stored_bytes) / 2` once at startup as a stable in-memory baseline instead of half the filesystem size. Whether a peer has room for a capture is still checked against both the remaining storage contribution and half of the live free space.
+
+In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has left moved 2,423 copies as peers filled. Weighing by capacity moved none. A peer halving its offer moved 717, and a peer joining moved 2,685, which is about its share. The plan divides that capacity between the archive and the tables. Dispatchers and fetchers are weighed by CPU and memory offered, not by disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it.
 
 ### Still to decide
 
-- What happens to a peer whose disk is later taken by other things. Its weight says it has room that it does not have. The fullness step in section 6 is meant for that and is not built.
+- What happens to a peer whose disk is later taken by other things. Its offer says it has room that it does not have, so it refuses files and those copies wait.
+- Whether 256 GiB of tables per core and 128 GiB per GiB of memory are right. Both are guesses. Time real questions on a weak computer before the release.
 
 ## 6. A site’s captures are kept together
 
-**Decided 17 December 2026. Splitting settled 20 December 2026.** Captures are kept by site, in segments. A small site is one segment. Each segment has two sets of holders, one for the archive and one for the tables. Section 15 gives the weights for the two rankings.
+**Decided 17 December 2026. Splitting settled 20 December 2026.** Captures are kept by site, in segments. A small site is one segment. Each segment has two sets of holders, one for the archive and one for the tables. [The plan](#the-plan) decides how much each peer gets of both.
 
-**A capture is kept by the archivers of its segment.** In the terms of section 5, that is `choose(ranking(board, segment, archive weight, second from another fleet), enough holders)`.
+**A capture is kept by the archivers of its segment.** In the terms of section 5, that is `choose(ranking(board, segment, archive share, second from another fleet), enough holders)`.
 
 ```
  ranking for example.com:   a120   j990   c771   b202   k310 …
@@ -430,54 +517,13 @@ We considered cutting the archive into fewer segments. With one count, Index 1 c
 
 Most sites are never cut. In a simulation of 6,000 sites with a few very large ones, 137 were.
 
-### A peer that is filling up takes less
-
-**Not built.** This is a proposed adjustment to the current weights.
-
-Both holder rankings count storage as section 15 sets out. A peer that passes 90% full lowers the share of its storage that counts by one step, and posts that in its peer report. Every peer then computes the same ranking, with a little less for the full peer. The segments it no longer ranks for move to the peers that now do.
-
-- Fullness is all a peer has to say about its capacity. Nobody needs to know how big a site is.
-- It changes in steps, and rarely. A peer near the line does not send segments back and forth.
-- The step comes at 90% so that a holder still has room for new captures while segments move away.
-
-In the same simulation, storage was 60% used. Weighing by storage offered alone asked 6 of 200 peers to hold more than they offered. With the step, no peer went over 90%, and settling moved 0.2% of all copies.
-
-### Three to six holders, picked with an eye on their hours
-
-**Not built.** OWC takes up to three holders per chain. The following design would also take account of when peers usually run.
-
-The proposal would take three to six archivers and three to six indexers when enough peers are available.
-
-The first holder is the first peer in the segment’s ranking. Each of the others is picked from the next few peers in the ranking: the one whose usual hours add the most to the hours already covered. Each peer report says when the peer is usually running, for each hour of the week.
-
-```
- a weekday, in UTC        0        6        12        18       24
- a120  office, Helsinki            ██████████
- j990  office, Helsinki            ██████████
- c771  office, Seattle                          ██████████
- b202  office, Tokyo      ████████                          ██
-```
-
-a120 is first in the ranking, so it is a holder. Of the next three, c771 and b202 each cover hours that nobody covers yet, so they are taken. j990 keeps the same hours as a120 and is passed over.
-
-After the fewest, the algorithm keeps adding holders the same way while the holders so far are expected to be reachable for less than 99% of the week. It stops at the most, or sooner if the next few peers would add almost nothing. The 99% belongs to the algorithm and is the same in every network.
-
-- A segment never has fewer holders than the fewest, however good their hours look. The minimum protects the captures and saves rebuilding lost tables. The hours are about reaching each kind of holder.
-- Where every peer is always on, every segment has the first three holders in each ranking.
-- Where peers keep different hours, a few segments get a fourth, fifth or sixth holder. In a simulated network of mixed hours, three holders could be reached for 94% of the week. Three to six could be reached for 99%, using 13% more storage.
-- Where few peers can be counted on, segments get more copies, spread over less reliable peers. In a simulated network with no always-on peers, three holders could be reached for 68% of the week and three to six for 89%, using nearly twice the storage.
-- The second archiver comes from another fleet, as section 15 sets out. The hours choose among the peers that rule leaves.
-- With fewer peers than the fewest, the algorithm takes what there is. One peer on the board does both jobs.
-
 ### What this costs
 
 - A big site needs one number that is not on the board: how many segments it is in.
-- Segments move when a full peer lowers its weight, and when a site is cut.
-- Where few peers can be counted on, nearly every segment goes to the most holders, and the network holds about half as many sites.
-- Where hours matter, peers that are always on are picked more often. In the simulation they carried 1.3 to 1.4 times their share.
-- The holders of a segment, and how many there are, can change as peers’ usual hours drift. So usual hours on the board change slowly and in coarse steps.
-- A peer’s usual hours are its own claim, and a newcomer has none yet.
-- The board shows when each computer is usually on. That says something about its owner’s habits.
+- Segments move when the plan changes and when a site is cut.
+- A peer’s step is its own claim.
+- The step shows roughly how much of the time a computer is on. That says something about its owner’s habits.
+- A question about everything asks every peer with tables. That is about as many as there are reliable peers until the data no longer fits on them.
 
 ### What a site’s holders do
 
@@ -497,10 +543,7 @@ Only a request for status or the list starts a check. Concurrent readers share i
 
 ### Still to decide
 
-- The size of a step, and when a peer raises its weight again.
-- How coarsely a peer’s usual hours are read.
-- How many peers down the ranking the algorithm looks for the right hours.
-- How little a peer must add to be worth another copy.
+- Three to six copies where few peers can be counted on. The plan holds the number of copies in one place for it.
 
 ## 7. Collecting a site
 
@@ -570,7 +613,7 @@ For named sites the asker assigns each segment in turn. A peer checks that its o
 
 For a question about everything, the asker sends each peer the same Index weights, who is taking part and who is ready. It includes weights for peers outside the question so the ranking still stops at the same three holders. Each peer uses that view for both word counts and rows. Among the holders taking part, the first ready one answers. If none is ready, the first taking part answers. A lone peer can always answer for its own segments.
 
-If at least one holder takes part, the ranking assigns the segment exactly once, even when boards differ. If an answering peer’s board names different peers or Index weights for the question, a full set of replies still carries a warning until the boards agree. A difference in readiness alone gives no warning.
+If at least one holder takes part, the ranking assigns the segment exactly once, even when boards differ. If an answering peer’s board gives any peer another Index weight, or names others to take part, a full set of replies still carries a warning until the boards agree. That includes peers outside the question, because their weights decide who the three holders are. A difference in readiness alone gives no warning.
 
 If the board names no holder, a collection question fails, whether or not it names sites. The asker never substitutes its own copy. Questions that read no collection data still run locally.
 
@@ -746,6 +789,7 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 - **A failed delivery goes to the next holder.** There is no separate list of temporary holders.
 - **When a holder’s report goes off the board, the ranking names another peer in its place.** The remaining holders tell it, and it pulls the segment from them.
 - **A peer is reached by its ID.** Where iroh’s own lookup cannot find a peer, a peer asks its neighbours for the address. No address is put into a peer report.
+- **A change of the plan moves data the same way.** The plan changes when a report arrives or expires, when a peer’s offer or reliability step changes and when the middle total moves by a step. Three days off do not lower a step. A peer whose report expires still leaves the plan until it is back.
 - **A peer that comes back rejoins in ranking order.** It catches up before taking new bytes. A returning first holder takes the work back as in section 9.
 - **When the ranking changes, a peer lets go of a segment only when two things are true.** It is no longer one of the segment’s holders, and every current holder has confirmed that it holds everything the peer holds.
 - **A segment is let go of as a whole,** never one chunk at a time. A peer that is still writing a segment keeps it until it stops. Section 6 describes how a segment itself splits.
@@ -782,12 +826,12 @@ The slow clock applies only while several holders remain.
 - **The person creating a network chooses its name once.** In the app and at an interactive prompt, OWC suggests a name from the local account and shows it for editing before creation. Unattended creation without a name leaves the network unnamed.
 - **An invitation tells a peer where the board is and whom to contact.** People who receive it see the network’s name if it has one.
 - **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. The same error stops a running peer. If the computer cannot measure a positive share of each resource, the peer refuses to start.
-- **Index weight is capped by the CPU and memory offered.** It counts up to 64 GiB per core and 32 GiB per GiB of memory, and never more than four fifths of the storage offered. Archive counts the rest, so at least a fifth, with a minimum weight of one for any positive storage offer. The tables took 4.2 times the space of the archive on 125 saved pages (section 6), about four parts to one.
+- **CPU and memory limit how many tables a peer gets.** [The plan](#the-plan) sets the limit, and section 15 gives the weights. The tables took 4.2 times the space of the archive on 125 saved pages (section 6), about four parts to one.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer posts its report on startup.** Each peer includes the newcomer in its rankings when the report reaches its board. Matching a neighbour’s board does not prove that everyone agrees.
 - **It fetches from day one.** Fetching needs no history, so a newcomer is useful straight away.
-- **A newcomer can become a holder straight away.** A displaced holder waits for confirmation before letting go (section 10).
-- **A trial period is not built.** The design would count a newcomer as an extra holder until its usual hours had been measured for a set time, initially one week.
+- **A newcomer starts level with a laptop.** It has reliability step 1. It becomes a holder straight away if the peers above it are used up, and otherwise once it has proved itself. A displaced holder waits for confirmation before letting go (section 10).
+- **There is no trial period.** A computer that is always on earns step 3, and with it a full share, in about a week.
 - **One peer is a whole network.** Creating a network is being its first peer. The second peer to join pulls a copy of everything.
 
 ### What a tool does
@@ -796,7 +840,7 @@ A newcomer compares with its first neighbours straight away and fetches what it 
 
 ### What this costs
 
-- Copying data to a newcomer costs the existing holders upload even if it leaves the next day. A trial period would delay the benefit of its storage.
+- Copying data to a newcomer costs the existing holders upload even if it leaves the next day.
 
 ### Still to decide
 
@@ -822,14 +866,14 @@ A newcomer compares with its first neighbours straight away and fetches what it 
 - **When a site has been too busy for long enough, its holders raise its copies wanted.** The proposal is for the root archivers to keep that number beside the segment count.
 - **The holders are then that many peers from the ranking,** by the same rule as always. Askers find the extra holders the way they find any holder, and a restart forgets nothing.
 - **When the site has been quiet for long enough, its holders lower the number.** The peer that is no longer a holder lets go as section 10 sets out.
-- **The number of copies wanted never exceeds the limit in section 6.** A segment has at most that many, whether the reason is hours or load.
+- **The number of copies wanted needs a limit.** None is set.
 - **It is built once a measurement shows that the holders a segment already has are not enough,** not before.
 
 This does not help a short burst. Copying a site takes longer than ten busy minutes, so during a burst askers are told "busy, try again shortly". Each extra holder costs one more copy of the tables and the work of fetching and parsing the archive.
 
 ### Proposed values
 
-These are starting figures for a future release. Section 6 sets out the proposed upper limit on holders.
+These are starting figures for a future release.
 
 | Measure | Proposed value |
 |---|---|
@@ -901,14 +945,14 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 
 ## 15. Four separate rankings
 
-**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** The four rankings use storage, CPU and memory offered on the board. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. [How the offers are weighed](../running-a-peer.md#read-the-board).
+**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** The four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. [How the offers are weighed](../running-a-peer.md#read-the-board).
 
 | Job | Weighed by | Keeps |
 |---|---|---|
 | Fetch / Fetcher | CPU and memory offered, among complete peers. Peers known to be in a data centre come after the others that can fetch | Nothing |
-| Dispatch / Dispatcher | CPU and memory offered, among complete peers | Crawls, checkpoints and end notes |
-| Archive / Archiver | Storage left after counting tables, with a minimum weight of one for positive offers | Captures in chunks |
-| Index / Indexer | Up to four fifths of the storage offered, capped by what the CPU and memory offered can serve | All tables, including `dom` |
+| Dispatch / Dispatcher | CPU and memory offered, twice that at reliability step 3, among complete peers | Crawls, checkpoints and end notes |
+| Archive / Archiver | Its share in the plan. Among peers with a full copy, or with none: storage left after counting tables, at least one for a positive offer | Captures in chunks |
+| Index / Indexer | Its share in the plan. Among peers with a full copy, or with none: up to four fifths of the storage offered, 64 GiB per core and 32 GiB per GiB of memory, whichever is least | All tables, including `dom` |
 
 ```
  Fetchers ── captures ─────────────▶ Archive 1 ──▶ Archive 2 ──▶ Archive 3
@@ -923,7 +967,7 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 
 When a clock jump locks a dispatcher, the next dispatcher in the ranking resumes from the last saved checkpoint. If there is none, the crawl pauses until a dispatcher is available. The clock check changes neither Archive nor Index, so the peer keeps its captures and answers questions from others.
 
-Nobody is given a job by its owner. A computer with a huge disk and a small CPU ranks high for keeping the archive. A fast laptop with little disk can dispatch and fetch without storing an archive. Building tables also needs disk. A big server ranks high for all four. An owner who offers a big disk and little CPU gets an archive machine the same way, on any computer.
+Nobody is given a job by its owner. A computer with a huge disk and a small CPU gets a large share of the archive. A fast laptop with little disk can dispatch and fetch without storing an archive. Building tables also needs disk. A big server ranks high for all four. An owner who offers a big disk and little CPU gets an archive machine the same way, on any computer.
 
 ### Why
 
@@ -965,8 +1009,8 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 - **The first copy is saved, not durable yet.** Archive 1 replies `Saved` with the confirmed copy count as soon as it has written the capture. In the background it passes the capture to Archive 2, then tries Archive 3 if Archive 2 fails. Archive 1 counts its copy as durable once the next available archiver has saved it. Archive 2 applies the same rule to its own copy. A board change or a returning holder starts repair of open and sealed chunks, even after collection ends.
 - **Index 1 follows Archive 1 for the same segment.** If Archive 1 fails, Index 1 tries the next archiver. Index 1 passes the open chunk to Index 2, Index 2 to Index 3 and so on. Each builds all the tables, including `dom`, and answers SQL. A holder in both rankings keeps the archive.
 - **An indexer checks before dropping its input.** After publication and any required downstream confirmation, it asks current archivers which sealed chunks they hold by hash. It groups hashes by segment and splits long requests to fit the message limit. Different archivers can confirm different chunks. It keeps each input that nobody confirmed and tries again. An absent chunk could still be on its way. This does not delay publication. The indexer retains signed inputs, compressed document text and chunk hashes.
-- **A displaced indexer seals any remaining input.** If any chunks remain, they become an ordinary displaced archive, offered to the current archivers as in section 9. If only tables remain, it can let them go.
-- **This build takes up to three holders** in each of Archive, Index and Dispatch. A lone peer confirms locally. Three to six holders chosen with an eye on usual hours, as in section 6, is a later aim.
+- **A displaced indexer seals any remaining input.** If any chunks remain, they become an ordinary displaced archive, offered to the current archivers as in section 9. If only tables remain, it lets them go at once, without waiting for the new indexers. They can be rebuilt, and a question asks only the indexers the ranking names. If a change of the plan replaces all three indexers of a segment, questions miss that segment until one of the new ones has built its tables.
+- **This build takes up to three holders** in each of Archive, Index and Dispatch. A lone peer confirms locally. The number of archivers and indexers comes from [the plan](#the-plan).
 - **An indexer that was away** knows which chunks it has parsed by their hashes. For sealed chunks it missed, the ranking names earlier indexers starting with the nearest, then archivers in rank order. It names each source once. Ready sources come first, with no-answer notes last in each group. If all the tables of a segment are lost, questions about it wait for them to be rebuilt. The archive still holds the captures.
 
 ### A second copy in another fleet
@@ -974,7 +1018,7 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 **Decided 24 December 2026.** Peers in one fleet tend to stop together. After first place in the Archive and Dispatch rankings, the best-ranked peer from another fleet moves up to second. The others keep their order.
 
 - With one fleet on the board, the order does not change.
-- A peer with no weight for the job is not moved up.
+- A peer with no weight for the job is not moved up. A peer that the plan gives nothing can be. If all the reliable peers are in one fleet, the second archive copy goes to a less reliable computer.
 - Index does not follow the rule, because its tables can be rebuilt from the archive. Fetchers keep nothing.
 
 Simulated with 5,000 sites and three archivers each:

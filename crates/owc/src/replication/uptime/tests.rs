@@ -34,7 +34,7 @@ impl Computer {
         let dir = tempfile::tempdir().unwrap();
         let now = Duration::from_secs(JOINED);
         let clock = Clock::at(now, now);
-        let uptime = Uptime::open(dir.path(), &clock);
+        let uptime = Uptime::open(dir.path(), &clock, None);
         Self {
             dir,
             now,
@@ -76,7 +76,7 @@ impl Computer {
 
     fn start(&mut self) {
         self.clock = Clock::at(self.wall(), self.now);
-        self.uptime = Uptime::open(self.dir.path(), &self.clock);
+        self.uptime = Uptime::open(self.dir.path(), &self.clock, None);
     }
 
     fn crash(&mut self, off: u64) {
@@ -504,7 +504,7 @@ fn the_record_begins_on_joining_and_not_in_solo_mode() {
     for dir in [&joined, &solo] {
         let start = now() + Duration::from_secs(HOUR);
         let mut clock = Clock::at(start, start);
-        let mut uptime = Uptime::open(dir.path(), &clock);
+        let mut uptime = Uptime::open(dir.path(), &clock, None);
         clock.checked(0);
         uptime.sample(&clock, true);
         let info = uptime.info().unwrap();
@@ -719,6 +719,136 @@ fn every_figure_matches_the_truth_in_random_histories() {
             history.compare();
         }
     }
+}
+
+impl Computer {
+    fn day(&mut self, hours: u64) -> u8 {
+        self.run(hours * HOUR, true);
+        self.run((24 - hours) * HOUR, false);
+        self.uptime.step(None).unwrap()
+    }
+
+    fn days(&mut self, count: usize, hours: u64) -> Vec<u8> {
+        (0..count).map(|_| self.day(hours)).collect()
+    }
+}
+
+#[test]
+fn a_newcomer_starts_at_step_1_and_earns_more_by_the_hours_it_is_on() {
+    let mut computer = Computer::new();
+    assert_eq!(computer.uptime.step(None).unwrap(), 1);
+    assert_eq!(computer.days(8, 24), [1, 1, 1, 2, 2, 2, 3, 3]);
+    let mut laptop = Computer::new();
+    assert_eq!(laptop.days(8, 8), [1; 8]);
+    let mut desktop = Computer::new();
+    assert_eq!(desktop.days(8, 16), [1, 1, 1, 1, 1, 2, 2, 2]);
+    let mut seldom = Computer::new();
+    assert_eq!(seldom.days(6, 3), [1, 1, 1, 1, 0, 0]);
+}
+
+#[test]
+fn a_step_falls_only_after_five_poor_days_and_is_earned_back_over_a_month() {
+    let mut server = Computer::new();
+    server.days(30, 24);
+    assert_eq!(server.days(3, 0), [3; 3]);
+    assert_eq!(server.days(4, 24), [3; 4]);
+    assert_eq!(server.days(2, 0), [3, 2]);
+    assert_eq!(server.days(7, 24)[6], 2);
+    let later = server.days(30, 24);
+    assert_eq!(later[20..22], [2, 3]);
+}
+
+#[test]
+fn a_step_is_saved_and_time_off_counts_when_the_peer_returns() {
+    let mut computer = Computer::new();
+    computer.days(8, 24);
+    computer.restart(60);
+    assert_eq!(computer.uptime.step(None).unwrap(), 3);
+    computer.restart(10 * DAY);
+    assert_eq!(computer.uptime.step(None).unwrap(), 3);
+    computer.check_clock();
+    computer.run(60, true);
+    assert_eq!(computer.uptime.step(None).unwrap(), 0);
+}
+
+#[test]
+fn a_step_is_left_out_after_a_day_without_a_checked_clock() {
+    let mut computer = Computer::new();
+    computer.days(8, 24);
+    computer.restart(2 * DAY);
+    assert_eq!(computer.uptime.step(Some(3)), Some(3));
+    computer.run(DAY - HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), Some(3));
+    computer.restart(HOUR);
+    computer.run(2 * HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+    computer.restart(HOUR);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+    computer.check_clock();
+    computer.run(60, true);
+    assert_eq!(computer.uptime.step(None), Some(3));
+}
+
+#[test]
+fn a_step_is_left_out_a_day_after_the_record_was_last_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut computer = Computer::new();
+    computer.days(8, 24);
+    computer.uptime.save();
+    let path = computer.dir.path().join(FILE);
+    let file = fs::File::open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + computer.now)
+        .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    computer.crash(HOUR);
+    computer.check_clock();
+    computer.run(20 * HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), Some(3));
+    assert_eq!(computer.uptime.step(None), None);
+    computer.run(4 * HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+    computer.crash(60);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+}
+
+#[test]
+fn a_returning_peer_learns_once_that_its_step_fell() {
+    let mut computer = Computer::new();
+    computer.days(8, 24);
+    computer.restart(10 * DAY);
+    assert!(!computer.uptime.fell_below(Some(3)));
+    computer.check_clock();
+    computer.run(60, true);
+    assert!(computer.uptime.fell_below(Some(3)));
+    assert!(!computer.uptime.fell_below(Some(3)));
+    computer.days(30, 24);
+    computer.restart(HOUR);
+    computer.check_clock();
+    computer.run(60, true);
+    assert!(!computer.uptime.fell_below(Some(1)));
+    computer.days(5, 0);
+    assert!(!computer.uptime.fell_below(Some(3)));
+}
+
+#[test]
+fn a_test_can_set_the_days_but_not_the_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Duration::from_secs(JOINED);
+    let mut clock = Clock::at(now, now);
+    clock.checked(0);
+    let open = |days| {
+        let mut uptime = Uptime::open(dir.path(), &clock, Some(days));
+        uptime.sample(&clock, true);
+        uptime.save();
+        uptime.step(None).unwrap()
+    };
+    let mut days = [24; 30];
+    assert_eq!(open([8; 30]), 1);
+    assert_eq!(open(days), 3);
+    days[27..].fill(0);
+    assert_eq!(open(days), 3);
+    days[25..].fill(0);
+    assert_eq!(open(days), 1);
 }
 
 #[tokio::test]

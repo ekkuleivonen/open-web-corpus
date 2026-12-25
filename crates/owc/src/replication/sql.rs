@@ -38,9 +38,15 @@ pub(super) type SegmentCounts = BTreeMap<String, u32>;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Indexer {
-    pub weight: u64,
+    pub weight: owc_ranking::Weight,
     pub taking_part: bool,
     pub not_ready: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Indexers {
+    pub copies: usize,
+    pub peers: BTreeMap<EndpointId, Indexer>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -50,7 +56,7 @@ pub(super) enum Work {
         sites: BTreeSet<String>,
     },
     All {
-        peers: Arc<BTreeMap<EndpointId, Indexer>>,
+        indexers: Arc<Indexers>,
         #[serde(default)]
         retry_read: bool,
     },

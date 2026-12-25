@@ -92,6 +92,7 @@ pub(crate) struct Replication {
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
     pub(crate) clock: Mutex<crate::browser::Clock>,
     pub(crate) uptime: Mutex<uptime::Uptime>,
+    held: Mutex<Option<owc_ranking::Held>>,
     pub(crate) browser_recheck: Notify,
     pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
@@ -171,7 +172,11 @@ impl Replication {
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
         let clock = crate::browser::Clock::default();
-        let uptime = uptime::Uptime::open(dir, &clock);
+        #[cfg(test)]
+        let policy = network.test_settings;
+        #[cfg(not(test))]
+        let policy = crate::release::settings().map_err(anyhow::Error::msg)?;
+        let uptime = uptime::Uptime::open(dir, &clock, policy.uptime_days);
         let segments = segments::inventory(dir)?;
         let (crawls, size) = crawls::Crawls::open(dir)?;
         let (fleet_views, views_size) =
@@ -207,6 +212,7 @@ impl Replication {
             peer_report_posted: Notify::new(),
             clock: Mutex::new(clock),
             uptime: Mutex::new(uptime),
+            held: Mutex::default(),
             browser_recheck: Notify::new(),
             browser: tokio::sync::watch::Sender::new(owc_control::BrowserCheck {
                 version: owc_browser::pin().version.into(),
@@ -225,10 +231,7 @@ impl Replication {
             deletion: Notify::new(),
             settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
-            #[cfg(test)]
-            policy: network.test_settings,
-            #[cfg(not(test))]
-            policy: crate::release::settings().map_err(anyhow::Error::msg)?,
+            policy,
             secret: network.membership_key(),
             cache: OnceCell::new(),
             helper: OnceLock::new(),

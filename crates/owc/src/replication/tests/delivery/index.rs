@@ -790,6 +790,8 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
         let mut updated = board.clone();
         updated.push(Offer {
             not_ready: Vec::new(),
+            reliability_step: None,
+            total_step: None,
             no_answer: false,
             data_centre: false,
             id: newcomer.id().to_string(),
@@ -800,12 +802,20 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
             .map(|n| format!("idx{round}-{n}.test"))
             .find(|site| {
                 let indexes = owc_ranking::choose(
-                    &owc_ranking::ranking_for(&updated, owc_ranking::Job::Index, site.as_bytes()),
+                    &owc_ranking::ranking_for(
+                        &updated.clone().into(),
+                        owc_ranking::Job::Index,
+                        site.as_bytes(),
+                    ),
                     |taken| taken.len() >= 3,
                     |_| true,
                 );
                 let archives = owc_ranking::choose(
-                    &owc_ranking::ranking_for(&updated, owc_ranking::Job::Archive, site.as_bytes()),
+                    &owc_ranking::ranking_for(
+                        &updated.clone().into(),
+                        owc_ranking::Job::Archive,
+                        site.as_bytes(),
+                    ),
                     |taken| taken.len() >= 3,
                     |_| true,
                 );

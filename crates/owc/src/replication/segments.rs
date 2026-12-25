@@ -104,7 +104,7 @@ fn root(key: &str) -> Result<(&str, u32)> {
 
 pub(super) fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
     let path = dir.join("pieces").join(format!("-{site}"));
-    let bytes = match fs::read(path) {
+    let bytes = match super::disk::read_file(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Stored::Missing,
         Err(_) => return Stored::Corrupt,

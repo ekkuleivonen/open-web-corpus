@@ -1868,7 +1868,7 @@ async fn cli_readability_status_board_and_no_ansi_on_pipes_and_no_color() {
     assert!(board_out.contains(&full_peer[..12]), "{board_out}");
     assert!(board_out.contains('*'), "{board_out}");
     assert!(board_out.contains("Peer"), "{board_out}");
-    assert!(board_out.contains("Cores"), "{board_out}");
+    assert!(board_out.contains(" CPU "), "{board_out}");
     assert!(board_out.contains("Memory"), "{board_out}");
     assert!(board_out.contains("Storage"), "{board_out}");
 

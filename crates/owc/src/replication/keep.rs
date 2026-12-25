@@ -38,12 +38,12 @@ const RETRY_OFFERS: Duration = Duration::from_secs(10);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 const MAX_METHOD_CACHES: usize = 256;
 type Opening = (EndpointId, Arc<feed::Feed>);
-type Board = Vec<Offer<String>>;
+type Board = owc_ranking::Board<String>;
 type SiteMethodCache = (Arc<Mutex<owc_crawl::MethodCache>>, Instant);
 
 #[derive(Clone, Default)]
 pub(super) struct View {
-    board: Arc<[Offer<String>]>,
+    board: Arc<Board>,
     pub(super) handing_over: u64,
     pub(super) leaving: bool,
 }
@@ -88,33 +88,31 @@ impl View {
         !owc_ranking::peers_for_everything(&self.board, Job::Index).is_empty()
     }
 
-    pub(super) fn question(
-        &self,
-        peers: &BTreeSet<EndpointId>,
-    ) -> BTreeMap<EndpointId, super::sql::Indexer> {
-        owc_ranking::candidates(&self.board, Job::Index)
-            .into_iter()
-            .map(|offer| {
+    pub(super) fn question(&self, peers: &BTreeSet<EndpointId>) -> super::sql::Indexers {
+        let peers = owc_ranking::candidates(&self.board, Job::Index)
+            .map(|(offer, weight)| {
                 let id = offer.id.parse().unwrap();
-                (
-                    id,
-                    super::sql::Indexer {
-                        weight: offer.weight(Job::Index),
-                        taking_part: peers.contains(&id),
-                        not_ready: offer.not_ready.contains(&Job::Index),
-                    },
-                )
+                let indexer = super::sql::Indexer {
+                    weight,
+                    taking_part: peers.contains(&id),
+                    not_ready: offer.not_ready.contains(&Job::Index),
+                };
+                (id, indexer)
             })
-            .collect()
+            .collect();
+        super::sql::Indexers {
+            copies: self.board.copies(),
+            peers,
+        }
     }
 
-    pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, super::sql::Indexer>) -> bool {
+    pub(super) fn same_indexers(&self, peers: &super::sql::Indexers) -> bool {
         let offers = owc_ranking::peers_for_everything(&self.board, Job::Index);
-        peers.values().filter(|p| p.taking_part).count() == offers.len()
-            && offers.into_iter().all(|offer| {
-                peers
-                    .get(&offer.id.parse::<EndpointId>().unwrap())
-                    .is_some_and(|p| p.taking_part && p.weight == offer.weight(Job::Index))
+        let own = self.question(&ids(offers).into_iter().collect());
+        peers.copies == own.copies
+            && peers.peers.len() == own.peers.len()
+            && peers.peers.iter().zip(&own.peers).all(|((a, x), (b, y))| {
+                (a, x.weight, x.taking_part) == (b, y.weight, y.taking_part)
             })
     }
 
@@ -135,7 +133,7 @@ pub(super) fn holders(view: &View, site: &str) -> Vec<EndpointId> {
     ranks(&view.board, Job::Archive, site)
 }
 
-fn ranks(board: &[Offer<String>], job: Job, site: &str) -> Vec<EndpointId> {
+fn ranks(board: &Board, job: Job, site: &str) -> Vec<EndpointId> {
     ids(job_order(board, job, site.as_bytes()))
 }
 
@@ -157,7 +155,7 @@ pub(super) fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId)
 
 #[test]
 fn the_same_board_in_any_order_names_the_same_holders_in_order() {
-    let mut board: Board = (1..=6)
+    let mut board: Vec<_> = (1..=6)
         .map(|i| Offer {
             holds_archive: None,
             holds_index: None,
@@ -170,11 +168,13 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
             cpu_millicores: 1,
             memory_bytes: 1,
             renders_pages: true,
+            reliability_step: None,
+            total_step: None,
         })
         .collect();
-    let first = ranks(&board, Job::Archive, "example.com");
+    let first = ranks(&board.clone().into(), Job::Archive, "example.com");
     board.reverse();
-    assert_eq!(first, ranks(&board, Job::Archive, "example.com"));
+    assert_eq!(first, ranks(&board.into(), Job::Archive, "example.com"));
     assert_eq!(first.len(), 3);
 }
 
@@ -502,37 +502,36 @@ impl Keep {
     }
 
     #[cfg(test)]
-    pub(super) fn refresh(&self, view: Board) {
+    pub(super) fn refresh(&self, view: Vec<Offer<String>>) {
         self.refresh_board(view, 0, false);
     }
 
-    pub(super) fn refresh_board(&self, view: Board, handing_over: u64, leaving: bool) {
+    pub(super) fn refresh_board(
+        &self,
+        offers: Vec<Offer<String>>,
+        handing_over: u64,
+        leaving: bool,
+    ) {
         if self.view.send_if_modified(|old| {
             old.handing_over = handing_over;
             old.leaving = leaving;
-            if old.board.as_ref() == view {
+            if old.board[..] == offers {
                 return false;
             }
-            if old.board.len() == view.len()
-                && old
-                    .board
-                    .iter()
-                    .zip(&view)
-                    .all(|(a, b)| a.same_for_keeping(b))
-            {
-                old.board = view.into();
+            let view = Arc::new(Board::from(offers));
+            let old_board = std::mem::replace(&mut old.board, view.clone());
+            if old_board.same_for_keeping(&view) {
                 return false;
             }
             for (site, segment) in self.segments.lock().unwrap().iter_mut() {
-                if old.indexes(site) != ranks(&view, Job::Index, site) {
+                if ranks(&old_board, Job::Index, site) != ranks(&view, Job::Index, site) {
                     segment.forwarded.clear();
                 }
-                if holders(old, site) != ranks(&view, Job::Archive, site) {
+                if ranks(&old_board, Job::Archive, site) != ranks(&view, Job::Archive, site) {
                     segment.confirmed.clear();
                     segment.receipts.send_replace(BTreeMap::new());
                 }
             }
-            old.board = view.into();
             true
         }) {
             self.warned.lock().unwrap().clear();
