@@ -17,6 +17,7 @@ pub(crate) async fn examine(
         peer_id,
         ..Default::default()
     };
+    let checkpoints = replication.dispatch_keys().await;
     let files = Arc::clone(&replication);
     let dir = replication.dir().to_owned();
     let (captures, sql_segments, sealed, problems) = tokio::task::spawn_blocking(move || {
@@ -32,6 +33,20 @@ pub(crate) async fn examine(
         for (site, file) in store.with_store(|s| s.damaged_files()) {
             problems.push(Problem {
                 what: format!("damaged file for {site}"),
+                detail: file,
+                next: crate::replication::health::KEEP.into(),
+            });
+        }
+        if let Err(error) = checkpoints {
+            problems.push(damaged(&dir.join("dispatch"), error));
+        }
+        for (key, file) in files.damaged_checkpoints() {
+            problems.push(Problem {
+                what: if key.is_empty() {
+                    "damaged crawl checkpoint".into()
+                } else {
+                    format!("damaged crawl checkpoint for {key}")
+                },
                 detail: file,
                 next: crate::replication::health::KEEP.into(),
             });

@@ -62,7 +62,7 @@ pub(crate) struct Replication {
     fleet_views: Arc<fleet_views::FleetViews>,
     keep: keep::Keep,
     segment_writes: Arc<Mutex<BTreeMap<String, u64>>>,
-    dispatch: dispatch::Store,
+    dispatch: Arc<dispatch::Store>,
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
@@ -162,10 +162,12 @@ impl Replication {
         let (fleet_views, views_size) =
             fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
         let index_bytes = disk::index_bytes(dir)?;
+        let dispatch = Arc::new(dispatch::Store::default());
         let used = index_bytes
             + size
             + views_size
-            + disk::stored(dir, network.network_id())?
+            + disk::stored(dir)?
+            + dispatch.inventory(dir, true, network.network_id())?.0
             + segments.values().sum::<u64>();
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
         let replication = Self {
@@ -185,7 +187,7 @@ impl Replication {
             }),
             keep: keep::Keep::new(),
             segment_writes: Arc::new(Mutex::new(segments)),
-            dispatch: Default::default(),
+            dispatch,
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,
             fleets,

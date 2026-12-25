@@ -776,6 +776,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         info.connections = discovery.connections().await;
         if !check {
             info.damaged_files = crawl_store.with_store(|store| store.damaged_files());
+            info.damaged_files
+                .extend(discovery.replication.damaged_checkpoints());
         }
         if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
             return;

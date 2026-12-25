@@ -11,7 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-pub(super) use store::{Store, inventory};
+pub(super) use store::Store;
 pub(super) use transfer::SNAPSHOT;
 use url::Url;
 
@@ -263,7 +263,7 @@ impl Replication {
         ensure!(ranks.contains(&own));
         let displaced = !ranks.contains(&state.author);
         let handback = displaced || !ranks.contains(&peer);
-        if displaced && !tokio::fs::try_exists(store::path(&self.dir, &site, name)).await? {
+        if displaced && self.local_dispatch(&site, name).await?.is_none() {
             for &id in ranks.iter().take_while(|&&id| id != own) {
                 if let Ok(Reply::DispatchHead(author, ..)) =
                     self.dispatch_head(id, &site, name).await
@@ -376,7 +376,10 @@ impl Replication {
                 "stale checkpoint"
             );
         } else {
-            ensure!(state.revision == 0, "missing crawl");
+            ensure!(
+                state.revision == 0 || self.dispatch.damaged(&store::path(&self.dir, &site, name)),
+                "missing crawl"
+            );
         }
         let mut next = state.clone();
         next.revision = state

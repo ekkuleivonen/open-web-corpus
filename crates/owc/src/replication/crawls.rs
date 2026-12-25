@@ -220,6 +220,10 @@ impl Crawls {
         ))
     }
 
+    pub(super) fn keys(&self) -> Vec<String> {
+        self.entries.lock().unwrap().keys().cloned().collect()
+    }
+
     fn summaries(&self) -> Vec<Summary> {
         self.entries
             .lock()

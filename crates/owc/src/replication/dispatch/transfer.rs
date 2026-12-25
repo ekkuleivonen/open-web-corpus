@@ -99,7 +99,13 @@ impl Replication {
             Transfer::Read(site, name) => {
                 ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
                 ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
-                match File::open(store::path(&self.dir, &site, &name)).await {
+                let path = store::path(&self.dir, &site, &name);
+                if self.dispatch.damaged(&path) {
+                    tx.write_u8(0).await?;
+                    tx.finish()?;
+                    return Ok(());
+                }
+                match File::open(path).await {
                     Ok(file) => {
                         #[cfg(test)]
                         {

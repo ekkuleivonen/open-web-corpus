@@ -500,7 +500,11 @@ fn describe_status(
         format!("  Active crawls: {}", info.active_crawls),
     ]);
     for (site, file) in &info.damaged_files {
-        peer_lines.push(theme.warn(format!("  Damaged file for {site}: {file}")));
+        peer_lines.push(theme.warn(if site.is_empty() {
+            format!("  Damaged file: {file}")
+        } else {
+            format!("  Damaged file for {site}: {file}")
+        }));
     }
     let peer_section = peer_lines.join("\n");
 

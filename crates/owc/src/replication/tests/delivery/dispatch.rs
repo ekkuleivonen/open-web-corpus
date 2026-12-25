@@ -847,7 +847,7 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
         .path();
     state.checkpoint.clock += 1;
     fs::write(&file, serde_json::to_vec(&state)?)?;
-    assert!(here(&b).await.is_err());
+    assert_eq!(here(&b).await?, None);
     assert!(b.service.pass_dispatch(SITE, &file, c.id()).await.is_err());
     assert_eq!(here(&c).await?, None);
     assert_eq!(
@@ -1403,5 +1403,50 @@ async fn a_crawl_list_reservation_allows_another_count_to_grow_a_digit() -> Resu
     let saved: Vec<serde_json::Value> = disk::read(&a.dir.path().join("crawls.json"))?;
     assert_eq!(saved.len(), 2);
     assert!(saved.iter().any(|s| s["tally"]["captured"] == 10));
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_damaged_checkpoint_survives_restart_and_a_good_copy_replaces_it() -> Result<()> {
+    let (net, lookup, [first, second, third]) = ranked().await?;
+    let board = [first.id(), second.id(), third.id()];
+    let saved = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
+    first
+        .service
+        .start_following("example.com/terms", &crawl())
+        .await?;
+    first.service.repair_dispatch(SITE, NAME, false).await?;
+    let dir = first.dir.path().join("dispatch");
+    let file = fs::read_dir(&dir)?.next().unwrap()?.path();
+    let bytes = fs::metadata(&file)?.len();
+    fs::write(&file, vec![b'{'; bytes as usize])?;
+    let first = with_board(first, &board, &net, &lookup).await?;
+    let _store = first.attach()?;
+    let report = first.doctor().await?;
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p.what.contains("example.com/terms")
+                && p.detail.contains(file.to_str().unwrap()))
+    );
+    assert!(first.service.dispatch_keys().await?.is_empty());
+    assert_eq!(fs::read(&file)?, vec![b'{'; bytes as usize]);
+    second.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(&first).await?, Some(saved));
+    let kept = fs::read_dir(&dir)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "damaged"))
+        .unwrap();
+    assert_eq!(fs::read(&kept)?, vec![b'{'; bytes as usize]);
+    assert_eq!(
+        first.service.dispatch_keys().await?,
+        [(SITE.into(), NAME.into())]
+    );
+    assert!(first.doctor().await?.problems.is_empty());
     Ok(())
 }

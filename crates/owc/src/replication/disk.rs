@@ -139,8 +139,8 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<SealedChunk>> {
     Ok(chunks)
 }
 
-pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
-    let mut total = super::dispatch::inventory(dir, true, network)?.0;
+pub(super) fn stored(dir: &Path) -> Result<u64> {
+    let mut total = 0;
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
