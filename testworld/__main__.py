@@ -104,6 +104,7 @@ def mend():
 
 
 def test():
+    os.environ["OWC_WORLD_TEST"] = "1"
     arguments = ["testworld", "discover", "--start-directory", str(ROOT / "testworld" / "tests"),
                  "--top-level-directory", str(ROOT), "--buffer", "--verbose"]
     if setting("TEST"):
