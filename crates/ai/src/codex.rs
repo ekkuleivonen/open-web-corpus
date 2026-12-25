@@ -1292,7 +1292,7 @@ while True:
                     "id": "call-crawl-1",
                     "server": "owc",
                     "tool": "crawl",
-                    "arguments": {"pattern": "first.test/*"},
+                    "arguments": {"crawls": [{"pattern": "first.test/*", "limit": 1}]},
                     "status": "inProgress",
                 },
             },
@@ -1308,7 +1308,7 @@ while True:
                     "id": "call-crawl-2",
                     "server": "owc",
                     "tool": "crawl",
-                    "arguments": {"pattern": "second.test/*"},
+                    "arguments": {"crawls": [{"pattern": "second.test/*", "limit": 1}]},
                     "status": "inProgress",
                 },
             },
@@ -1321,7 +1321,7 @@ while True:
             "_meta": {
                 "codex_approval_kind": "mcp_tool_call",
                 "tool_name": "crawl",
-                "tool_params": {"pattern": "first.test/*"},
+                "tool_params": {"crawls": [{"pattern": "first.test/*", "limit": 1}, {"pattern": "other.test/", "limit": 1}]},
             },
         })
         send({
@@ -1335,7 +1335,7 @@ while True:
                     "id": "call-crawl-1",
                     "server": "owc",
                     "tool": "crawl",
-                    "arguments": {"pattern": "first.test/*"},
+                    "arguments": {"crawls": [{"pattern": "first.test/*", "limit": 1}]},
                     "status": "completed",
                     "result": {"content": [{"type": "text", "text": "{\"ok\":1}"}]},
                     "error": None,
@@ -1417,7 +1417,7 @@ while True:
                     assert_eq!(tool_name, "mcp__owc__crawl");
                     let pattern = raw_input
                         .as_ref()
-                        .and_then(|v| v.get("pattern"))
+                        .and_then(|v| v.pointer("/crawls/0/pattern"))
                         .and_then(Value::as_str)
                         .unwrap()
                         .to_owned();

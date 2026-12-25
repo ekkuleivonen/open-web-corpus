@@ -8,6 +8,7 @@ import { formatCrawlWakeupsSummary } from "@/features/agent/crawl-watch";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
 import { following } from "@/features/crawls/history";
 import type { CrawlStatus, Value } from "@/lib/control";
+import { count } from "@/lib/text";
 
 export type RowTableKind = "dom" | "json" | "csv";
 
@@ -94,15 +95,19 @@ export type CrawlApprovalDecision = "pending" | "approving" | "approved" | "decl
 
 export type CrawlWatchState = "watching" | "off" | "triggered" | "none";
 
+export type RequestedCrawl = {
+  pattern: string;
+  from: string | null;
+  limit: number | null;
+};
+
 export type AgentCrawlApprovalItem = {
   id: string;
   kind: "crawl-approval";
   requestId: string;
   sessionId?: string | null;
   toolName: string;
-  pattern: string;
-  from: string | null;
-  limit: number | null;
+  crawls: RequestedCrawl[];
   decision: CrawlApprovalDecision;
   error?: string | null;
 };
@@ -258,6 +263,7 @@ export type OutputSqlEntry = {
 
 export type OutputCrawlEntry = {
   itemId: string;
+  toolCallId: string;
   crawlKey: string | null;
   pattern: string;
   limit: number | null;
@@ -1118,6 +1124,36 @@ function findMatchingSqlNumber(items: readonly AgentTimelineItem[], sql: string)
   return undefined;
 }
 
+function requestedCrawls(input: unknown): RequestedCrawl[] {
+  if (!isRecord(input) || !Array.isArray(input.crawls)) return [];
+  return input.crawls.map((crawl) => ({
+    pattern: stringField(crawl, "pattern") ?? "",
+    from: stringField(crawl, "from"),
+    limit: numberField(crawl, "limit"),
+  }));
+}
+
+function crawlResults(output: string | null | undefined): Omit<AgentCrawlStatusItem, "id" | "toolCallId">[] {
+  const crawls = parseJsonObject(output)?.crawls;
+  if (!Array.isArray(crawls)) return [];
+  return crawls.filter(isRecord).map((crawl) => {
+    const crawlKey = stringField(crawl, "crawl");
+    const state =
+      crawl.state === "failed" || crawl.state === "finished" ? crawl.state : ("accepted" as const);
+    return {
+      kind: "crawl-status",
+      pattern: stringField(crawl, "pattern") ?? "",
+      from: stringField(crawl, "from"),
+      limit: numberField(crawl, "limit"),
+      crawlKey,
+      state,
+      watch: state === "accepted" && crawlKey ? "watching" : "none",
+      message: stringField(crawl, state === "failed" ? "error" : "message"),
+      capped: typeof crawl.capped === "boolean" ? crawl.capped : null,
+    };
+  });
+}
+
 function latestCrawlApproval(items: readonly AgentTimelineItem[]): AgentCrawlApprovalItem | null {
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index];
@@ -1429,108 +1465,45 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
       }
 
       if (isCrawlTool(effectiveName) || existing?.kind === "crawl-status") {
-        const approval = latestCrawlApproval(items);
-        const pattern =
-          stringField(event.rawInput, "pattern") ??
-          (existing?.kind === "crawl-status" ? existing.pattern : null) ??
-          approval?.pattern ??
-          "";
-        const from =
-          stringField(event.rawInput, "from") ??
-          (existing?.kind === "crawl-status" ? existing.from : null) ??
-          approval?.from ??
-          null;
-        const limit =
-          numberField(event.rawInput, "limit") ??
-          (existing?.kind === "crawl-status" ? existing.limit : null) ??
-          approval?.limit ??
-          null;
+        const unchanged = { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
+        if (status !== "done" && status !== "error") return unchanged;
+        const known = items.filter(
+          (item): item is AgentCrawlStatusItem => item.kind === "crawl-status" && item.toolCallId === event.id,
+        );
+        if (known.some((item) => item.crawlKey)) return unchanged;
 
-        if (status === "cancelled") {
-          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
-        }
-
-        if (status === "error") {
-          if (approval && approval.decision === "declined") {
-            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
-          }
-          const nextItem: AgentCrawlStatusItem = {
-            id: existing?.id ?? `agent-crawl-${tab.id}-${tab.nextItemSeq}`,
-            kind: "crawl-status",
-            toolCallId: event.id,
-            pattern,
-            from,
-            limit,
-            crawlKey: null,
-            state: "failed",
-            watch: "none",
-            message: event.outputText ?? "Crawl failed.",
-          };
-          if (existingIndex >= 0) {
-            items[existingIndex] = nextItem;
-            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
-          }
-          items.push(nextItem);
-          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: tab.nextItemSeq + 1 };
-        }
-
-        if (status === "done") {
-          const parsed = parseJsonObject(event.outputText);
-          if (!parsed) {
-            if (approval && approval.decision === "declined") {
-              return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
-            }
-            const nextItem: AgentCrawlStatusItem = {
-              id: existing?.id ?? `agent-crawl-${tab.id}-${tab.nextItemSeq}`,
+        let results = crawlResults(event.outputText);
+        if (results.length === 0) {
+          const approval = latestCrawlApproval(items);
+          if (approval?.decision === "declined") return unchanged;
+          const requested = requestedCrawls(event.rawInput);
+          const crawls = requested.length > 0 ? requested : (approval?.crawls ?? []);
+          results = [
+            {
               kind: "crawl-status",
-              toolCallId: event.id,
-              pattern,
-              from,
-              limit,
+              pattern: crawls.length === 1 ? crawls[0].pattern : count(crawls.length, "crawl"),
+              from: crawls.length === 1 ? crawls[0].from : null,
+              limit: crawls.length === 1 ? crawls[0].limit : null,
               crawlKey: null,
               state: "failed",
               watch: "none",
               message: event.outputText ?? "Crawl did not return a status.",
-            };
-            if (existingIndex >= 0) {
-              items[existingIndex] = nextItem;
-              return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
-            }
-            items.push(nextItem);
-            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: tab.nextItemSeq + 1 };
-          }
-
-          const crawlState = parsed.state === "finished" ? "finished" : "accepted";
-          const crawlKey = stringField(parsed, "crawl");
-          if (existing?.kind === "crawl-status" && crawlKey && existing.crawlKey === crawlKey) return tab;
-          const watch: CrawlWatchState =
-            crawlState === "accepted" && crawlKey
-              ? existing?.kind === "crawl-status" && existing.watch !== "none"
-                ? existing.watch
-                : "watching"
-              : "none";
-          const nextItem: AgentCrawlStatusItem = {
-            id: existing?.id ?? `agent-crawl-${tab.id}-${tab.nextItemSeq}`,
-            kind: "crawl-status",
-            toolCallId: event.id,
-            pattern: stringField(parsed, "pattern") ?? pattern,
-            from,
-            limit,
-            crawlKey,
-            state: crawlState,
-            watch,
-            message: stringField(parsed, "message"),
-            capped: typeof parsed.capped === "boolean" ? parsed.capped : null,
-          };
-          if (existingIndex >= 0) {
-            items[existingIndex] = nextItem;
-            return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
-          }
-          items.push(nextItem);
-          return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: tab.nextItemSeq + 1 };
+            },
+          ];
         }
-
-        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
+        const seq = tab.nextItemSeq;
+        const added = results.map((result, index) => ({
+          ...result,
+          id: known[index]?.id ?? `agent-crawl-${tab.id}-${seq + index}`,
+          toolCallId: event.id,
+        }));
+        const at = known.length > 0 ? items.indexOf(known[0]) : items.length;
+        const rest = items.filter((item) => !known.some((entry) => entry.id === item.id));
+        return {
+          ...unchanged,
+          items: [...rest.slice(0, at), ...added, ...rest.slice(at)],
+          nextItemSeq: seq + results.length,
+        };
       }
 
       const seenCrawls =
@@ -1640,9 +1613,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
           requestId: event.requestId,
           sessionId: activeSessionId,
           toolName: event.toolName,
-          pattern: stringField(event.rawInput, "pattern") ?? "",
-          from: stringField(event.rawInput, "from"),
-          limit: numberField(event.rawInput, "limit"),
+          crawls: requestedCrawls(event.rawInput),
           decision: "pending",
         });
       }
@@ -1700,6 +1671,7 @@ export function collectOutputs(items: readonly AgentTimelineItem[]): AgentOutput
     if (item.kind === "crawl-status") {
       crawls.push({
         itemId: item.id,
+        toolCallId: item.toolCallId,
         crawlKey: item.crawlKey,
         pattern: item.pattern,
         limit: item.limit,
