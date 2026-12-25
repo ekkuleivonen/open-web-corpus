@@ -144,7 +144,19 @@ async fn sandboxed_check_succeeds_without_no_sandbox() {
     }))
     .await;
     let browsers = installed_browsers(vec![server.url("/ok")]);
-    let proof = browsers.check().await.unwrap();
+    let checked = Arc::new(AtomicUsize::new(0));
+    let seen = checked.clone();
+    let allowed = server.addr;
+    let proof = browsers
+        .check_with_policy(AddressPolicy::custom(move |addr| {
+            if addr == allowed {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+            addr == allowed
+        }))
+        .await
+        .unwrap();
+    assert!(checked.load(Ordering::Relaxed) > 0);
     assert_eq!(proof.page, server.url("/ok"));
     assert!(
         proof.browser.starts_with("HeadlessChrome/"),

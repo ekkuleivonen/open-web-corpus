@@ -554,10 +554,10 @@ fn launch_config(
         .user_data_dir(profile)
         .window_size(window.0, window.1)
         .launch_timeout(timeout)
-        .arg(format!("--proxy-server=http://{proxy_addr}"))
-        .arg("--proxy-bypass-list=<-loopback>")
+        .arg(("proxy-server", format!("http://{proxy_addr}").as_str()))
+        .arg(("proxy-bypass-list", "<-loopback>"))
         .arg(("force-gpu-mem-available-mb", "64"))
-        .arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+        .arg(("force-webrtc-ip-handling-policy", "disable_non_proxied_udp"));
     if no_sandbox {
         config = config.no_sandbox();
     }
@@ -916,7 +916,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn the_browser_receives_the_drawing_memory_limit() -> Result<()> {
+    async fn the_browser_receives_the_proxy_routing_and_drawing_limits() -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
 
         let folder = tempfile::tempdir()?;
@@ -934,11 +934,15 @@ mod tests {
         let output = config.launch()?.into_inner().wait_with_output().await?;
         assert!(output.status.success());
         let args = String::from_utf8(output.stderr)?;
-        assert!(
-            args.lines()
-                .any(|arg| arg == "--force-gpu-mem-available-mb=64"),
-            "{args}"
-        );
+        assert!(!args.lines().any(|arg| arg.starts_with("----")), "{args}");
+        for expected in [
+            "--proxy-server=http://127.0.0.1:1234",
+            "--proxy-bypass-list=<-loopback>",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--force-gpu-mem-available-mb=64",
+        ] {
+            assert!(args.lines().any(|arg| arg == expected), "{args}");
+        }
         Ok(())
     }
 
