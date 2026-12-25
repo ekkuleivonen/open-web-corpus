@@ -2522,6 +2522,8 @@ async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
     board([0, 0, 400], 1);
     assert!(changes.has_changed()?);
     changes.borrow_and_update();
+    board([0, 0, 400], 2);
+    assert!(!changes.has_changed()?, "the order is the same");
     board([0, 0, 400], 3);
     assert!(changes.has_changed()?);
     Ok(())

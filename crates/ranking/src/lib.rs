@@ -57,6 +57,8 @@ const TABLE_BYTES_PER_CORE: u64 = 64 * GIB;
 const TABLE_BYTES_PER_MEMORY_BYTE: u64 = 32;
 const MEMORY_PER_CORE: u64 = 2 * GIB;
 const ARCHIVE_SHARE: u64 = 5;
+pub const MAX_BYTES: u64 = (1 << 53) - 1;
+pub const MAX_MILLICORES: u64 = 8192 * 1000;
 const DISPATCHERS: usize = 3;
 const NEWCOMER: u8 = 1;
 const HIGHEST_STEP: u8 = 3;
@@ -119,7 +121,7 @@ impl<I> Offer<I> {
             && self.cpu_millicores == other.cpu_millicores
             && self.memory_bytes == other.memory_bytes
             && self.renders_pages == other.renders_pages
-            && self.step() == other.step()
+            && self.weight(Job::Dispatch) == other.weight(Job::Dispatch)
             && self.no_answer == other.no_answer
     }
 
