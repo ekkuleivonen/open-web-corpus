@@ -857,3 +857,57 @@ fn render_policy_defaults_match_budgets_and_security_defaults() {
     assert!(policy.restrict_connect_ports);
     assert!(!policy.allow_no_sandbox);
 }
+
+#[tokio::test]
+async fn a_page_cannot_send_udp_past_the_proxy_with_webrtc() {
+    let own = tokio::net::UdpSocket::bind("0.0.0.0:0").await.unwrap();
+    let address = match own.connect("192.0.2.1:9").await {
+        Ok(()) => own.local_addr().unwrap().ip(),
+        Err(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+    };
+    let listener = tokio::net::UdpSocket::bind((address, 0)).await.unwrap();
+    let target = listener.local_addr().unwrap();
+    let server = TestServer::start(Arc::new(move |_| {
+        (
+            "200 OK",
+            "text/html",
+            Vec::new(),
+            format!(
+                r#"<!doctype html><body><p id="state">starting</p><script>
+const peer = new RTCPeerConnection({{iceServers: [
+  {{urls: "stun:{target}"}},
+  {{urls: "turn:{target}?transport=udp", username: "a", credential: "b"}}
+]}});
+peer.createDataChannel("a");
+peer.createOffer().then(offer => peer.setLocalDescription(offer)).then(() => {{
+  let ticks = 0;
+  const timer = setInterval(() => {{
+    ticks += 1;
+    document.getElementById("state").textContent = ticks < 20 ? `waiting ${{ticks}}` : "asked and waited";
+    if (ticks === 20) clearInterval(timer);
+  }}, 100);
+}});
+</script></body>"#
+            ),
+        )
+    }))
+    .await;
+    let allowed = server.addr;
+    let runner = BrowserRunner::new(
+        installed_browsers(Vec::new()),
+        fast_loopback_policy(AddressPolicy::custom(move |addr| addr == allowed)),
+    );
+    let rendered = runner.render(&server.url("/")).await.unwrap();
+    runner.shutdown().await;
+
+    assert!(
+        rendered.visible_text.contains("asked and waited"),
+        "{}",
+        rendered.visible_text
+    );
+    let mut packet = [0; 2048];
+    assert!(
+        listener.try_recv_from(&mut packet).is_err(),
+        "a page reached {target} without the proxy"
+    );
+}
