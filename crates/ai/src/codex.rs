@@ -13,6 +13,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::{CODEX_HARNESS_ID, format_harness_error};
+use crate::models::{ModelChoice, ModelInfo};
 use crate::policy::{SessionPolicy, ToolPolicy};
 use crate::session::{
     CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, cancel_all_pending,
@@ -255,6 +256,33 @@ async fn read_rpc_response(
     }
 }
 
+fn read_models(list: &Value, start_model: Option<&str>) -> Vec<ModelInfo> {
+    list["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let id = model["model"].as_str().or_else(|| model["id"].as_str())?;
+            let is_default = start_model == Some(id);
+            if model["hidden"] == true && !is_default {
+                return None;
+            }
+            Some(ModelInfo {
+                id: id.to_owned(),
+                name: model["displayName"].as_str().unwrap_or(id).to_owned(),
+                is_default,
+                levels: model["supportedReasoningEfforts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|level| level["reasoningEffort"].as_str())
+                    .map(str::to_owned)
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
 pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext) {
     let DriverContext {
         workspace_guard: _workspace_guard,
@@ -489,6 +517,7 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
         }),
     );
 
+    let mut start = ModelChoice::default();
     let thread_id = match read_rpc_response(
         &mut lines,
         &stdin_tx,
@@ -498,11 +527,17 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
     )
     .await
     {
-        Ok(Some(Ok(result))) => result
-            .get("thread")
-            .and_then(|t| t.get("id"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        Ok(Some(Ok(result))) => {
+            start = ModelChoice {
+                model: result["model"].as_str().map(str::to_owned),
+                level: result["reasoningEffort"].as_str().map(str::to_owned),
+            };
+            result
+                .get("thread")
+                .and_then(|t| t.get("id"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }
         Ok(Some(Err(message))) => {
             let _ = events_tx.send(SessionEvent::TurnError { message });
             None
@@ -554,6 +589,8 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
     let mut in_progress_mcp_calls: HashMap<(String, String), VecDeque<(String, Value)>> =
         HashMap::new();
     let mut in_progress_file_changes: HashMap<String, Value> = HashMap::new();
+    let mut models: Option<Vec<ModelInfo>> = None;
+    let mut applied = ModelChoice::default();
 
     loop {
         let is_turn_active = turn_active.load(Ordering::SeqCst);
@@ -564,8 +601,43 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                 let Some(cmd) = cmd else {
                     break;
                 };
+                let needs_models = match &cmd {
+                    SessionCommand::Prompt { choice, .. } => !choice.is_default(),
+                    SessionCommand::Models(_) => true,
+                };
+                if needs_models && models.is_none() {
+                    let list_id = next_rpc_id.fetch_add(1, Ordering::Relaxed);
+                    let _ = send_json(
+                        &stdin_tx,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": list_id,
+                            "method": "model/list",
+                            "params": {},
+                        }),
+                    );
+                    let listed = read_rpc_response(
+                        &mut lines,
+                        &stdin_tx,
+                        &mut shutdown_rx,
+                        list_id,
+                        tokio::time::Instant::now() + cfg.startup_timeout,
+                    )
+                    .await;
+                    match listed {
+                        Ok(None) => break,
+                        Ok(Some(Ok(list))) => {
+                            models = Some(read_models(&list, start.model.as_deref()));
+                        }
+                        _ => {}
+                    }
+                }
+                let offered = models.as_deref().unwrap_or_default();
                 match cmd {
-                    SessionCommand::Prompt(prompt_text) => {
+                    SessionCommand::Models(reply) => {
+                        let _ = reply.send(offered.to_vec());
+                    }
+                    SessionCommand::Prompt { text: prompt_text, mut choice } => {
                         if pending_cancel.swap(false, Ordering::SeqCst) {
                             let _ = events_tx.send(SessionEvent::TurnDone {
                                 stop_reason: StopReason::Cancelled,
@@ -584,18 +656,28 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                             } else {
                                 json!({ "type": "workspaceWrite" })
                             };
+                        let mut params = json!({
+                            "threadId": thread_id,
+                            "input": [{ "type": "text", "text": prompt_text }],
+                            "approvalPolicy": "untrusted",
+                            "sandboxPolicy": sandbox_policy,
+                        });
+                        if !choice.is_offered(offered) {
+                            choice = ModelChoice::default();
+                            let _ = events_tx.send(SessionEvent::ChoiceUnavailable);
+                        }
+                        if choice != applied {
+                            params["model"] = json!(choice.model.as_ref().or(start.model.as_ref()));
+                            params["effort"] = json!(choice.level.as_ref().or(start.level.as_ref()));
+                            applied = choice;
+                        }
                         let ok = send_json(
                             &stdin_tx,
                             &json!({
                                 "jsonrpc": "2.0",
                                 "id": req_id,
                                 "method": "turn/start",
-                                "params": {
-                                    "threadId": thread_id,
-                                    "input": [{ "type": "text", "text": prompt_text }],
-                                    "approvalPolicy": "untrusted",
-                                    "sandboxPolicy": sandbox_policy,
-                                }
+                                "params": params,
                             }),
                         );
                         if !ok {

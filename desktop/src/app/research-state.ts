@@ -3,6 +3,7 @@ import {
   type AgentContextChip,
   type AgentTab,
   type CrawlApprovalDecision,
+  type SelectedModel,
   type VisualResolvedSummary,
   addAgentContext,
   applyAgentError,
@@ -160,6 +161,7 @@ export type ResearchAction =
   | { type: "sql-set-run"; id: string; run: SqlRun }
   | { type: "agent-set-draft"; id: string; draft: string }
   | { type: "agent-set-harness"; id: string; harnessId: string | null }
+  | { type: "agent-set-model"; id: string; harnessId: string | null; model: SelectedModel }
   | { type: "agent-add-context"; id: string; context: AgentContextChip }
   | { type: "agent-remove-context"; id: string; contextId: string }
   | {
@@ -775,8 +777,14 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       return updateResearch(state, action.id, (item) =>
         item.agent.harnessId === action.harnessId
           ? item
-          : { ...item, agent: { ...item.agent, harnessId: action.harnessId } },
+          : { ...item, agent: { ...item.agent, harnessId: action.harnessId, model: null, modelNotice: null } },
       );
+    }
+    case "agent-set-model": {
+      return updateResearch(state, action.id, (item) => ({
+        ...item,
+        agent: { ...item.agent, harnessId: action.harnessId, model: action.model },
+      }));
     }
     case "agent-add-context": {
       return updateResearch(state, action.id, (item) => ({
