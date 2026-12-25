@@ -519,7 +519,7 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
         from: Some(world.server.url("status.test/redirect/other-site")),
         limit: 2,
     };
-    let (tx, _rx) = tokio::sync::mpsc::channel(8);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let work = async {
         let start = world.keep().dispatchers("status.test")[0];
         let dest = world.keep().dispatchers("other.test")[0];
@@ -534,6 +534,14 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
         );
         world.captures("status.test", 1).await?;
         world.captures("other.test", 1).await?;
+        let key = format!("status.test/{}", saved_name(&mut rx, "status.test").await?);
+        loop {
+            let status = world.peers[0].service.crawl_status(&key).await?;
+            if status.ready_captures == 2 && !status.ready_last_known {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         assert!(
             world
                 .peer(dest)
@@ -1462,4 +1470,28 @@ async fn a_silent_fetcher_and_a_shortage_do_not_confirm_a_wait_for_memory() -> R
         Ok(())
     };
     tokio::select! { _=first.service.run()=>unreachable!(), r=timeout(Duration::from_secs(20),work)=>r? }
+}
+
+#[tokio::test]
+async fn the_starter_catches_up_after_the_observer_fills_without_delaying_collection() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let starter = Peer::new(&net, &lookup).await;
+    for p in [&dispatcher, &starter] {
+        p.service.keep.refresh(offers(&[dispatcher.id()]));
+    }
+    let (_store, _rows) = enable(&dispatcher, &server)?;
+    let request = request(&server)?;
+    let crawl = owc_store::SavedCrawl {
+        name: format!("{:032x}", 1),
+        pattern: request.pattern.to_string(),
+        from: request.starting_address().to_string(),
+        limit: request.limit,
+        began: 1,
+    };
+    let work = dispatcher::collect_with_full_observer(&dispatcher.service, &starter.service, crawl);
+    tokio::select! {_=dispatcher.service.run()=>unreachable!(),r=timeout(Duration::from_secs(15),work)=>r?}
 }

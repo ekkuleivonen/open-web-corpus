@@ -1165,22 +1165,30 @@ impl Replication {
     }
 }
 
-#[tokio::test]
-async fn a_full_observer_learns_to_catch_up_without_delaying_collection() -> Result<()> {
-    let (tx, mut rx) = mpsc::channel(2);
-    let mut observer = Progress::Observer(Some(tx));
-    for copies in 1..=3 {
-        observer
-            .update(Update::Saved {
-                name: "site/news".into(),
-                copies,
-                holders: 3,
-                local: true,
-            })
-            .await?;
-    }
-    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 1, .. }));
-    assert!(matches!(rx.try_recv()?, Update::CatchUp));
+#[cfg(test)]
+pub(super) async fn collect_with_full_observer(
+    dispatcher: &Replication,
+    starter: &std::sync::Arc<Replication>,
+    crawl: SavedCrawl,
+) -> Result<()> {
+    let key = format!("{}/{}", crawl.site()?, crawl.name);
+    let (tx, mut rx) = mpsc::channel(3);
+    let report = dispatcher.save_and_collect(crawl.clone(), tx).await?;
+    assert_eq!(report.captured, 2);
+    let mut here = Progress::Here(Starter {
+        peer: starter,
+        key: key.clone(),
+        crawl,
+        updates: mpsc::channel(1).0,
+    });
+    here.update(rx.try_recv()?).await?;
+    let update = rx.try_recv()?;
+    assert!(matches!(update, Update::CatchUp));
+    here.update(update).await?;
     assert!(rx.recv().await.is_none());
+    starter.follow_crawl(&key).await;
+    let status = starter.crawl_status(&key).await?;
+    assert_eq!(status.captures, 2);
+    assert!(status.ended.is_some() && !status.last_known);
     Ok(())
 }
