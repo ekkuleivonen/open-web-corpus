@@ -1187,10 +1187,13 @@ impl Keep {
                 _ = &mut closed => anyhow::bail!("The connection was lost."),
                 result = check() => result?,
             };
-            let mut relied_on = BTreeMap::<EndpointId, Vec<String>>::new();
+            let mut relied_on = BTreeMap::<EndpointId, Vec<_>>::new();
             for (site, copies) in &confirmed {
-                for &holder in copies.keys() {
-                    relied_on.entry(holder).or_default().push(site.clone());
+                for (&holder, files) in copies {
+                    relied_on
+                        .entry(holder)
+                        .or_default()
+                        .push((site.clone(), files.iter().copied().collect()));
                 }
             }
             if relied_on.is_empty() {
@@ -1210,9 +1213,12 @@ impl Keep {
             let held: BTreeMap<_, _> = replies.into_iter().collect();
             let mut refused = false;
             for (site, copies) in &mut confirmed {
-                let before = copies.len();
-                copies.retain(|id, _| held[id].contains(site));
-                refused |= before != copies.len();
+                for (id, files) in copies {
+                    let before = files.len();
+                    let current = held[id].get(site);
+                    files.retain(|hash| current.is_some_and(|set| set.contains(hash)));
+                    refused |= before != files.len();
+                }
             }
             if !refused || !retry {
                 break (before, confirmed);
@@ -1932,49 +1938,57 @@ impl Replication {
     async fn check_staying(
         &self,
         holder: EndpointId,
-        sites: Vec<String>,
-    ) -> Result<BTreeSet<String>> {
+        sites: Vec<(String, Vec<Hash>)>,
+    ) -> Result<BTreeMap<String, BTreeSet<Hash>>> {
         let addr = self.address(holder).await;
-        let mut held = BTreeSet::new();
+        let mut held = BTreeMap::<String, BTreeSet<Hash>>::new();
         let mut ask = async |batch| {
-            if let Reply::Available(confirmed) =
+            if let Reply::Staying(confirmed) =
                 self.ask(addr.clone(), Request::Staying(batch)).await?
             {
-                held.extend(confirmed);
+                for (site, hashes) in confirmed {
+                    held.entry(site).or_default().extend(hashes);
+                }
             }
             Ok::<_, anyhow::Error>(())
         };
         let mut batch = Vec::new();
         let overhead = serde_json::to_vec(&Request::Staying(Vec::new()))?.len();
         let mut bytes = overhead;
-        for site in sites {
-            let size = serde_json::to_vec(&site)?.len() + 1;
-            if bytes + size > super::protocol::MAX_METADATA {
-                ask(std::mem::take(&mut batch)).await?;
-                bytes = overhead;
+        for (site, hashes) in sites {
+            for files in hashes.chunks(super::protocol::MAX_METADATA / 128) {
+                let size = serde_json::to_vec(&(&site, files))?.len() + 1;
+                if bytes + size > super::protocol::MAX_METADATA {
+                    ask(std::mem::take(&mut batch)).await?;
+                    bytes = overhead;
+                }
+                batch.push((site.clone(), files.to_vec()));
+                bytes += size;
             }
-            batch.push(site);
-            bytes += size;
         }
         ask(batch).await?;
         Ok(held)
     }
 
-    pub(super) async fn staying(&self, mut sites: Vec<String>) -> Result<Reply> {
+    pub(super) async fn staying(&self, mut sites: Vec<(String, Vec<Hash>)>) -> Result<Reply> {
         let own = self.endpoint.id();
         let view = self.keep.board_view();
         let writer = self.archive_writer()?;
         let held = blocking(move || {
             let board = view.borrow();
             writer.with_store(|store| {
-                sites.retain(|site| {
-                    !store.is_broken()
-                        && holders(&board, site).contains(&own)
-                        && !store.transient(site)
-                        && !store.damaged(site)
-                        && store
-                            .archived_hashes(site)
-                            .is_ok_and(|files| !files.is_empty())
+                sites.retain_mut(|(site, hashes)| {
+                    if store.is_broken()
+                        || !holders(&board, site).contains(&own)
+                        || store.transient(site)
+                    {
+                        return false;
+                    }
+                    let Ok(files) = store.archived_hashes(site) else {
+                        return false;
+                    };
+                    hashes.retain(|hash| files.contains(hash.as_bytes()));
+                    !hashes.is_empty()
                 });
                 sites
             })
@@ -1982,7 +1996,7 @@ impl Replication {
         .await?;
         Ok(
             if !held.is_empty() && !self.leaving.load(super::Ordering::Acquire) {
-                Reply::Available(held)
+                Reply::Staying(held)
             } else {
                 Reply::Refused
             },

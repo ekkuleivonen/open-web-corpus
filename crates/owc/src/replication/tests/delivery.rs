@@ -2058,6 +2058,7 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     b.service.follow(site, a.id(), false).await?;
     let path = copy.with_store(|s| s.sealed_files(site))?.remove(0);
     let files = source.with_store(|s| s.sealed_chunks(site))?;
+    let hash = files[0].hash.into();
     a.service
         .keep
         .confirm(&a.service, site, b.id(), 1, files)
@@ -2079,7 +2080,7 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     fs::rename(backup, path)?;
     let (file, original) = damage_copy(&copy, site)?;
     assert!(matches!(
-        b.service.staying(sites.clone()).await?,
+        b.service.staying(vec![(site.clone(), vec![hash])]).await?,
         Reply::Refused
     ));
     refused(&mut leaving).await;
@@ -2156,14 +2157,19 @@ async fn a_holder_that_leaves_after_its_last_confirmation_cannot_count() -> Resu
 
 fn damage_copy(store: &CrawlStore, site: &str) -> Result<(std::path::PathBuf, Vec<u8>)> {
     let file = store.with_store(|s| s.sealed_files(site))?.remove(0);
-    let original = fs::read(&file)?;
+    let original = damage_file(store, site, &file)?;
+    Ok((file, original))
+}
+
+fn damage_file(store: &CrawlStore, site: &str, file: &std::path::Path) -> Result<Vec<u8>> {
+    let original = fs::read(file)?;
     let mut bytes = original.clone();
     bytes[0] ^= 1;
-    fs::write(&file, bytes)?;
-    let stamp = owc_store::Stamp::read(&file)?;
-    store.with_store(|s| s.report_damage(&file, stamp));
+    fs::write(file, bytes)?;
+    let stamp = owc_store::Stamp::read(file)?;
+    store.with_store(|s| s.report_damage(file, stamp));
     assert!(store.with_store(|s| s.damaged(site)));
-    Ok((file, original))
+    Ok(original)
 }
 
 #[tokio::test]
@@ -2230,31 +2236,18 @@ async fn a_damaged_extra_copy_does_not_veto_the_holder_of_every_file() -> Result
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
-    let c = Peer::new(&net, &lookup).await;
     let (source, sites) = sealed_sites(&a, 2)?;
     source.with_store(|s| s.seal())?;
     let (copy, _) = sealed_sites(&b, 1)?;
     let extra = copy.with_store(|s| s.sealed_files(&sites[0]))?.remove(0);
-    let _other = c.attach()?;
     let mut leaving = a.service.leave(a.id()).await.unwrap();
-    for peer in [&a, &b, &c] {
-        peer.service.keep.refresh(offers(&[b.id(), c.id()]));
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&[b.id()]));
     }
     for site in &sites {
         b.service.follow(site, a.id(), false).await?;
     }
-    let mut bytes = fs::read(&extra)?;
-    bytes[0] ^= 1;
-    fs::write(&extra, bytes)?;
-    let stamp = owc_store::Stamp::read(&extra)?;
-    copy.with_store(|s| s.report_damage(&extra, stamp));
-    assert!(copy.with_store(|s| s.damaged(&sites[0])));
-    let reply = leaving.request(Delete).await;
-    assert!(
-        matches!(&reply, Decision::Unconfirmed(h) if h.without_copy_sites == sites[..1]),
-        "{reply:?}"
-    );
-    c.service.follow(&sites[0], a.id(), false).await?;
+    damage_file(&copy, &sites[0], &extra)?;
     assert!(matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy==2));
     Ok(())
 }
@@ -2297,5 +2290,44 @@ async fn locked_peers_can_hand_over_and_confirm_a_copy_before_deletion() -> Resu
             matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy_sites==sites)
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn different_archivers_can_confirm_different_files_of_the_same_segment() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let (source, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    let capture = prepare_capture(&source, &format!("http://{site}/next"), 2);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    source.with_store(|s| s.seal())?;
+    let first = b.attach()?;
+    let second = c.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for peer in [&a, &b, &c] {
+        peer.service.keep.refresh(offers(&[b.id(), c.id()]));
+    }
+    for peer in [&b, &c] {
+        peer.service.follow(site, a.id(), false).await?;
+    }
+    let files = second.with_store(|s| s.sealed_files(site))?;
+    assert_eq!(files.len(), 2);
+    damage_copy(&first, site)?;
+    let bytes = damage_file(&second, site, &files[0])?;
+    assert!(
+        matches!(leaving.request(Delete).await, Decision::Unconfirmed(h) if h.without_copy_sites == sites)
+    );
+    let restored = c.dir.path().join("restored");
+    fs::write(&restored, bytes)?;
+    fs::rename(restored, &files[0])?;
+    damage_file(&second, site, &files[1])?;
+    assert!(
+        matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy_sites == sites)
+    );
     Ok(())
 }
