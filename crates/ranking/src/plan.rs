@@ -86,7 +86,7 @@ impl Plan {
                 left -= amount;
                 for (i, share) in share_out(amount, peers) {
                     if share == one[job] {
-                        let weight = pull(i, job, weights[i][job].1.into());
+                        let weight = [disk(i), pull(i, 1, weights[i][1].1.into())][job];
                         weights[i][job] = (FULL_COPY, weight as u64);
                     } else if share > 0 {
                         weights[i][job] = (PART, share as u64);

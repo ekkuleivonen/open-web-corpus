@@ -66,13 +66,10 @@ fn plans_are_pinned() {
         planned(&family(), 0),
         [
             [
-                (FULL_COPY, 9_431_748_182_016),
+                (FULL_COPY, 1_073_741_824_000),
                 (FULL_COPY, 9_895_604_649_984)
             ],
-            [
-                (FULL_COPY, 1_546_188_226_560),
-                (FULL_COPY, 6_184_752_906_240)
-            ],
+            [(FULL_COPY, 429_496_729_600), (FULL_COPY, 6_184_752_906_240)],
             [(PART, 131_071), (PART, 524_288)],
             [(PART, 78_643), (PART, 314_572)],
         ]
@@ -81,7 +78,7 @@ fn plans_are_pinned() {
         planned(&family(), 262),
         [
             [
-                (FULL_COPY, 9_431_748_182_016),
+                (FULL_COPY, 1_073_741_824_000),
                 (FULL_COPY, 9_895_604_649_984)
             ],
             [(PART, 68_719_476_736), (PART, 274_877_906_944)],
@@ -93,12 +90,12 @@ fn plans_are_pinned() {
         planned(&odd_hardware(), 264),
         [
             [
-                (FULL_COPY, 33_706_903_339_008),
+                (FULL_COPY, 2_147_483_648_000),
                 (FULL_COPY, 4_947_802_324_992)
             ],
             [(PART, 42_949_672_960), (PART, 386_547_056_640)],
             [
-                (FULL_COPY, 74_835_510_165_504),
+                (FULL_COPY, 4_294_967_296_000),
                 (FULL_COPY, 2_473_901_162_496)
             ],
             [(PART, 50_271_058_229), (PART, 26_666_658_583)],
@@ -235,6 +232,34 @@ fn among_full_copies_a_slow_disk_answers_seldom_and_keeps_the_same_data() {
         assert!(first[0].abs_diff(2000 / full) < 100, "{first:?}");
         assert!(first[1].abs_diff(2000 / (8 * full - 7)) < 60, "{first:?}");
     }
+}
+
+#[test]
+fn facts_that_order_full_copies_never_change_who_keeps_the_archive() {
+    let holders = |connection, slow_disk| {
+        let mut offers = ["a", "b", "c", "d"].map(|id| peer(id, 1000, 4, 8, 3));
+        for offer in &mut offers[..3] {
+            offer.fleet = "one";
+        }
+        for offer in &mut offers {
+            offer.total_step = Some(0);
+        }
+        offers[3].reliability_step = Some(1);
+        offers[0].connection = Some(connection);
+        offers[0].slow_disk = slow_disk;
+        let board = Board::from(offers.to_vec());
+        let named = |site| {
+            let key = format!("site-{site}.test");
+            let mut order = ranking_for(&board, Job::Archive, key.as_bytes());
+            order.truncate(3);
+            order.sort_unstable();
+            order
+        };
+        (0..2000).map(named).collect::<Vec<_>>()
+    };
+    let before = holders(0, false);
+    assert_eq!(before, holders(2, false));
+    assert_eq!(before, holders(0, true));
 }
 
 #[test]

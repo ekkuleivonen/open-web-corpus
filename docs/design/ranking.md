@@ -462,14 +462,15 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
          * for the tables only
          no peer gets more than one full copy or more than its room
 
- order   1. peers given a full copy    drawn by the weights in section 15 *
+ order   1. peers given a full copy    archive: drawn by storage offered
+                                       tables: drawn by table speed x connection *
          2. peers given less           drawn by their share
          3. peers given nothing        drawn by the weights in section 15
 ```
 
 - **Table speed was measured on 25 December 2026.** Eight cores were no faster than four for one question. Within a step, tables go to peers by that speed.
 - **The connection only shares between equals.** It changes neither the most a peer can get nor the order of the steps. With 1.5 for direct and 1 for relayed, instead of 1.25, tables moved to slow disks that happened to be direct.
-- **Among full copies the same pull decides only the order.** With three peers or fewer everyone may hold everything, and the first in the order answers. There a peer on a slow disk counts an eighth for the tables too. In a family of three it then answers first for 1 site in 17 instead of 1 in 3. It keeps the same data, and the archive order ignores the disk.
+- **Among full copies the weights decide only the order.** With three peers or fewer everyone may hold everything, and the first in the order answers. For the tables that order goes by table speed and connection, and a slow disk counts an eighth. For the archive it goes by the storage offered alone. The second copy goes to another fleet than the first, so anything that changes who comes first can change who holds the archive. In a family of three it then answers first for 1 site in 17 instead of 1 in 3. It keeps the same data.
 - **A slow disk counts an eighth twice when tables are shared:** when a step divides its room for tables, and when the tables are shared out. Its room goes to the archive instead. With ten equal peers, one of them on a slow disk, that peer holds under 2% of the tables and one of the three archive copies of everything. Reliability still comes first: an always-on computer with a slow disk comes before a laptop with a fast one. Where every peer of a step has a slow disk, nothing changes.
 - **Tables and archive share a disk.** Within each step the tables get no more than makes four fifths of that step’s disks, so there is room for the archive too.
 - **The table limit rises only when it has to.** If all the steps together can’t take the tables, the limit goes up by 10% at a time, by the same factor for everyone.
@@ -998,7 +999,7 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 |---|---|---|
 | Fetch / Fetcher | CPU and memory offered, among complete peers. Peers known to be in a data centre come after the others that can fetch | Nothing |
 | Dispatch / Dispatcher | CPU and memory offered, twice that at reliability step 3, among complete peers | Crawls, checkpoints and end notes |
-| Archive / Archiver | Its share in the plan. Among peers with a full copy, or with none: storage left after counting tables, at least one for a positive offer | Captures in chunks |
+| Archive / Archiver | Its share in the plan. Among peers with a full copy: storage offered. Among peers with none: storage left after counting tables, at least one for a positive offer | Captures in chunks |
 | Index / Indexer | Its share in the plan. Among peers with a full copy, or with none: its table speed, which is 128 GiB per core for up to 4 cores, 64 GiB per GiB of memory or four fifths of the storage offered, whichever is least. Among full copies a slow disk counts an eighth | All tables, including `dom` |
 
 ```
