@@ -669,3 +669,43 @@ async fn a_new_root_archiver_needs_the_displaced_archivers_to_confirm_one_segmen
     check(true).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn all_six_root_archivers_keep_the_signed_count_and_three_take_it_over() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peers: [Peer; 6] = ranked(&net, &lookup).await;
+    let board = |steps: [u8; 6]| {
+        let mut board = offers(&peers.each_ref().map(Peer::id));
+        for (offer, step) in board.iter_mut().zip(steps) {
+            offer.storage = 1 << 40;
+            offer.reliability_step = Some(step);
+            offer.total_step = Some(200);
+        }
+        board
+    };
+    let refresh = |steps| {
+        for peer in &peers {
+            peer.service.keep.refresh(board(steps));
+        }
+        peers[0].service.keep.archivers(SITE)
+    };
+    let holders = refresh([1; 6]);
+    assert_eq!(holders.len(), 6);
+    peers[0].service.raise_segment_count(SITE, 8).await?;
+    for peer in &peers {
+        assert_eq!(local(peer).await?, 8);
+        assert_eq!(peer.service.segment_count_to_read(SITE).await?, 8);
+    }
+    let holders = refresh([3, 3, 3, 1, 1, 1]);
+    assert_eq!(holders.len(), 3);
+    for peer in &peers[3..] {
+        assert!(!holders.contains(&peer.id()));
+        peer.service.repair_segments(SITE, None).await;
+        assert!(!file(peer).exists());
+    }
+    for peer in &peers[..3] {
+        assert_eq!(local(peer).await?, 8);
+    }
+    Ok(())
+}

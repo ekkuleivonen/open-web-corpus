@@ -2,7 +2,7 @@ use super::{Replication, Reply, Request, disk, fleet::Fleets, keep, protocol::bl
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream};
 use iroh::{EndpointId, SecretKey, Signature};
-use owc_ranking::{Job, Purpose, is_valid_segment_count, split_segment_key};
+use owc_ranking::{Job, MOST_HOLDERS, Purpose, is_valid_segment_count, split_segment_key};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering};
 
@@ -55,7 +55,10 @@ impl SegmentRecord {
     }
 
     fn verify(&self, fleets: &Fleets, site: &str) -> Result<()> {
-        ensure!(is_valid_segment_count(self.count) && (1..=3).contains(&self.witnesses.len()));
+        ensure!(
+            is_valid_segment_count(self.count)
+                && (1..=MOST_HOLDERS).contains(&self.witnesses.len())
+        );
         let message = self.message(fleets, site);
         for (i, w) in self.witnesses.iter().enumerate() {
             ensure!(!self.witnesses[..i].iter().any(|other| other.peer == w.peer));
@@ -89,7 +92,7 @@ impl SegmentRecord {
                 .position(|&id| id == w.peer)
                 .unwrap_or(usize::MAX)
         });
-        self.witnesses.truncate(3);
+        self.witnesses.truncate(MOST_HOLDERS);
     }
 }
 
