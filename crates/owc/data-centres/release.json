@@ -9,5 +9,9 @@
     "brianhama-bad-asn-list": "67690d0688b2b17b2fb74446e0bf58132a389b2e543d9ba0c4c44a60fedd4e67",
     "wikidata-p3797": "a6c536658d81a4e11e73451e4ff309169a09a319a6a54993bc1cd306d8c2002f",
     "openasn-overrides": null
+  },
+  "tables": {
+    "ipv4.bin": "40abb3ac90c904dea4241a9a47ad3e8f65da31fb667db20abbc7856bf0f27ffe",
+    "ipv6.bin": "9416504fb0857d94be5fa5e179c716c775356c9982d2fc6886db8fcdb80d7422"
   }
 }

@@ -68,13 +68,15 @@ def write(folder, pin, data):
         raise ValueError("openasn.csv.gz does not match its pinned hash")
     with gzip.open(io.BytesIO(data), "rt", encoding="utf-8", newline="") as rows:
         tables = reduce(csv.DictReader(rows))
+    hashes = {}
     for family, bounds in tables.items():
         path = folder / f"ipv{family}.bin"
         table = b"".join(bounds)
         same = path.exists() and path.read_bytes() == table
         path.write_bytes(table)
+        hashes[path.name] = hashlib.sha256(table).hexdigest()
         print(f"IPv{family}: {len(bounds) // 2} ranges, {len(table)} bytes, {'unchanged' if same else 'changed'}")
-    (folder / "release.json").write_text(json.dumps(pin, indent=2) + "\n")
+    (folder / "release.json").write_text(json.dumps(pin | {"tables": hashes}, indent=2) + "\n")
 
 
 def main():

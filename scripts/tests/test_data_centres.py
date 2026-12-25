@@ -2,6 +2,7 @@ import csv
 import gzip
 import hashlib
 import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,6 +34,12 @@ class DataCentres(unittest.TestCase):
         ])
         self.assertEqual(tables["4"], [bytes(ip) for ip in ([1, 0, 0, 0], [1, 0, 2, 0], [1, 0, 4, 0], [1, 0, 5, 0])])
         self.assertEqual(tables["6"], [bytes.fromhex("20010db800000000"), bytes.fromhex("20010db800010000")])
+
+    def test_the_checked_in_tables_match_their_recorded_hashes(self):
+        pin = json.loads((data_centres.FOLDER / "release.json").read_text())
+        for name in ("ipv4.bin", "ipv6.bin"):
+            table = (data_centres.FOLDER / name).read_bytes()
+            self.assertEqual(hashlib.sha256(table).hexdigest(), pin["tables"][name], name)
 
     def test_ranges_that_cannot_be_searched_are_refused(self):
         for rows in (
