@@ -1654,6 +1654,8 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         service.fleets.admit(id, binding)?;
         service.neighbours.lock().unwrap().connected(id);
         let offer = Offer {
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),

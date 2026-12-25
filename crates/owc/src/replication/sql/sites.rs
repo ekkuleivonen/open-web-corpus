@@ -632,10 +632,7 @@ impl Replication {
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
                 remaining.insert(
                     key.clone(),
-                    (
-                        board.ask_first(Job::Index, key.as_bytes()).into_iter(),
-                        None,
-                    ),
+                    (board.read_indexers(key.as_bytes()).into_iter(), None),
                 );
             }
         }

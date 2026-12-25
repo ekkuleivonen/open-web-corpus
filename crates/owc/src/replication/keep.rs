@@ -78,8 +78,12 @@ impl View {
         owc_ranking::repair_order(ranks, &own.to_string()).map(ids)
     }
 
+    pub(super) fn read_indexers(&self, key: &[u8]) -> Vec<EndpointId> {
+        ids(owc_ranking::read_order(&self.board, Job::Index, key))
+    }
+
     pub(super) fn has_holders(&self) -> bool {
-        self.board.iter().any(|offer| offer.weight(Job::Index) > 0)
+        !owc_ranking::peers_for_everything(&self.board, Job::Index).is_empty()
     }
 
     pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, u64>) -> bool {
@@ -136,6 +140,8 @@ pub(super) fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId)
 fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     let mut board: Board = (1..=6)
         .map(|i| Offer {
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
             fleet: "fleet".into(),

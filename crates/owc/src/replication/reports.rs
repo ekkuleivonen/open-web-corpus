@@ -465,6 +465,8 @@ impl Replication {
                         cpu_millicores: c.cpu_millicores.unwrap_or_default(),
                         memory_bytes: c.memory_bytes.unwrap_or_default(),
                         renders_pages: report.renders_pages(),
+                        holds_archive: report.holds(HOLDS_ARCHIVE),
+                        holds_index: report.holds(HOLDS_INDEX),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })

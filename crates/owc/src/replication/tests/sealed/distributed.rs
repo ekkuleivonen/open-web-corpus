@@ -173,6 +173,8 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     .await;
     let mut offers = offers(&board);
     offers.push(owc_ranking::Offer {
+        holds_archive: None,
+        holds_index: None,
         no_answer: false,
         id: reader.id().to_string(),
         fleet: reader.id().to_string(),
@@ -306,7 +308,7 @@ async fn an_empty_board_allows_metadata_but_never_reads_the_askers_captures() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops() -> Result<()> {
+async fn a_question_skips_empty_peers_and_counts_an_indexer_that_stops() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let reader = with_board(Peer::new(&net, &lookup).await, &[], &net, &lookup).await?;
@@ -318,23 +320,41 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
         peers.insert(peer.id(), (peer, store));
     }
     let order = reader.service.keep.indexers(SITE);
+    let sql = "SELECT count(*) FROM captures";
+    let run = start(&reader, sql).await?;
+    assert_eq!(run.workers().len(), 13);
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
     for id in &order[1..3] {
         let (peer, store) = &peers[id];
         add_capture(store, 1)?;
         build(peer, store, RowsPolicy::default()).await?;
     }
-    let sql = "SELECT count(*) FROM captures";
+    let first = &peers[&order[1]].0;
+    let second = &peers[&order[2]].0;
+    post_to(first, &reader)?;
+    for (peer, _) in peers.values() {
+        for holder in [first, second] {
+            if peer.id() != holder.id() {
+                share_report(peer, holder)?;
+            }
+        }
+    }
     let run = start(&reader, sql).await?;
-    assert_eq!(run.workers().len(), 13);
-    assert!(
-        run.status
-            .to_string()
-            .starts_with("13 of 13 peers answered")
-    );
-    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    assert_eq!(run.workers(), [first.id()]);
+    assert!(run.status.is_complete(), "{}", run.status);
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
+    post_to(second, first)?;
+    let run = start(&reader, sql).await?;
+    assert!(run.status.indexer_warning().is_some());
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
+    share_report(second, &reader)?;
+    let run = start(&reader, sql).await?;
+    assert!(run.status.is_complete(), "{}", run.status);
+    assert_eq!(run.workers().len(), 2);
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     timeout(Duration::from_secs(30), async {
         let mut run = start(&reader, sql).await?;
-        peers[&order[0]].0.router.shutdown().await?;
+        first.router.shutdown().await?;
         let error = run.next_rows().await.unwrap_err();
         let run = run
             .restart(
@@ -346,11 +366,8 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
             )
             .await
             .map_err(anyhow::Error::msg)?;
-        assert!(
-            run.status
-                .to_string()
-                .starts_with("12 of 13 peers answered")
-        );
+        assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
+        assert!(!run.status.is_complete());
         assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
         Ok(())
     })
@@ -953,6 +970,8 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
     let equal_offers: Vec<_> = board
         .iter()
         .map(|id| owc_ranking::Offer {
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
@@ -1105,6 +1124,8 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
     let equal_offers: Vec<_> = [a.id(), b.id()]
         .iter()
         .map(|id| owc_ranking::Offer {
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
