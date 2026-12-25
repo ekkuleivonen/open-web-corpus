@@ -865,10 +865,9 @@ impl Start {
                 None => network.initialise(stage.path()),
             }
             .map_err(|e| e.to_string())?;
-            replace::install(data, existing.as_ref(), Some(stage), set_aside).await?;
-            if let Some(done) = handover {
-                done.finish(false);
-            }
+            let announced =
+                replace::install(data, existing.as_ref(), Some(stage), set_aside).await?;
+            super::computers::finish_handover(handover, announced, false);
             drop(setup_lock);
             saved
         };

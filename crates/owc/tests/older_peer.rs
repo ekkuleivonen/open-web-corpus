@@ -295,8 +295,12 @@ async fn a_peer_that_cannot_start_keeps_its_files_until_discard_is_explicit() {
     assert!(refused.contains(&folder.display().to_string()), "{refused}");
     assert!(refused.contains("crawls and saved views"), "{refused}");
     assert_eq!(before, warcs(&folder));
-    computer
-        .run(&["peer", "delete", "--yes", "--discard"])
+    let (deleted, _, message) = computer
+        .command(&["peer", "delete", "--yes", "--discard"])
         .await;
+    assert!(
+        deleted && message.contains("until its report expires"),
+        "{message}"
+    );
     assert!(!folder.exists());
 }

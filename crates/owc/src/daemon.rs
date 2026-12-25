@@ -933,10 +933,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 Response::error(ErrorCode::InvalidRequest, SOLO_REFUSAL)
             } else {
                 match request.peer_id.and_then(|id| id.parse().ok()) {
-                    Some(id) => match discovery.replication.fleets.remove(id) {
-                        Ok(()) => {
+                    Some(id) => match discovery.replication.fleets.announce_removal(id).await {
+                        Ok(confirmed) => {
                             tracing::info!(peer = %id, "peer removed from the fleet");
-                            Response::removed()
+                            Response::removed(confirmed)
                         }
                         Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
                     },

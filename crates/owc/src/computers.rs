@@ -18,7 +18,6 @@ use super::{replace, setup::Start, setup::ask_confirm};
 
 const LIMIT: Duration = Duration::from_secs(600);
 const STALLED: Duration = Duration::from_secs(60);
-const TELL: Duration = Duration::from_secs(2);
 const OLDER: &str = "That computer has an older OWC. Update it, then remove it.";
 const OWN_NETWORK: &str = "My network";
 
@@ -313,14 +312,19 @@ pub(super) struct HandedOver {
     warning: Option<String>,
 }
 
-impl HandedOver {
-    pub(super) fn finish(self, steps: bool) {
-        if let Some(message) = self.warning {
-            if steps {
-                write_stdout(&json!({ "step": "copied", "message": message }).to_string());
-            } else {
-                write_stderr(&message);
-            }
+pub(super) fn finish_handover(done: Option<HandedOver>, announced: bool, steps: bool) {
+    let mut message = done.and_then(|done| done.warning).unwrap_or_default();
+    if !announced {
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        message.push_str("OWC could not confirm that another computer learnt of the deletion. Others may still show this peer as handing over pages until its report expires.");
+    }
+    if !message.is_empty() {
+        if steps {
+            write_stdout(&json!({ "step": "copied", "message": message }).to_string());
+        } else {
+            write_stderr(&message);
         }
     }
 }
@@ -344,27 +348,25 @@ fn warning(progress: &Handover) -> Option<String> {
 }
 
 impl Remove {
-    pub(super) async fn tell_fleet(folder: &Path, peer: &str) -> Result<(), String> {
+    pub(super) async fn tell_network(folder: &Path, peer: &str) -> Result<bool, String> {
         let Ok(mine) = super::probe_status(folder, super::PROBE_TIMEOUT).await else {
-            return Ok(());
+            return Ok(false);
         };
         if mine.peer_id != peer {
             return Err("This computer’s peer changed. Nothing was deleted.".into());
         }
-        if !mine.removed.contains(&mine.peer_id)
-            && mine.fleet_ids.iter().any(|(id, fleet)| {
-                id != peer && *fleet == mine.fleet_id && !mine.removed.contains(id)
-            })
+        if mine.removed.contains(&mine.peer_id)
+            || !mine
+                .fleet_ids
+                .keys()
+                .any(|id| id != peer && !mine.removed.contains(id))
         {
-            Client::connect(folder)
-                .await
-                .map_err(|e| e.to_string())?
-                .remove(mine.peer_id)
-                .await
-                .map_err(|e| e.to_string())?;
-            sleep(TELL).await;
+            return Ok(true);
         }
-        Ok(())
+        let Ok(client) = Client::connect(folder).await else {
+            return Ok(false);
+        };
+        Ok(client.remove(mine.peer_id).await.unwrap_or(false))
     }
 
     pub(super) async fn local(
@@ -442,9 +444,7 @@ impl Remove {
             )
             .await?;
         }
-        if let Some(done) = handover {
-            done.finish(self.steps);
-        }
+        finish_handover(handover, true, self.steps);
         Ok(Some(if self.steps {
             json!({ "removed": self.peer_id }).to_string()
         } else {

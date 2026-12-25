@@ -48,6 +48,7 @@ pub const RESPONSE_BROWSER_SANDBOX: u32 = 20;
 pub const RESPONSE_VIEWS: u32 = 21;
 pub const RESPONSE_VIEW: u32 = 22;
 pub const RESPONSE_VIEWS_DELETED: u32 = 23;
+pub const RESPONSE_REMOVAL_UNCONFIRMED: u32 = 24;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 pub const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
@@ -1157,8 +1158,12 @@ impl Response {
         response
     }
 
-    pub fn removed() -> Response {
-        Response::base(RESPONSE_REMOVED)
+    pub fn removed(confirmed: bool) -> Response {
+        Response::base(if confirmed {
+            RESPONSE_REMOVED
+        } else {
+            RESPONSE_REMOVAL_UNCONFIRMED
+        })
     }
 
     pub fn stopped() -> Response {

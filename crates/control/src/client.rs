@@ -258,11 +258,12 @@ impl Client {
         }
     }
 
-    pub async fn remove(mut self, peer_id: String) -> Result<(), ClientError> {
+    pub async fn remove(mut self, peer_id: String) -> Result<bool, ClientError> {
         write_frame(&mut self.stream, &Request::remove(peer_id)).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
-            crate::protocol::RESPONSE_REMOVED => Ok(()),
+            crate::protocol::RESPONSE_REMOVED => Ok(true),
+            crate::protocol::RESPONSE_REMOVAL_UNCONFIRMED => Ok(false),
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected response kind {other} for removal"

@@ -44,10 +44,20 @@ class DeletePeer(RankedWorld):
         self.world.owc(here, 'peer', 'stop')
         self.world.owc(other, 'peer', 'start')
         deleted = self.world.owc(here, 'peer', 'delete', '--yes')
+        self.assertNotIn('could not confirm', deleted)
         self.assertIn('Only one copy', deleted)
         self.assertIn('1 site (big.test)', deleted)
         self.assertTrue(self.files(other))
         self.wait_for_count(other, query, 1, timeout=30)
+        deadline = time.monotonic() + 5
+        while True:
+            board = json.loads(self.world.owc(other, 'board', '--json'))['board']
+            if ids[here] not in {row['peerId'] for row in board}:
+                break
+            self.assertLess(time.monotonic(), deadline, board)
+            time.sleep(0.1)
+        answer = self.world.owc(other, 'sql', '--require-complete', query)
+        self.assertEqual(answer.splitlines()[1].strip(), '1')
 
 
 class DeleteWithOneCopy(RankedWorld):
@@ -71,4 +81,11 @@ class DeleteWithOneCopy(RankedWorld):
         self.assertIn('Only one copy', deleted)
         self.assertIn('1 site (big.test)', deleted)
         self.assertTrue(self.files(other))
+        deadline = time.monotonic() + 5
+        while True:
+            board = json.loads(self.world.owc(other, 'board', '--json'))['board']
+            if ids[here] not in {row['peerId'] for row in board}:
+                break
+            self.assertLess(time.monotonic(), deadline, board)
+            time.sleep(0.1)
         self.wait_for_count(other, "SELECT count(*) FROM captures WHERE site='big.test'", 1, timeout=30)
