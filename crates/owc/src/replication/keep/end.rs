@@ -136,7 +136,7 @@ impl Replication {
                     } else if !downstream(&ranks, peer, own) {
                         return Ok(None);
                     }
-                    s.take_seal(&name, file).map(Some)
+                    s.take_seal(&name, file).map(|()| Some(0))
                 })
             })?;
             if taken.is_some() {

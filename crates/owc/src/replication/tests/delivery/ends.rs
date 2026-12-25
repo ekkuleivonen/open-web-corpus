@@ -72,12 +72,12 @@ async fn two_first_holders_keep_both_ends_and_count_each_capture_once() -> Resul
 }
 
 #[tokio::test]
-async fn takeover_replaces_the_writers_recovery_seal() -> Result<()> {
+async fn takeover_sets_aside_what_the_writer_sealed_on_restart() -> Result<()> {
     returning_writer(true).await
 }
 
 #[tokio::test]
-async fn takeover_discards_unconfirmed_writes_after_restart_too() -> Result<()> {
+async fn takeover_sets_aside_what_only_the_writer_saved() -> Result<()> {
     returning_writer(false).await
 }
 
@@ -128,18 +128,21 @@ async fn returning_writer(recovered: bool) -> Result<()> {
         offer_open(&a, &b).await?;
         tokio::select! {
             _=a.service.keep.dial_feeds(&a.service)=>unreachable!(),
-            result=wait_for(&source,|s|s.sealed_chunks(SITE).unwrap()==[eight,next])=>result?,
+            result=wait_for(&source,|s|s.sealed_chunks(SITE).unwrap().contains(&next))=>result?,
         }
     }
-    assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [eight, next]);
+    let files = source.with_store(|s| s.sealed_chunks(SITE))?;
+    assert_eq!(files.len(), 3);
+    assert!(files.contains(&eight) && files.contains(&next));
     let rows = source.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
-    assert_eq!(
-        rows.iter()
-            .map(|row| row.record.observed_at)
-            .collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 11]
-    );
-    counted(&a, &source, 9).await
+    let mut kept: Vec<_> = rows.iter().map(|row| row.record.observed_at).collect();
+    kept.sort();
+    let own = if recovered { 9..=9 } else { 9..=10 };
+    assert_eq!(kept, (1..=8).chain(own).chain([11]).collect::<Vec<_>>());
+    counted(&a, &source, kept.len() as u64).await?;
+    b.service.follow(SITE, a.id(), false).await?;
+    assert_eq!(copy.with_store(|s| s.verify())?, kept.len() as u64);
+    Ok(())
 }
 
 #[tokio::test]
@@ -354,7 +357,7 @@ async fn takeover_reaches_the_next_holder_after_catching_up_or_shortening() -> R
 }
 
 #[tokio::test]
-async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()> {
+async fn empty_takeover_sets_aside_the_returning_writers_file() -> Result<()> {
     for recovered in [false, true] {
         let net = Network::new(None).unwrap();
         let lookup = MemoryLookup::new();
@@ -388,7 +391,7 @@ async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()>
             (!recovered).then_some(old)
         );
         let check = async {
-            for peer in [&a, &c] {
+            for peer in [&c, &a] {
                 let board = offers(&[b.id(), peer.id()]);
                 b.service.keep.refresh(board.clone());
                 peer.service.keep.refresh(board);
@@ -406,12 +409,13 @@ async fn empty_takeover_discards_only_the_returning_writers_file() -> Result<()>
         };
         tokio::select! { _=b.service.keep.dial_feeds(&b.service)=>unreachable!(), result=check=>result? }
         assert_eq!(source.with_store(|s| s.open_chunk(SITE)), Some(new));
-        assert!(source.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
-        assert_eq!(source.with_store(|s| s.verify())?, 1);
-        let files = follower.with_store(|s| s.sealed_chunks(SITE))?;
-        assert_eq!(files.len(), 1);
-        assert_ne!(files[0].id, old.id);
-        assert_eq!(files[0].hash, old.hash);
+        assert_eq!(source.with_store(|s| s.verify())?, 2);
+        for store in [&source, &follower] {
+            let files = store.with_store(|s| s.sealed_chunks(SITE))?;
+            assert_eq!(files.len(), 1);
+            assert_ne!(files[0].id, old.id);
+            assert_eq!(files[0].hash, old.hash);
+        }
     }
     Ok(())
 }
@@ -478,8 +482,10 @@ async fn last_holder(expired: bool) -> Result<()> {
     assert!(source.with_store(|s| s.confirmed_past(five, &[b.id()]))?);
     assert!(!source.with_store(|s| s.confirmed_past(eight, &[b.id()]))?);
     a.service.follow(SITE, b.id(), false).await?;
-    assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [eight]);
-    assert_eq!(source.with_store(|s| s.verify())?, 8);
+    let files = source.with_store(|s| s.sealed_chunks(SITE))?;
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&eight));
+    assert_eq!(source.with_store(|s| s.verify())?, 9);
     Ok(())
 }
 

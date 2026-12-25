@@ -42,7 +42,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 |---|---|---|
 | Peers on another version | **Fixed.** They keep their places. Crawls, links, deliveries and questions try the next holder when a version differs. The returning holder catches up without a stand-in | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. A version difference alone moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
 | A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the segments it holds and ranks first for among those that answered | The ranking names the peers to ask. For now it names every peer with positive Index weight, since each could be a holder of some site. For each segment, the first indexer in line that answers then answers for it. Decided 19 December 2026. Still to consider: naming only the peers whose report says they hold data |
-| A writer that stops in an open chunk | **Fixed.** The next archiver seals its own copy. Dispatchers resume unfinished crawls separately | The writer gives up its unconfirmed tail. Another holder with extra captures sets them aside in a chunk of its own. Decided 19 December 2026 |
+| A writer that stops in an open chunk | **Fixed.** The next archiver seals its own copy. Dispatchers resume unfinished crawls separately | Any holder with extra captures, the writer included, sets them aside in a chunk of its own and passes them on. Decided 19 December 2026, and for the writer 25 December 2026 |
 | Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
 | Whether a holder may answer for a site | **Fixed.** A holder answers with what it holds and says what that covers, even just after restarting | If it has none of the site’s files, try the next holder. Decided 19 December 2026 |
 | Which holder a holder catches up from | **Fixed.** A holder starts at the top of the ranking, not at a different place each round | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
@@ -565,7 +565,7 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 If the writer stops, the next available archiver takes over. A change of archiver need not change the site’s dispatcher.
 
 - **Seal the copy on the holder taking over.** Suppose A wrote nine captures, B confirmed eight and C saved six. If A stops, B seals at eight, sends C the two missing captures and the seal, and carries on in another chunk. The ninth page may be fetched again.
-- **When A returns, it takes B’s seal.** A gives up its unconfirmed ninth capture. If another holder saved more than B, it puts the extra in a sealed chunk of its own before shortening the original.
+- **When A returns, it takes B’s seal.** A puts its unconfirmed ninth capture in a sealed chunk of its own, shortens the original to eight and passes the new chunk on. Any other holder that saved more than B does the same.
 - **A holder keeps one open chunk per segment.** If a different chunk is needed first, the writer can seal early.
 - **The sealed chunks in a segment’s archive have no fixed order.** They can come from different writers over time.
 - **Each peer numbers captures for itself.** A holder keeps the writer’s bytes exactly as they are and gives each capture its own local number, so chunks from different writers never clash. The number shows in no answer.
@@ -595,7 +595,7 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 ### What this costs
 
 - One feed per pair, with a position per active segment. Up to eight segments at a time take turns sending at most 256 KiB each. A slow peer can hold up several sites. Longer writes wait in temporary files until the holder can check and save them.
-- A crawl, capture or end note that reached only one holder is not durable. An unconfirmed capture can be lost on takeover.
+- A crawl, capture or end note that reached only one holder is not durable. It is lost if that holder’s disk is. A takeover never discards it, so a page fetched again in the meantime is kept twice, as two captures.
 - Frequent changes of archiver can mean more, smaller sealed chunks and sending the same bytes again.
 - Only indexers parse captures. Each builds all the tables for its segments.
 - During a fast crawl, questions cover only captures already indexed. At full speed, indexers had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or a big site can split into more segments so more indexers parse in parallel, as sections 6 and 15 set out.

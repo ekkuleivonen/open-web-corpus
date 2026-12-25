@@ -1,7 +1,7 @@
 use super::*;
 use crate::ArchiveChunk;
 use crate::archive::{Entry, Metadata, compress, read_entry};
-use crate::writer::{self, Input, Location, manifest, sealed, segment_dir};
+use crate::writer::{self, Input, manifest, sealed, segment_dir};
 use std::io::{Read, Write};
 
 #[derive(minicbor::Encode, minicbor::Decode)]
@@ -105,52 +105,7 @@ fn stage_file(
 }
 
 impl Change {
-    fn other_copies(
-        &self,
-        root: &Path,
-        removed: &[u8],
-    ) -> io::Result<BTreeMap<[u8; 32], (Location, u64)>> {
-        let mut copies = BTreeMap::new();
-        if self.extra.is_some() {
-            return Ok(copies);
-        }
-        let mut wanted = HashSet::new();
-        let mut input = io::Cursor::new(removed);
-        while input.position() < removed.len() as u64 {
-            if let Entry::Capture(row) =
-                read_entry(&mut input, None, Bodies::None, removed.len() as u64)?
-            {
-                wanted.insert(row.capture_id);
-            }
-        }
-        for file in writer::segment_files(root, &self.site)? {
-            if wanted.is_empty() {
-                break;
-            }
-            if file.id == self.old.id {
-                continue;
-            }
-            crate::scan_warc(&file.path, 0, Bodies::None, |row, range| {
-                if wanted.remove(&row.capture_id) {
-                    copies.insert(
-                        row.capture_id,
-                        (
-                            Location {
-                                id: file.id,
-                                start: range.start,
-                                end: range.end,
-                            },
-                            row.sequence,
-                        ),
-                    );
-                }
-                Ok(!wanted.is_empty())
-            })?;
-        }
-        Ok(copies)
-    }
-
-    fn offsets(&self, root: &Path, stage: &Path, removed: &[u8]) -> io::Result<()> {
+    fn offsets(&self, root: &Path, stage: &Path, extra: Commit) -> io::Result<()> {
         let segment = Segment::from_key(&self.site);
         let dir = root.join("parts").join(segment.dir());
         let out = stage.join("offsets");
@@ -158,7 +113,6 @@ impl Change {
         let head =
             Checkpoint::read(&dir)?.ok_or_else(|| corrupt("missing site checkpoint".into()))?;
         let end = self.prefix.map_or(0, |f| f.end);
-        let copies = self.other_copies(root, removed)?;
         let mut inputs = Builder::default();
         let mut next = 1;
         let mut last = None;
@@ -171,20 +125,14 @@ impl Change {
             while let Some((row, input)) = records.read_capture()? {
                 match input {
                     Input::Original(mut position) | Input::Followed(mut position, _) => {
-                        let mut sequence = match input {
+                        let sequence = match input {
                             Input::Followed(_, n) => n,
                             _ => row.sequence,
                         };
                         if position.id == self.old.id && position.start >= end {
-                            if let Some(extra) = self.extra {
-                                position.id = extra.id;
-                                position.start -= end;
-                                position.end -= end;
-                            } else if let Some(&other) = copies.get(&row.capture_id) {
-                                (position, sequence) = other;
-                            } else {
-                                continue;
-                            }
+                            position.id = extra.id;
+                            position.start -= end;
+                            position.end -= end;
                         }
                         position.followed(&mut output, sequence)?;
                     }
@@ -285,12 +233,12 @@ impl Store {
         }
     }
 
-    pub fn take_seal(&mut self, site: &str, file: ArchiveChunk) -> io::Result<u64> {
+    pub fn take_seal(&mut self, site: &str, file: ArchiveChunk) -> io::Result<()> {
         let readers = self.publications.clone();
         when_free(readers.as_deref(), || self.replace_archive(site, file))?
     }
 
-    fn replace_archive(&mut self, site: &str, file: ArchiveChunk) -> io::Result<u64> {
+    fn replace_archive(&mut self, site: &str, file: ArchiveChunk) -> io::Result<()> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
@@ -311,7 +259,6 @@ impl Store {
         if old.end < file.end {
             return Err(corrupt("missing archive suffix".into()));
         }
-        let keep = !self.written_here(site, file.id)?;
         let (_, mut input) = writer::resolve(&self.dir, file.id)?;
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes)?;
@@ -330,7 +277,7 @@ impl Store {
             if open.is_some() {
                 self.seal_site(site)?;
             }
-            return Ok(0);
+            return Ok(());
         }
         let stage = self.dir.join("takeover.tmp");
         remove_dir(&stage)?;
@@ -339,12 +286,8 @@ impl Store {
         } else {
             Some(stage_file(&stage, site, file.id, before, before_hash)?)
         };
-        let extra = if keep {
-            let id = self.free_archive_id(file.id)?;
-            Some(stage_file(&stage, site, id, after, blake3::hash(after))?)
-        } else {
-            None
-        };
+        let id = self.free_archive_id(file.id)?;
+        let extra = stage_file(&stage, site, id, after, blake3::hash(after))?;
         let change = Change {
             site: site.into(),
             old: Commit {
@@ -353,9 +296,9 @@ impl Store {
                 hash: old.hash,
             },
             prefix,
-            extra,
+            extra: Some(extra),
         };
-        change.offsets(&self.dir, &stage, after)?;
+        change.offsets(&self.dir, &stage, extra)?;
         let plan = stage.join("plan");
         crate::parsed::write(&plan, &change)?;
         if open.is_some() {
@@ -370,7 +313,7 @@ impl Store {
                 .insert(segment.clone(), self.recover(&segment)?);
             self.replay_filter = None;
             self.tell();
-            Ok(if keep { 0 } else { old.end - file.end })
+            Ok(())
         })();
         self.broken |= result.is_err();
         result
