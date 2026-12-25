@@ -11,6 +11,7 @@ use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
+pub const DELETING: &str = "deleting";
 const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
 const LABEL: &[u8] = b"owc:invitation:v3:";
 pub const SOLO_REFUSAL: &str = "this peer is in solo mode; start a network with `owc network create --name <name>` or join one with `owc join`";
@@ -137,6 +138,9 @@ impl Membership {
         };
         let store =
             Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
+        if dir.join(DELETING).try_exists().map_err(|e| e.to_string())? {
+            return Err("This peer is being deleted.".into());
+        }
         if saved.peer != store.peer() {
             return Err("the peer key changed while opening the store".into());
         }

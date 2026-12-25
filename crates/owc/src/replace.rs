@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use owc::display::{Theme, format_bytes, write_stderr};
-use owc::network::Membership;
+use owc::network::{DELETING, Membership};
 use owc_control::{ClientError, peer_dir, socket_path};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Value, json};
@@ -67,6 +67,40 @@ fn cleanup_stages(data: &Path) {
     }
 }
 
+pub fn finish_deletion_locked(data: &Path, expected: Option<&str>) -> Result<bool, String> {
+    let peer = peer_dir(data);
+    let marker = peer.join(DELETING);
+    if !exists(&marker)? {
+        if expected.is_some() {
+            return Err("The peer did not confirm its deletion.".into());
+        }
+        return Ok(false);
+    }
+    if peer.is_symlink() || marker.is_symlink() {
+        return Err("Cannot finish deleting a peer through a symbolic link.".into());
+    }
+    let lock = File::open(peer.join("lock")).map_err(|e| e.to_string())?;
+    lock.try_lock()
+        .map_err(|_| "This peer is still stopping. Try again when it has stopped.")?;
+    let id = Membership::load(&peer)?.0.peer.to_string();
+    if fs::read(&marker).map_err(|e| e.to_string())? != id.as_bytes()
+        || expected.is_some_and(|other| other != id)
+    {
+        return Err("The deletion was for a different peer. The files have been kept.".into());
+    }
+    let finish = || -> io::Result<()> {
+        let trash = tempfile::Builder::new()
+            .prefix(STAGE_PREFIX)
+            .tempdir_in(data)?;
+        fs::rename(&peer, trash.path().join("peer"))?;
+        File::open(data)?.sync_all()?;
+        trash.close()
+    };
+    finish().map_err(|e| format!("Could not finish deleting the peer. {e}"))?;
+    write_stderr("OWC finished deleting this computer’s peer.");
+    Ok(true)
+}
+
 pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
     cleanup_stages(data);
     let staged = owc::moving::staged_dir(data);
@@ -99,6 +133,7 @@ pub fn found(data: &Path) -> Result<Option<Found>, String> {
 }
 
 pub fn found_locked(data: &Path) -> Result<Option<Found>, String> {
+    finish_deletion_locked(data, None)?;
     recover_staged_solo_locked(data)?;
     contents(data)
 }

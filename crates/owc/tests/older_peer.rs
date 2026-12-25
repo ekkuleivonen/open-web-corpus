@@ -304,3 +304,35 @@ async fn a_peer_that_cannot_start_keeps_its_files_until_discard_is_explicit() {
     );
     assert!(!folder.exists());
 }
+
+#[tokio::test]
+async fn a_marked_peer_is_deleted_instead_of_starting_after_an_interruption() {
+    for action in ["start", "run"] {
+        let computer = Computer::with_a_capture().await;
+        let folder = peer_dir(computer.0.path());
+        let review = computer.json(&["peer", "delete", "--review"]).await;
+        let marker = folder.join("deleting");
+        let id = review["peerId"].as_str().unwrap();
+        fs::write(&marker, id).unwrap();
+        let (ok, message, error) =
+            tokio::time::timeout(Duration::from_secs(10), computer.command(&["peer", action]))
+                .await
+                .unwrap();
+        assert!(
+            ok && format!("{message}{error}").contains("finished deleting"),
+            "{message}{error}"
+        );
+        assert!(!folder.exists());
+    }
+}
+
+#[tokio::test]
+async fn a_deletion_marker_for_a_different_peer_cannot_delete_a_replacement() {
+    let computer = Computer::with_a_capture().await;
+    let folder = peer_dir(computer.0.path());
+    let before = warcs(&folder);
+    fs::write(folder.join("deleting"), "f".repeat(64)).unwrap();
+    let message = computer.refused(&["peer", "start"]).await;
+    assert!(message.contains("different peer"), "{message}");
+    assert_eq!(before, warcs(&folder));
+}

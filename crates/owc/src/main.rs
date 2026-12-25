@@ -489,6 +489,9 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
     let saved = {
         let _setup_lock = if data.try_exists().map_err(|e| e.to_string())? {
             let lock = replace::lock_setup(data)?;
+            if replace::finish_deletion_locked(data, None)? {
+                return Ok(None);
+            }
             replace::recover_staged_solo_locked(data)?;
             Some(lock)
         } else {
@@ -895,6 +898,16 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Peer { command } => match command {
             PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
+                if peer_dir
+                    .join(owc::network::DELETING)
+                    .try_exists()
+                    .map_err(|e| e.to_string())?
+                {
+                    let _lock = replace::lock_setup(&data)?;
+                    if replace::finish_deletion_locked(&data, None)? {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
                 ignore_hangup();
                 let logs = owc_logs::subscriber(&peer_dir)
                     .map_err(|error| format!("cannot open the logs: {error}"))?;
