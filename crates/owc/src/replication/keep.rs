@@ -1855,14 +1855,14 @@ impl Replication {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
+                if let Some(transfer) = copying {
+                    transfer.store(true, super::Ordering::Release);
+                }
                 if indexing || keep.archivers(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
                         .with_store(|s| inputs(s, site, !indexing))?;
                     if inventory(&files).as_bytes() == &header[17..] {
-                        if let Some(transfer) = copying {
-                            transfer.store(true, super::Ordering::Release);
-                        }
                         return Ok(true);
                     }
                 }

@@ -95,7 +95,11 @@ pub(super) enum Reply {
         damaged: Vec<String>,
         copying: Vec<String>,
     },
-    Displaced(Vec<(BTreeSet<EndpointId>, Vec<String>)>),
+    Indexer {
+        not_ready: bool,
+        displaced: Vec<(BTreeSet<EndpointId>, Vec<String>)>,
+        unsure: Vec<String>,
+    },
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),

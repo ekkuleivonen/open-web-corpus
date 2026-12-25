@@ -16,6 +16,7 @@ pub(super) struct Copying {
     transfers: Transfer,
     tables: BTreeMap<String, Transfer>,
     restarted: bool,
+    interrupted: bool,
 }
 
 impl Copying {
@@ -46,20 +47,15 @@ impl Keep {
         copying.archive = archive.then(Instant::now);
         copying.index = index.then(Instant::now);
         copying.restarted = index;
+        copying.interrupted = index;
     }
 
     pub(in crate::replication) fn copying(&self) -> [bool; 2] {
         self.copying.lock().unwrap().jobs()
     }
 
-    pub(in crate::replication) fn copying_tables(&self) -> BTreeSet<String> {
-        self.copying
-            .lock()
-            .unwrap()
-            .tables
-            .keys()
-            .cloned()
-            .collect()
+    pub(super) fn interrupted(&self) -> bool {
+        self.copying.lock().unwrap().interrupted
     }
 }
 
@@ -163,6 +159,7 @@ impl Replication {
         }
         if copying.tables.is_empty() && copying.index.is_some_and(|at| at.elapsed() >= QUIET) {
             copying.index = None;
+            copying.interrupted = false;
         }
         copying.save(&self.dir, previous);
     }

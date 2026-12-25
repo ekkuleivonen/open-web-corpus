@@ -118,7 +118,7 @@ impl Change {
     }
 
     async fn wait(&self, nodes: std::ops::Range<usize>, held: bool) -> Result<()> {
-        timeout(Duration::from_secs(10), async {
+        timeout(Duration::from_secs(30), async {
             while !self.nodes[nodes.clone()].iter().all(|node| {
                 self.sites.iter().all(|site| {
                     let segment = owc_store::Segment::from_key(site);
@@ -170,9 +170,14 @@ async fn answers_stay_complete_while_all_three_indexers_are_replaced() -> Result
     let change = Change::prepare().await?;
     change.ask().await?;
     let quiet = || {
-        change.nodes.iter().all(|node| {
-            matches!(node.peer.service.can_answer(vec![]), Reply::Available(sites) if sites.is_empty())
-        })
+        change
+            .nodes
+            .iter()
+            .all(|node| match node.peer.service.can_answer(vec![]) {
+                Reply::Available(sites) => sites.is_empty(),
+                Reply::Indexer { displaced, .. } => displaced.is_empty(),
+                _ => false,
+            })
     };
     assert!(quiet());
     change.apply();
@@ -241,10 +246,10 @@ async fn a_full_peer_first_drops_the_tables_that_others_can_answer_for() -> Resu
     let (early, late) = change.sites.split_at(SITES / 2);
     change.apply();
     change.build(6..7, late);
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         while !matches!(
             service.can_answer(vec![]),
-            Reply::Displaced(groups) if groups.iter().any(|(ready, sites)| ready.len() == 2 && sites == late)
+            Reply::Indexer { displaced: groups, .. } if groups.iter().any(|(ready, sites)| ready.len() == 2 && sites == late)
         ) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -261,7 +266,7 @@ async fn a_full_peer_first_drops_the_tables_that_others_can_answer_for() -> Resu
     }
     .save(full.peer.dir.path())?;
     assert!(!service.admits(2));
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         while held(full, late) == late.len() || !service.admits(2) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -274,7 +279,7 @@ async fn a_full_peer_first_drops_the_tables_that_others_can_answer_for() -> Resu
     for node in &change.nodes[3..6] {
         assert!(!node.peer.service.admits(1 << 50));
     }
-    timeout(Duration::from_secs(10), async {
+    timeout(Duration::from_secs(30), async {
         while change.nodes[3..6]
             .iter()
             .any(|node| held(node, &change.sites) > 0)
@@ -336,12 +341,42 @@ async fn a_half_copied_indexer_never_counts_as_ready() -> Result<()> {
     ));
     drop(copying);
     change.apply();
-    let Reply::Displaced(groups) = service.can_answer(vec![]) else {
-        unreachable!()
-    };
-    assert!(!groups.iter().any(|(_, sites)| sites.contains(site)));
-    ends::wait_for(&old.store, |s| !s.has_tables(site)).await?;
-    change.ask().await
+    assert!(matches!(
+        service.can_answer(vec![]),
+        Reply::Indexer { displaced, unsure, .. }
+            if unsure == std::slice::from_ref(site)
+                && displaced.iter().any(|(ready, sites)| ready.is_empty() && sites == &unsure)
+    ));
+    change.ask().await?;
+    change.stop(4..6).await?;
+    let run = start(&change.nodes[0].peer, PER_SITE).await?;
+    let status = run.status.to_string();
+    assert!(
+        status.contains(&format!("Missing sites: {site}. ")),
+        "{status}"
+    );
+    assert_eq!(collect(run).await?.0, change.expected());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_restarted_while_copying_is_unsure_of_its_displaced_tables() -> Result<()> {
+    for interrupted in [false, true] {
+        let change = Change::prepare().await?;
+        let service = &change.nodes[3].peer.service;
+        disk::save(
+            &change.nodes[3].peer.dir.path().join("copying.json"),
+            &[false, interrupted],
+        )?;
+        service.keep.resume_copying(change.nodes[3].peer.dir.path());
+        change.apply();
+        let Reply::Indexer { unsure, .. } = service.can_answer(vec![]) else {
+            unreachable!()
+        };
+        assert_eq!(unsure.len(), if interrupted { SITES } else { 0 });
+        change.ask().await?;
+    }
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

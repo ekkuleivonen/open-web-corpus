@@ -89,15 +89,18 @@ fn first_with_tables(
 
 fn assign(
     peers: &Arc<BTreeMap<EndpointId, Indexer>>,
-    displaced: &BTreeMap<String, BTreeSet<EndpointId>>,
+    displaced: &BTreeMap<String, [BTreeSet<EndpointId>; 2]>,
     retry_read: bool,
 ) -> (BTreeMap<EndpointId, Work>, Vec<String>) {
     let indexers = ranked(peers);
     let mut lists = BTreeMap::<EndpointId, [BTreeSet<String>; 2]>::new();
     let mut missing = Vec::new();
-    for (site, holders) in displaced {
-        let Some(reader) = first_with_tables(&indexers, site, holders) else {
+    for (site, [ready, unsure]) in displaced {
+        let sure = first_with_tables(&indexers, site, ready);
+        if sure.is_none() {
             missing.push(site.clone());
+        }
+        let Some(reader) = sure.or_else(|| first_with_tables(&indexers, site, unsure)) else {
             continue;
         };
         let usual = owc_ranking::answering_indexer(&indexers, site.as_bytes())
@@ -200,7 +203,7 @@ impl Replication {
             }
             if writer.with_store(|s| s.damaged(&site)) {
                 damaged.push(site);
-            } else if self.still_copying(&writer, &site) {
+            } else if self.still_copying(&writer, &site) || self.unsure_of(&site) {
                 copying.push(site);
             } else {
                 ready.push(site);
@@ -541,15 +544,26 @@ impl Replication {
                     peers.retain(|id| !report.unavailable.contains(id));
                     let candidates = peers.iter().map(|&id| (id, vec![])).collect();
                     let mut replies = self.sql_availability(candidates);
-                    let mut displaced = BTreeMap::<_, BTreeSet<_>>::new();
+                    let mut displaced = BTreeMap::<_, [BTreeSet<_>; 2]>::new();
+                    let mut copying = BTreeSet::new();
                     while let Some((id, _, reply)) = replies.next().await {
                         match reply {
                             Reply::Available(..) => {}
-                            Reply::Displaced(groups) => {
-                                for (holders, sites) in groups {
+                            Reply::Indexer {
+                                not_ready,
+                                displaced: groups,
+                                unsure,
+                            } => {
+                                if not_ready {
+                                    copying.insert(id);
+                                }
+                                for (ready, sites) in groups {
                                     for site in sites {
-                                        displaced.entry(site).or_default().extend(&holders);
+                                        displaced.entry(site).or_default()[0].extend(&ready);
                                     }
+                                }
+                                for site in unsure {
+                                    displaced.entry(site).or_default()[1].insert(id);
                                 }
                             }
                             _ => {
@@ -558,7 +572,11 @@ impl Replication {
                         }
                     }
                     ensure!(!peers.is_empty(), "0 of {expected} peers answered");
-                    let indexers = Arc::new(board.question(&peers));
+                    let mut indexers = board.question(&peers);
+                    for id in &peers {
+                        indexers.get_mut(id).unwrap().not_ready = copying.contains(id);
+                    }
+                    let indexers = Arc::new(indexers);
                     let retry_read = report.retry_read;
                     let (assigned, missing) =
                         blocking(move || assign(&indexers, &displaced, retry_read)).await?;

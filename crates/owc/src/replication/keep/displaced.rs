@@ -14,6 +14,7 @@ const BATCH: usize = 256;
 struct Tables {
     hashes: Vec<Hash>,
     ready: BTreeSet<EndpointId>,
+    unsure: bool,
     dropped: bool,
 }
 
@@ -38,26 +39,29 @@ impl Replication {
         let writer = self.archive_writer()?;
         let mut displaced = self.keep.displaced.lock().unwrap();
         if displaced.view.has_changed()? {
-            self.check_copies(&writer);
             let view = displaced.view.borrow_and_update().clone();
             let own = self.endpoint.id();
             let mut known = std::mem::take(&mut displaced.tables);
-            let copying = self.keep.copying_tables();
             let held = writer.with_store(|s| {
                 let mut sites = s.segments();
                 sites.retain(|segment| s.indexed(&segment.site));
                 sites
             });
-            for site in held.into_iter().map(|segment| segment.site) {
-                if !copying.contains(&site) {
-                    known.entry(site).or_default();
-                }
-            }
             let asked = view.question(&BTreeSet::new()).contains_key(&own);
+            let displaced_now = |site: &str| asked && !view.indexes(site).contains(&own);
             known.retain(|site, tables| {
                 tables.ready.clear();
-                asked && !view.indexes(site).contains(&own)
+                displaced_now(site)
             });
+            for Segment { site, .. } in held {
+                if !known.contains_key(&site) && displaced_now(&site) {
+                    let tables = Tables {
+                        unsure: self.keep.interrupted() || self.still_copying(&writer, &site),
+                        ..Default::default()
+                    };
+                    known.insert(site, tables);
+                }
+            }
             displaced.tables = known;
         }
         Ok(read(&mut displaced.tables))
@@ -68,24 +72,39 @@ impl Replication {
             .unwrap_or(false)
     }
 
+    pub(in crate::replication) fn unsure_of(&self, site: &str) -> bool {
+        self.displaced(|sites| sites.get(site).is_some_and(|tables| tables.unsure))
+            .unwrap_or(false)
+    }
+
     pub(in crate::replication) fn displaced_tables(&self) -> Result<Reply> {
         let writer = self.archive_writer()?;
         let mut groups = BTreeMap::<BTreeSet<EndpointId>, Vec<String>>::new();
+        let mut unsure = Vec::new();
         self.displaced(|sites| {
             writer.with_store(|s| {
                 for (site, tables) in sites {
                     let mut ready = tables.ready.clone();
                     if !tables.dropped && s.indexed(site) && !s.damaged(site) {
-                        ready.insert(self.endpoint.id());
+                        if tables.unsure {
+                            unsure.push(site.clone());
+                        } else {
+                            ready.insert(self.endpoint.id());
+                        }
                     }
                     groups.entry(ready).or_default().push(site.clone());
                 }
             })
         })?;
-        Ok(if groups.is_empty() {
+        let not_ready = self.keep.copying()[1];
+        Ok(if groups.is_empty() && !not_ready {
             Reply::Available(Vec::new())
         } else {
-            Reply::Displaced(groups.into_iter().collect())
+            Reply::Indexer {
+                not_ready,
+                displaced: groups.into_iter().collect(),
+                unsure,
+            }
         })
     }
 
