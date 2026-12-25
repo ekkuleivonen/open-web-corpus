@@ -25,7 +25,7 @@ const AGREEING_DAYS: u8 = 3;
 const SETTLING: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub(super) struct DiskLevel {
     file_system: u64,
     slow: Option<bool>,
@@ -157,9 +157,13 @@ impl Replication {
         };
         let median = measure(&self.dir).await;
         let slow = median.as_ref().ok().map(|&median| median >= FAST);
-        let mut level = self.disk_level.lock().unwrap();
-        level.add(file_system, day, slow);
-        disk::save(&self.dir.join(FILE), &*level)?;
+        let level = {
+            let mut level = self.disk_level.lock().unwrap();
+            level.add(file_system, day, slow);
+            *level
+        };
+        let path = self.dir.join(FILE);
+        spawn_blocking(move || disk::save(&path, &level)).await??;
         tracing::info!(median = ?median?, slow = level.slow, "tested the disk");
         Ok(())
     }
