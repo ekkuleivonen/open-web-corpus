@@ -610,7 +610,6 @@ impl Keep {
         .await;
         let offer = (id, site.to_owned());
         if reply.is_ok() {
-            self.unconfirmed.lock().unwrap().remove(&offer);
             self.warned.lock().unwrap().remove(&offer);
         } else if handover {
             self.unconfirmed.lock().unwrap().insert(offer.clone());
@@ -649,7 +648,7 @@ impl Keep {
             return;
         };
         let offer = (id, site.to_owned());
-        if !self.unconfirmed.lock().unwrap().contains(&offer) {
+        if !self.unconfirmed.lock().unwrap().remove(&offer) {
             return;
         }
         let ranks = self.archivers(site);
@@ -659,14 +658,13 @@ impl Keep {
                 .archive_writer()
                 .is_ok_and(|w| w.with_store(|s| s.has_site(site) && !s.transient(site)))
         {
-            self.unconfirmed.lock().unwrap().remove(&offer);
             return;
         }
         let request = FrontierRequest::ArchiveOffer(site.to_owned());
         let _ = self.offer_files(peer, id, site, request, turn).await;
     }
 
-    async fn repeat_offers(&self, peer: &Replication) {
+    pub(super) async fn repeat_offers(&self, peer: &Replication) {
         let mut retry = tokio::time::interval(Duration::from_secs(10));
         let mut active = stream::FuturesUnordered::new();
         let mut repeating = BTreeSet::<(Option<EndpointId>, String)>::new();
@@ -691,13 +689,13 @@ impl Keep {
                         Some(id) => Some(peer.requests.place(id, Place::Handover).now_or_never()?),
                         None => None,
                     };
-                    while let Some(site) = sites.pop_first() {
-                        let offer = (id, site);
-                        if repeating.insert(offer.clone()) {
-                            return Some((offer, turn));
-                        }
-                    }
-                    None
+                    let site = sites
+                        .iter()
+                        .find(|site| !repeating.contains(&(id, (*site).clone())))?;
+                    let offer = (id, site.clone());
+                    sites.remove(&offer.1);
+                    repeating.insert(offer.clone());
+                    Some((offer, turn))
                 });
                 let Some((offer, turn)) = next else { break };
                 active.push(async move {
