@@ -294,7 +294,8 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
 }
 
 #[tokio::test]
-async fn a_new_plan_or_step_moves_an_archive_only_after_every_holder_confirms() -> Result<()> {
+async fn a_new_plan_step_or_number_of_copies_moves_an_archive_only_after_every_holder_confirms()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -302,28 +303,30 @@ async fn a_new_plan_or_step_moves_an_archive_only_after_every_holder_confirms() 
     let keep = &a.service.keep;
     let mut ids = vec![a.id()];
     ids.extend((0..3).map(|_| SecretKey::generate().public()));
-    let board = |own_step, total| {
+    let board = |own_step, other_step, total| {
         let mut board = offers(&ids);
         for offer in &mut board {
             offer.storage = 1 << 41;
             offer.cpu_millicores = 8000;
             offer.memory_bytes = 32 << 30;
-            offer.reliability_step = Some(3);
+            offer.reliability_step = Some(other_step);
             offer.total_step = total;
         }
         board[0].reliability_step = Some(own_step);
         board
     };
     let total = Some(262);
-    for (n, before, after) in [
-        (0, board(1, None), board(1, total)),
-        (1, board(3, total), board(1, total)),
+    for (n, before, copies, after) in [
+        (0, board(1, 3, None), 3, board(1, 3, total)),
+        (1, board(3, 3, total), 3, board(1, 3, total)),
+        (2, board(1, 1, total), 4, board(1, 3, total)),
     ] {
         keep.refresh(before.clone());
         let site = (0..100)
             .map(|site| format!("plan-{n}-{site}.com"))
             .find(|site| keep.archivers(site).contains(&a.id()))
             .unwrap();
+        assert_eq!(keep.archivers(&site).len(), copies);
         let capture = prepare_capture(&store, &format!("https://{site}/"), 1);
         store.with_store(|s| s.archive_group(&[capture]))?;
         store.with_store(|s| s.seal())?;
