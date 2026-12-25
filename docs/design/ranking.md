@@ -544,7 +544,7 @@ When a search asks a second question to count captures, the answer keeps warning
 
 One silent current root archiver and one silent displaced archiver can still hide a split if the other current archivers both came back with copies from before it. We accept that gap to avoid warning for most sites whenever two computers are off. When the displaced archiver returns it passes on the signed count.
 
-**While a peer is leaving,** a question that reads the collection is incomplete until the peer says it has handed over its last site. This includes named sites, because the asker cannot tell which sites the peer still holds. The leaving peer is outside every ranking and adds nothing to the expected replies. The answer says how many computers are still handing over pages. If every peer has answered and every known capture is indexed, the desktop still marks the answer as partial and leaves a tile empty. A removal, an expired report or a new offer of storage also ends the warning.
+**While a peer is leaving,** a question that reads the collection is incomplete until the peer says it has handed over its last site. This includes named sites, because the asker cannot tell which sites the peer still holds. The leaving peer is outside every ranking and adds nothing to the expected replies. The answer says how many computers are still handing over pages. The desktop marks the answer as partial and leaves a tile empty even if every peer answered. If indexing is also behind, another tile pulses. A removal, an expired report or a new offer of storage also ends the warning.
 
 ### What a tool does
 

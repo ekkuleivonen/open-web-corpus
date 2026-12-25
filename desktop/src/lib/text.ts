@@ -27,3 +27,8 @@ export function elapsed(ms: number) {
 export function networkLabel(name: string, id: string) {
   return name === id.slice(0, 12) ? "Unnamed network" : name;
 }
+
+export function coverageWarnings(coverage: string): string | null {
+  const warnings = coverage.match(/\d+ computers? (?:is|are) still handing over [^.]+\.|Some computers that keep this site didn’t answer[^.]*\./g);
+  return warnings?.join(" ") ?? null;
+}

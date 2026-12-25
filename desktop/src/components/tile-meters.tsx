@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { count, formatNumber } from "@/lib/text";
+import { count, coverageWarnings, formatNumber } from "@/lib/text";
 import { litTiles } from "@/lib/tiles";
 
 export type CrawlTileMeterProps = {
@@ -208,7 +208,7 @@ export function parseCoverageMetrics(rawCoverage: string, indexingUncertain: boo
   };
 }
 
-function coverageWarnings(metrics: CoverageMetrics) {
+function coverageState(metrics: CoverageMetrics) {
   const hasMissingPeers =
     (metrics.expectedPeers !== null &&
       metrics.expectedPeers > 0 &&
@@ -221,14 +221,15 @@ function coverageWarnings(metrics: CoverageMetrics) {
       metrics.readyCaptures !== null &&
       metrics.readyCaptures < metrics.archivedCaptures);
 
-  return { hasIndexingGap, warningTone: hasMissingPeers || (metrics.uncertain && !hasIndexingGap) };
+  const warningTone = hasMissingPeers || (metrics.uncertain && (!hasIndexingGap || coverageWarnings(metrics.detail) !== null));
+  return { hasIndexingGap, warningTone };
 }
 
 function computeCoverageTiles(
   metrics: CoverageMetrics,
   totalTiles: number,
 ): { solidTiles: number; pulsingTiles: number; emptyTiles: number } {
-  const { hasIndexingGap, warningTone } = coverageWarnings(metrics);
+  const { hasIndexingGap, warningTone } = coverageState(metrics);
   if (metrics.archivedCaptures !== null && metrics.archivedCaptures > 0 && metrics.readyCaptures !== null) {
     const captureRatio = Math.min(1, Math.max(0, metrics.readyCaptures / metrics.archivedCaptures));
     const peerRatio =
@@ -281,7 +282,7 @@ export function CoverageStamp({
   className?: string;
 }) {
   const { solidTiles, pulsingTiles } = computeCoverageTiles(metrics, tiles);
-  const { hasIndexingGap, warningTone } = coverageWarnings(metrics);
+  const { hasIndexingGap, warningTone } = coverageState(metrics);
 
   const capturesLabel =
     metrics.readyCaptures !== null && metrics.archivedCaptures !== null && metrics.archivedCaptures > 0

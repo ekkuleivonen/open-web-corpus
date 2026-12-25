@@ -1,6 +1,6 @@
 import type { CoverageMetrics } from "@/components/tile-meters";
 import type { OmniboxReply, QueryResult } from "@/lib/control";
-import { count, formatNumber } from "@/lib/text";
+import { count, coverageWarnings, formatNumber } from "@/lib/text";
 
 export type PageTab = "content" | "links" | "rows";
 
@@ -238,11 +238,6 @@ export type CoverageSummary = {
   uncertain: boolean;
   metrics: CoverageMetrics;
 };
-
-function coverageWarnings(coverage: string): string | null {
-  const warnings = coverage.match(/\d+ computers? (?:is|are) still handing over [^.]+\.|Some computers that keep this site didn’t answer[^.]*\./g);
-  return warnings?.join(" ") ?? null;
-}
 
 export function formatCoverage(reply: OmniboxReply): CoverageSummary {
   const uncertain =
