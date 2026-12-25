@@ -2117,7 +2117,7 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     assert!(!a.service.fleets.removed(a.id()));
     fs::remove_dir(&marker)?;
     assert!(matches!(leaving.request(Delete).await, Decision::Deleting(h, _) if h.one_copy == 1));
-    assert!(crate::network::deleting(a.dir.path(), &a.id().to_string()).unwrap());
+    assert_eq!(fs::read_to_string(marker)?, a.id().to_string());
     Ok(())
 }
 
@@ -2129,12 +2129,13 @@ async fn a_disconnect_during_the_final_check_prevents_the_marker() -> Result<()>
     let (_source, _) = sealed_sites(&a, 1)?;
     let mut leaving = a.service.leave(a.id()).await.unwrap();
     a.service.keep.refresh(offers(&[]));
-    let mut connected = true;
     let closed = std::future::poll_fn(|_| {
-        if std::mem::take(&mut connected) {
-            std::task::Poll::Pending
-        } else {
+        if fs::read_dir(a.dir.path()).unwrap().flatten().any(|entry| {
+            fs::read(entry.path()).is_ok_and(|bytes| bytes == a.id().to_string().as_bytes())
+        }) {
             std::task::Poll::Ready(())
+        } else {
+            std::task::Poll::Pending
         }
     });
     let reply = leaving.request_on(Discard, closed).await;

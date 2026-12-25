@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { Mail } from "lucide-react";
 import { type ReactNode, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { autoOpen } from "@/app/session";
@@ -5,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Problem } from "@/features/computers/parts";
 import type { connectionState } from "@/features/network/connection-state";
 import { useChangeConnection, type useChoices } from "@/features/network/queries";
-import { DeletePeer, Heading, JoinNetwork, MessagePage, SetupPage, WaitingPage } from "@/features/network/setup";
+import { DeletePeer, FinishDeletion, Heading, JoinNetwork, MessagePage, SetupPage, WaitingPage } from "@/features/network/setup";
 import { RunPeerAction } from "@/features/peer/peer-action";
 import type { useStatus } from "@/features/peer/queries";
 import { control, type Choices } from "@/lib/control";
@@ -32,6 +33,25 @@ export function StartPage({ choices, status, state }: Props) {
     <Trouble choices={choices.data} status={status} state={state} />
   ) : (
     <SetUp choices={choices.data} />
+  );
+}
+
+function CheckDeletion({ children, generation }: { children: ReactNode; generation: number }) {
+  const review = useQuery({
+    queryKey: ["review-delete", generation],
+    queryFn: control.reviewDelete,
+    networkMode: "always",
+    retry: false,
+    gcTime: 0,
+  });
+  if (review.isPending) return <WaitingPage>Checking this computer…</WaitingPage>;
+  if (!review.data?.interrupted) return children;
+  return (
+    <MessagePage>
+      <Heading>Deletion interrupted</Heading>
+      <FinishDeletion review={review.data} />
+      <Button variant="outline" onClick={() => void review.refetch()}>Check again</Button>
+    </MessagePage>
   );
 }
 
@@ -64,7 +84,7 @@ function SetUp({ choices }: { choices: Choices }) {
         </JoinNetwork>
       </SetupPage>
     );
-  return (
+  const setup = (
     <Stuck title="OWC isn’t set up on this computer" error={change.error}>
       <Button variant="outline" onClick={start}>
         Set it up
@@ -75,6 +95,7 @@ function SetUp({ choices }: { choices: Choices }) {
       </Button>
     </Stuck>
   );
+  return change.error ? <CheckDeletion generation={generation}>{setup}</CheckDeletion> : setup;
 }
 
 function Trouble({ choices, status, state }: Omit<Props, "choices"> & { choices: Choices }) {
@@ -117,14 +138,16 @@ function Trouble({ choices, status, state }: Omit<Props, "choices"> & { choices:
         </Button>
       </Stuck>
     );
-  if (state === "local-stopped")
-    return (
+  if (state === "local-stopped") {
+    const stopped = (
       <Stuck title="OWC is stopped" error={change.error}>
         <Button variant="outline" onClick={() => run("start")}>
           Start it
         </Button>
       </Stuck>
     );
+    return choices.selected?.ssh ? stopped : <CheckDeletion generation={generation}>{stopped}</CheckDeletion>;
+  }
   if (state === "update-app")
     return (
       <Stuck title="Update the app" error={null}>

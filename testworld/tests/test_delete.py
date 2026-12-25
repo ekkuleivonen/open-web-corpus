@@ -94,7 +94,7 @@ class DeleteWithOneCopy(RankedWorld):
 class InterruptedDeletion(RankedWorld):
     world = World(peers=0, open_peers=2, auto_start=False)
 
-    def test_start_finishes_deletion_when_the_command_or_the_peer_died_after_the_marker(self):
+    def test_deletion_waits_for_confirmation_when_the_command_or_the_peer_died_after_the_marker(self):
         ids, _ = self.predict(['big.test'], age=3)
         first, second = self.world.peers
         self.world.owc(first, 'crawl', 'http://big.test/', '--limit', '1')
@@ -121,9 +121,17 @@ with subprocess.Popen(args) as command:
     if sys.argv[2] == 'peer':
         os.kill(daemon, signal.SIGKILL)
     assert command.wait(timeout=5) != 0
-    assert marker.read_text().split()[0] == sys.argv[3]
+    assert marker.read_text() == sys.argv[3]
 ''', self.root, 'command' if peer == first else 'peer', ids[peer])
             self.assertTrue(self.world.wait_until_owc_is_gone(peer))
             self.assertTrue(self.files(peer))
-            self.assertIn('finished deleting', self.world.owc(peer, 'peer', 'start'))
+            code, message = self.world.run_owc(peer, ['peer', 'start'])
+            self.assertNotEqual(code, 0)
+            self.assertIn('To finish, run `owc peer delete`.', message)
+            code, message = self.world.run_owc(peer, ['peer', 'delete'])
+            self.assertNotEqual(code, 0)
+            self.assertIn('confirm', message)
+            self.assertIn('standard WARC', message)
+            self.assertTrue(self.files(peer))
+            self.world.owc(peer, 'peer', 'delete', '--yes')
             run('docker', 'exec', container, 'test', '!', '-e', self.root)

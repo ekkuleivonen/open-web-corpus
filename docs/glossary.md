@@ -8,7 +8,7 @@
 
 **Move** — What happens when a computer changes network. It gets a new peer ID, and the captures its fleet fetched are signed again and delivered through the new network’s ranking. Captures other fleets fetched stay in the network it leaves. In the desktop app all your computers move together.
 
-**Leaving peer** — A peer that offers no storage while a command hands its pages over for deletion. Every ranking leaves it out. Its files stay in place until deletion. If the command stops before the peer marks itself for deletion, it offers storage again with its previous limits. Once marked, it finishes deleting itself when OWC next starts there.
+**Leaving peer** — A peer that offers no storage while a command hands its pages over for deletion. Every ranking leaves it out. Its files stay in place until deletion. If the command stops before the peer marks itself for deletion, it offers storage again with its previous limits. If deletion stops after the peer marks itself, it waits for the person to decide whether to finish deleting it or keep a restored folder.
 
 **Handover** — Passing each segment to its current archivers. A displaced holder waits for every current archiver to confirm all its sealed chunks by hash. When deleting a peer, one freshly confirmed copy elsewhere for each segment is enough. A leaving peer cannot confirm a copy. Until the leaving peer reports that every holder has confirmed, answers about the collection can be incomplete.
 

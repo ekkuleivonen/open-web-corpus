@@ -1,7 +1,6 @@
 use std::fs;
 use std::io;
 use std::num::{NonZeroU32, NonZeroU64};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
@@ -14,17 +13,19 @@ use serde::{Deserialize, Serialize};
 const FILE: &str = "network.json";
 pub const DELETING: &str = "deleting";
 
-pub fn deletion_marker(dir: &Path, id: &str) -> io::Result<String> {
-    let folder = fs::metadata(dir)?;
-    Ok(format!("{id} {} {}", folder.dev(), folder.ino()))
+pub fn interrupted_deletion(dir: &Path) -> String {
+    format!(
+        "This peer was being deleted when OWC stopped. To finish, run `owc peer delete`. If you restored this folder and want to keep it, remove only the file {} and start the peer again.",
+        dir.join(DELETING).display()
+    )
 }
 
-pub fn deleting(dir: &Path, id: &str) -> Result<bool, String> {
-    let marker = fs::read_to_string(dir.join(DELETING)).map_err(|e| e.to_string())?;
-    if marker.split_whitespace().next() != Some(id) {
-        return Err("The deletion was for a different peer. The files have been kept.".into());
+pub fn check_deletion(dir: &Path) -> Result<(), String> {
+    let marker = dir.join(DELETING);
+    if marker.try_exists().map_err(|e| e.to_string())? || marker.is_symlink() {
+        return Err(interrupted_deletion(dir));
     }
-    Ok(marker == deletion_marker(dir, id).map_err(|e| e.to_string())?)
+    Ok(())
 }
 
 const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
@@ -146,6 +147,7 @@ impl Membership {
     }
 
     pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
+        check_deletion(dir)?;
         let (saved, key) = Self::load(dir)?;
         let policy = ArchivePolicy {
             max_age: saved.network.protection.max_age(),
@@ -153,11 +155,7 @@ impl Membership {
         };
         let store =
             Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
-        if dir.join(DELETING).try_exists().map_err(|e| e.to_string())?
-            && deleting(dir, &saved.peer.to_string())?
-        {
-            return Err("This peer is being deleted.".into());
-        }
+        check_deletion(dir)?;
         if saved.peer != store.peer() {
             return Err("the peer key changed while opening the store".into());
         }

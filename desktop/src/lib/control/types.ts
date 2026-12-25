@@ -239,7 +239,7 @@ export type Replaces = {
   archiveFolder: string | null;
 };
 
-export type DeleteReview = Replaces & { fingerprint: string };
+export type DeleteReview = Replaces & { fingerprint: string; interrupted?: string | null };
 
 export type Member = Scope & { fleetId: string; peerId: string };
 export type PeerIcon = "Laptop" | "Desktop" | "Server" | "Cloud VM" | "Other";

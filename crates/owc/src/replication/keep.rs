@@ -1215,14 +1215,15 @@ impl Keep {
             if result.without_copy == 0 {
                 peer.fleets
                     .while_member(requester, || {
-                        let marker = crate::network::deletion_marker(&peer.dir, &id)
-                            .map_err(|e| e.to_string())?;
-                        if closed.now_or_never().is_some() {
-                            return Err("The connection was lost.".into());
-                        }
-                        owc_keys::replace_private(
+                        owc_keys::replace_private_if(
                             &peer.dir.join(crate::network::DELETING),
-                            marker.as_bytes(),
+                            id.as_bytes(),
+                            || {
+                                if closed.now_or_never().is_some() {
+                                    return Err(io::Error::other("The connection was lost."));
+                                }
+                                Ok(())
+                            },
                         )
                         .map_err(|e| format!("Could not save the deletion. {e}"))
                     })

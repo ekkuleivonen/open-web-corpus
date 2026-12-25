@@ -12,7 +12,7 @@ import { Row } from "@/features/computers/parts";
 import { useComputers } from "@/features/computers/list";
 import { confirmedLimits } from "@/features/network/contribution";
 import { replacingPeer, useChangeConnection } from "@/features/network/queries";
-import { control, type SetupInput, type SetupReview } from "@/lib/control";
+import { control, type DeleteReview, type SetupInput, type SetupReview } from "@/lib/control";
 import { handoverProblem, handoverProgress, useStep } from "@/features/computers/steps";
 
 function Page({ className, children }: { className: string; children: ReactNode }) {
@@ -267,6 +267,27 @@ function InvitationInput({
   );
 }
 
+export function FinishDeletion({ review }: { review: DeleteReview }) {
+  const change = useChangeConnection(replacingPeer);
+  return (
+    <>
+      <p className="whitespace-pre-line wrap-anywhere select-text">{review.interrupted}</p>
+      {change.error && <p role="alert">{String(change.error)}</p>}
+      <Button
+        variant="destructive"
+        disabled={change.isPending}
+        onClick={() => change.mutate(async () => {
+          const choices = await control.deletePeer(review.fingerprint, false);
+          autoOpen.set(false);
+          return choices;
+        })}
+      >
+        {change.isPending ? "Deleting…" : "Finish deleting"}
+      </Button>
+    </>
+  );
+}
+
 export function DeletePeer({ close }: { close: () => void }) {
   const change = useChangeConnection(replacingPeer);
   const { computers } = useComputers();
@@ -282,6 +303,7 @@ export function DeletePeer({ close }: { close: () => void }) {
   const stalled = handoverProblem(change.error);
   const error = stalled ? null : (change.error ?? review.error);
   const step = useStep("", change.isPending);
+  if (found?.interrupted) return <FinishDeletion review={found} />;
   const remove = (discard: boolean) =>
     change.mutate(async () => {
       const choices = await control.deletePeer(found!.fingerprint, discard);

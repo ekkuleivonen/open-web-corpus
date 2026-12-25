@@ -468,6 +468,9 @@ impl Remove {
     async fn review(&self, ssh: &str) -> Result<Value, String> {
         let review = owc_there(ssh, "peer delete --review").await?;
         let review: Value = serde_json::from_slice(&review).map_err(|_| remote::INVALID)?;
+        if let Some(message) = review["interrupted"].as_str() {
+            return Err(format!("On {ssh}: {message}"));
+        }
         if review["kind"] == "unreadable" {
             return Err(replace::UNREADABLE.into());
         }

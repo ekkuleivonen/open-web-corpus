@@ -305,85 +305,114 @@ async fn a_peer_that_cannot_start_keeps_its_files_until_discard_is_explicit() {
     assert!(!folder.exists());
 }
 
-#[tokio::test]
-async fn reviewing_a_marked_peer_leaves_every_file_in_place() {
+async fn marked_peer() -> (Computer, Value) {
     let computer = Computer::with_a_capture().await;
-    let folder = peer_dir(computer.0.path());
-    let before = warcs(&folder);
     let review = computer.json(&["peer", "delete", "--review"]).await;
+    let folder = peer_dir(computer.0.path());
     let id = review["peerId"].as_str().unwrap();
-    fs::write(
-        folder.join("deleting"),
-        owc::network::deletion_marker(&folder, id).unwrap(),
-    )
-    .unwrap();
-    assert_eq!(computer.json(&["peer", "delete", "--review"]).await, review);
-    assert_eq!(before, warcs(&folder));
-    assert!(folder.join("deleting").is_file());
+    fs::write(folder.join("deleting"), id).unwrap();
+    (computer, review)
 }
 
 #[tokio::test]
-async fn a_restored_copy_of_a_marked_folder_can_start_and_be_deleted_normally() {
-    let computer = Computer::with_a_capture().await;
+async fn reviewing_a_marked_peer_needs_fresh_confirmation_to_delete_it() {
+    let (computer, previous) = marked_peer().await;
     let folder = peer_dir(computer.0.path());
     let before = warcs(&folder);
     let review = computer.json(&["peer", "delete", "--review"]).await;
-    let id = review["peerId"].as_str().unwrap();
-    fs::write(
-        folder.join("deleting"),
-        owc::network::deletion_marker(&folder, id).unwrap(),
-    )
-    .unwrap();
-    let original = computer.0.path().join("original");
-    fs::rename(&folder, &original).unwrap();
-    fs::create_dir(&folder).unwrap();
-    for entry in fs::read_dir(original).unwrap() {
-        let file = entry.unwrap();
-        fs::rename(file.path(), folder.join(file.file_name())).unwrap();
-    }
-    let (started, _, message) = computer.command(&["peer", "start"]).await;
     assert!(
-        started && message.contains("copied from a peer"),
+        review["interrupted"]
+            .as_str()
+            .unwrap()
+            .contains("1 standard WARC file")
+    );
+    assert_ne!(review["fingerprint"], previous["fingerprint"]);
+    let delete = async |review: &Value| {
+        computer
+            .command(&[
+                "peer",
+                "delete",
+                "--reviewed",
+                review["fingerprint"].as_str().unwrap(),
+            ])
+            .await
+    };
+    assert!(!delete(&previous).await.0);
+    assert_eq!(before, warcs(&folder));
+    assert!(folder.join("deleting").is_file());
+    let other = computer.0.path().join("networks");
+    fs::create_dir(&other).unwrap();
+    assert!(delete(&review).await.0);
+    assert!(!folder.exists());
+    assert!(other.exists());
+}
+
+#[tokio::test]
+async fn a_restored_peer_starts_only_after_the_person_removes_the_marker() {
+    let (computer, _) = marked_peer().await;
+    let folder = peer_dir(computer.0.path());
+    let before = warcs(&folder);
+    let message = computer.refused(&["peer", "start"]).await;
+    assert!(
+        message.contains("restored")
+            && message.contains(&folder.join("deleting").display().to_string()),
         "{message}"
     );
     assert_eq!(before, warcs(&folder));
-    assert!(folder.join("deleting").is_file());
-    computer
-        .run(&["peer", "delete", "--yes", "--discard"])
-        .await;
-    assert!(!folder.exists());
+    fs::remove_file(folder.join("deleting")).unwrap();
+    computer.run(&["peer", "start"]).await;
+    assert_eq!(before, warcs(&folder));
 }
 
 #[tokio::test]
-async fn a_marked_peer_is_deleted_instead_of_starting_after_an_interruption() {
+async fn a_marked_peer_waits_for_confirmation_without_starting_or_losing_its_files() {
     for action in ["start", "run"] {
-        let computer = Computer::with_a_capture().await;
+        let (computer, _) = marked_peer().await;
         let folder = peer_dir(computer.0.path());
-        let review = computer.json(&["peer", "delete", "--review"]).await;
-        let marker = folder.join("deleting");
-        let id = review["peerId"].as_str().unwrap();
-        fs::write(&marker, owc::network::deletion_marker(&folder, id).unwrap()).unwrap();
-        let (ok, message, error) =
-            tokio::time::timeout(Duration::from_secs(10), computer.command(&["peer", action]))
+        let before = warcs(&folder);
+        let error =
+            tokio::time::timeout(Duration::from_secs(10), computer.refused(&["peer", action]))
                 .await
                 .unwrap();
         assert!(
-            ok && format!("{message}{error}").contains("finished deleting"),
-            "{message}{error}"
+            error.contains(
+                "This peer was being deleted when OWC stopped. To finish, run `owc peer delete`."
+            ),
+            "{error}"
         );
+        computer
+            .refused(&["network", "create", "--yes", "--replace"])
+            .await;
+        let message = computer.refused(&["peer", "delete"]).await;
+        assert!(
+            message.contains("1 standard WARC file") && message.contains("confirm"),
+            "{message}"
+        );
+        assert_eq!(before, warcs(&folder));
+        assert!(folder.join("deleting").is_file());
+        let run = owc_control::prepare_run_dir(&folder).unwrap();
+        fs::create_dir(run.join("peer.log")).unwrap();
+        computer.run(&["peer", "delete", "--yes"]).await;
         assert!(!folder.exists());
     }
 }
 
 #[tokio::test]
-async fn a_deletion_marker_for_a_different_peer_cannot_delete_a_replacement() {
-    let computer = Computer::with_a_capture().await;
+async fn finishing_over_ssh_checks_the_peer_id_and_the_marker_while_locked() {
+    let (computer, review) = marked_peer().await;
     let folder = peer_dir(computer.0.path());
     let before = warcs(&folder);
+    let id = review["peerId"].as_str().unwrap();
+    computer
+        .refused(&["peer", "delete", "--finish", &"f".repeat(64)])
+        .await;
     fs::write(folder.join("deleting"), "f".repeat(64)).unwrap();
-    let message = computer.refused(&["peer", "start"]).await;
-    assert!(message.contains("different peer"), "{message}");
+    computer.refused(&["peer", "delete", "--finish", id]).await;
+    computer.refused(&["peer", "delete", "--yes"]).await;
     assert_eq!(before, warcs(&folder));
+    fs::write(folder.join("deleting"), id).unwrap();
+    computer.run(&["peer", "delete", "--finish", id]).await;
+    assert!(!folder.exists());
 }
 
 #[tokio::test]

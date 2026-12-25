@@ -262,6 +262,20 @@ test("a computer that was off moves by itself once it answers, and stays waiting
   ]);
 });
 
+test("a stopped peer with an interrupted deletion waits for a fresh decision", async (t) => {
+  const choices = { generation: 7, selected: here, saved: [saved(here)] };
+  const interrupted = "This peer was being deleted when OWC stopped. To keep a restored copy, remove /peer/deleting. It holds 1 standard WARC file.";
+  const ui = await mount(t, choices, {
+    reviewDelete: () => ({ interrupted, fingerprint: "marked" }),
+  });
+  await ui.page("local-stopped");
+  assert.match(ui.text(), /restored copy.*1 standard WARC file/);
+  assert.deepEqual(ui.calls.map(([action]) => action), ["reviewDelete"]);
+  assert.ok(!ui.button("Start it"));
+  await ui.click("Finish deleting");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "marked", false]);
+});
+
 test("this computer hands over to another fleet before deletion and shows the sites at risk", async (t) => {
   const choices = { generation: 7, selected: here, saved: [saved(here)] };
   const ui = await mount(t, choices, {
