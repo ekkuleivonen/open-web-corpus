@@ -345,14 +345,14 @@ impl Index {
 
     pub(crate) fn each_id(
         &self,
-        mut take: impl FnMut([u8; 32]) -> io::Result<()>,
+        mut take: impl FnMut([u8; 32], i64) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut record = |capture: Capture| {
-            let (_, id) = capture
+            let (at, id) = capture
                 .key
                 .capture
                 .ok_or_else(|| corrupt("missing capture id".into()))?;
-            take(*id)
+            take(*id, at)
         };
         for range in &self.ranges {
             range.check_files(&self.root)?;
@@ -458,7 +458,7 @@ impl Index {
         let mut inputs = fingerprint::Builder::default();
         if !self.through.is_empty() {
             let mut visits = fingerprint::Fingerprint::default();
-            self.each_id(|id| {
+            self.each_id(|id, _| {
                 if stop.load(Ordering::Relaxed) {
                     return Err(stopped());
                 }

@@ -247,7 +247,7 @@ pub struct Store {
     segments: BTreeMap<Segment, SegmentState>,
     replay_filter: Option<(Segment, Sbbf)>,
     broken: bool,
-    broken_rows: BTreeMap<Segment, String>,
+    broken_rows: BTreeMap<Segment, Option<String>>,
     damage: Arc<crate::readers::Damage>,
     unconfirmed: bool,
 }
@@ -490,7 +490,7 @@ impl Store {
                 Ok(state) => state,
                 Err(error) if error.kind() == io::ErrorKind::Unsupported => return Err(error),
                 Err(error) => {
-                    store.broken_rows.insert(segment, error.to_string());
+                    store.broken_rows.insert(segment, Some(error.to_string()));
                     continue;
                 }
             };
@@ -590,7 +590,7 @@ impl Store {
     pub fn damaged_files(&self) -> Vec<(String, String)> {
         self.broken_rows
             .iter()
-            .map(|(segment, reason)| (segment.site.clone(), reason.clone()))
+            .filter_map(|(segment, reason)| Some((segment.site.clone(), reason.clone()?)))
             .chain(
                 self.damage
                     .files()
@@ -618,8 +618,7 @@ impl Store {
     pub fn paused(&self, site: &str) -> Option<&str> {
         self.broken_rows
             .iter()
-            .find(|(s, _)| s.site == site)
-            .map(|(_, reason)| reason.as_str())
+            .find_map(|(s, reason)| (s.site == site).then_some(reason.as_deref()?))
     }
 
     pub fn has_site(&self, site: &str) -> bool {
@@ -777,15 +776,26 @@ impl Store {
         if !possible.is_empty() {
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             let mut newest = None;
-            self.segment_snapshot_existing(segment)?
-                .each_record(|row| {
-                    filter.insert(row.capture_id.as_slice());
-                    if possible.contains(&row.capture_id) {
-                        seen.insert(row.capture_id);
+            let mut observe = |id: [u8; 32], at: i64| {
+                filter.insert(id.as_slice());
+                if possible.contains(&id) {
+                    seen.insert(id);
+                }
+                newest = newest.max(Some(at));
+                Ok(())
+            };
+            let _guard = self.publications.as_ref().map(|readers| readers.enter());
+            let index = crate::parsed::Index::load(&self.dir, segment)?;
+            index.each_id(&mut observe)?;
+            for archive in self.segment_snapshot_existing(segment)?.archives {
+                let through = index.through.get(&archive.name.first).copied().unwrap_or(0);
+                if through < archive.name.last {
+                    let records = Records::open(segment, &archive, Bodies::None)?;
+                    if records.unpublished_ids(through, &mut observe)? && archive.length.is_some() {
+                        self.finish_index(segment)?;
                     }
-                    newest = newest.max(Some(row.record.observed_at));
-                    Ok(())
-                })?;
+                }
+            }
             self.segments.get_mut(segment).unwrap().newest = newest;
             self.replay_filter = Some((segment.clone(), filter));
         }
@@ -920,6 +930,11 @@ impl Store {
         if let Some(reason) = self.paused(&segment.site) {
             return Err(corrupt(reason.into()));
         }
+        if self.broken_rows.contains_key(segment) {
+            return Err(io::Error::other(
+                "reopen the store before indexing more captures here",
+            ));
+        }
         if let Some(state) = self.segments.get(segment) {
             if parsed(segment) && state.next > 1 && state.inputs.is_none() {
                 let mut inputs = Builder::default();
@@ -936,10 +951,7 @@ impl Store {
         let kept = self.append(segment, signed, write, group, last);
         if kept.is_err() {
             if matches!(write, Write::Rows(_)) && parsed(segment) {
-                self.broken_rows.insert(
-                    segment.clone(),
-                    "reopen the store before indexing more captures here".into(),
-                );
+                self.broken_rows.insert(segment.clone(), None);
             } else {
                 self.broken = true;
             }
@@ -1566,7 +1578,7 @@ impl Store {
     }
 
     pub fn finish_index(&mut self, segment: &Segment) -> io::Result<Option<String>> {
-        if self.paused(&segment.site).is_some() {
+        if self.broken_rows.contains_key(segment) || self.paused(&segment.site).is_some() {
             return Ok(None);
         }
         if self.broken {
@@ -1701,7 +1713,7 @@ impl Store {
     }
 
     pub fn verify(&self) -> io::Result<u64> {
-        if let Some(reason) = self.broken_rows.values().next() {
+        if let Some(reason) = self.broken_rows.values().flatten().next() {
             return Err(corrupt(reason.clone()));
         }
         let mut count = 0;

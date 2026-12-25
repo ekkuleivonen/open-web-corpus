@@ -1347,3 +1347,43 @@ fn confirming_the_readable_files_cannot_retire_a_site_with_a_damaged_copy() {
     fs::rename(replacement, file).unwrap();
     assert_eq!(store.sealed_chunks(site).unwrap().len(), 2);
 }
+
+#[test]
+fn a_replay_check_keeps_published_ids_and_continues_past_a_damaged_original() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let capture = |n| {
+        store
+            .prepare(
+                CaptureRecord::new(&format!("https://example.com/{n}"), n, "r1"),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let captures = (0..4).map(capture).collect::<Vec<_>>();
+    store.archive_group(&captures[..1]).unwrap();
+    let published = store.seal().unwrap().unwrap();
+    owc_store::build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
+    store.archive_group(&captures[1..2]).unwrap();
+    let unpublished = store.seal().unwrap().unwrap();
+    store.archive_group(&captures[2..3]).unwrap();
+    store.seal().unwrap();
+    drop(store);
+    let first = damage_file(&published, &[]);
+    let second = damage_file(&unpublished, &[]);
+    let mut store = Store::open(dir.path()).unwrap();
+    let saved = store
+        .archive_group(&[
+            captures[0].clone(),
+            captures[2].clone(),
+            captures[3].clone(),
+        ])
+        .unwrap();
+    assert_eq!(
+        saved.iter().map(|s| s.sequence).collect::<Vec<_>>(),
+        [0, 0, 4]
+    );
+    assert_eq!(fs::read(published).unwrap(), first);
+    assert_eq!(fs::read(unpublished).unwrap(), second);
+}

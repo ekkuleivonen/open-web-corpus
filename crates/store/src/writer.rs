@@ -341,7 +341,7 @@ impl Writer {
         root: &Path,
         policy: &ArchivePolicy,
         commits: &BTreeMap<u64, Commit>,
-        paused: &mut BTreeMap<Segment, String>,
+        paused: &mut BTreeMap<Segment, Option<String>>,
     ) -> io::Result<BTreeMap<u64, Self>> {
         let dir = root.join("archive");
         let mut writers = BTreeMap::new();
@@ -382,7 +382,10 @@ impl Writer {
                     writer.resume(root, latest)
                 });
                 if let Err(error) = result {
-                    paused.insert(segment, format!("{}: {error}", entry.path().display()));
+                    paused.insert(
+                        segment,
+                        Some(format!("{}: {error}", entry.path().display())),
+                    );
                     continue;
                 }
                 if writer.length == 0 {

@@ -653,7 +653,18 @@ impl Records {
             return Ok(None);
         }
         let input = Location::read(&mut self.reader)?;
-        let stored = match input {
+        let stored = self.read_input(input)?;
+        self.cursor.offset = self.reader.stream_position()?;
+        self.cursor.next += 1;
+        self.cursor.hash.update(stored.capture_id);
+        if stored.sequence == self.archive.name.last {
+            self.check_end()?;
+        }
+        Ok(Some((stored, input)))
+    }
+
+    fn read_input(&mut self, input: Input) -> io::Result<Stored> {
+        Ok(match input {
             Input::Rows => self.rows()?,
             _ if self.archive.standalone => {
                 return Err(corrupt("unexpected WARC reference in parsed copy".into()));
@@ -665,14 +676,38 @@ impl Records {
                 stored.archived = false;
                 stored
             }
-        };
-        self.cursor.offset = self.reader.stream_position()?;
-        self.cursor.next += 1;
-        self.cursor.hash.update(stored.capture_id);
-        if stored.sequence == self.archive.name.last {
-            self.check_end()?;
+        })
+    }
+
+    pub(crate) fn unpublished_ids(
+        mut self,
+        through: u64,
+        mut take: impl FnMut([u8; 32], i64) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let mut damaged = false;
+        while self.cursor.next <= self.archive.name.last {
+            let input = Location::read(&mut self.reader)?;
+            if self.cursor.next > through || matches!(input, Input::Rows) {
+                match self.read_input(input) {
+                    Ok(row) if self.cursor.next > through => {
+                        take(row.capture_id, row.record.observed_at)?
+                    }
+                    Ok(_) => (),
+                    Err(error)
+                        if !matches!(input, Input::Rows)
+                            && error.kind() == io::ErrorKind::InvalidData =>
+                    {
+                        damaged = true
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            self.cursor.next += 1;
         }
-        Ok(Some((stored, input)))
+        if self.reader.stream_position()? != self.end {
+            return Err(corrupt("wrong index length".into()));
+        }
+        Ok(damaged)
     }
 
     fn rows(&mut self) -> io::Result<Stored> {
