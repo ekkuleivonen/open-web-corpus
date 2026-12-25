@@ -183,18 +183,19 @@ impl Replication {
     }
 
     async fn test_disk(&self) -> Result<()> {
-        let file_system = rustix::fs::statvfs(&self.dir)?.f_fsid;
         let day = SystemTime::UNIX_EPOCH.elapsed()?.as_secs() / (24 * 3600);
-        if !self.disk_level.lock().unwrap().due(file_system, day) {
-            return Ok(());
-        }
-        let dir = self.dir.clone();
-        let files = spawn_blocking(move || OldFiles::find(&dir)).await?;
-        if files.blocks < ENOUGH {
-            return Ok(());
-        }
-        let mean = measure(files).await;
         let mut level = *self.disk_level.lock().unwrap();
+        let dir = self.dir.clone();
+        let search = move || -> io::Result<_> {
+            let file_system = rustix::fs::statvfs(&dir)?.f_fsid;
+            let due = level.due(file_system, day);
+            Ok(due.then(|| (file_system, OldFiles::find(&dir))))
+        };
+        let found = spawn_blocking(search).await??;
+        let Some((file_system, files)) = found.filter(|(_, files)| files.blocks >= ENOUGH) else {
+            return Ok(());
+        };
+        let mean = measure(files).await;
         level.add(file_system, day, mean.as_ref().ok().copied());
         let path = self.dir.join(FILE);
         spawn_blocking(move || disk::save(&path, &level)).await??;
