@@ -437,7 +437,7 @@ On a running peer, `owc board` shows an aligned table of the latest signed peer 
 
 In the **Holds** column, **A** means the peer keeps archive data and **I** means it has index data. A dash means none and **?** means unknown. In JSON, `holdsArchive` and `holdsIndex` are `true`, `false` or `null`. An exclamation mark after the peer ID means the peer cannot render pages. A `#` means it is known to be in a [data centre](#data-centre-addresses). In JSON, `dataCentre` is `true`, or `null` when that is not known. **Connection** shows how it reaches its neighbours. **Age** is the time since the report.
 
-**Not ready for** below the table lists jobs for which the ranking tries other peers first. In JSON, `notReady` lists those jobs, or is empty. A peer copying segments can list Archive and Index. After a transfer it allows ten seconds for more offers. It also waits for the tables before clearing Index. A peer offering too little memory to fetch one page lists Fetch. None of these changes who keeps the data.
+**Not ready for** below the table lists jobs for which the ranking tries other peers first. In JSON, `notReady` lists those jobs, or is empty. A peer copying segments can list Archive and Index. After a transfer it allows thirty seconds for more offers. It also waits for the tables before clearing Index. A peer offering too little memory to fetch one page lists Fetch. None of these changes who keeps the data.
 
 - **Index** counts storage up to what both the offered CPU and memory can serve: 64 GiB per CPU core and 32 GiB per GiB of memory. It never counts more than four fifths of the storage offered.
 - **Archive** counts the remaining storage, so at least a fifth. Any positive storage offer still gets a weight of at least one.

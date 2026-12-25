@@ -1010,7 +1010,7 @@ async fn a_new_holder_waits_for_offers_and_tables_across_a_restart() -> Result<(
     b.service.keep.refresh(offers(&board));
     check(&b, &["Archive", "Index"]);
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(11)).await;
+    tokio::time::advance(Duration::from_secs(31)).await;
     tokio::time::resume();
     check(&b, &["Index"]);
     assert_eq!(copy.with_store(|s| s.verify())?, 2);
@@ -2427,11 +2427,11 @@ async fn a_slow_copy_keeps_the_report_between_offers_then_expires_if_the_sender_
     service.keep.refresh(offers(&[peer.id()]));
     tokio::time::pause();
     let transfer = service.copying_segment("example.com").unwrap();
-    tokio::time::advance(Duration::from_secs(10) * 2).await;
+    tokio::time::advance(Duration::from_secs(40)).await;
     service.check_copies(&store);
     assert_eq!(service.keep.copying(), [true, true]);
     drop(transfer);
-    tokio::time::advance(Duration::from_secs(10) / 2).await;
+    tokio::time::advance(Duration::from_secs(25)).await;
     service.check_copies(&store);
     assert_eq!(service.keep.copying(), [true, true]);
     tokio::time::advance(Duration::from_secs(10)).await;
