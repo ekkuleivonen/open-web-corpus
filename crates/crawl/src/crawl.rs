@@ -302,6 +302,8 @@ impl CrawlStore {
     }
 
     pub fn with_store<R>(&self, action: impl FnOnce(&mut Store) -> R) -> R {
+        self.readers
+            .check_replacements(|id| self.lock().open_hash(id));
         action(&mut self.lock())
     }
 

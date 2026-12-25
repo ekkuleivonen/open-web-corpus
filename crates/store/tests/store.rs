@@ -1622,7 +1622,7 @@ fn temporary_read_errors_leave_no_damage_warning() {
     let id = store.open_chunk("example.com").unwrap().id;
     let warc = store.seal().unwrap().unwrap();
     for file in [dir.path().join("locations").join(id.to_string()), warc] {
-        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
         assert!(store.captures(&segment()).is_err());
         assert!(!store.damaged("example.com"));
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();

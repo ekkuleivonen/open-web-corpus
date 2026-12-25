@@ -342,14 +342,11 @@ fn scan(
         .filter(|segment| parsed(segment) && !present.contains(segment))
     {
         let path = root.join(missing.dir());
-        if !matches!(path.try_exists(), Ok(false)) {
-            continue;
-        }
-        report(
-            missing,
-            &path,
-            corrupt(format!("missing archive for {missing}: {}", path.display())),
-        )?;
+        let error = match path.try_exists() {
+            Err(e) => at_path(&path, e),
+            Ok(_) => corrupt(format!("missing archive for {missing}: {}", path.display())),
+        };
+        report(missing, &path, error)?;
     }
     Ok(segments)
 }
@@ -638,7 +635,7 @@ impl Store {
     }
 
     pub fn track_publications(&mut self, readers: Arc<crate::Readers>) {
-        self.damage = readers.damage.clone();
+        self.damage = readers.damage.under_store_lock();
         self.publications = Some(readers);
     }
 
@@ -716,9 +713,15 @@ impl Store {
         }
     }
 
+    pub fn open_hash(&self, id: u64) -> Option<[u8; 32]> {
+        self.writers.get(&id).map(|w| w.commit().hash)
+    }
+
     fn open_damaged(&self, id: u64) -> bool {
         self.damage
-            .check(&crate::writer::opened(&self.dir, id), self.writers.get(&id))
+            .check(&crate::writer::opened(&self.dir, id), || {
+                self.open_hash(id).map(Into::into)
+            })
     }
 
     pub fn paused(&self, site: &str) -> Option<&str> {

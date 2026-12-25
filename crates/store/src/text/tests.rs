@@ -406,7 +406,7 @@ fn an_incomplete_site_listing_cannot_delete_search_entries() {
     drop(store);
     build(dir.path());
     let folder = dir.path().join("parts/-example.com");
-    fs::set_permissions(&folder, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
     let readers = Readers::new();
     let result = build_missing_text(dir.path(), &readers, &running());
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();

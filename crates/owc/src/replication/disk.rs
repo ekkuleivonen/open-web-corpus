@@ -301,7 +301,7 @@ fn disk_accounting_includes_other_sites_when_one_folder_cannot_be_read() {
     for folder in ["parts", "index/parsed"] {
         let blocked = dir.path().join(folder).join("-example.com");
         fs::create_dir_all(&blocked).unwrap();
-        fs::set_permissions(&blocked, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
         fs::write(blocked.with_file_name("other"), b"abc").unwrap();
     }
     assert_eq!(index_bytes(dir.path()).unwrap(), 6);

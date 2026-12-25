@@ -853,16 +853,21 @@ impl Records {
             }
             let mut failed = path.as_path();
             let mut offset = position.start;
-            if let Some(damage) = &self.archive.damage {
-                if !damage.contains(path)
-                    && crate::readers::sealed_hash(path)
-                        .is_some_and(|hash| crate::readers::matches_hash(path, hash))
-                {
-                    failed = &self.archive.path;
-                    offset = self.cursor.offset;
-                    damage.record_file(&self.segment.site, failed, crate::Stamp::read(failed).ok());
-                } else if let Ok(meta) = source.get_ref().metadata() {
-                    damage.record(&self.segment.site, path, crate::Stamp::of(&meta));
+            if let Some(damage) = &self.archive.damage
+                && let Ok(meta) = source.get_ref().metadata()
+            {
+                match damage.failed_read(
+                    &self.segment.site,
+                    path,
+                    crate::Stamp::of(&meta),
+                    &self.archive.path,
+                ) {
+                    Ok(true) => {
+                        failed = &self.archive.path;
+                        offset = self.cursor.offset;
+                    }
+                    Ok(false) => (),
+                    Err(error) => return crate::store::at_path(path, error),
                 }
             }
             corrupt(format!("{} at byte {}: {error}", failed.display(), offset))

@@ -6,81 +6,186 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::search::TextView;
 
-#[derive(Debug, Default)]
-pub(crate) struct Damage(Mutex<BTreeMap<PathBuf, (String, Option<crate::Stamp>)>>);
+#[derive(Clone, Debug, PartialEq)]
+struct Fault {
+    site: String,
+    stamp: Option<crate::Stamp>,
+    offsets: Option<(PathBuf, crate::Stamp)>,
+}
 
-pub(crate) fn sealed_hash(path: &Path) -> Option<blake3::Hash> {
+#[derive(Debug, Default)]
+struct Files {
+    damaged: BTreeMap<PathBuf, Fault>,
+    checked: BTreeMap<PathBuf, crate::Stamp>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Damage {
+    files: Arc<Mutex<Files>>,
+    locked: bool,
+}
+
+fn sealed_hash(path: &Path) -> Option<blake3::Hash> {
     let name = path.file_name()?.to_str()?.strip_suffix(".warc.gz")?;
     blake3::Hash::from_hex(name).ok()
 }
 
-pub(crate) fn matches_hash(path: &Path, expected: blake3::Hash) -> bool {
-    std::fs::File::open(path)
-        .and_then(|file| Ok(blake3::Hasher::new().update_reader(file)?.finalize()))
-        .is_ok_and(|hash| hash == expected)
-}
+#[cfg(test)]
+thread_local! {static HASHES: std::cell::Cell<usize>=const {std::cell::Cell::new(0)};}
 
 impl Damage {
+    pub fn under_store_lock(&self) -> Arc<Self> {
+        Arc::new(Self {
+            files: self.files.clone(),
+            locked: true,
+        })
+    }
+
     pub fn record(&self, site: &str, path: &Path, stamp: crate::Stamp) {
         self.record_file(site, path, Some(stamp));
     }
 
     pub fn record_file(&self, site: &str, path: &Path, stamp: Option<crate::Stamp>) {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(path.into(), (site.into(), stamp));
+        self.files.lock().unwrap().damaged.insert(
+            path.into(),
+            Fault {
+                site: site.into(),
+                stamp,
+                offsets: None,
+            },
+        );
     }
 
     pub fn clear(&self, path: &Path) {
-        self.0.lock().unwrap().remove(path);
+        self.files.lock().unwrap().damaged.remove(path);
     }
 
     pub fn contains(&self, path: &Path) -> bool {
-        self.check(path, None)
+        self.check(path, || None)
     }
 
-    pub fn check(&self, path: &Path, writer: Option<&crate::writer::Writer>) -> bool {
-        let Some((_, saved)) = self.0.lock().unwrap().get(path).cloned() else {
+    fn matches_hash(
+        &self,
+        path: &Path,
+        stamp: &crate::Stamp,
+        expected: blake3::Hash,
+    ) -> std::io::Result<bool> {
+        if self.files.lock().unwrap().checked.get(path) == Some(stamp) {
+            return Ok(true);
+        }
+        debug_assert!(!self.locked);
+        #[cfg(test)]
+        HASHES.set(HASHES.get() + 1);
+        let hash = blake3::Hasher::new()
+            .update_reader(std::fs::File::open(path)?)?
+            .finalize();
+        if crate::Stamp::read(path)? != *stamp {
+            return Err(std::io::Error::other("archive changed during verification"));
+        }
+        if hash != expected {
+            return Ok(false);
+        }
+        self.files
+            .lock()
+            .unwrap()
+            .checked
+            .insert(path.into(), stamp.clone());
+        Ok(true)
+    }
+
+    pub fn failed_read(
+        &self,
+        site: &str,
+        path: &Path,
+        stamp: crate::Stamp,
+        offsets: &Path,
+    ) -> std::io::Result<bool> {
+        let Some(hash) = sealed_hash(path) else {
+            self.record(site, path, stamp);
+            return Ok(false);
+        };
+        if self.contains(path) {
+            return Ok(false);
+        }
+        if self.locked {
+            let mut files = self.files.lock().unwrap();
+            if files.checked.get(path) != Some(&stamp) {
+                let offsets = crate::Stamp::read(offsets)
+                    .ok()
+                    .map(|s| (offsets.to_owned(), s));
+                files.damaged.entry(path.into()).or_insert_with(|| Fault {
+                    site: site.into(),
+                    stamp: Some(stamp),
+                    offsets,
+                });
+                return Ok(false);
+            }
+        } else if !self.matches_hash(path, &stamp, hash)? {
+            self.record(site, path, stamp);
+            return Ok(false);
+        }
+        self.record_file(site, offsets, crate::Stamp::read(offsets).ok());
+        Ok(true)
+    }
+
+    pub fn check(&self, path: &Path, expected: impl FnOnce() -> Option<blake3::Hash>) -> bool {
+        let Some(saved) = self.files.lock().unwrap().damaged.get(path).cloned() else {
             return false;
         };
         let Ok(now) = crate::Stamp::read(path) else {
             return true;
         };
-        if Some(&now) == saved.as_ref() {
+        let same = Some(&now) == saved.stamp.as_ref();
+        if same && saved.offsets.is_none() {
             return true;
         }
-        let valid = if let Some(expected) =
-            sealed_hash(path).or_else(|| writer.map(|w| w.commit().hash.into()))
-        {
-            matches_hash(path, expected) && crate::Stamp::read(path).ok().as_ref() == Some(&now)
+        let valid = if let Some(hash) = sealed_hash(path).or_else(expected) {
+            if self.locked {
+                return true;
+            }
+            let Ok(valid) = self.matches_hash(path, &now, hash) else {
+                return true;
+            };
+            valid
         } else if path.to_string_lossy().ends_with(".warc.gz") {
             return true;
         } else {
             !path.parent().is_some_and(|dir| dir.ends_with("locations")) || now.size() == 32
         };
-        let mut files = self.0.lock().unwrap();
-        let Some((_, stamp)) = files.get_mut(path) else {
+        let mut files = self.files.lock().unwrap();
+        let Some(fault) = files.damaged.get_mut(path) else {
             return false;
         };
-        if *stamp != saved {
+        if *fault != saved {
             return true;
         }
         if valid {
-            files.remove(path);
+            files.damaged.remove(path);
+            if same && let Some((offsets, stamp)) = saved.offsets {
+                files.damaged.insert(
+                    offsets,
+                    Fault {
+                        site: saved.site,
+                        stamp: Some(stamp),
+                        offsets: None,
+                    },
+                );
+            }
         } else {
-            *stamp = Some(now);
+            fault.stamp = Some(now);
+            fault.offsets = None;
         }
         !valid
     }
 
     pub fn files(&self) -> Vec<(String, PathBuf)> {
         let mut files: Vec<_> = self
-            .0
+            .files
             .lock()
             .unwrap()
+            .damaged
             .iter()
-            .map(|(path, (site, _))| (site.clone(), path.clone()))
+            .map(|(path, fault)| (fault.site.clone(), path.clone()))
             .collect();
         files.retain(|(_, path)| self.contains(path));
         files
@@ -88,11 +193,12 @@ impl Damage {
 
     pub fn at(&self, site: &str) -> bool {
         let paths: Vec<_> = self
-            .0
+            .files
             .lock()
             .unwrap()
+            .damaged
             .iter()
-            .filter(|(_, (name, _))| name == site)
+            .filter(|(_, fault)| fault.site == site)
             .map(|(path, _)| path.clone())
             .collect();
         paths.iter().any(|path| self.contains(path))
@@ -174,6 +280,29 @@ fn opened(text: Option<Result<TextView, String>>) -> Result<TextView, String> {
 }
 
 impl Readers {
+    pub fn check_replacements(&self, open_hash: impl Fn(u64) -> Option<[u8; 32]>) {
+        let paths: Vec<_> = self
+            .damage
+            .files
+            .lock()
+            .unwrap()
+            .damaged
+            .keys()
+            .filter(|path| path.extension().is_some_and(|ext| ext == "gz"))
+            .cloned()
+            .collect();
+        for path in paths {
+            let id = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|s| s.strip_prefix("open-"))
+                .and_then(|s| s.strip_suffix(".warc.gz"))
+                .and_then(|s| s.parse().ok());
+            self.damage
+                .check(&path, || id.and_then(&open_hash).map(Into::into));
+        }
+    }
+
     pub fn new() -> Arc<Readers> {
         Arc::new(Readers::default())
     }
@@ -387,5 +516,46 @@ impl Drop for Pause {
     fn drop(&mut self) {
         self.readers.state().paused = false;
         self.readers.resumed.notify_all();
+    }
+}
+
+#[test]
+fn checking_a_bad_offset_hashes_a_good_warc_once_per_stamp_outside_the_store() {
+    for shared in [false, true] {
+        let dir = crate::test_peer::folder().unwrap();
+        let segment = crate::Segment::from_key("example.com");
+        let mut store = crate::Store::open(dir.path()).unwrap();
+        let readers = Readers::new();
+        if shared {
+            store.track_publications(readers.clone());
+        }
+        let mut record = crate::CaptureRecord::new("https://example.com/test", 1, "test");
+        record.http_status = Some(200);
+        store
+            .record_response(&segment, record, Some(b"test"), Some(b"test"))
+            .unwrap();
+        let file = store.seal().unwrap().unwrap();
+        let offsets = crate::chunk::index_chunks_in(&dir.path().join("parts").join(segment.dir()))
+            .unwrap()
+            .pop()
+            .unwrap()
+            .path;
+        let mut bytes = std::fs::read(&offsets).unwrap();
+        bytes[8] ^= 1;
+        std::fs::write(&offsets, bytes).unwrap();
+        HASHES.set(0);
+        for attempt in 0..3 {
+            if attempt == 2 {
+                std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
+            }
+            assert!(store.verify().is_err());
+            if shared {
+                assert_eq!(HASHES.get(), usize::from(attempt != 0));
+                readers.check_replacements(|_| None);
+            }
+            assert_eq!(HASHES.get(), 1 + usize::from(attempt == 2));
+            assert!(store.file_damaged(&offsets));
+            assert!(!store.file_damaged(&file));
+        }
     }
 }
