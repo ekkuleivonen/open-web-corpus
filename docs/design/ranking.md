@@ -41,7 +41,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 | Where | What the program does | What the maintainer has said |
 |---|---|---|
 | Peers on another version | **Fixed.** They keep their places. Crawls, links, deliveries and questions try the next holder when a version differs. The returning holder catches up without a stand-in | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. A version difference alone moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
-| A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the segments it holds and ranks first for among those that answered | Every peer with positive Index weight counts towards the expected replies, since each could hold a site. The ranking uses [no-answer notes](#no-answer-notes) to decide which peers to try now. The highest-ranked indexer among those that answer counts each segment it holds. Decided 19 December 2026. Still to consider: naming only the peers whose report says they hold data |
+| A question about everything | **Fixed.** The asker asks the ranking which peers to contact. Each answers for the segments it holds and ranks first for among those that answered | The ranking expects replies from peers that report index data, including those that are off. Section 8 covers older reports and an empty network. The ranking uses [no-answer notes](#no-answer-notes) to decide which peers to try now. The highest-ranked indexer among those that answer counts each segment it holds. Revised 25 December 2026 |
 | A writer that stops in an open chunk | **Fixed.** The next archiver seals its own copy. Dispatchers resume unfinished crawls separately | Any holder with extra captures, the writer included, sets them aside in a chunk of its own and passes them on. Decided 19 December 2026, and for the writer 25 December 2026 |
 | Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
 | Whether a holder may answer for a site | **Fixed.** A holder answers with what it holds and says what that covers, even just after restarting | If it has none of the site’s files, try the next holder. Decided 19 December 2026 |
@@ -158,6 +158,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 - When its contribution or IP country changes, or it becomes complete or stops being complete.
 - Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no holder.
 - When another peer gives it no answer, and when it finds a no-answer note about its own current renewal. [No-answer notes](#no-answer-notes) sets this out.
+- When it first holds archive data or index data, or stops holding either. The peer checks both together on the usual one-second check. More captures or tables alone cause no report.
 - When a leaving peer hands over its last site or holds a site again.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
@@ -187,7 +188,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 - **Repair.** Neighbours compare a short digest of their boards when a link comes up and every 30 seconds. On the periodic check, only the peer with the lower peer ID asks, carrying its own digest so both sides note a match over one connection. If a neighbour is running an earlier build that only handles the older digest request, the peer falls back to it and retries the combined check periodically. Only if the digests differ does either side ask that neighbour for missing reports; if the responder is behind, it opens its own outgoing request to pull them without triggering another comparison, and waits before retrying for the same digest if it made no progress unless the digest or fleet bindings change. A peer also compares when it learns a new fleet binding and when it wakes.
 - **Groups that lost touch.** When a neighbour stops, iroh-gossip tries other peers it has heard of, but forgets one after a single failed attempt. A peer that still has a neighbour can then run out of peers to try, so groups whose only link was a peer that stopped would stay apart. Each time a peer renews its own report, it picks up to four known peers at random that are not its neighbours and whose reports are overdue or off the board. It asks them at the same time, and makes the first that answers a neighbour through iroh-gossip. One such link is enough for the groups’ boards to match again. The peer needs an address for that. iroh-gossip passes some addresses on by chance, so whenever a peer gains a neighbour it also asks for the addresses of up to eight of that neighbour’s own contacts. Of two peers that shared a neighbour, the one that linked later then usually knows the other’s address after the neighbour stops. A peer keeps up to 128 such addresses in memory.
 - **A newcomer** compares with its first neighbours straight away.
-- **Saved on disk.** Decided 25 December 2026. A peer saves the reports on its board at the next 30-second comparison if a peer appeared, went off the board, started leaving, finished handing over or offered storage again. A crash can lose these changes since the last successful comparison. Other changes, including notes, are saved with them or at this peer’s next renewal. The peer takes a copy under the board lock, releases the lock and writes once. If a write fails it tries again at the next comparison. On a clean stop it ends comparisons and saves the latest board once more. On restart it checks the signatures and fleet bindings and loads the saved reports before talking to neighbours or deciding where to keep data. The peer answers `owc board` straight away. It keeps saving the board but waits for a confirmed time before expiring reports. The time and whether it was confirmed come from the same reading. Before this, peers that all restarted while another was off forgot that peer, and answers were called complete without it. A damaged file is set aside and the board starts empty. Saved reports still go off the board after the set time.
+- **Saved on disk.** Decided 25 December 2026. A peer saves the reports on its board at the next 30-second comparison if a peer appeared, went off the board, started leaving, finished handing over, offered storage again or changed whether it holds archive or index data. A crash can lose these changes since the last successful comparison. Other changes, including notes, are saved with them or at this peer’s next renewal. The peer takes a copy under the board lock, releases the lock and writes once. If a write fails it tries again at the next comparison. On a clean stop it ends comparisons and saves the latest board once more. On restart it checks the signatures and fleet bindings and loads the saved reports before talking to neighbours or deciding where to keep data. The peer answers `owc board` straight away. It keeps saving the board but waits for a confirmed time before expiring reports. The time and whether it was confirmed come from the same reading. Before this, peers that all restarted while another was off forgot that peer, and answers were called complete without it. A damaged file is set aside and the board starts empty. Saved reports still go off the board after the set time.
 
 ### Which report wins, and when one is off the board
 
@@ -289,6 +290,8 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Field | What it is | Why it is included |
 |---|---|---|
 | Storage offered | The most storage the peer will use for OWC in this network | One of the three things an owner offers. The program suggests it from the hardware and the owner can change it |
+| Holds archive | Whether the peer keeps any original captures in the archive. Temporary inputs for building tables do not count | Who to ask for original pages |
+| Holds index | Whether the peer has published tables for any segment | Who to ask about the tables |
 | Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly |
 | CPU and memory usage | CPU time and resident memory over measured periods | How much of its contribution the peer uses |
 | Fleet ID | The peer’s fleet | Peers in one fleet tend to fail together |
@@ -339,11 +342,13 @@ choose(ranking, enough, fits = any) -> [peer ID]
 
 - A question uses one reading of the board to choose the holders, decide who to ask first and count the computers handing over pages.
 - The same board and the same purpose give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
-- "Who should hold it" and "who probably has it" are the same call.
+- **Who keeps data** depends on the offers. The ranking ignores whether a peer already holds data. An empty peer can receive its first copy. Handover, repair and copying use the same holders and order as before.
+- **Who to ask** depends on the job. For tables the ranking leaves out peers that say they hold no index data. For original pages it does the same for archive data. It chooses a segment’s holders before applying this rule, so it never promotes a fourth holder.
+- If no eligible peer on the board reports the data, the ranking leaves everyone in. An older report can lack either field. The ranking keeps that peer in for the missing field because it might have data.
 - With one peer on the board, the answer is that peer.
 - A peer joining or leaving moves a few positions, not the whole order.
 
-A ranking does not say whether a peer really has something or is running right now. For that you ask the peers it names.
+A report says nothing about a particular segment. To find out whether a peer has it and can answer now, ask it.
 
 What a peer does is decided by the algorithm, not by its owner. An owner sets what the peer offers: storage, CPU and memory. The program suggests all three from the computer’s hardware, and most owners never change them. Someone who knows what they want can, for example by offering a big disk and little CPU to help with the archive. Owners do not select jobs. If peers turn out to be overloaded, the ranking is adjusted.
 
@@ -524,21 +529,23 @@ Here a holder means an indexer for SQL and an archiver for an original page. For
 | Names one address | One holder of its segment |
 | Names one site | One holder of each of its segments. For most sites that is one peer |
 | Names several sites | The same, for each site |
-| Reads the collection without limiting every input to named sites | The peers to try now among those with positive Index weight |
+| Reads the collection without limiting every input to named sites | The peers the Index ranking names for a question about everything |
 
-An exact address identifies its site. A date, a capture ID, a crawl ID or words in the text do not, so those questions expect replies from every peer with positive Index weight. [No-answer notes](#no-answer-notes) decide which to try now.
+An exact address identifies its site. A date, a capture ID, a crawl ID or words in the text do not, so those questions ask about everything. The ranking starts with peers that offer room for tables and applies [section 5](#5-one-ranking). A peer that is off keeps its last report until it expires. If it reported index data, it still counts towards the expected replies. [No-answer notes](#no-answer-notes) decide which to try now.
+
+A segment count or a check that a segment is empty needs an answer even from an archiver that holds no captures. A report cannot confirm either. The ranking keeps those archivers in for both checks.
 
 Asking for one page’s history is expected to be common. With the current count from the root archivers, the address names one segment, so one indexer answers. It keeps the rows in order of address and then date, so it reads one page’s history without touching the rest.
 
 ### One question, one view
 
-The asker works out from its own board and the current segment counts which peer answers for which segment, and sends that along with the question. A peer answers only for what the asker gave it. It does not use its own board to decide what to count.
+The asker works out from its own board and the current segment counts which peer answers for which segment, and sends that along with the question. A peer answers only for segments the asker gave it and for which its own board still names it as an indexer.
 
-Boards can differ for a moment. If two holders of a segment each decided for themselves, both could count it, or neither. For a question about everything, the asker sends the same list of available peers and their index weights to each of them. Each peer ranks that list for every segment it holds and reads the segment only if it comes first. A lone peer with positive Index weight ranks first for every segment it holds.
+Boards can differ for a moment. If two holders of a segment each decided for themselves, both could count it, or neither. For a question about everything, the asker sends the same list of available peers and their index weights to each of them. Each peer ranks that list for every segment it holds and reads the segment only if it comes first. A lone peer ranks first for every segment it holds. If an answering peer’s board names different peers or Index weights for the question, a full set of replies still carries a warning until the boards agree.
 
 If the board names no holder, a collection question fails, whether or not it names sites. The asker never substitutes its own copy. Questions that read no collection data still run locally.
 
-This counts a segment at most once. For a question about everything, if the first peer has not yet received the segment, nobody counts it. There is no list of sites to check against, so even an answer from every peer can miss captures.
+This counts a segment at most once. An empty newcomer takes no part while another peer reports tables. Once it reports its first tables it can rank first for other segments too. For a question about everything, if the first peer has not yet received the segment, nobody counts it. There is no list of sites to check against, so even an answer from every peer can miss captures.
 
 ### How it is answered
 
@@ -570,7 +577,7 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 
 - Nobody has a list of every site. If all the holders of a site are off, a question about everything cannot know that site is missing. It can only say how many peers answered. Having several holders keeps that rare.
 - A question about a big site goes to one holder of each segment.
-- A question that reads the collection without limiting every input to named sites expects replies from every peer with positive Index weight on the asker’s board. A question that reads no collection data stays local.
+- A question about everything can still reach the whole network if every peer holds tables or nobody has reported any yet. A question that reads no collection data stays local.
 
 ### Text search
 
@@ -584,7 +591,7 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 
 ### Still to decide
 
-- How asking every peer holds up in a large network.
+- How asking all peers with tables holds up in a large network.
 - Whether the library can carry on past a peer that stops, so the question need not start again.
 
 ## 9. Keeping copies the same
@@ -1091,13 +1098,13 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 ### Why
 
 - **It gives a reason to contribute.** A peer gets a site’s data by helping to carry it.
-- **A question that names no site reaches fewer peers.** It goes to the holders of the sites the asker contributes to, where section 8 sends it to every peer on the board.
+- **A question that names no site reaches fewer peers.** It goes to the holders of the sites the asker contributes to, where section 8 asks the Index ranking for the whole network.
 
 ### What this changes elsewhere
 
 - **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. The third [principle](../principles.md), on when data is durable, is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
 - **Sections 5 and 6.** The ranking for a site runs over its contributors, not over every peer on the board.
-- **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to and to its own fleet, not to every peer on the board.
+- **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to and to its own fleet.
 - **Section 11.** A newcomer is in the rankings of the sites it contributes to, not in every ranking. The second peer to join copies the sites it contributes to, not everything.
 - **Section 12.** Extra holders for a busy site come from its contributors.
 - **Sections 7, 9 and 16.** A crawl started by hand is dispatched, kept and answered inside the fleet that started it, not by the site’s dispatcher and holders. How that works is not decided.

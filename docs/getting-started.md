@@ -68,7 +68,7 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
-These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples expect a reply from every peer with a positive Index weight on the board. A peer with a [no-answer note](glossary.md) still counts even when the ranking leaves it out of this request. On a network of one, your own peer is the ranked holder. If the board names no holder, the question fails. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
+These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. For the other examples, the ranking skips peers that report no tables unless nobody has reported tables yet. A peer with a [no-answer note](glossary.md) still counts even when the ranking leaves it out of this request. On a network of one, your own peer is the ranked holder. If the board names no holder, the question fails. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
 
 The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. See [running a peer](running-a-peer.md#use-the-command-line) for common commands.
 
