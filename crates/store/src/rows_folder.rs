@@ -781,8 +781,8 @@ impl Builder {
                             &root,
                             crate::Stamp::read(&root).ok(),
                         );
-                        self.failed.insert(root);
                     }
+                    self.failed.insert(root);
                     self.readers
                         .set_build_error(Some(BuildError::Segment(error.to_string())));
                     report(error);
