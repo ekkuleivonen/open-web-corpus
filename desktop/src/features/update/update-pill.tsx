@@ -1,5 +1,4 @@
-import { ArrowDownToLine, RefreshCw } from "lucide-react";
-import { StateDot } from "@/components/state-dot";
+import { ArrowDownToLine, LoaderCircle } from "lucide-react";
 import type { AppUpdateStatus } from "@/lib/control";
 import { useAppUpdate } from "@/features/update/use-app-update";
 
@@ -12,6 +11,9 @@ type ViewProps = {
   onApply: () => void;
 };
 
+const action =
+  "-mx-1.5 flex shrink-0 cursor-default items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5";
+
 export function UpdatePillView({
   update,
   peerVersion,
@@ -22,100 +24,114 @@ export function UpdatePillView({
 }: ViewProps) {
   if (!update) return null;
 
-  const mismatch = Boolean(peerVersion && peerVersion !== update.currentVersion);
-  const error = applyError ?? update.error;
-  const busy = isApplying || update.state === "applying" || update.state === "staging" || update.state === "checking";
+  const { currentVersion, latestVersion, state } = update;
+  const mismatch = Boolean(peerVersion && peerVersion !== currentVersion);
+  const installed = mismatch
+    ? `App v${currentVersion} · connected peer v${peerVersion}`
+    : `OWC v${currentVersion}`;
 
-  return (
-    <span className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+  if (latestVersion && (isApplying || state === "applying" || state === "staging")) {
+    return (
+      <span
+        role="status"
+        title={installed}
+        className="flex shrink-0 items-center gap-1 whitespace-nowrap"
+      >
+        <LoaderCircle className="size-3 animate-spin" />
+        {isApplying || state === "applying"
+          ? `Updating to ${latestVersion}…`
+          : `Preparing ${latestVersion}…`}
+      </span>
+    );
+  }
+
+  if (state === "reopenNeeded") {
+    return (
+      <span
+        role="alert"
+        title={update.error ?? undefined}
+        className="shrink-0 whitespace-nowrap text-foreground"
+      >
+        Quit and reopen to finish
+      </span>
+    );
+  }
+
+  if (applyError || state === "updateFailed") {
+    return (
+      <button
+        type="button"
+        onClick={onApply}
+        title={applyError ?? update.error ?? undefined}
+        className={`${action} text-destructive-foreground hover:bg-destructive/10`}
+      >
+        Update failed · Try again
+      </button>
+    );
+  }
+
+  if (state === "checkFailed") {
+    return (
       <button
         type="button"
         onClick={onCheck}
-        disabled={busy}
-        title={
-          mismatch
-            ? `App v${update.currentVersion} · connected peer v${peerVersion}. Click to check for updates.`
-            : update.state === "upToDate"
-              ? `OWC v${update.currentVersion} is up to date. Click to check again.`
-              : `OWC v${update.currentVersion}. Click to check for updates.`
-        }
-        className="flex shrink-0 cursor-default items-center gap-1 font-mono text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-60"
+        title={update.error ?? undefined}
+        className={`${action} text-destructive-foreground hover:bg-destructive/10`}
       >
-        <span>v{update.currentVersion}</span>
-        {mismatch && <span className="text-warning-foreground">· peer v{peerVersion}</span>}
+        Update check failed
       </button>
+    );
+  }
 
-      {update.state === "checking" && (
-        <span className="flex items-center gap-1 text-muted-foreground" role="status">
-          <RefreshCw className="size-3 animate-spin" />
-          Checking…
-        </span>
-      )}
+  if (latestVersion && state === "available" && !update.canSelfUpdate) {
+    return (
+      <span
+        title={[installed, update.blockReason].filter(Boolean).join(". ")}
+        className="shrink-0 whitespace-nowrap"
+      >
+        v{latestVersion} available
+      </span>
+    );
+  }
 
-      {update.state === "staging" && update.latestVersion && (
-        <span className="flex items-center gap-1 text-muted-foreground" role="status">
-          <RefreshCw className="size-3 animate-spin" />
-          Preparing {update.latestVersion}…
-        </span>
-      )}
+  if (latestVersion && (state === "available" || state === "readyToRestart")) {
+    const ready = state === "readyToRestart";
+    return (
+      <button
+        type="button"
+        onClick={onApply}
+        title={
+          ready
+            ? `${installed}. v${latestVersion} is ready; restart to finish updating.`
+            : `${installed}. Download, verify and install v${latestVersion}.`
+        }
+        className={`${action} text-foreground hover:bg-foreground/10`}
+      >
+        <ArrowDownToLine className="size-3" />
+        {ready ? "Restart to update" : `Update to ${latestVersion}`}
+      </button>
+    );
+  }
 
-      {(update.state === "applying" || isApplying) && update.latestVersion && (
-        <span className="flex items-center gap-1 text-foreground" role="status">
-          <RefreshCw className="size-3 animate-spin" />
-          Updating to {update.latestVersion}…
-        </span>
-      )}
-
-      {update.state === "readyToRestart" && update.latestVersion && !isApplying && (
-        <button
-          type="button"
-          onClick={onApply}
-          title={
-            update.triggeredByFleet
-              ? `Your other computers moved to v${update.latestVersion}. Click to restart and finish updating.`
-              : `v${update.latestVersion} is ready. Click to restart and finish updating.`
-          }
-          className="flex shrink-0 items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
-        >
-          <ArrowDownToLine className="size-3" />
-          Restart to update to {update.latestVersion}
-        </button>
-      )}
-
-      {update.state === "available" && update.latestVersion && !isApplying && (
-        update.canSelfUpdate ? (
-          <button
-            type="button"
-            onClick={onApply}
-            title={`Download, verify and install OWC v${update.latestVersion}`}
-            className="flex shrink-0 items-center gap-1 rounded bg-primary px-1.5 py-0.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
-          >
-            <ArrowDownToLine className="size-3" />
-            Update to {update.latestVersion}
-          </button>
-        ) : (
-          <span
-            title={update.blockReason ?? `OWC v${update.latestVersion} is available.`}
-            className="flex shrink-0 items-center gap-1 text-muted-foreground"
-          >
-            <StateDot tone="info" />
-            v{update.latestVersion} available
-          </span>
-        )
-      )}
-
-      {update.state === "error" && error && !isApplying && (
-        <button
-          type="button"
-          onClick={onCheck}
-          title={error}
-          className="flex shrink-0 items-center gap-1 text-destructive-foreground hover:underline"
-        >
-          <StateDot tone="error" />
-          Update check failed
-        </button>
-      )}
-    </span>
+  const checking = state === "checking";
+  return (
+    <button
+      type="button"
+      onClick={onCheck}
+      disabled={checking}
+      aria-busy={checking}
+      title={
+        checking
+          ? `${installed}. Checking for updates…`
+          : state === "upToDate"
+            ? `${installed} is up to date. Click to check again.`
+            : `${installed}. Click to check for updates.`
+      }
+      className={`${action} hover:bg-foreground/10 hover:text-foreground ${checking ? "animate-pulse" : ""}`}
+    >
+      v{currentVersion}
+      {mismatch && <span className="text-warning-foreground">· peer v{peerVersion}</span>}
+    </button>
   );
 }
 

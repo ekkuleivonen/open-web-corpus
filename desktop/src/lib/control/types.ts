@@ -283,7 +283,9 @@ export type UpdatePhase =
   | "staging"
   | "readyToRestart"
   | "applying"
-  | "error";
+  | "checkFailed"
+  | "updateFailed"
+  | "reopenNeeded";
 
 export type AppUpdateStatus = {
   currentVersion: string;

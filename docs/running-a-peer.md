@@ -464,11 +464,11 @@ Every Browse lookup runs standard read-only OWC SQL through the peer’s normal 
 
 ### Keep OWC up to date
 
-Both the CLI and the desktop app show the installed OWC version (`owc --version`, `owc status`, and the desktop status bar and start screen), along with the **connected peer**’s version when they differ.
+Both the CLI and the desktop app show the installed OWC version (`owc --version`, `owc status`, and the desktop status bar and start screen), along with the **connected peer**’s version when they differ. While the status bar offers an update, point at it to see the installed version.
 
 - **Check for updates:** Run `owc update --check` (or `--json`). The desktop app checks GitHub Releases automatically on launch and caches the result for 6 hours. Set `OWC_NO_UPDATE_CHECK=1` to disable automatic checks and auto-follow.
 - **Upgrade one peer:** Run `owc update` on a standalone CLI install or click **Update to X.Y.Z** in the desktop app. OWC downloads the release archive over HTTPS from GitHub Releases, checks `SHA256SUMS.txt` and the staged binary’s `--version`, installs the new release’s browser before replacing any files, stops a running local peer cleanly, swaps the installation atomically with rollback on failure, and restarts. Development builds and package-manager or read-only installs are left untouched with a clear message.
-- **Fleet auto-follow:** When one peer in your **fleet** upgrades and posts a newer `software_version` in its **peer report** on the **board**, other active headless peers in **the same fleet** automatically download and verify that release from GitHub Releases, stage its browser while still serving, stagger a brief restart and replace themselves in place. Another desktop app in the same fleet downloads and verifies the release in the background and shows a one-click **Restart to update to X.Y.Z** button without closing an open window. Peers in other fleets, or removed peers in your own fleet, never trigger an upgrade.
+- **Fleet auto-follow:** When one peer in your **fleet** upgrades and posts a newer `software_version` in its **peer report** on the **board**, other active headless peers in **the same fleet** automatically download and verify that release from GitHub Releases, stage its browser while still serving, stagger a brief restart and replace themselves in place. Another desktop app in the same fleet downloads and verifies the release in the background and shows a one-click **Restart to update** button without closing an open window. Peers in other fleets, or removed peers in your own fleet, never trigger an upgrade.
 
 ## How holders keep a site
 
