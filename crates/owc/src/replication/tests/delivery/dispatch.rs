@@ -1116,3 +1116,65 @@ async fn only_readers_check_progress_and_share_a_slow_answer() -> Result<()> {
     assert_eq!(checks(), 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_full_list_only_replaces_the_oldest_finished_crawl_ready_to_query() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    for (count, replace) in [(1024, true), (1024, false), (4, true), (4, false)] {
+        let peer = Peer::new(&net, &lookup).await;
+        peer.service
+            .start_following("example.com/terms", &crawl())
+            .await?;
+        let file = peer.dir.path().join("crawls.json");
+        let sample: Vec<serde_json::Value> = disk::read(&file)?;
+        let mut list = Vec::new();
+        for i in 0..count {
+            let mut entry = sample[0].clone();
+            entry["crawl"]["name"] = format!("old{i}").into();
+            entry["crawl"]["began"] = (count - i).into();
+            if i < 2 && replace || i == 2 {
+                entry["ended"] = (count + 1).into();
+            }
+            if i == 2 {
+                entry["tally"]["captured"] = 1.into();
+            }
+            list.push(entry);
+        }
+        if count == 4 {
+            let space = protocol::MAX_METADATA - serde_json::to_vec(&list)?.len();
+            list[1]["crawl"]["pattern"] =
+                format!("https://example.com/{}*", "x".repeat(space)).into();
+        }
+        disk::save(&file, &list)?;
+        let peer = peer.restart(&net, &lookup).await;
+        let service = &peer.service;
+        if replace {
+            service
+                .crawls
+                .reserve_place("example.com/news", &unfinished_crawl())?;
+            service
+                .start_following("example.com/news", &unfinished_crawl())
+                .await?;
+            let saved: Vec<serde_json::Value> = disk::read(&file)?;
+            assert_eq!(saved.len(), count);
+            for name in ["news", "old0", "old2", "old3"] {
+                assert!(saved.iter().any(|s| s["crawl"]["name"] == name));
+            }
+            assert!(service.crawls.saved_status("example.com/old1").is_err());
+        } else {
+            let request = CrawlRequest {
+                pattern: Pattern::parse(&crawl().pattern)?,
+                from: None,
+                limit: 1,
+            };
+            let error = service
+                .register(&request, tokio::sync::mpsc::channel(1).0)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().starts_with("Crawl list full"), "{error}");
+            assert_eq!(disk::read::<Vec<serde_json::Value>>(&file)?, list);
+        }
+    }
+    Ok(())
+}

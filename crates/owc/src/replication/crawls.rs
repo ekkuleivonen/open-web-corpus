@@ -50,14 +50,38 @@ struct Entry {
     last_known: bool,
 }
 
-impl Entry {
-    fn complete(&self) -> bool {
-        self.summary.ended.is_some()
-            && !self.last_known
-            && !self.summary.ready_last_known
-            && self.summary.ready == self.summary.tally.captured
+impl Summary {
+    fn new(crawl: &SavedCrawl) -> Self {
+        Self {
+            crawl: crawl.clone(),
+            tally: Tally::default(),
+            updated: crawl.began,
+            ended: None,
+            ready: 0,
+            ready_last_known: false,
+        }
     }
 
+    fn complete(&self) -> bool {
+        self.ended.is_some() && !self.ready_last_known && self.ready == self.tally.captured
+    }
+}
+
+fn make_room(list: &mut Vec<Summary>) -> Result<Vec<String>> {
+    let mut bytes = serde_json::to_vec(&list)?.len();
+    let mut removed = Vec::new();
+    while list.len() > 1024 || bytes > MAX_METADATA {
+        let (index, _) = list.iter().enumerate().filter(|(_,s)|s.complete())
+            .min_by_key(|(_,s)|s.crawl.began)
+            .context("Crawl list full. Wait until a crawl finishes and all its captures are ready to query.")?;
+        let old = list.swap_remove(index);
+        bytes -= serde_json::to_vec(&old)?.len() + 1;
+        removed.push(format!("{}/{}", old.crawl.site()?, old.crawl.name));
+    }
+    Ok(removed)
+}
+
+impl Entry {
     fn status(&self, key: &str) -> CrawlStatus {
         let summary = &self.summary;
         let crawl = &summary.crawl;
@@ -117,6 +141,7 @@ impl Entry {
 #[derive(Default)]
 pub(super) struct Crawls {
     entries: Mutex<BTreeMap<String, Entry>>,
+    pending: Mutex<BTreeMap<String, Summary>>,
     size: Mutex<u64>,
     changed: Notify,
     #[cfg(test)]
@@ -160,6 +185,26 @@ impl Crawls {
         ))
     }
 
+    fn summaries(&self) -> Vec<Summary> {
+        self.entries
+            .lock()
+            .unwrap()
+            .values()
+            .map(|entry| entry.summary.clone())
+            .collect()
+    }
+
+    pub(super) fn reserve_place(&self, key: &str, crawl: &SavedCrawl) -> Result<()> {
+        let mut pending = self.pending.lock().unwrap();
+        let mut list = self.summaries();
+        list.extend(pending.values().cloned());
+        let next = Summary::new(crawl);
+        list.push(next.clone());
+        make_room(&mut list)?;
+        pending.insert(key.to_owned(), next);
+        Ok(())
+    }
+
     pub(super) fn page(&self, key: &str, page: &CaptureReport) {
         let mut entries = self.entries.lock().unwrap();
         if let Some(entry) = entries.get_mut(key).filter(|e| e.streaming) {
@@ -194,6 +239,7 @@ impl Crawls {
     }
 
     pub(super) fn disconnected(&self, key: &str) {
+        self.pending.lock().unwrap().remove(key);
         if let Some(entry) = self
             .entries
             .lock()
@@ -234,7 +280,7 @@ impl Replication {
             let mut entries = self.crawls.entries.lock().unwrap();
             for (name, entry) in entries.iter_mut() {
                 if key.is_some_and(|key| key != name)
-                    || entry.complete()
+                    || entry.summary.complete()
                     || entry.checked.is_some_and(|at| at.elapsed() < FRESH)
                 {
                     continue;
@@ -319,49 +365,40 @@ impl Replication {
         let settings = self.settings.clone();
         blocking(move || {
             let mut size = crawls.size.lock().unwrap();
-            let list: Vec<_> = crawls
-                .entries
-                .lock()
-                .unwrap()
-                .values()
-                .map(|e| e.summary.clone())
-                .collect();
+            let mut list = crawls.summaries();
+            let removed = make_room(&mut list)?;
             let bytes = serde_json::to_vec(&list)?.len();
-            ensure!(
-                list.len() <= 1024 && bytes <= MAX_METADATA,
-                "crawl list is full"
-            );
             let reservation = Reservation::new(&used, &settings, bytes as u64)?;
             disk::save(&settings.dir.join(FILE), &list)?;
             reservation.commit(bytes as u64);
             used.fetch_sub(*size, Ordering::Relaxed);
             *size = bytes as u64;
+            let mut entries = crawls.entries.lock().unwrap();
+            for key in removed {
+                entries.remove(&key);
+            }
             Ok(())
         })
         .await?
     }
 
     pub(super) async fn start_following(&self, key: &str, crawl: &SavedCrawl) -> Result<()> {
-        let summary = Summary {
-            crawl: crawl.clone(),
-            tally: Tally::default(),
-            updated: crawl.began,
-            ended: None,
-            ready: 0,
-            ready_last_known: false,
-        };
-        self.crawls.entries.lock().unwrap().insert(
-            key.into(),
-            Entry {
-                summary,
-                checking: None,
-                checked: None,
-                waiting: None,
-                streaming: true,
-                captures: Captures::new(),
-                last_known: false,
-            },
-        );
+        {
+            let mut pending = self.crawls.pending.lock().unwrap();
+            let summary = pending.remove(key).unwrap_or_else(|| Summary::new(crawl));
+            self.crawls.entries.lock().unwrap().insert(
+                key.into(),
+                Entry {
+                    summary,
+                    checking: None,
+                    checked: None,
+                    waiting: None,
+                    streaming: true,
+                    captures: Captures::new(),
+                    last_known: false,
+                },
+            );
+        }
         if let Err(error) = self.save_crawls().await {
             self.crawls.entries.lock().unwrap().remove(key);
             return Err(error);

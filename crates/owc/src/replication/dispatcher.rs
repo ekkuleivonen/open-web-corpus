@@ -262,6 +262,7 @@ impl Replication {
             began: dispatcher_date(&self.keep.clock(&site)),
         };
         let key = format!("{site}/{}", crawl.name);
+        self.crawls.reserve_place(&key, &crawl)?;
         let mut here = Progress::Here(Starter {
             peer: self,
             key: key.clone(),
