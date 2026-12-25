@@ -212,7 +212,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 - **Who to try now?** For work that needs every reply, the ranking names the peers without a note and says which it left out. Each left out counts as unanswered. It has confirmed nothing, even that a segment is empty.
 - **When reading,** if every peer has a note, the ranking names them all. This applies to segment counts, saved crawls and questions about everything. For a question about everything a peer left out still counts in the number expected, so the answer says "2 of 3 peers answered".
 - **When handing over,** a peer keeps its copy until all the holders confirm, even if every holder has a note. It tries again when a note stops counting.
-- **Only silence counts.** A peer that is busy, refuses or runs another version has answered.
+- **Only silence counts.** A peer that is busy, refuses or runs another version has answered. If a request gets no reply in time, the asker closes that connection. After a restart, the next request can then reach the new peer process.
 - **A note names one report.** It stops counting as soon as that peer posts a newer one. A peer posts a note only if its board has none about that report yet. Each report has room for up to 12 notes. When those places are full, another silent peer can still cost a wait.
 - **A peer clears a note about itself by posting a new report.** The first time it does so at once. If it gets another within the hour, it waits a minute, then twice as long each time, up to its usual repeat. Until then the note still counts. This stops two peers that can never reach each other from answering back and forth.
 - **Nothing else remembers who did not answer.** Lists of silent peers kept outside the ranking go.

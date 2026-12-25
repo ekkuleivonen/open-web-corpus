@@ -491,7 +491,8 @@ impl Replication {
         .await??;
         let bytes = self
             .wait_for_answer(id, request.reply_timeout(), read_reply(&mut rx, remaining))
-            .await??;
+            .await
+            .inspect_err(|_| conn.close(0u8.into(), b"no answer"))??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
