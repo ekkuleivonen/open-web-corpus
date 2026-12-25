@@ -21,3 +21,25 @@ pub fn make_dirs(dir: &Path) -> io::Result<()> {
         Err(error) => Err(error),
     }
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp(u64, i64, i64, u64);
+
+impl Stamp {
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let meta = path.symlink_metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::other("expected a regular file"));
+        }
+        Ok(Self::of(&meta))
+    }
+
+    pub(crate) fn of(meta: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self(meta.ino(), meta.ctime(), meta.ctime_nsec(), meta.len())
+    }
+
+    pub fn size(&self) -> u64 {
+        self.3
+    }
+}

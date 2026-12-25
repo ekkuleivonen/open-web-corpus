@@ -607,11 +607,6 @@ async fn invalid_or_full_fleet_view_merges_preserve_the_previous_file_and_disk_a
     assert_eq!(service.used(), used_before);
     assert_eq!(service.raw_views()?, [first]);
 
-    fs::write(&file, b"[")?;
-    assert!(
-        fleet_views::FleetViews::open(a.dir.path(), service.fleets.own.binding.fleet_id).is_err()
-    );
-    assert_eq!(fs::read(&file)?, b"[");
     Ok(())
 }
 
@@ -882,5 +877,49 @@ async fn learning_a_fleet_member_via_membership_update_wakes_idle_view_sync() ->
     .await?;
 
     sync_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_damaged_list_of_views_recovers_from_the_fleet_without_deleting_its_views() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = a.in_fleet(&net, &lookup).await?;
+    a.service.fleets.admit(b.id(), b.service.fleets.own)?;
+    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
+    a.service
+        .save_view(save_view_request("shared", "SELECT url FROM captures"))
+        .await?;
+    b.service.sync_views(a.id()).await?;
+    let expected = a.service.raw_views()?;
+    let file = b.dir.path().join("fleet-views.json");
+    let mut bytes = fs::read(&file)?;
+    bytes[0] = b'!';
+    fs::write(&file, &bytes)?;
+    let b = b.restart(&net, &lookup).await;
+    let _store = b.attach()?;
+    assert!(b.service.raw_views()?.is_empty());
+    let kept = fs::read_dir(b.dir.path())?
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("fleet-views.damaged-")
+        })
+        .unwrap()
+        .path();
+    let report = b.doctor().await?;
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p.detail.contains(kept.to_str().unwrap()) && p.detail.contains("saved views"))
+    );
+    b.service.sync_views(a.id()).await?;
+    assert_eq!(a.service.raw_views()?, expected);
+    assert_eq!(b.service.raw_views()?, expected);
+    assert_eq!(fs::read(kept)?, bytes);
     Ok(())
 }

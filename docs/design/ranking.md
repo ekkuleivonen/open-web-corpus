@@ -605,10 +605,34 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 - **An open chunk is sealed when it reaches its size or age target, or at midnight UTC.** The writer says where the chunk ends and what its hash is. The holders seal at the same point and check the hash. A sealed chunk never changes.
 - **Sealed chunks are the same on every holder, so comparing is comparing hashes.** Two holders agree on a segment when they have the same sealed chunks.
 - **A holder that lacks a sealed chunk fetches it** and checks it against its hash.
-- **Periodic checks of sealed chunks are not built.** The plan is for a holder to re-read its sealed chunks from time to time, check each against its hash and fetch any damaged chunk again.
 - **An indexer can answer straight after restarting.** It reports how many of the captures it has received are in its tables. Comparing chunks helps it catch up, not decide whether to answer.
 - **A returning peer can answer before it has caught up.** Until it has fetched what it missed, an answer can leave recent captures out and still be called complete. With three peers and a few captures to fetch, this lasted up to 20 seconds. Decided 25 December 2026: this gap stays. No peer knows the moment it has everything, because the pass at start-up mostly offers what a peer has and cannot name a site that is new to it. A notice for a fixed time after each start was turned down, because in a large network it would be on many of the answers to questions about everything.
 - **A displaced archiver seals its open chunk** and offers the segment to the current archivers the ranking says to try now. A displaced follower seals its copy without claiming takeover. The peer lets go only when all current archivers have confirmed every sealed chunk by hash. It offers to different holders alongside each other. As soon as a holder accepts an offer, the next offer to it can start while the first segment transfers. A busy holder can delay its own offers only. Every ten seconds it queues failed offers for each holder whose queue has drained, so a slow holder gets a turn for every site. When the holders change, each must confirm again, even if an earlier offer is still finishing. The archiver finds the sites again on restart.
+
+### When a file is damaged
+
+**Decided 25 December 2026.** Damage to one site’s files leaves the peer and other sites running. The ranking stays the same.
+
+| What happens | What the peer cannot read or check |
+| --- | --- |
+| The peer cannot start | Its keys or network membership, a shared folder, a record needed to finish an interrupted change, or an open WARC whose writer cannot be tied to a site. Keep the folder as it is and check the backup. |
+| Writes pause for one site here | Its saved open WARC, writer record, site folder or checkpoint. Other sites can keep collecting. |
+| The peer reports the problem and carries on | A sealed WARC, its location or offsets, a site’s tables, a signed segment count, a crawl checkpoint or a saved list. The affected work uses what can still be read or asks the next holder. |
+
+A temporary read error fails that attempt. It does not mark the file as damaged. Disk accounting names unreadable site folders and counts the files it can read. An incomplete scan cannot remove a site from search.
+
+- **Restart from the checkpoint.** The peer opens the index at its saved length without reading sealed WARCs. The checkpoint holds both the state needed to continue hashing capture IDs and the hash at the saved end. The peer checks that the two agree. If that state is absent or incompatible, the next append closes the old index chunk at its saved end and starts another. To recognise a repeated capture, the peer uses the IDs in published tables and reads the remaining entries from the index and their originals.
+- **Check the open WARC up to its saved end before discarding an unconfirmed tail.** If the saved part is damaged, keep the entire file and pause writes for that site on this peer. The next archiver in the ranking can take new captures. A damaged peer key or network file still prevents a start.
+- **Keep a damaged file untouched.** A peer that finds damage when building tables, reading an original, checking a copy before sending it or running `owc doctor` remembers the file and its stamp in memory. It leaves that copy out of lists, offers and confirmations. A displaced archiver keeps the site even if every other file is confirmed. A replacement is checked afresh. If an offset points to unreadable data in a sealed WARC, the peer checks the WARC against its hash outside the store lock. A matching hash puts the fault in the offsets. The result holds until the file’s stamp changes.
+- **Use the readable tables.** For a named site the asker tries the next indexer in order, then the first one that can still read part of the site if none can answer in full. A question about everything reports damage and incomplete coverage. If reading originals reveals damage, the asker can retry the question once for all the affected originals. Each published document keeps its row with `NULL` for text that cannot be read. New captures in a healthy chunk of the same site can still appear in tables and search even if an earlier chunk could never be indexed.
+- **Keep a damaged crawl checkpoint until a good copy arrives.** The peer can start without that checkpoint and names it in `owc status` and `owc doctor`. When a dispatcher supplies a valid copy or writes a new checkpoint, the peer gives the damaged file a second name with a hard link, then renames the replacement over the original name. A crash leaves a checkpoint under the original name at every step.
+- **Set a damaged list aside.** The peer names it in the log, `owc status` and `owc doctor`, and starts with an empty list. Dispatchers continue from their own checkpoints. Saved views can return from the fleet because only an explicit deletion removes a view on another computer.
+
+A sealed WARC that nobody has read since the last start can still be listed and confirmed by name until a reader finds the damage, even when its tables are finished. Damage to an open WARC that nobody reads before sealing can also go unnoticed until a later read. [Checking and replacing damaged copies](https://github.com/ekkuleivonen/open-web-corpus/issues/520) will cover these cases.
+
+If the offsets are damaged at the same time as a crash, recovery may be unable to distinguish a damaged entry from an unconfirmed tail. When damage pauses a site at start-up, restart the peer after restoring the file. A wrong offset into an open WARC pauses that site until a restart. A location file with a wrong but well-formed hash keeps the site marked as damaged until a restart.
+
+If a WARC becomes unreadable before its tables are built, the same capture arrives again and someone restores the original, a question can count the capture twice. [Automatic replacement](https://github.com/ekkuleivonen/open-web-corpus/issues/520) must prevent that before it puts files back.
 
 ### When the writer stops
 

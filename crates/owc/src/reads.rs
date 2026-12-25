@@ -515,6 +515,13 @@ fn describe_status(
         format!("  Fetching:      {}", fetching),
         format!("  Active crawls: {}", info.active_crawls),
     ]);
+    for (site, file) in &info.damaged_files {
+        peer_lines.push(theme.warn(if site.is_empty() {
+            format!("  Damaged file: {file}")
+        } else {
+            format!("  Damaged file for {site}: {file}")
+        }));
+    }
     let peer_section = peer_lines.join("\n");
 
     let mut contribution_lines = vec![
@@ -874,6 +881,7 @@ pub async fn status(
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
+        "damagedFiles": status.as_ref().map(|s| &s.damaged_files),
         "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
         "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
@@ -1228,6 +1236,7 @@ mod tests {
             }),
             solo: Some(false),
             moving: None,
+            damaged_files: vec![],
             connections,
         }
     }
@@ -1432,6 +1441,7 @@ mod tests {
         let status = QueryStatus::Holders {
             handing_over: 2,
             unconfirmed_segments: false,
+            damaged: None,
             answered: 1,
             expected: 2,
             missing: vec!["other.test".into()],

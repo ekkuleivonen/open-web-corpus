@@ -15,6 +15,7 @@ pub struct DocumentsOf {
     pub archive: IndexChunk,
     pub files: Vec<RowsFile>,
     pub through: u64,
+    pub allow_missing_text: bool,
 }
 
 impl DocumentsOf {
@@ -54,6 +55,7 @@ fn coverage(dir: &Path, segment: &Segment, index: &Index) -> io::Result<Vec<Docu
             )));
         }
         archives.push(DocumentsOf {
+            allow_missing_text: false,
             archive,
             files: Vec::new(),
             through,
@@ -79,7 +81,12 @@ impl ReadView {
         guard: Option<&ReaderGuard>,
     ) -> io::Result<(Published, Self)> {
         let index = Index::load(dir, &segment)?;
-        let archives = coverage(dir, &segment, &index)?;
+        let mut archives = coverage(dir, &segment, &index)?;
+        if let Some(reader) = guard {
+            for of in &mut archives {
+                of.archive.damage = Some(reader.readers().damage.clone());
+            }
+        }
         let committed = archives.last().map_or(0, |a| a.archive.name.last);
         let ready = archives.iter().map(DocumentsOf::count).sum();
         let view = index.published(dir, &segment, committed, ready)?;

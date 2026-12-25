@@ -76,6 +76,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Chunk** — One `.warc.gz` file in a segment’s archive. A segment can accumulate many chunks. An **open chunk** can grow. To **seal** it, the writer fixes its end and records its hash. A **sealed chunk** never changes. The size target is at most 256 MiB; a chunk can also seal on age or at midnight UTC.
 
+**Damaged file** — A file that fails a check when the peer reads it. The peer keeps the file and does not count it as a copy. If an open chunk is damaged, the peer pauses writes to that site.
+
 **Holder** — A peer ranked to keep data for a site or segment: an archiver, indexer or dispatcher. A peer can do several [jobs](running-a-peer.md#how-holders-keep-a-site). A fetcher need not be a holder.
 
 **Archive / Archiver** — The archive holds original captures. An archiver keeps them in open and sealed chunks for a segment.

@@ -1,9 +1,8 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
@@ -76,6 +75,48 @@ pub(super) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     }
 }
 
+pub(super) fn read_list<T: Default>(
+    path: &Path,
+    decode: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<(T, u64)> {
+    let Some(meta) = existing(path.symlink_metadata())? else {
+        return Ok((T::default(), 0));
+    };
+    ensure!(meta.is_file(), "{} is not a regular file", path.display());
+    let list = if meta.len() <= super::protocol::MAX_METADATA as u64 {
+        decode(&fs::read(path)?)
+    } else {
+        Err(anyhow::anyhow!("the list is too large"))
+    };
+    match list {
+        Ok(entries) => Ok((entries, meta.len())),
+        Err(error) => {
+            let kept = path.with_extension(format!("damaged-{}", rand::random::<u128>()));
+            fs::rename(path, &kept)
+                .with_context(|| format!("cannot set aside {}", path.display()))?;
+            File::open(path.parent().unwrap())?.sync_all()?;
+            tracing::warn!(%error, file = %kept.display(), "set aside a damaged list");
+            Ok((T::default(), 0))
+        }
+    }
+}
+
+pub(super) fn damaged_lists(
+    dir: &Path,
+) -> io::Result<impl Iterator<Item = (PathBuf, &'static str)>> {
+    Ok(fs::read_dir(dir)?.flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let (list, suffix) = name.to_str()?.split_once(".damaged-")?;
+        suffix.parse::<u128>().ok()?;
+        let detail = match list {
+            "fleet-views" => "The saved views are in the file set aside at",
+            "crawls" => "The crawl list was set aside at",
+            _ => return None,
+        };
+        Some((entry.path(), detail))
+    }))
+}
+
 pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
     if !dir.is_dir() {
         let parent = dir
@@ -140,8 +181,11 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<SealedChunk>> {
     Ok(chunks)
 }
 
-pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
-    let mut total = super::dispatch::inventory(dir, true, network)?.0;
+pub(super) fn stored(dir: &Path) -> Result<u64> {
+    let mut total = 0;
+    for (file, _) in damaged_lists(dir)? {
+        total += file.symlink_metadata()?.len();
+    }
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {
@@ -159,17 +203,35 @@ pub(super) fn stored(dir: &Path, network: [u8; 32]) -> Result<u64> {
 
 pub(super) fn index_bytes(dir: &Path) -> io::Result<u64> {
     let mut total = 0;
-    let mut folders = vec![dir.join("index"), dir.join("parts")];
+    let parts = dir.join("parts");
+    let parsed = dir.join("index/parsed");
+    let mut folders = vec![dir.join("index"), parts.clone()];
     while let Some(folder) = folders.pop() {
-        let Some(entries) = existing(fs::read_dir(folder))? else {
-            continue;
+        let mut visit = || -> io::Result<()> {
+            let Some(entries) = existing(fs::read_dir(&folder))? else {
+                return Ok(());
+            };
+            for entry in entries {
+                let entry = entry?;
+                match existing(entry.metadata())? {
+                    Some(meta) if meta.is_dir() => folders.push(entry.path()),
+                    Some(meta) => total += meta.len(),
+                    None => (),
+                }
+            }
+            Ok(())
         };
-        for entry in entries {
-            let entry = entry?;
-            match existing(entry.metadata())? {
-                Some(meta) if meta.is_dir() => folders.push(entry.path()),
-                Some(meta) => total += meta.len(),
-                None => (),
+        if let Err(error) = visit() {
+            if [&parts, &parsed]
+                .iter()
+                .any(|root| folder.starts_with(root) && &folder != *root)
+            {
+                tracing::warn!(path=%folder.display(),%error,"could not count all the files for this site");
+            } else {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{}: {error}", folder.display()),
+                ));
             }
         }
     }
@@ -184,24 +246,16 @@ fn existing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Stamp(u64, i64, i64, u64);
+pub(super) use owc_store::Stamp;
 
-impl Stamp {
-    pub fn read(path: &Path) -> Result<Self> {
-        let meta = path.symlink_metadata()?;
-        ensure!(meta.is_file());
-        Ok(Self(
-            meta.ino(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-            meta.len(),
-        ))
-    }
-
-    pub fn size(&self) -> u64 {
-        self.3
-    }
+pub(super) fn damaged_content(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<io::Error>().is_none_or(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ) || e.raw_os_error().is_none()
+            && matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Other)
+    })
 }
 
 impl SealedChunk {
@@ -237,4 +291,18 @@ impl SealedChunk {
         );
         Ok(stamp)
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_accounting_includes_other_sites_when_one_folder_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for folder in ["parts", "index/parsed"] {
+        let blocked = dir.path().join(folder).join("-example.com");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(blocked.with_file_name("other"), b"abc").unwrap();
+    }
+    assert_eq!(index_bytes(dir.path()).unwrap(), 6);
 }

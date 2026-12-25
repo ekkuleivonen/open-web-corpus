@@ -60,7 +60,7 @@ pub(crate) struct Replication {
     fleet_views: Arc<fleet_views::FleetViews>,
     keep: keep::Keep,
     segment_writes: Arc<Mutex<BTreeMap<String, u64>>>,
-    dispatch: dispatch::Store,
+    dispatch: Arc<dispatch::Store>,
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
@@ -162,10 +162,12 @@ impl Replication {
         let (fleet_views, views_size) =
             fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
         let index_bytes = disk::index_bytes(dir)?;
+        let dispatch = Arc::new(dispatch::Store::default());
         let used = index_bytes
             + size
             + views_size
-            + disk::stored(dir, network.network_id())?
+            + disk::stored(dir)?
+            + dispatch.inventory(dir, true, network.network_id())?.0
             + segments.values().sum::<u64>();
         if let Ok(mut limits) = Limits::read(dir)
             && limits.disk_bytes == Some(0)
@@ -194,7 +196,7 @@ impl Replication {
             }),
             keep: keep::Keep::new(),
             segment_writes: Arc::new(Mutex::new(segments)),
-            dispatch: Default::default(),
+            dispatch,
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,
             fleets,
@@ -314,12 +316,26 @@ impl Replication {
     async fn local(&self, chunk: SealedChunk) -> Result<(PathBuf, u64)> {
         let path = chunk.path(&self.dir);
         let stamp = disk::Stamp::read(&path)?;
+        if let Ok(writer) = self.archive_writer() {
+            ensure!(
+                !writer.with_store(|s| s.file_damaged(&path)),
+                "damaged archive"
+            );
+        }
         if self.checked.lock().unwrap().get(&chunk) == Some(&stamp) {
             return Ok((path, stamp.size()));
         }
         let network_id = self.fleets.own.binding.network_id;
         let file = path.clone();
-        let checked = protocol::blocking(move || chunk.check(&file, network_id)).await??;
+        let checked = protocol::blocking(move || chunk.check(&file, network_id))
+            .await?
+            .inspect_err(|error| {
+                if disk::damaged_content(error)
+                    && let Ok(writer) = self.archive_writer()
+                {
+                    writer.with_store(|store| store.report_damage(&path, stamp.clone()));
+                }
+            })?;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
         self.checked.lock().unwrap().insert(chunk, checked);

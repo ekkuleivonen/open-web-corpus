@@ -34,10 +34,10 @@ use url::Url;
 use crate::archive::{Bodies, Cursor, Records};
 use crate::chunk::{IndexChunk, index_chunks_in};
 use crate::parsed::Index;
-use crate::readers::Readers;
+use crate::readers::{BuildError, Readers};
 use crate::record::CaptureRecord;
 use crate::segment::Segment;
-use crate::store::{Stored, segments_on_disk};
+use crate::store::{Stored, segments_to_build};
 use crate::{RowsFile, RowsFormat, RowsPolicy};
 
 pub(crate) const FORMATS: [Format; 5] = [
@@ -140,7 +140,7 @@ static DOCUMENTS: LazyLock<SchemaRef> = LazyLock::new(|| {
 static FULL_DOCUMENTS: LazyLock<SchemaRef> = LazyLock::new(|| {
     Arc::new(Schema::new(vec![
         capture_id_field(),
-        Field::new("text", DataType::Utf8, false),
+        Field::new("text", DataType::Utf8, true),
         Field::new("parse_error", DataType::Utf8, true),
     ]))
 });
@@ -754,7 +754,8 @@ impl Builder {
         self.deadline = None;
         let mut worked = false;
         let guard = self.readers.enter();
-        for segment in segments_on_disk(&self.dir)? {
+        let (segments, _) = segments_to_build(&self.dir, &self.readers, report)?;
+        for segment in segments {
             if !(self.policy.index_site)(&segment.site) {
                 continue;
             }
@@ -764,6 +765,7 @@ impl Builder {
             }
             match self.advance(&segment, &root, stop, report) {
                 Ok(made) => {
+                    self.readers.damage.clear(&root);
                     if made {
                         self.readers.published();
                         (self.policy.published)(&segment.site);
@@ -773,8 +775,16 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.checked.remove(&root);
+                    if crate::store::damaged_file(&error) {
+                        self.readers.damage.record_file(
+                            &segment.site,
+                            &root,
+                            crate::Stamp::read(&root).ok(),
+                        );
+                    }
                     self.failed.insert(root);
-                    self.readers.set_build_error(Some(error.to_string()));
+                    self.readers
+                        .set_build_error(Some(BuildError::Segment(error.to_string())));
                     report(error);
                 }
             }
@@ -835,8 +845,9 @@ impl Builder {
             );
         }
         let ready = &index.through;
-        let archives = index_chunks_in(root)?;
-        for archive in &archives {
+        let mut archives = index_chunks_in(root)?;
+        for archive in &mut archives {
+            archive.damage = Some(self.readers.damage.clone());
             let first = archive.name.first;
             let through = ready.get(&first).copied().unwrap_or(first - 1);
             if through == archive.name.last || self.failed.contains(&archive.path) {
@@ -850,9 +861,22 @@ impl Builder {
                     return Err(error);
                 }
                 self.checked.remove(root);
+                if !crate::store::damaged_file(&error) {
+                    return Err(error);
+                }
                 self.failed.insert(archive.path.clone());
-                self.readers.set_build_error(Some(error.to_string()));
+                if !self.readers.damage.at(&segment.site)
+                    && let Ok(stamp) = crate::Stamp::read(&archive.path)
+                {
+                    self.readers
+                        .damage
+                        .record(&segment.site, &archive.path, stamp);
+                }
+                self.readers
+                    .set_build_error(Some(BuildError::Segment(error.to_string())));
                 report(error);
+            } else {
+                self.readers.damage.clear(&archive.path);
             }
             return Ok(true);
         }
@@ -990,7 +1014,9 @@ impl RowsBuilder {
                         if stopping.load(Ordering::Relaxed) {
                             return;
                         }
-                        builder.readers.set_build_error(Some(error.to_string()));
+                        builder
+                            .readers
+                            .set_build_error(Some(BuildError::Store(error.to_string())));
                         report(error);
                     }
                 }

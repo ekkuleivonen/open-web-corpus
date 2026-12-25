@@ -196,7 +196,7 @@ impl Discovery {
     ) -> Result<Self, String> {
         let replication = Arc::new(
             Replication::open(dir, &network, endpoint.clone(), fleets)
-                .map_err(|e| e.to_string())?,
+                .map_err(|e| crate::network::startup_error(format!("{e:#}")))?,
         );
         admission.attach(&replication);
         let limits = replication.settings.read().map_err(|e| e.to_string())?;
@@ -280,6 +280,7 @@ impl Discovery {
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
             moving: self.moving.lock().unwrap().clone(),
+            damaged_files: vec![],
             connections: BTreeMap::new(),
         }
     }

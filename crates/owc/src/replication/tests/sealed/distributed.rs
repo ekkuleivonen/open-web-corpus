@@ -1153,13 +1153,8 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
     build(index1, store1, RowsPolicy::default()).await?;
     let open = store1.with_store(|s| s.open_chunk("books.test")).unwrap();
     let day = chrono::DateTime::from_timestamp_nanos(open.id as i64).date_naive();
-    let target = index1
-        .dir
-        .path()
-        .join("archive")
-        .join(day.to_string())
-        .join(format!("{}.warc.gz", blake3::Hash::from_bytes(open.hash)));
-    fs::create_dir_all(&target)?;
+    let day = index1.dir.path().join("archive").join(day.to_string());
+    fs::write(day, b"the shared archive folder is unavailable")?;
     assert!(store1.with_store(|s| s.seal()).is_err());
     assert!(store1.is_broken());
 
@@ -1363,6 +1358,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         holders,
         handing_over: 0,
         unconfirmed_segments: false,
+        damaged: None,
     } = &prices_run.status
     else {
         panic!("expected holders status, got {:?}", prices_run.status);
@@ -1535,6 +1531,224 @@ async fn one_silent_archiver_cannot_hide_a_split_but_two_can() -> Result<()> {
     assert!(run.status.to_string().contains(
         "Some computers that keep this site didn’t answer, so some pages may be missing."
     ));
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+    Ok(())
+}
+
+fn damage_sealed(store: &CrawlStore) -> Result<(std::path::PathBuf, Vec<u8>)> {
+    let path = store.with_store(|s| s.seal())?.unwrap();
+    let mut bytes = fs::read(&path)?;
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    fs::write(&path, &bytes)?;
+    Ok((path, bytes))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_original_with_finished_tables_yields_to_the_next_indexer() -> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let store = indexed(&first).await?;
+    let _other = indexed(&second).await?;
+    let _reader = attach(&asker)?;
+    let (path, damaged) = damage_sealed(&store)?;
+    let report = first.doctor().await?;
+    assert!(report.sealed.iter().any(|f| !f.intact));
+    assert!(store.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
+    answered_by(&asker, &second).await?;
+    assert_eq!(fs::read(path)?, damaged);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damage_before_indexing_keeps_other_sites_in_an_incomplete_answer() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = attach(&peer)?;
+    add_capture(&store, 1)?;
+    let (path, damaged) = damage_sealed(&store)?;
+    wikipedia(&store, 2, 1)?;
+    let builder = RowsBuilder::start(peer.dir.path().into(), store.readers().clone(), |_| {});
+    timeout(Duration::from_secs(10), async {
+        while !builder.is_waiting() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let all = start(&peer, "SELECT site FROM captures").await?;
+    assert!(!all.status.is_complete());
+    assert!(all.status.to_string().contains("damaged"), "{}", all.status);
+    assert_eq!(
+        collect(all).await?.0,
+        [vec![Value::Text("wikipedia.org".into())]]
+    );
+    let healthy = start(
+        &peer,
+        "SELECT count(*) FROM captures WHERE site = 'wikipedia.org'",
+    )
+    .await?;
+    assert!(healthy.status.is_complete());
+    assert_eq!(collect(healthy).await?.0, [vec![Value::Integer(1)]]);
+    assert_eq!(fs::read(path)?, damaged);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_retry_keeps_the_rows_of_two_unreadable_documents_and_the_rest_of_the_text()
+-> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = attach(&peer)?;
+    add_capture(&store, 1)?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    let first = damage_sealed(&store)?;
+    wikipedia(&store, 2, 1)?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    let second = damage_sealed(&store)?;
+    let mut record = CaptureRecord::new("https://healthy.test/", 3, "r1");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    store.with_store(|s| {
+        s.record_response(
+            &Segment::from_key("healthy.test"),
+            record,
+            Some(b"hello"),
+            Some(b"hello"),
+        )
+    })?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    let sql = "SELECT count(*),count(text),max(text) FROM documents";
+    let mut run = start(&peer, sql).await?;
+    let error = run.next_rows().await.unwrap_err();
+    let run = run
+        .restart(
+            &peer.service,
+            sql,
+            store.readers(),
+            QueryLimits::of_this_machine().unwrap(),
+            error,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(!run.status.is_complete());
+    assert!(run.status.to_string().contains("damaged"));
+    assert_eq!(
+        collect(run).await?.0,
+        [vec![
+            Value::Integer(3),
+            Value::Integer(1),
+            Value::Text("hello".into())
+        ]]
+    );
+    for (path, damaged) in [first, second] {
+        assert_eq!(fs::read(path)?, damaged);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_site_can_use_readable_rows_when_every_copy_is_damaged() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = indexed(&peer).await?;
+    let (path, bytes) = damage_sealed(&store)?;
+    peer.doctor().await?;
+    let run = start(&peer, SQL).await?;
+    assert!(!run.status.is_complete());
+    assert!(run.status.to_string().contains("damaged"));
+    let rows = collect(run).await?.0;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last(), Some(&Value::Null));
+    assert_eq!(fs::read(path)?, bytes);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_originals_and_short_locations_keep_the_other_sites_text() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = indexed(&peer).await?;
+    let id = store.with_store(|s| s.open_chunk(SITE)).unwrap().id;
+    let warc = store.with_store(|s| s.seal())?.unwrap();
+    let location = peer.dir.path().join("locations").join(id.to_string());
+    wikipedia(&store, 2, 1)?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    let offsets = fs::read_dir(
+        peer.dir
+            .path()
+            .join("parts")
+            .join(Segment::from_key(SITE).dir()),
+    )?
+    .flatten()
+    .map(|e| e.path())
+    .find(|p| p.extension().is_some_and(|e| e == "offsets"))
+    .unwrap();
+    for (file, shorten) in [
+        (&location, false),
+        (&location, true),
+        (&warc, false),
+        (&offsets, true),
+        (&offsets, false),
+    ] {
+        let bytes = fs::read(file)?;
+        if shorten {
+            fs::write(file, &bytes[..1])?;
+        } else {
+            fs::remove_file(file)?;
+        }
+        let sql = "SELECT count(*),count(text) FROM documents";
+        let mut run = start(&peer, sql).await?;
+        if let Err(error) = run.next_rows().await {
+            run = run
+                .restart(
+                    &peer.service,
+                    sql,
+                    store.readers(),
+                    QueryLimits::of_this_machine().unwrap(),
+                    error,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+        } else {
+            anyhow::bail!("unreadable original went unnoticed");
+        }
+        assert!(!run.status.is_complete(), "{}", run.status);
+        assert!(run.status.to_string().contains("damaged"));
+        assert_eq!(
+            collect(run).await?.0,
+            [vec![Value::Integer(2), Value::Integer(1)]]
+        );
+        assert!(
+            store
+                .with_store(|s| s.damaged_files())
+                .iter()
+                .any(|(site, name)| site == SITE && name == file.to_str().unwrap())
+        );
+        fs::write(file, bytes)?;
+        assert!(!store.with_store(|s| s.damaged(SITE)));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_damaged_indexer_can_still_answer_when_the_first_cannot_open_its_tables()
+-> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let stores = [indexed(&first).await?, indexed(&second).await?];
+    let _reader = attach(&asker)?;
+    for (peer, store) in [&first, &second].into_iter().zip(&stores) {
+        damage_sealed(store)?;
+        peer.doctor().await?;
+    }
+    let head = first
+        .dir
+        .path()
+        .join("parts")
+        .join(Segment::from_key(SITE).dir())
+        .join(format!("parsed-v{}", owc_parse::PARSER_VERSION));
+    fs::write(head, b"broken")?;
+    let run = start(&asker, COUNT_SITE).await?;
+    assert_eq!(run.workers(), [second.id()]);
+    assert!(!run.status.is_complete());
     assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
     Ok(())
 }

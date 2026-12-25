@@ -776,6 +776,17 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         let count = active_crawls.lock().unwrap().len() as u32;
         let mut info = discovery.status(count);
         info.connections = discovery.connections().await;
+        if !check {
+            info.damaged_files = crawl_store.with_store(|store| store.damaged_files());
+            info.damaged_files
+                .extend(discovery.replication.damaged_checkpoints());
+            info.damaged_files.extend(
+                discovery
+                    .replication
+                    .damaged_lists()
+                    .map(|detail| (String::new(), detail)),
+            );
+        }
         if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
             return;
         }

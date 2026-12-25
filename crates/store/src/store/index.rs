@@ -91,7 +91,8 @@ impl Store {
     }
 
     pub fn retain_index(&mut self, site: &str, confirmed: &[ArchiveChunk]) -> io::Result<()> {
-        if self.transient(site)
+        if self.damaged(site)
+            || self.transient(site)
             || self.open_chunk(site).is_some()
             || self.sealed_chunks(site)? != confirmed
             || self.historical_metadata(site)?
@@ -140,7 +141,7 @@ impl Store {
         site: &str,
         confirmed: impl Fn(&ArchiveChunk) -> bool,
     ) -> io::Result<u64> {
-        if self.broken || !self.transient(site) || !self.indexed(site) {
+        if self.broken || self.damaged(site) || !self.transient(site) || !self.indexed(site) {
             return Ok(0);
         }
         let files = self.sealed_chunks(site)?;
@@ -185,6 +186,9 @@ impl Store {
     }
 
     pub fn discard_tables(&self, site: &str) -> io::Result<()> {
+        if self.damaged(site) {
+            return Ok(());
+        }
         let segment = Segment::from_key(site);
         let dir = self.dir.join("index/parsed").join(segment.dir());
         when_free(self.publications.as_deref(), || {

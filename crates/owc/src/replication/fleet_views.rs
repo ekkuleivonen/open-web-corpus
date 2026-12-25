@@ -9,7 +9,7 @@ use owc_query::views::{FleetView, ResolvedView};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
-    fmt, fs,
+    fmt,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -161,15 +161,11 @@ fn to_view_info(resolved: ResolvedView, updated_at: u64, author: String) -> View
 
 impl FleetViews {
     pub(super) fn open(dir: &Path, fleet: EndpointId) -> Result<(Arc<Self>, u64)> {
-        let path = dir.join(FILE);
-        let size = if path.try_exists()? {
-            fs::metadata(&path)?.len()
-        } else {
-            0
-        };
-        ensure!(size <= MAX_METADATA as u64, "fleet view list is too large");
-        let entries: Vec<StoredView> = disk::read(&path)?;
-        validate(&entries, &fleet.to_string())?;
+        let (entries, size) = disk::read_list(&dir.join(FILE), |bytes| {
+            let entries: Vec<StoredView> = serde_json::from_slice(bytes)?;
+            validate(&entries, &fleet.to_string())?;
+            Ok(entries)
+        })?;
         Ok((
             Arc::new(Self {
                 entries: Mutex::new(entries),

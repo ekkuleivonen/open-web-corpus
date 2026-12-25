@@ -56,6 +56,15 @@ async fn once(server: &TestServer) {
 
 #[tokio::test]
 async fn alone_after_restart() -> Result<()> {
+    resume_alone(false).await
+}
+
+#[tokio::test]
+async fn a_damaged_crawl_list_does_not_stop_or_repeat_a_saved_crawl() -> Result<()> {
+    resume_alone(true).await
+}
+
+async fn resume_alone(damaged: bool) -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -83,10 +92,34 @@ async fn alone_after_restart() -> Result<()> {
         }
         name
     };
+    if damaged {
+        fs::write(a.dir.path().join("crawls.json"), b"[")?;
+    }
     let a = with_board(a, &board, &net, &lookup).await?;
     let (_store, _rows) = enable(&a, &server)?;
     let check = async {
         wait(&a, SITE, &name, 2, true).await?;
+        if damaged {
+            assert!(a.service.list_crawls().await?.is_empty());
+            let kept = fs::read_dir(a.dir.path())?
+                .flatten()
+                .find(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("crawls.damaged-")
+                })
+                .unwrap()
+                .path();
+            assert_eq!(fs::read(&kept)?, b"[");
+            assert!(
+                a.doctor()
+                    .await?
+                    .problems
+                    .iter()
+                    .any(|p| p.detail.contains(kept.to_str().unwrap()))
+            );
+            return Ok(());
+        }
         let key = format!("{SITE}/{name}");
         while a.service.crawl_status(&key).await?.ready_captures != 2 {
             tokio::task::yield_now().await;
@@ -1557,7 +1590,13 @@ async fn a_remote_crawl_stays_queryable_after_the_client_leaves_and_the_starter_
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                loop {
+                    let (saved, _) = crate::replication::crawls::Crawls::open(starter.dir.path())?;
+                    if saved.saved_status(&key)?.ready_captures >= 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 anyhow::Ok(key)
             };
             tokio::select! {
@@ -1768,4 +1807,111 @@ async fn handover_wait(case: Handover) -> Result<()> {
         Ok(())
     };
     tokio::select! {_=old.service.keep.run(&old.service)=>unreachable!(),result=timeout(Duration::from_secs(12),work)=>result?}
+}
+
+#[tokio::test]
+async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    let other = Peer::new(&net, &lookup).await;
+    let server = TestServer::start().await;
+    let file = {
+        let mut store = Store::open(peer.dir.path())?;
+        store.record_response(
+            &Segment::from_key(SITE),
+            CaptureRecord::new("http://resume.test/old", 1, "old"),
+            None,
+            None,
+        )?;
+        let id = store.open_chunk(SITE).unwrap().id;
+        peer.dir.path().join(format!("archive/open-{id}.warc.gz"))
+    };
+    let mut damaged = fs::read(&file)?;
+    let at = damaged.len() / 2;
+    damaged[at] ^= 1;
+    fs::write(&file, &damaged)?;
+    let store = peer.attach()?;
+    assert!(
+        store
+            .with_store(|s| s.captures(&Segment::from_key(SITE)))
+            .is_err()
+    );
+    let warnings = store.with_store(|s| s.damaged_files());
+    let report = peer.doctor().await?;
+    let path = file.to_str().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].1.contains(path) && warnings[0].1.contains("restart"));
+    assert_eq!(
+        report
+            .problems
+            .iter()
+            .filter(|p| p.detail.contains(path))
+            .count(),
+        1,
+        "{:?}",
+        report.problems
+    );
+    let _other = other.attach()?;
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let error = peer
+            .service
+            .register(&request(&server)?, tx)
+            .await
+            .unwrap_err();
+        let key = format!("{SITE}/{}", saved_name(&mut rx, SITE).await?);
+        assert!(error.to_string().contains("damaged"), "{error:#}");
+        assert_eq!(
+            peer.service.crawl_status(&key).await?.reason,
+            Some(error.to_string())
+        );
+        for p in [&peer, &other] {
+            p.service.keep.refresh(offers(&[peer.id(), other.id()]));
+        }
+        assert_eq!(peer.service.keep.archivers(SITE)[0], peer.id());
+        let capture = prepare_capture(&store, "http://resume.test/new", 2);
+        let (holder, ..) = peer.service.deliver_capture(&capture).await?;
+        assert_eq!(holder, other.id());
+        other.service.keep.refresh(offers(&[peer.id()]));
+        other.service.enable_crawling(Arc::new(server.fetcher()));
+        let url = server.url("resume.test/loan");
+        let job = owc_crawl::work::Job {
+            address: url.clone(),
+            linked: url,
+            crawl: "loan".into(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+        let sent = std::time::SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as i64;
+        let started = tokio::time::Instant::now();
+        let request = protocol::FrontierRequest::Borrow(Box::new(job), sent, true);
+        let (_conn, mut rx) = peer
+            .service
+            .frontier_request(other.id().into(), request)
+            .await?;
+        let error = Replication::loan_reply(&mut rx, sent, started)
+            .await
+            .err()
+            .expect("expected the fetcher to report damage");
+        assert_eq!(
+            error.downcast_ref::<owc_crawl::Waiting>(),
+            Some(&owc_crawl::Waiting::DamagedFile),
+            "{error:#}"
+        );
+        other.router.shutdown().await?;
+        let capture = prepare_capture(&store, "http://resume.test/next", 3);
+        let error = peer.service.deliver_capture(&capture).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<owc_crawl::Waiting>(),
+            Some(&owc_crawl::Waiting::DamagedFile),
+            "{error:#}"
+        );
+        assert_eq!(fs::read(file)?, damaged);
+        anyhow::Ok(())
+    };
+    tokio::select! { _=peer.service.run()=>unreachable!(), _=other.service.run()=>unreachable!(), r=timeout(Duration::from_secs(15),work)=>r? }
 }

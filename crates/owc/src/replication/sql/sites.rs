@@ -8,13 +8,25 @@ use tokio::sync::OwnedSemaphorePermit;
 pub(in crate::replication) struct Progress {
     ready: u64,
     archived: u64,
+    #[serde(default)]
+    damaged: Option<String>,
 }
 
 impl Progress {
     pub(super) fn add_to(&self, status: &mut QueryStatus) -> Result<()> {
-        let QueryStatus::Holders { captures, .. } = status else {
+        let QueryStatus::Holders {
+            captures, damaged, ..
+        } = status
+        else {
             anyhow::bail!("unexpected site coverage")
         };
+        if let Some(site) = &self.damaged {
+            ensure!(
+                owc_ranking::split_segment_key(site).is_some(),
+                "invalid site"
+            );
+            damaged.get_or_insert_with(|| site.clone());
+        }
         ensure!(self.ready <= self.archived, "invalid site coverage");
         captures.ready = captures
             .ready
@@ -109,10 +121,25 @@ impl Replication {
             return Reply::Busy;
         }
         let own = self.endpoint.id();
+        let mut damaged = Vec::new();
         sites.retain(|site| {
-            self.keep.indexers(site).contains(&own) && writer.with_store(|s| s.indexed(site))
+            self.keep.indexers(site).contains(&own)
+                && writer.with_store(|s| {
+                    if !s.indexed(site) {
+                        return false;
+                    }
+                    if s.damaged(site) {
+                        damaged.push(site.clone());
+                        return false;
+                    }
+                    true
+                })
         });
-        Reply::Available(sites)
+        if damaged.is_empty() {
+            Reply::Available(sites)
+        } else {
+            Reply::Partial(sites, damaged)
+        }
     }
 
     pub(super) async fn site_inputs(
@@ -123,12 +150,27 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
     ) -> Result<(Vec<SegmentFiles>, Progress)> {
         let named = matches!(work, Work::Sites { .. });
+        let retry = matches!(
+            work,
+            Work::All {
+                retry_read: true,
+                ..
+            }
+        );
         let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
-        let (segments, progress) = self
+        let (mut segments, progress) = self
             .read_sites(sites, named, segment_counts.clone(), searches, guard)
             .await?;
         ensure!(!named || segments.len() == expected, "missing site files");
+        if retry || progress.damaged.is_some() {
+            for of in segments
+                .iter_mut()
+                .flat_map(|segment| &mut segment.archives)
+            {
+                of.allow_missing_text = true;
+            }
+        }
         Ok((segments, progress))
     }
 
@@ -291,7 +333,7 @@ impl Replication {
                 );
                 Ok(sites)
             }
-            Work::All { peers } => {
+            Work::All { peers, .. } => {
                 let own = self.endpoint.id();
                 ensure!(
                     peers.len() <= reports::LIMIT && peers.contains_key(&own),
@@ -355,10 +397,22 @@ impl Replication {
                     .then(|| guard.text_processed(&segment))
                     .transpose()
                     .map_err(anyhow::Error::msg)?;
-                let (view, read) = ReadView::open(&dir, segment, Some(&guard))?;
+                let damage = writer.with_store(|s| s.damaged(&site));
+                if damage {
+                    progress.damaged.get_or_insert_with(|| site.clone());
+                }
+                let opened =
+                    ReadView::open(&dir, segment, Some(&guard)).and_then(|(view, read)| {
+                        let files = read.ready_files(&guard)?;
+                        Ok((view, files))
+                    });
+                let (view, mut files) = match opened {
+                    Ok(ready) => ready,
+                    Err(_) if !named && damage => continue,
+                    Err(error) => return Err(error.into()),
+                };
                 progress.ready += searched.map_or(view.ready, |ready| ready.min(view.ready));
                 progress.archived += view.committed;
-                let mut files = read.ready_files(&guard)?;
                 files.segments_of_site = segments_of_site(&site, &segment_counts);
                 segments.push(files);
             }
@@ -426,6 +480,7 @@ impl Replication {
                                 id,
                                 Work::All {
                                     peers: peers.clone(),
+                                    retry_read: report.retry_read,
                                 },
                             )
                         })
@@ -453,6 +508,7 @@ impl Replication {
             expected: expected as u64,
             handing_over: board.handing_over,
             unconfirmed_segments,
+            damaged: None,
             answered: assigned.len() as u64,
             missing,
             captures: Default::default(),
@@ -558,7 +614,10 @@ impl Replication {
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
                 remaining.insert(
                     key.clone(),
-                    board.ask_first(Job::Index, key.as_bytes()).into_iter(),
+                    (
+                        board.ask_first(Job::Index, key.as_bytes()).into_iter(),
+                        None,
+                    ),
                 );
             }
         }
@@ -566,7 +625,7 @@ impl Replication {
         let mut missing = Vec::new();
         while !remaining.is_empty() {
             let mut candidates = BTreeMap::<_, Vec<_>>::new();
-            remaining.retain(|site, holders| {
+            remaining.retain(|site, (holders, partial)| {
                 let declined = report.declined.get(site);
                 if let Some(id) = holders.find(|id| {
                     !report.unavailable.contains(id)
@@ -575,18 +634,33 @@ impl Replication {
                     candidates.entry(id).or_default().push(site.clone());
                     true
                 } else {
-                    missing.push(site.clone());
+                    if let Some(id) = partial.filter(|id| !report.unavailable.contains(id)) {
+                        assigned.entry(id).or_default().insert(site.clone());
+                    } else {
+                        missing.push(site.clone());
+                    }
                     false
                 }
             });
             let mut replies = self.sql_availability(candidates);
             while let Some((id, names, reply)) = replies.next().await {
-                let Reply::Available(available) = reply else {
-                    if !assigned.contains_key(&id) {
-                        report.unavailable.insert(id);
+                let (available, mut damaged) = match reply {
+                    Reply::Available(sites) => (sites, Vec::new()),
+                    Reply::Partial(sites, damaged) => (sites, damaged),
+                    _ => {
+                        if !assigned.contains_key(&id) {
+                            report.unavailable.insert(id);
+                        }
+                        continue;
                     }
-                    continue;
                 };
+                damaged.sort_unstable();
+                for site in &damaged {
+                    ensure!(names.binary_search(site).is_ok(), "unassigned damaged site");
+                    if let Some((_, partial)) = remaining.get_mut(site) {
+                        partial.get_or_insert(id);
+                    }
+                }
                 for site in available {
                     ensure!(
                         names.binary_search(&site).is_ok(),
@@ -596,7 +670,7 @@ impl Replication {
                     assigned.entry(id).or_default().insert(site);
                 }
                 for site in names {
-                    if remaining.contains_key(&site) {
+                    if remaining.contains_key(&site) && damaged.binary_search(&site).is_err() {
                         report.declined.entry(site).or_default().insert(id);
                     }
                 }

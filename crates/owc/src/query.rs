@@ -140,6 +140,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
             missing,
             handing_over,
             unconfirmed_segments,
+            damaged,
             captures,
             ..
         },
@@ -147,6 +148,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
             missing: more,
             handing_over: other,
             unconfirmed_segments: uncertain,
+            damaged: other_damage,
             captures: additional,
             ..
         },
@@ -154,6 +156,9 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
     {
         *handing_over = (*handing_over).max(*other);
         *unconfirmed_segments |= *uncertain;
+        if damaged.is_none() {
+            damaged.clone_from(other_damage);
+        }
         let awaiting = captures
             .archived
             .saturating_sub(captures.ready)
@@ -987,6 +992,7 @@ mod tests {
         let status = |missing: &[&str]| QueryStatus::Holders {
             handing_over: 0,
             unconfirmed_segments: false,
+            damaged: None,
             expected: 1 + missing.len() as u64,
             answered: 1,
             missing: missing.iter().map(|&site| site.to_owned()).collect(),

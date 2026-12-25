@@ -586,14 +586,17 @@ impl Records {
         bodies: Bodies,
         wanted: Option<HashSet<[u8; 32]>>,
     ) -> io::Result<Self> {
-        let file = archive.file()?;
+        let file = archive
+            .file()
+            .map_err(|e| Self::offset_error(segment, archive, e))?;
         let size = file.metadata()?.len();
         let end = archive.length.unwrap_or(size);
         if size < end {
-            return Err(corrupt(format!(
-                "{} is shorter than its checkpoint",
-                archive.path.display()
-            )));
+            return Err(Self::offset_error(
+                segment,
+                archive,
+                corrupt("shorter than its checkpoint".into()),
+            ));
         }
         Ok(Self {
             segment: segment.clone(),
@@ -628,11 +631,14 @@ impl Records {
         self.read_capture()
             .map(|row| row.map(|(stored, _)| stored))
             .map_err(|error| {
-                corrupt(format!(
-                    "{} at byte {}: {error}",
-                    self.archive.path.display(),
-                    self.cursor.offset
-                ))
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{} at byte {}: {error}",
+                        self.archive.path.display(),
+                        self.cursor.offset
+                    ),
+                )
             })
     }
 
@@ -640,8 +646,10 @@ impl Records {
         if self.cursor.offset != self.end
             || self.cursor.hash.clone().finalize().as_slice() != self.archive.name.id
         {
-            return Err(corrupt(
-                "archive does not hold the captures it promises".into(),
+            return Err(Self::offset_error(
+                &self.segment,
+                &self.archive,
+                corrupt("archive does not hold the captures it promises".into()),
             ));
         }
         Ok(())
@@ -652,8 +660,38 @@ impl Records {
             self.check_end()?;
             return Ok(None);
         }
-        let input = Location::read(&mut self.reader)?;
-        let stored = match input {
+        let input = self.location()?;
+        let stored = self.read_input(input)?;
+        self.cursor.offset = self.reader.stream_position()?;
+        self.cursor.next += 1;
+        self.cursor.hash.update(stored.capture_id);
+        if stored.sequence == self.archive.name.last {
+            self.check_end()?;
+        }
+        Ok(Some((stored, input)))
+    }
+
+    fn offset_error(segment: &Segment, archive: &IndexChunk, error: io::Error) -> io::Error {
+        if !crate::store::damaged_file(&error) {
+            return crate::store::at_path(&archive.path, error);
+        }
+        if let Some(damage) = &archive.damage {
+            damage.record_file(
+                &segment.site,
+                &archive.path,
+                crate::Stamp::read(&archive.path).ok(),
+            );
+        }
+        corrupt(format!("{}: {error}", archive.path.display()))
+    }
+
+    fn location(&mut self) -> io::Result<Input> {
+        Location::read(&mut self.reader)
+            .map_err(|error| Self::offset_error(&self.segment, &self.archive, error))
+    }
+
+    fn read_input(&mut self, input: Input) -> io::Result<Stored> {
+        Ok(match input {
             Input::Rows => self.rows()?,
             _ if self.archive.standalone => {
                 return Err(corrupt("unexpected WARC reference in parsed copy".into()));
@@ -665,14 +703,50 @@ impl Records {
                 stored.archived = false;
                 stored
             }
+        })
+    }
+
+    pub(crate) fn read_available(&mut self) -> io::Result<Option<Stored>> {
+        let input = self.location()?;
+        let row = match self.read_input(input) {
+            Ok(row) => Some(row),
+            Err(error)
+                if !matches!(input, Input::Rows) && error.kind() == io::ErrorKind::InvalidData =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
         };
         self.cursor.offset = self.reader.stream_position()?;
-        self.cursor.next += 1;
-        self.cursor.hash.update(stored.capture_id);
-        if stored.sequence == self.archive.name.last {
-            self.check_end()?;
+        if let Some(stored) = &row {
+            self.cursor.hash.update(stored.capture_id);
         }
-        Ok(Some((stored, input)))
+        self.cursor.next += 1;
+        Ok(row)
+    }
+
+    pub(crate) fn unpublished_ids(
+        mut self,
+        through: u64,
+        mut take: impl FnMut([u8; 32], i64) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let mut damaged = false;
+        while self.cursor.next <= self.archive.name.last {
+            if self.cursor.next <= through {
+                if matches!(self.location()?, Input::Rows) {
+                    self.rows()?;
+                }
+                self.cursor.next += 1;
+            } else if let Some(row) = self.read_available()? {
+                take(row.capture_id, row.record.observed_at)?;
+            } else {
+                damaged = true;
+            }
+        }
+        if self.reader.stream_position()? != self.end {
+            return Err(corrupt("wrong index length".into()));
+        }
+        Ok(damaged)
     }
 
     fn rows(&mut self) -> io::Result<Stored> {
@@ -725,12 +799,18 @@ impl Records {
                 .ancestors()
                 .nth(4)
                 .ok_or_else(|| corrupt("invalid index path".into()))?;
-            let (path, file) = resolve(root, position.id)?;
+            let (path, file) = resolve(
+                root,
+                position.id,
+                self.archive
+                    .damage
+                    .as_deref()
+                    .map(|damage| (damage, self.segment.site.as_str())),
+            )?;
             self.source = Some((position.id, path, BufReader::new(file)));
         }
         let (_, path, source) = self.source.as_mut().unwrap();
-        source.seek(SeekFrom::Start(position.start))?;
-        let limit = source.get_ref().metadata()?.len();
+
         let archive;
         let expected = if reference {
             if self.segment.parser().is_none() {
@@ -741,29 +821,57 @@ impl Records {
         } else {
             (&self.segment, Some(sequence))
         };
-        let mut stored = read_entry_with(
-            source,
-            Some(expected),
-            |id| match &self.wanted {
-                Some(set) => set.contains(&id),
-                None => self.bodies.includes(id),
-            },
-            limit,
-        )
-        .and_then(|entry| match entry {
-            Entry::Capture(row) => Ok(*row),
-            Entry::Crawl => Err(corrupt("expected a capture".into())),
-        })
-        .map_err(|error| {
-            corrupt(format!(
-                "{} at byte {}: {error}",
-                path.display(),
-                position.start
-            ))
+        let mut stored = (|| {
+            source.seek(SeekFrom::Start(position.start))?;
+            let limit = source.get_ref().metadata()?.len();
+            read_entry_with(
+                source,
+                Some(expected),
+                |id| match &self.wanted {
+                    Some(set) => set.contains(&id),
+                    None => self.bodies.includes(id),
+                },
+                limit,
+            )
+            .and_then(|entry| match entry {
+                Entry::Capture(_) if source.stream_position()? != position.end => {
+                    Err(corrupt("wrong compressed capture length".into()))
+                }
+                Entry::Capture(row) => Ok(*row),
+                Entry::Crawl => Err(corrupt("expected a capture".into())),
+            })
+        })()
+        .map_err(|error: io::Error| {
+            if !crate::store::damaged_file(&error)
+                && (error.raw_os_error().is_some()
+                    || !matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidInput | io::ErrorKind::Other
+                    ))
+            {
+                return crate::store::at_path(path, error);
+            }
+            let mut failed = path.as_path();
+            let mut offset = position.start;
+            if let Some(damage) = &self.archive.damage
+                && let Ok(meta) = source.get_ref().metadata()
+            {
+                match damage.failed_read(
+                    &self.segment.site,
+                    path,
+                    crate::Stamp::of(&meta),
+                    &self.archive.path,
+                ) {
+                    Ok(true) => {
+                        failed = &self.archive.path;
+                        offset = self.cursor.offset;
+                    }
+                    Ok(false) => (),
+                    Err(error) => return crate::store::at_path(path, error),
+                }
+            }
+            corrupt(format!("{} at byte {}: {error}", failed.display(), offset))
         })?;
-        if source.stream_position()? != position.end {
-            return Err(corrupt("wrong compressed capture length".into()));
-        }
         stored.sequence = self.cursor.next;
         Ok(stored)
     }

@@ -7,6 +7,7 @@ mod capture;
 pub use capture::{FormerPeer, SignedCapture};
 mod chunk;
 mod disk;
+pub use disk::Stamp;
 mod documents;
 pub mod fingerprint;
 mod parsed;

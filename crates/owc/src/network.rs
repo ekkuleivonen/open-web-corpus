@@ -119,6 +119,12 @@ pub struct Network {
     pub(crate) bootstrap: Option<EndpointTicket>,
 }
 
+pub(crate) fn startup_error(error: impl std::fmt::Display) -> String {
+    format!(
+        "{error}. Keep the data folder as it is and check your backup before changing any file."
+    )
+}
+
 impl Membership {
     pub fn load(dir: &Path) -> Result<(Self, SecretKey), String> {
         let file = dir.join(FILE);
@@ -153,8 +159,14 @@ impl Membership {
             max_age: saved.network.protection.max_age(),
             ..Default::default()
         };
-        let store =
-            Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let store = Store::open_with(dir, policy).map_err(|error| {
+            let message = format!("{}: {error}", dir.display());
+            if error.kind() == io::ErrorKind::WouldBlock {
+                message
+            } else {
+                startup_error(message)
+            }
+        })?;
         check_deletion(dir)?;
         if saved.peer != store.peer() {
             return Err("the peer key changed while opening the store".into());

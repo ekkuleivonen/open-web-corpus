@@ -20,6 +20,13 @@ impl Replication {
         &self.dir
     }
 
+    pub(crate) fn damaged_lists(&self) -> impl Iterator<Item = String> {
+        disk::damaged_lists(&self.dir)
+            .into_iter()
+            .flatten()
+            .map(|(file, detail)| format!("{detail} {}", file.display()))
+    }
+
     pub(crate) fn check_segment_files(&self, problems: &mut Vec<Problem>) {
         let _writes = self.segment_writes.lock().unwrap();
         let dir = self.dir.join("pieces");
@@ -47,10 +54,15 @@ impl Replication {
         let mut files = Vec::new();
         for chunk in disk::inventory(&self.dir)? {
             let path = chunk.path(&self.dir);
+            let before = disk::Stamp::read(&path);
             let intact = match chunk.check(&path, self.fleets.own.binding.network_id) {
                 Ok(_) => true,
                 Err(_) if !disk::inventory(&self.dir)?.contains(&chunk) => continue,
+                Err(error) if !disk::damaged_content(&error) => return Err(error),
                 Err(error) => {
+                    if let (Ok(stamp), Ok(writer)) = (before, self.archive_writer()) {
+                        writer.with_store(|store| store.report_damage(&path, stamp));
+                    }
                     problems.push(damaged(&path, format!("{error:#}")));
                     false
                 }

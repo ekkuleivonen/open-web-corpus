@@ -88,6 +88,7 @@ pub(super) enum Reply {
     Saved,
     Archived(Vec<bool>),
     Available(Vec<String>),
+    Partial(Vec<String>, Vec<String>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),

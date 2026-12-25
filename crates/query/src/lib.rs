@@ -232,7 +232,7 @@ async fn over_segments(
         .flat_map(|p| &p.archives)
         .any(|of| !of.ready());
     if pending {
-        guard.readers().check_rows()?;
+        guard.readers().check_all_rows()?;
     }
     let mut rows: Vec<owc_store::RowsFile> = Vec::new();
     let mut dom = Vec::new();

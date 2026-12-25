@@ -17,6 +17,7 @@ pub(crate) async fn examine(
         peer_id,
         ..Default::default()
     };
+    let checkpoints = replication.dispatch_keys().await;
     let files = Arc::clone(&replication);
     let dir = replication.dir().to_owned();
     let (captures, sql_segments, sealed, problems) = tokio::task::spawn_blocking(move || {
@@ -26,6 +27,34 @@ pub(crate) async fn examine(
             problems.push(Problem {
                 what: "local store".into(),
                 detail: "an earlier write failed; the store must be opened again".into(),
+                next: crate::replication::health::KEEP.into(),
+            });
+        }
+        for (site, file) in store.with_store(|s| s.damaged_files()) {
+            problems.push(Problem {
+                what: format!("damaged file for {site}"),
+                detail: file,
+                next: crate::replication::health::KEEP.into(),
+            });
+        }
+        for detail in files.damaged_lists() {
+            problems.push(Problem {
+                what: "damaged list".into(),
+                detail,
+                next: crate::replication::health::KEEP.into(),
+            });
+        }
+        if let Err(error) = checkpoints {
+            problems.push(damaged(&dir.join("dispatch"), error));
+        }
+        for (key, file) in files.damaged_checkpoints() {
+            problems.push(Problem {
+                what: if key.is_empty() {
+                    "damaged crawl checkpoint".into()
+                } else {
+                    format!("damaged crawl checkpoint for {key}")
+                },
+                detail: file,
                 next: crate::replication::health::KEEP.into(),
             });
         }
@@ -66,19 +95,26 @@ pub(crate) async fn examine(
 }
 
 fn captures(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
-    let checks = match store.with_store(|store| store.segment_checks()) {
-        Ok(checks) => checks,
-        Err(error) => {
-            problems.push(Problem {
-                what: "signed captures".into(),
-                detail: error.to_string(),
-                next: crate::replication::health::KEEP.into(),
-            });
-            return 0;
-        }
-    };
     let mut count = 0;
-    for check in checks {
+    for segment in store.with_store(|s| s.segments()) {
+        let check = store.with_store(|s| {
+            if s.paused(&segment.site).is_some() {
+                return Ok(None);
+            }
+            s.segment_check(&segment)
+        });
+        let check = match check {
+            Ok(Some(check)) => check,
+            Ok(None) => continue,
+            Err(error) => {
+                problems.push(Problem {
+                    what: format!("captures of {segment}"),
+                    detail: error.to_string(),
+                    next: crate::replication::health::KEEP.into(),
+                });
+                continue;
+            }
+        };
         let result = check.run().or_else(|_| {
             match store.with_store(|store| store.segment_check(check.segment()))? {
                 Some(again) => again.run(),

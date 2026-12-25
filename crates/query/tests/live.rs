@@ -722,6 +722,7 @@ async fn a_failed_split_cannot_hide_later_captures_behind_a_successful_answer() 
     let dir = dir.path();
     let readers = Readers::new();
     let mut store = open_store(dir);
+    store.track_publications(readers.clone());
     for path in ["/wiki/A", "/wiki/B"] {
         keep(&mut store, 1, (path, "html", Some("<h2>Same</h2>")));
     }
@@ -767,6 +768,7 @@ async fn a_failed_split_cannot_hide_later_captures_behind_a_successful_answer() 
     .await;
     assert_eq!(headings(dir, &readers).await.len(), 3);
     readers.check_rows().unwrap();
+    assert!(!store.damaged("example.com"));
 }
 
 #[tokio::test]
@@ -775,6 +777,7 @@ async fn a_failed_build_is_not_a_successful_empty_answer() {
     let dir = dir.path();
     let readers = Readers::new();
     let mut store = open_store(dir);
+    store.track_publications(readers.clone());
     keep(&mut store, 1, ("/one", "html", Some("<h2>One</h2>")));
     let blocked = dir
         .join("parts")
@@ -790,6 +793,7 @@ async fn a_failed_build_is_not_a_successful_empty_answer() {
     let running = builder(dir, &readers);
     wait_until("the rows are ready", || running.is_waiting()).await;
     assert_eq!(headings(dir, &readers).await.len(), 1);
+    assert!(!store.damaged("example.com"));
 }
 
 #[tokio::test]

@@ -99,7 +99,9 @@ impl Replication {
             Transfer::Read(site, name) => {
                 ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
                 ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
-                match File::open(store::path(&self.dir, &site, &name)).await {
+                let path = store::path(&self.dir, &site, &name);
+                ensure!(!self.dispatch.damaged(&path), "damaged crawl checkpoint");
+                match File::open(path).await {
                     Ok(file) => {
                         #[cfg(test)]
                         {

@@ -84,6 +84,7 @@ impl From<Tally> for Report {
 pub enum Waiting {
     Dispatcher,
     Fetcher,
+    DamagedFile,
     Memory { needed: u64, available: u64 },
 }
 
@@ -92,6 +93,9 @@ impl std::fmt::Display for Waiting {
         match self {
             Self::Dispatcher => f.write_str("waiting for a dispatcher"),
             Self::Fetcher => f.write_str("waiting for a fetcher"),
+            Self::DamagedFile => f.write_str(
+                "waiting for an archiver because a file is damaged (run owc status on the archiver)",
+            ),
             Self::Memory { needed, available } => write!(
                 f,
                 "waiting for memory ({} MiB needed, {} MiB available to fetch)",
@@ -298,6 +302,8 @@ impl CrawlStore {
     }
 
     pub fn with_store<R>(&self, action: impl FnOnce(&mut Store) -> R) -> R {
+        self.readers
+            .check_replacements(|id| self.lock().open_hash(id));
         action(&mut self.lock())
     }
 
