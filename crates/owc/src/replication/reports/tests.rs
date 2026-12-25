@@ -2611,3 +2611,44 @@ async fn a_peer_posts_its_first_total_once_as_soon_as_its_board_matches() -> Res
         result = tokio::time::timeout(Duration::from_secs(15), changes) => result?,
     }
 }
+
+#[tokio::test]
+async fn a_peer_that_returns_with_a_lower_step_posts_it_once_at_once() -> Result<()> {
+    use crate::replication::uptime::Uptime;
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let own = service.endpoint.id();
+    let state = || {
+        let reports = service.peer_reports.lock().unwrap();
+        let step = reports.latest[&own].number::<u8>(RELIABILITY_STEP);
+        (reports.posts, step)
+    };
+    let uptime = |days| -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        *service.uptime.lock().unwrap() = Uptime::confirmed_days(dir.path(), days);
+        Ok(())
+    };
+    uptime([24; 30])?;
+    let reporting = local.reporting();
+    let changes = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let posts = state().0;
+        assert_eq!(state().1, Some(3));
+        uptime([24; 30])?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state(), (posts, Some(3)));
+        uptime([0; 30])?;
+        wait(|| state().1 == Some(0)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state(), (posts + 1, Some(0)));
+        uptime([24; 30])?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state(), (posts + 1, Some(0)));
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(20), changes) => result?,
+    }
+}

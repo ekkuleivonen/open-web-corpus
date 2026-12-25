@@ -172,6 +172,8 @@ pub(crate) struct Uptime {
     path: PathBuf,
     record: Record,
     problem: Option<String>,
+    readable_until: i64,
+    confirmed: bool,
     sampled: Duration,
 }
 
@@ -196,10 +198,17 @@ impl Uptime {
         }
         let update = std::mem::replace(&mut record.version, VERSION.into()) != VERSION;
         let stopped = record.clock.replace(wall).unwrap_or(wall);
+        let readable_until = std::fs::metadata(&path)
+            .and_then(|file| file.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |at| at.as_secs() as i64);
         let mut uptime = Self {
             path,
             record,
             problem,
+            readable_until,
+            confirmed: false,
             sampled,
         };
         uptime.update_step();
@@ -227,12 +236,26 @@ impl Uptime {
         self.record.join_oldest();
         if let Some(now) = clock.true_time() {
             self.record.confirm(now.as_secs() as i64);
+            self.confirmed = true;
             self.update_step();
         }
     }
 
-    pub(super) fn step(&self) -> Option<u8> {
-        (self.problem.is_none()).then_some(self.record.step.unwrap_or(NEWCOMER))
+    pub(super) fn step(&self, posted: Option<u8>) -> Option<u8> {
+        let (step, unknown) = if self.problem.is_some() {
+            let now = self.record.clock.unwrap_or_default();
+            (posted, now - self.readable_until)
+        } else {
+            let waiting = self.record.waiting.iter();
+            let unknown = waiting.map(|run| length(&run.stretches)).sum();
+            (self.record.step.or(Some(NEWCOMER)), unknown)
+        };
+        step.filter(|_| unknown <= DAY as i64)
+    }
+
+    pub(super) fn fell_below(&mut self, posted: Option<u8>) -> bool {
+        std::mem::take(&mut self.confirmed)
+            && self.step(None).unwrap_or(NEWCOMER) < posted.unwrap_or(NEWCOMER)
     }
 
     fn update_step(&mut self) {
@@ -358,6 +381,18 @@ impl Discovery {
             self.sample_uptime().await;
             self.replication.uptime.lock().unwrap().save();
         }
+    }
+}
+
+#[cfg(test)]
+impl Uptime {
+    pub(super) fn confirmed_days(dir: &Path, days: [u8; 30]) -> Self {
+        let now = Duration::from_secs(1_800_000_000);
+        let mut clock = Clock::at(now, now);
+        clock.checked(0);
+        let mut uptime = Self::open(dir, &clock, Some(days));
+        uptime.sample(&clock, true);
+        uptime
     }
 }
 

@@ -725,7 +725,7 @@ impl Computer {
     fn day(&mut self, hours: u64) -> u8 {
         self.run(hours * HOUR, true);
         self.run((24 - hours) * HOUR, false);
-        self.uptime.step().unwrap()
+        self.uptime.step(None).unwrap()
     }
 
     fn days(&mut self, count: usize, hours: u64) -> Vec<u8> {
@@ -736,7 +736,7 @@ impl Computer {
 #[test]
 fn a_newcomer_starts_at_step_1_and_earns_more_by_the_hours_it_is_on() {
     let mut computer = Computer::new();
-    assert_eq!(computer.uptime.step().unwrap(), 1);
+    assert_eq!(computer.uptime.step(None).unwrap(), 1);
     assert_eq!(computer.days(8, 24), [1, 1, 1, 2, 2, 2, 3, 3]);
     let mut laptop = Computer::new();
     assert_eq!(laptop.days(8, 8), [1; 8]);
@@ -763,12 +763,71 @@ fn a_step_is_saved_and_time_off_counts_when_the_peer_returns() {
     let mut computer = Computer::new();
     computer.days(8, 24);
     computer.restart(60);
-    assert_eq!(computer.uptime.step().unwrap(), 3);
+    assert_eq!(computer.uptime.step(None).unwrap(), 3);
     computer.restart(10 * DAY);
-    assert_eq!(computer.uptime.step().unwrap(), 3);
+    assert_eq!(computer.uptime.step(None).unwrap(), 3);
     computer.check_clock();
     computer.run(60, true);
-    assert_eq!(computer.uptime.step().unwrap(), 0);
+    assert_eq!(computer.uptime.step(None).unwrap(), 0);
+}
+
+#[test]
+fn a_step_is_left_out_after_a_day_without_a_checked_clock() {
+    let mut computer = Computer::new();
+    computer.days(8, 24);
+    computer.restart(2 * DAY);
+    assert_eq!(computer.uptime.step(Some(3)), Some(3));
+    computer.run(DAY - HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), Some(3));
+    computer.restart(HOUR);
+    computer.run(2 * HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+    computer.restart(HOUR);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+    computer.check_clock();
+    computer.run(60, true);
+    assert_eq!(computer.uptime.step(None), Some(3));
+}
+
+#[test]
+fn a_step_is_left_out_a_day_after_the_record_was_last_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut computer = Computer::new();
+    computer.days(8, 24);
+    computer.uptime.save();
+    let path = computer.dir.path().join(FILE);
+    let file = fs::File::open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + computer.now)
+        .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    computer.crash(HOUR);
+    computer.check_clock();
+    computer.run(20 * HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), Some(3));
+    assert_eq!(computer.uptime.step(None), None);
+    computer.run(4 * HOUR, true);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+    computer.crash(60);
+    assert_eq!(computer.uptime.step(Some(3)), None);
+}
+
+#[test]
+fn a_returning_peer_learns_once_that_its_step_fell() {
+    let mut computer = Computer::new();
+    computer.days(8, 24);
+    computer.restart(10 * DAY);
+    assert!(!computer.uptime.fell_below(Some(3)));
+    computer.check_clock();
+    computer.run(60, true);
+    assert!(computer.uptime.fell_below(Some(3)));
+    assert!(!computer.uptime.fell_below(Some(3)));
+    computer.days(30, 24);
+    computer.restart(HOUR);
+    computer.check_clock();
+    computer.run(60, true);
+    assert!(!computer.uptime.fell_below(Some(1)));
+    computer.days(5, 0);
+    assert!(!computer.uptime.fell_below(Some(3)));
 }
 
 #[test]
@@ -781,7 +840,7 @@ fn a_test_can_set_the_days_but_not_the_step() {
         let mut uptime = Uptime::open(dir.path(), &clock, Some(days));
         uptime.sample(&clock, true);
         uptime.save();
-        uptime.step().unwrap()
+        uptime.step(None).unwrap()
     };
     let mut days = [24; 30];
     assert_eq!(open([8; 30]), 1);

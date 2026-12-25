@@ -335,7 +335,7 @@ Once a day the peer works out its **reliability step** from the record, and puts
 | 1 | At least 25%, and 42 hours. A new peer starts here |
 | 0 | Less |
 
-The share counts over the last 7 days and over the last 30, and the lower one decides. A peer drops from step 3, 2 or 1 when it is on for less than 85, 45 or 15%, and only if at least five of the last 30 days were that poor. A weekend away changes nothing. The ranking puts data on the higher steps first, so a computer that stays on keeps more of it.
+The share counts over the last 7 days and over the last 30, and the lower one decides. A peer drops from step 3, 2 or 1 when it is on for less than 85, 45 or 15%, and only if at least five of the last 30 days were that poor. A weekend away changes nothing. If the peer can’t read its record or check its clock for a day, it leaves the step out, and others treat it as a new peer. The ranking puts data on the higher steps first, so a computer that stays on keeps more of it.
 
 ### What others learn
 

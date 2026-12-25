@@ -812,7 +812,7 @@ impl Replication {
         }
         let mut step = previous.and_then(|r| r.number(RELIABILITY_STEP));
         if renewal || step.is_none() {
-            step = self.uptime.lock().unwrap().step().or(step);
+            step = self.uptime.lock().unwrap().step(step);
         }
         let mut total = previous.and_then(|r| r.number(TOTAL_STEP));
         let mut sketch = previous.and_then(Signed::sketch);
@@ -1388,7 +1388,12 @@ impl Discovery {
                             || r.leaving()
                             || r.sketch().is_some()
                     });
+                let fell = own.is_some_and(|r| {
+                    let mut uptime = replication.uptime.lock().unwrap();
+                    uptime.fell_below(r.number(RELIABILITY_STEP))
+                });
                 let renew = first_total
+                    || fell
                     || published.is_none_or(|time| at < time || at >= next(time, offset, period));
                 let clear = own.is_some_and(|report| {
                     reports

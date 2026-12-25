@@ -142,7 +142,8 @@ Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner s
 - **Both periods count.** The share must reach the line over the last 7 days and over the last 30 days. Both start when the peer joins.
 - **A newcomer starts at step 1,** level with a laptop. One that is always on reaches step 2 after 4 days and step 3 after 7.
 - **A bad weekend moves nothing.** A step goes down only if at least 5 of the last 30 days were below the line for leaving it.
-- **It never causes a report.** The step is saved in the record and goes out with the next renewal.
+- **It goes out with the next renewal and causes no report of its own,** with one exception. A peer that starts again posts its last step first, because it can’t check the time off before its clock is confirmed. If the step turns out to be lower, it renews its report once, at once.
+- **An old step doesn’t outlive what it was based on.** If the clock has not been confirmed for a day of running, or the record has not been readable for a day, the peer leaves the step out. That counts as step 1.
 
 ### What it holds now
 Use `owc status` to check the local peer. Not everything it shows is posted on the board.
