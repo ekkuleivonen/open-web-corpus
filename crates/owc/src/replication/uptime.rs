@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -363,18 +364,17 @@ impl Uptime {
 }
 
 impl Discovery {
-    async fn online(&self) -> bool {
+    fn online(&self, neighbours: &BTreeMap<String, Connection>) -> bool {
         let relays = self.endpoint().home_relay_status().get();
-        relays.iter().any(|relay| relay.is_connected()) || !self.connections().await.is_empty()
+        !neighbours.is_empty() || relays.iter().any(|relay| relay.is_connected())
     }
 
     async fn sample_uptime(&self) {
-        let online = self.online().await;
-        let connection = connection::over(self.connections().await.values());
+        let neighbours = self.connections().await;
         let clock = self.replication.read_clock();
         let mut uptime = self.replication.uptime.lock().unwrap();
-        uptime.sample(&clock, online);
-        if let Some(connection) = connection {
+        uptime.sample(&clock, self.online(&neighbours));
+        if let Some(connection) = connection::over(neighbours.values()) {
             uptime.note_connection(connection);
         }
     }

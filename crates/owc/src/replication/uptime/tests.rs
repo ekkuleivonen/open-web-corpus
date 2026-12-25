@@ -926,13 +926,13 @@ async fn a_connected_home_relay_is_enough_and_a_lone_direct_peer_is_off() {
     )
     .await;
     let becomes = async |online| {
-        while peer.online().await != online {
+        while peer.online(&peer.connections().await) != online {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
     let limit = Duration::from_secs(20);
     tokio::time::timeout(limit, becomes(true)).await.unwrap();
-    assert!(!direct.online().await);
+    assert!(!direct.online(&direct.connections().await));
     relay.shutdown().await.unwrap();
     tokio::time::timeout(limit, becomes(false)).await.unwrap();
 }
