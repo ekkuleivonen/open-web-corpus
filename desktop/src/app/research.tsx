@@ -971,13 +971,8 @@ export function ResearchProvider({
       queueId: next.id,
       startingSession: needsSession,
     });
-    void deliverAgentPrompt(
-      researchId,
-      next.text,
-      toPromptContexts(next.contexts),
-      existingSessionId,
-      found.agent.harnessId ?? null,
-    );
+    const nextContexts = next.crawlWakeup ? [next.crawlWakeup.context] : toPromptContexts(next.contexts);
+    void deliverAgentPrompt(researchId, next.text, nextContexts, existingSessionId, found.agent.harnessId ?? null);
   });
 
   const dispatchPendingAgentSend = useEffectEvent(
@@ -1141,8 +1136,7 @@ export function ResearchProvider({
     );
     if (!item || item.state !== "accepted") return;
 
-    const agentWorking = found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming";
-    const shouldWake = item.watch === "watching" && !agentWorking;
+    const shouldWake = item.watch === "watching";
     dispatch({
       type: "agent-settle-crawl",
       id: researchId,
@@ -1157,6 +1151,17 @@ export function ResearchProvider({
 
     const wakeupContext = buildCrawlWakeupContext(crawlKey, status, stalledIndexing);
     const summary = formatCrawlWakeupSummary(crawlKey, status, stalledIndexing);
+
+    if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
+      dispatch({
+        type: "agent-enqueue-crawl-wakeup",
+        id: researchId,
+        crawlKey,
+        summary,
+        context: wakeupContext,
+      });
+      return;
+    }
 
     dispatch({
       type: "agent-start-crawl-wakeup",
