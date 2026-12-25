@@ -301,12 +301,25 @@ pub fn older_data(state: State<'_, Connections>) -> Vec<OlderData> {
 #[tokio::test]
 async fn closing_the_main_window_cancels_a_handover_even_if_the_app_stays_open() {
     let app = tauri::test::mock_app();
-    let handle = app.handle();
-    let copying = async {
-        handle.emit(MAIN_WINDOW_CLOSING, ()).unwrap();
+    let handle = app.handle().clone();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let copying = async move {
+        app.run_return(move |app, event| {
+            crate::close_main_window(app, &event);
+            match event {
+                tauri::RunEvent::Ready => window.close().unwrap(),
+                tauri::RunEvent::WindowEvent {
+                    event: tauri::WindowEvent::CloseRequested { .. },
+                    ..
+                } => window.destroy().unwrap(),
+                _ => {}
+            }
+        });
         std::future::pending().await
     };
-    let result = timeout(Duration::from_secs(1), cancellable(handle, "abc", copying))
+    let result = timeout(Duration::from_secs(5), cancellable(&handle, "abc", copying))
         .await
         .unwrap();
     assert_eq!(result, Err("Removal cancelled.".into()));
