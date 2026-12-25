@@ -169,9 +169,7 @@ impl Running {
         limits: QueryLimits,
         error: String,
     ) -> Result<Self, String> {
-        let retry = !self.report.retry_read
-            && self.answer.unreadable().is_some()
-            && matches!(&self.status, QueryStatus::Holders {holders, ..} if holders.is_empty());
+        let retry = !self.report.retry_read && self.answer.unreadable().is_some();
         let failed = self.remotes.iter().filter_map(|remote| {
             let id = remote.conn.remote_id();
             let disconnected = remote

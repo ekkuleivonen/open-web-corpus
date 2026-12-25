@@ -76,6 +76,7 @@ pub(super) enum Reply {
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
     Available(Vec<String>),
+    Partial(Vec<String>, Vec<String>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),

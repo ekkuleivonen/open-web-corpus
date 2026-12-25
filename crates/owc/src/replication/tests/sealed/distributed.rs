@@ -1649,3 +1649,20 @@ async fn one_retry_keeps_the_rows_of_two_unreadable_documents_and_the_rest_of_th
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_site_can_use_readable_rows_when_every_copy_is_damaged() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = indexed(&peer).await?;
+    let (path, bytes) = damage_sealed(&store)?;
+    peer.doctor().await?;
+    let run = start(&peer, SQL).await?;
+    assert!(!run.status.is_complete());
+    assert!(run.status.to_string().contains("damaged"));
+    let rows = collect(run).await?.0;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last(), Some(&Value::Null));
+    assert_eq!(fs::read(path)?, bytes);
+    Ok(())
+}

@@ -121,11 +121,25 @@ impl Replication {
             return Reply::Busy;
         }
         let own = self.endpoint.id();
+        let mut damaged = Vec::new();
         sites.retain(|site| {
             self.keep.indexers(site).contains(&own)
-                && writer.with_store(|s| s.indexed(site) && !s.damaged(site))
+                && writer.with_store(|s| {
+                    if !s.indexed(site) {
+                        return false;
+                    }
+                    if s.damaged(site) {
+                        damaged.push(site.clone());
+                        return false;
+                    }
+                    true
+                })
         });
-        Reply::Available(sites)
+        if damaged.is_empty() {
+            Reply::Available(sites)
+        } else {
+            Reply::Partial(sites, damaged)
+        }
     }
 
     pub(super) async fn site_inputs(
@@ -600,7 +614,10 @@ impl Replication {
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
                 remaining.insert(
                     key.clone(),
-                    board.ask_first(Job::Index, key.as_bytes()).into_iter(),
+                    (
+                        board.ask_first(Job::Index, key.as_bytes()).into_iter(),
+                        None,
+                    ),
                 );
             }
         }
@@ -608,7 +625,7 @@ impl Replication {
         let mut missing = Vec::new();
         while !remaining.is_empty() {
             let mut candidates = BTreeMap::<_, Vec<_>>::new();
-            remaining.retain(|site, holders| {
+            remaining.retain(|site, (holders, partial)| {
                 let declined = report.declined.get(site);
                 if let Some(id) = holders.find(|id| {
                     !report.unavailable.contains(id)
@@ -617,18 +634,35 @@ impl Replication {
                     candidates.entry(id).or_default().push(site.clone());
                     true
                 } else {
-                    missing.push(site.clone());
+                    if let Some(id) = partial.filter(|id| !report.unavailable.contains(id)) {
+                        assigned.entry(id).or_default().insert(site.clone());
+                    } else {
+                        missing.push(site.clone());
+                    }
                     false
                 }
             });
             let mut replies = self.sql_availability(candidates);
             while let Some((id, names, reply)) = replies.next().await {
-                let Reply::Available(available) = reply else {
-                    if !assigned.contains_key(&id) {
-                        report.unavailable.insert(id);
+                let (available, damaged) = match reply {
+                    Reply::Available(sites) => (sites, Vec::new()),
+                    Reply::Partial(sites, damaged) => (sites, damaged),
+                    _ => {
+                        if !assigned.contains_key(&id) {
+                            report.unavailable.insert(id);
+                        }
+                        continue;
                     }
-                    continue;
                 };
+                for site in damaged {
+                    ensure!(
+                        names.binary_search(&site).is_ok(),
+                        "unassigned damaged site"
+                    );
+                    if let Some((_, partial)) = remaining.get_mut(&site) {
+                        partial.get_or_insert(id);
+                    }
+                }
                 for site in available {
                     ensure!(
                         names.binary_search(&site).is_ok(),
@@ -638,7 +672,10 @@ impl Replication {
                     assigned.entry(id).or_default().insert(site);
                 }
                 for site in names {
-                    if remaining.contains_key(&site) {
+                    if remaining
+                        .get(&site)
+                        .is_some_and(|(_, partial)| *partial != Some(id))
+                    {
                         report.declined.entry(site).or_default().insert(id);
                     }
                 }
