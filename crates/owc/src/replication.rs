@@ -308,7 +308,13 @@ impl Replication {
         }
         let network_id = self.fleets.own.binding.network_id;
         let file = path.clone();
-        let checked = protocol::blocking(move || chunk.check(&file, network_id)).await??;
+        let checked = protocol::blocking(move || chunk.check(&file, network_id))
+            .await?
+            .inspect_err(|_| {
+                if let Ok(writer) = self.archive_writer() {
+                    writer.with_store(|store| store.report_damage(&path, stamp.clone()));
+                }
+            })?;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
         self.checked.lock().unwrap().insert(chunk, checked);

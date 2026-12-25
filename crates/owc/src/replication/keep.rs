@@ -1101,6 +1101,9 @@ impl Keep {
             return Ok(());
         }
         let writer = peer.archive_writer()?;
+        if writer.with_store(|s| s.damaged(site)) {
+            return Ok(());
+        }
         if downstream(&self.indexers(site), own, holder) {
             self.forwarded(&writer, site, count, holder, &files);
         }

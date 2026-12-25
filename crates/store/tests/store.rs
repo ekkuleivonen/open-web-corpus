@@ -1323,3 +1323,27 @@ fn a_damaged_open_warc_with_a_torn_tail_pauses_only_its_own_site() {
     );
     assert_eq!(fs::read(&file).unwrap(), damaged);
 }
+
+#[test]
+fn confirming_the_readable_files_cannot_retire_a_site_with_a_damaged_copy() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let site = "example.com";
+    record_pages(&mut store, &[("/a", 12)]);
+    let file = store.seal().unwrap().unwrap();
+    let original = fs::read(&file).unwrap();
+    record_pages(&mut store, &[("/b", 12)]);
+    let good = store.seal().unwrap().unwrap();
+    let damaged = damage_file(&file, &[]);
+    assert!(store.verify().is_err());
+    let confirmed = store.sealed_chunks(site).unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(store.sealed_files(site).unwrap(), [good]);
+    assert_eq!(store.let_go(site, &confirmed).unwrap(), 0);
+    assert!(store.delete_sealed_files(site).is_err());
+    assert_eq!(fs::read(&file).unwrap(), damaged);
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, original).unwrap();
+    fs::rename(replacement, file).unwrap();
+    assert_eq!(store.sealed_chunks(site).unwrap().len(), 2);
+}

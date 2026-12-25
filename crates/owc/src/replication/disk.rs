@@ -1,6 +1,5 @@
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, ensure};
@@ -184,25 +183,7 @@ fn existing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Stamp(u64, i64, i64, u64);
-
-impl Stamp {
-    pub fn read(path: &Path) -> Result<Self> {
-        let meta = path.symlink_metadata()?;
-        ensure!(meta.is_file());
-        Ok(Self(
-            meta.ino(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-            meta.len(),
-        ))
-    }
-
-    pub fn size(&self) -> u64 {
-        self.3
-    }
-}
+pub(super) use owc_store::Stamp;
 
 impl SealedChunk {
     pub(super) fn parse(path: &Path) -> Option<Self> {

@@ -755,6 +755,11 @@ impl Records {
             Entry::Crawl => Err(corrupt("expected a capture".into())),
         })
         .map_err(|error| {
+            if let Some(damage) = &self.archive.damage
+                && let Ok(meta) = source.get_ref().metadata()
+            {
+                damage.record(&self.segment.site, path, crate::Stamp::of(&meta));
+            }
             corrupt(format!(
                 "{} at byte {}: {error}",
                 path.display(),

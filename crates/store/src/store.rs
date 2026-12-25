@@ -248,6 +248,7 @@ pub struct Store {
     replay_filter: Option<(Segment, Sbbf)>,
     broken: bool,
     broken_rows: BTreeMap<Segment, String>,
+    damage: Arc<crate::readers::Damage>,
     unconfirmed: bool,
 }
 
@@ -473,6 +474,7 @@ impl Store {
             replay_filter: None,
             broken: false,
             broken_rows: BTreeMap::new(),
+            damage: Arc::default(),
             unconfirmed: false,
         };
         let mut latest = BTreeMap::new();
@@ -552,6 +554,7 @@ impl Store {
     }
 
     pub fn track_publications(&mut self, readers: Arc<crate::Readers>) {
+        self.damage = readers.damage.clone();
         self.publications = Some(readers);
     }
 
@@ -582,6 +585,34 @@ impl Store {
             self.archive_sites.insert(site.to_owned());
         }
         Ok(())
+    }
+
+    pub fn damaged_files(&self) -> Vec<(String, String)> {
+        self.broken_rows
+            .iter()
+            .map(|(segment, reason)| (segment.site.clone(), reason.clone()))
+            .chain(
+                self.damage
+                    .files()
+                    .into_iter()
+                    .map(|(site, path)| (site, path.display().to_string())),
+            )
+            .collect()
+    }
+
+    pub fn damaged(&self, site: &str) -> bool {
+        self.paused(site).is_some() || self.damage.at(site)
+    }
+
+    pub fn report_damage(&self, path: &Path, stamp: crate::Stamp) {
+        for segment in self.segments.keys() {
+            if crate::writer::segment_files(&self.dir, &segment.site)
+                .is_ok_and(|files| files.iter().any(|file| file.path == path))
+            {
+                self.damage.record(&segment.site, path, stamp);
+                break;
+            }
+        }
     }
 
     pub fn paused(&self, site: &str) -> Option<&str> {
@@ -1326,6 +1357,12 @@ impl Store {
         {
             return Ok(());
         }
+        if self
+            .damage
+            .contains(&crate::writer::sealed(&self.dir, file.id, file.hash.into()))
+        {
+            return Err(corrupt(format!("keeping damaged files for {site}")));
+        }
         file.id = self.free_archive_id(file.id)?;
         self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;
@@ -1399,6 +1436,9 @@ impl Store {
     pub fn sealed_chunks(&self, site: &str) -> io::Result<Vec<crate::ArchiveChunk>> {
         let mut files = Vec::new();
         for file in crate::writer::segment_files(&self.dir, site)? {
+            if self.damage.contains(&file.path) {
+                continue;
+            }
             files.push(crate::ArchiveChunk {
                 id: file.id,
                 end: file.path.metadata()?.len(),
@@ -1412,11 +1452,15 @@ impl Store {
     pub fn sealed_files(&self, key: &str) -> io::Result<Vec<PathBuf>> {
         Ok(crate::writer::segment_files(&self.dir, key)?
             .into_iter()
+            .filter(|file| !self.damage.contains(&file.path))
             .map(|file| file.path)
             .collect())
     }
 
     pub fn delete_sealed_files(&mut self, key: &str) -> io::Result<()> {
+        if self.damaged(key) {
+            return Err(corrupt(format!("keeping damaged files for {key}")));
+        }
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
@@ -1451,7 +1495,7 @@ impl Store {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        if self.paused(site).is_some()
+        if self.damaged(site)
             || (confirmed.is_empty() && !self.transient(site))
             || self.open_chunk(site).is_some()
             || self.sealed_chunks(site)? != confirmed
@@ -1562,7 +1606,11 @@ impl Store {
     }
 
     fn segment_snapshot_existing(&self, segment: &Segment) -> io::Result<SegmentSnapshot> {
-        SegmentSnapshot::open(&self.dir, segment)
+        let mut snapshot = SegmentSnapshot::open(&self.dir, segment)?;
+        for archive in &mut snapshot.archives {
+            archive.damage = Some(self.damage.clone());
+        }
+        Ok(snapshot)
     }
 
     pub fn original(&mut self, segment: &Segment, signed: &mut SignedCapture) -> io::Result<Kept> {

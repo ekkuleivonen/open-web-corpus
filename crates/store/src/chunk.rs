@@ -141,6 +141,7 @@ pub(crate) fn open_path(dir: &Path, first: u64) -> PathBuf {
 
 #[derive(Clone, Debug)]
 pub struct IndexChunk {
+    pub(crate) damage: Option<std::sync::Arc<crate::readers::Damage>>,
     pub(crate) standalone: bool,
     pub path: PathBuf,
     pub(crate) name: ChunkName,
@@ -170,6 +171,7 @@ pub(crate) fn index_chunks_in(dir: &Path) -> io::Result<Vec<IndexChunk>> {
             .into_iter()
             .map(|(name, path)| IndexChunk {
                 standalone: false,
+                damage: None,
                 name,
                 path,
                 length: None,
@@ -188,6 +190,7 @@ pub(crate) fn index_chunks_in(dir: &Path) -> io::Result<Vec<IndexChunk>> {
             Some(head) if head.name.first == last + 1 => {
                 archives.push(IndexChunk {
                     standalone: false,
+                    damage: None,
                     path: open_path(dir, head.name.first),
                     name: head.name.clone(),
                     length: Some(head.length),

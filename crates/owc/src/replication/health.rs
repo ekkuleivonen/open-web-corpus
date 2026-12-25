@@ -47,10 +47,14 @@ impl Replication {
         let mut files = Vec::new();
         for chunk in disk::inventory(&self.dir)? {
             let path = chunk.path(&self.dir);
+            let before = disk::Stamp::read(&path);
             let intact = match chunk.check(&path, self.fleets.own.binding.network_id) {
                 Ok(_) => true,
                 Err(_) if !disk::inventory(&self.dir)?.contains(&chunk) => continue,
                 Err(error) => {
+                    if let (Ok(stamp), Ok(writer)) = (before, self.archive_writer()) {
+                        writer.with_store(|store| store.report_damage(&path, stamp));
+                    }
                     problems.push(damaged(&path, format!("{error:#}")));
                     false
                 }

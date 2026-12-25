@@ -7,6 +7,46 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use crate::search::TextView;
 
 #[derive(Debug, Default)]
+pub(crate) struct Damage(Mutex<BTreeMap<PathBuf, (String, crate::Stamp)>>);
+
+impl Damage {
+    pub fn record(&self, site: &str, path: &Path, stamp: crate::Stamp) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(path.into(), (site.into(), stamp));
+    }
+
+    pub fn contains(&self, path: &Path) -> bool {
+        let mut files = self.0.lock().unwrap();
+        if let Some((_, saved)) = files.get(path) {
+            if !crate::Stamp::read(path).is_ok_and(|now| now != *saved) {
+                return true;
+            }
+            files.remove(path);
+        }
+        false
+    }
+
+    pub fn files(&self) -> Vec<(String, PathBuf)> {
+        let mut files = self.0.lock().unwrap();
+        files.retain(|path, (_, saved)| !crate::Stamp::read(path).is_ok_and(|now| now != *saved));
+        files
+            .iter()
+            .map(|(path, (site, _))| (site.clone(), path.clone()))
+            .collect()
+    }
+
+    pub fn at(&self, site: &str) -> bool {
+        let mut files = self.0.lock().unwrap();
+        files.retain(|path, (name, saved)| {
+            name != site || !crate::Stamp::read(path).is_ok_and(|now| now != *saved)
+        });
+        files.values().any(|(name, _)| name == site)
+    }
+}
+
+#[derive(Debug, Default)]
 struct State {
     last: u64,
     active: BTreeSet<u64>,
@@ -28,6 +68,7 @@ impl State {
 
 #[derive(Debug, Default)]
 pub struct Readers {
+    pub(crate) damage: Arc<Damage>,
     state: Mutex<State>,
     resumed: Condvar,
 }

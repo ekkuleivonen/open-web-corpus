@@ -243,7 +243,7 @@ impl Store {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        if self.historical_metadata(site)? {
+        if self.damaged(site) || self.historical_metadata(site)? {
             return Err(corrupt(
                 "cannot replace an archive with historical crawl metadata".into(),
             ));

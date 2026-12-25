@@ -835,8 +835,9 @@ impl Builder {
             );
         }
         let ready = &index.through;
-        let archives = index_chunks_in(root)?;
-        for archive in &archives {
+        let mut archives = index_chunks_in(root)?;
+        for archive in &mut archives {
+            archive.damage = Some(self.readers.damage.clone());
             let first = archive.name.first;
             let through = ready.get(&first).copied().unwrap_or(first - 1);
             if through == archive.name.last || self.failed.contains(&archive.path) {
