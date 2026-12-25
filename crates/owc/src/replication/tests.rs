@@ -148,6 +148,7 @@ impl Peer {
     async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {
         let key = self.service.endpoint.secret_key().clone();
         self.router.shutdown().await.unwrap();
+        self.service.save_board(true);
         Self::open(network, lookup, self.dir, key).await
     }
 }

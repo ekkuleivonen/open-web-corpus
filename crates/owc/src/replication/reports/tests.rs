@@ -2054,3 +2054,66 @@ async fn posting_another_note_does_not_clear_one_about_this_peer_early() -> Resu
         result = changes => result,
     }
 }
+
+#[tokio::test]
+async fn board_saves_are_grouped_and_a_failed_save_is_retried() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let discovery = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &discovery.replication;
+    let path = dir.path().join(BOARD);
+    let saved = || disk::read::<Vec<Signed>>(&path);
+    service.post_for_test();
+    assert!(!path.exists());
+    std::fs::create_dir(&path)?;
+    service.save_board(false);
+    std::fs::remove_dir(&path)?;
+    service.save_board(false);
+    assert_eq!(saved()?.len(), 1);
+
+    let key = SecretKey::generate();
+    let fleet = FleetSecret::load(dir.path())?;
+    let id = key.public();
+    service
+        .fleets
+        .admit(id, SignedFleetBinding::new(&key, &fleet))?;
+    service.neighbours.lock().unwrap().connected(id);
+    let at = now();
+    let receive = |when, disk_bytes| {
+        let report = make(
+            &key,
+            &fleet,
+            when,
+            Contribution {
+                disk_bytes: Some(disk_bytes),
+                ..Default::default()
+            },
+        );
+        service.receive_reports(id, vec![report], false, at)
+    };
+    receive(at - 4, 10)?;
+    assert_eq!(saved()?.len(), 1);
+    service.save_board(false);
+    assert_eq!(saved()?.len(), 2);
+    let previous = std::fs::read(&path)?;
+    receive(at - 3, 20)?;
+    service.no_answer(id, service.renewal_number(id));
+    service.save_board(false);
+    assert_eq!(std::fs::read(&path)?, previous);
+    service.post_for_test();
+    service.save_board(false);
+    assert_ne!(std::fs::read(&path)?, previous);
+    receive(at - 2, 0)?;
+    service.save_board(false);
+    assert!(saved()?.iter().any(Signed::leaving));
+    receive(at - 1, 10)?;
+    service.save_board(false);
+    assert!(!saved()?.iter().any(Signed::leaving));
+    receive(at, 30)?;
+    discovery.shutdown().await;
+    assert!(
+        saved()?
+            .iter()
+            .any(|r| r.author.peer == id && r.counter == at)
+    );
+    Ok(())
+}

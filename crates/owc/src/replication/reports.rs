@@ -260,6 +260,7 @@ pub(super) struct Reports {
     last_match: Option<(EndpointId, u64, blake3::Hash)>,
     repair_from: BTreeMap<EndpointId, blake3::Hash>,
     board_digest_only: BTreeMap<EndpointId, Instant>,
+    save_due: bool,
     revised: bool,
     connection_known: bool,
     counter: u64,
@@ -295,6 +296,14 @@ pub(super) struct Pull {
 }
 
 impl Reports {
+    fn accept(&mut self, report: Signed) {
+        let id = report.author.peer;
+        self.save_due |= self.latest.get(&id).is_none_or(|old| {
+            old.leaving() != report.leaving() || old.handed_over() != report.handed_over()
+        });
+        self.latest.insert(id, report);
+    }
+
     fn current_note(&self, note: NoAnswer) -> bool {
         self.latest
             .iter()
@@ -362,6 +371,7 @@ impl Replication {
                     .filter(|report| report.verify(network, at, self.stay_up()).is_ok());
                 let mut reports = self.peer_reports.lock().unwrap();
                 self.merge_reports(&mut reports, verified);
+                reports.save_due = false;
                 if let Some(own) = reports.latest.get(&self.endpoint.id()) {
                     reports.counter = own.counter;
                 }
@@ -377,9 +387,16 @@ impl Replication {
         }
     }
 
-    fn save_board(&self, reports: &Reports) {
-        let board: Vec<_> = reports.latest.values().collect();
+    pub(crate) fn save_board(&self, stopping: bool) {
+        let board = {
+            let mut reports = self.peer_reports.lock().unwrap();
+            if !std::mem::take(&mut reports.save_due) && !stopping {
+                return;
+            }
+            reports.latest.values().cloned().collect::<Vec<_>>()
+        };
         if let Err(error) = disk::save(&self.dir.join(BOARD), &board) {
+            self.peer_reports.lock().unwrap().save_due = true;
             tracing::warn!(%error, "cannot save board");
         }
     }
@@ -395,6 +412,7 @@ impl Replication {
         let count = reports.latest.len();
         self.retain_reports(&mut reports, at);
         if count != reports.latest.len() {
+            reports.save_due = true;
             self.refresh_holders(&reports);
         }
         reports
@@ -676,8 +694,8 @@ impl Replication {
             && self.fleets.accepts_report(&signed.author)
         {
             reports.counter = counter;
-            reports.latest.insert(self.endpoint.id(), signed);
-            self.save_board(reports);
+            reports.save_due |= matches!(post, Post::Renewal);
+            reports.accept(signed);
             self.peer_report_posted.notify_one();
             self.refresh_holders(reports);
             self.board_changed.notify_one();
@@ -804,7 +822,6 @@ impl Replication {
         let mut reports = self.current_reports(at);
         let (progress, upgraded) = self.merge_reports(&mut reports, verified);
         if progress {
-            self.save_board(&reports);
             self.refresh_holders(&reports);
             let own = self.endpoint.id();
             if let Some(report) = reports.latest.get(&own)
@@ -869,7 +886,7 @@ impl Replication {
                 let Some(oldest) = oldest else { continue };
                 reports.latest.remove(&oldest);
             }
-            reports.latest.insert(id, report);
+            reports.accept(report);
             progress = true;
         }
         (progress, upgraded)
@@ -1094,6 +1111,9 @@ impl Replication {
                     requests.push(self.run_comparison(peer, remote.filter(|_| !pending)));
                 }
                 Event::All { periodic } => {
+                    if periodic {
+                        self.save_board(false);
+                    }
                     let older = {
                         let mut reports = self.peer_reports.lock().unwrap();
                         if periodic {

@@ -294,6 +294,7 @@ impl Discovery {
     pub async fn shutdown(&self) {
         self.replication.live_bytes.close();
         let _ = self.router.shutdown().await;
+        self.replication.save_board(true);
         self.save_contacts(self.replication.dir(), Vec::new()).await;
     }
 
