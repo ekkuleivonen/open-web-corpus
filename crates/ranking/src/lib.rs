@@ -257,7 +257,7 @@ fn ready_first<I>(mut order: Vec<&Offer<I>>, job: impl Fn(&Offer<I>) -> Job) -> 
     order
 }
 
-pub fn for_work<I>(order: Vec<&Offer<I>>, job: Job) -> Vec<&Offer<I>> {
+fn for_work<I>(order: Vec<&Offer<I>>, job: Job) -> Vec<&Offer<I>> {
     ready_first(ask_first(order), |_| job)
 }
 
@@ -265,8 +265,14 @@ pub fn fetch_order<'a, I: AsRef<[u8]> + PartialEq>(
     board: &'a [Offer<I>],
     page: &[u8],
 ) -> Vec<&'a Offer<I>> {
-    let mut order = for_work(job_order(board, Job::Fetch, page), Job::Fetch);
-    order.sort_by_key(|offer| offer.data_centre);
+    let mut order = job_order(board, Job::Fetch, page);
+    order.sort_by_key(|offer| {
+        (
+            offer.no_answer,
+            offer.not_ready.contains(&Job::Fetch),
+            offer.data_centre,
+        )
+    });
     order
 }
 
@@ -691,49 +697,133 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_in_a_data_centre_fetches_after_every_other_and_each_group_keeps_its_order() {
+    fn fetch_goes_by_notes_then_readiness_then_data_centres_then_the_draw() {
+        type Facts = (&'static str, bool, bool, bool);
         let ids =
             |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
-        let mut before = ["a", "b", "c", "d", "e", "f"].map(|id| offer(id, 64, 1, 2));
-        for (peer, not_ready, no_answer) in [(0, true, false), (1, false, true), (3, true, true)] {
-            before[peer].no_answer = no_answer;
-            before[peer].not_ready = if not_ready { vec![Job::Fetch] } else { vec![] };
-        }
-        let mut some = before.clone();
-        for peer in &mut some[3..] {
-            peer.data_centre = true;
-        }
-        let mut all = some.clone();
-        all.iter_mut().for_each(|peer| peer.data_centre = true);
-        let mut moved = false;
+        let before = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let with = |facts: [Facts; 4]| {
+            facts.map(|(id, no_answer, not_ready, data_centre)| Offer {
+                no_answer,
+                not_ready: if not_ready { vec![Job::Fetch] } else { vec![] },
+                data_centre,
+                ..offer(id, 64, 1, 2)
+            })
+        };
+        let (yes, no) = (true, false);
+        let cases: [(&str, [Facts; 4], &[&[&str]]); 7] = [
+            (
+                "all on",
+                [
+                    ("a", no, no, no),
+                    ("b", no, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["a", "b"], &["c", "d"]],
+            ),
+            (
+                "one off",
+                [
+                    ("a", yes, no, no),
+                    ("b", no, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["b"], &["c", "d"], &["a"]],
+            ),
+            (
+                "one not ready",
+                [
+                    ("a", no, yes, no),
+                    ("b", no, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["b"], &["c", "d"], &["a"]],
+            ),
+            (
+                "one off and one not ready",
+                [
+                    ("a", yes, no, no),
+                    ("b", no, yes, no),
+                    ("c", no, no, yes),
+                    ("d", no, yes, yes),
+                ],
+                &[&["c"], &["b"], &["d"], &["a"]],
+            ),
+            (
+                "the whole first group off",
+                [
+                    ("a", yes, no, no),
+                    ("b", yes, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["c", "d"], &["a", "b"]],
+            ),
+            (
+                "everyone noted",
+                [
+                    ("a", yes, no, no),
+                    ("b", yes, yes, no),
+                    ("c", yes, no, yes),
+                    ("d", yes, no, yes),
+                ],
+                &[&["a"], &["c", "d"], &["b"]],
+            ),
+            (
+                "all in a data centre",
+                [
+                    ("a", no, no, yes),
+                    ("b", no, no, yes),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["a", "b", "c", "d"]],
+            ),
+        ];
         for page in keys(50) {
             let key = page.as_bytes();
-            let today = ids(for_work(job_order(&before, Job::Fetch, key), Job::Fetch));
-            let (first, last): (Vec<&str>, Vec<&str>) = today.iter().partition(|id| **id < "d");
-            assert_eq!(first[1..], ["b", "a"]);
-            assert_eq!(last[2], "d");
-            assert_eq!(
-                ids(fetch_order(&some, key)),
-                [first.as_slice(), &last].concat()
-            );
-            assert_eq!(ids(fetch_order(&before, key)), today);
-            assert_eq!(ids(fetch_order(&all, key)), today);
-            moved |= [first.as_slice(), &last].concat() != today;
-            let others = |board: &[Offer<&'static str>]| {
+            let draw = ids(job_order(&before, Job::Fetch, key));
+            assert_eq!(ids(fetch_order(&before, key)), draw);
+            for (name, facts, groups) in &cases {
+                let board = with(*facts);
+                let expected: Vec<_> = groups
+                    .iter()
+                    .flat_map(|group| draw.iter().filter(|id| group.contains(id)).copied())
+                    .collect();
+                assert_eq!(ids(fetch_order(&board, key)), expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_data_centre_changes_no_order_but_fetch() {
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let mut before = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        before[0].no_answer = true;
+        before[1].not_ready.extend(JOBS);
+        let mut after = before.clone();
+        after[1].data_centre = true;
+        after[2].data_centre = true;
+        for site in keys(50) {
+            let key = site.as_bytes();
+            let orders = |board: &[Offer<&'static str>]| {
                 [Job::Archive, Job::Index, Job::Dispatch].map(|job| {
                     let order = job_order(board, job, key);
                     let own: &str = order[0].id;
                     (
-                        ids(for_work(order.clone(), job)),
+                        ids(order.clone()),
                         ids(read_order(board, job, key)),
                         ids(dispatch_order(order, &own)),
                         ids(index_sources(board, key, &own)),
                     )
                 })
             };
-            assert_eq!(others(&some), others(&before));
+            assert_eq!(orders(&before), orders(&after));
         }
-        assert!(moved);
     }
 
     #[test]
