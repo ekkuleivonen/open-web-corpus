@@ -50,7 +50,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
 
-- **Try the next holder in the ranking.** If none confirms a second copy of a capture or crawl, collection carries on with the first copy. Status reports how many holders have it and says when it is not durable yet.
+- **Try the next holder in the ranking.** If none confirms a second copy of a capture or crawl, collection carries on with the first copy.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
 - **A link to another site whose dispatcher does not answer.** The next dispatcher in that site’s ranking takes the link.
 - **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
@@ -414,7 +414,11 @@ Section 12 considers adding indexers for a busy site.
 
 ### How crawl status counts captures
 
-The saved crawl says what to count. Captures do not belong to a crawl. Status matches them by site, pattern and time, as section 7 sets out.
+**Revised 25 December 2026.** Only the peer that started a crawl lists it. That peer counts the captures the dispatcher reports over the existing stream, including redirects and failed attempts on every site reached. The dispatcher also reports why collection is waiting. It keeps collecting if the reader falls behind or disconnects.
+
+The starting peer saves the counts with the request. After a restart or a lost stream it asks for the checkpoint and end note from the first dispatcher in the ranking, then the next if necessary. If none can confirm the progress, it marks both counts **last known**.
+
+For each segment the starting peer asks the first indexer in the ranking how many of those capture IDs are ready to query. If it cannot answer, the peer tries the next. If any segment has no answer, the peer keeps the previous total and marks it **last known**. Checks continue until collection has ended and all the captures are ready.
 
 ### Still to decide
 
@@ -443,7 +447,7 @@ A fetcher learns only the addresses it was given.
 - **A fetcher keeps nothing.** It signs the capture, sends it straight to the first archiver of the segment and waits for `Saved`. It then returns the address, status, links and confirmed copy count to the dispatcher. One copy is enough to continue collecting. A lost reply need not mean a lost capture.
 - **One place sets the pace: the site’s dispatcher.** It lends addresses in fetch ranking order and slows down when the site slows down or refuses. Fetchers are weighed by CPU and memory offered. Being a holder gives no head start.
 - **Choosing fetchers by IP country is not built.** The proposal would restrict only fetchers, not holders.
-- **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. `owc crawl status` asks the starting site’s dispatchers for the crawl, its list of captures and its end note. Then it asks the archivers and indexers of every site on that list for coverage of those captures. It names each holder that answered, gives the number of listed captures ready and archived there and counts replies for the crawl and captures separately. Without a note the crawl is still collecting. After a split, only the captures on the surviving list are counted. Others stay in the archive.
+- **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. The starting peer shows **finished** or **limit reached** and keeps checking readiness as described in section 6. After a split, only the captures on the surviving list are counted. Others stay in the archive.
 - **Overlapping crawls share a queue** for each site (section 16).
 - **Asking again is normal and wanted.** Repeated crawls are how a site’s history is built. Each one makes new captures.
 - **Dropping repeats is not built.** The plan was to drop an incoming capture when the holder already has one of the same address with the same content from the last 60 minutes. Section 16 leaves freshness for later.
@@ -871,7 +875,6 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 - With one fleet on the board, the order does not change.
 - A peer with no weight for the job is not moved up.
 - Index does not follow the rule, because its tables can be rebuilt from the archive. Fetchers keep nothing.
-- `owc crawl status` says when every copy of a capture is in one fleet.
 
 Simulated with 5,000 sites and three archivers each:
 
@@ -886,7 +889,7 @@ A small peer in the only other fleet fills early. It never keeps more than it of
 
 ### Checking the result
 
-`owc crawl status` reads the crawl and end note from Dispatch, counts distinct capture IDs from Archive and checks readiness on Index. The Archive copy count is the fewest archivers confirming any one matching capture in those replies. Both status and the desktop flag a single copy as **not durable yet**. SQL tries indexers, not archive-only peers. Its coverage describes the inputs the answering holders have seen. `owc doctor` checks local files and SQL inputs, so an archive-only peer need not have any tables and an index-only peer need not have permanent archive chunks.
+The starting peer shows how many captures the crawl collected and how many are ready to query (section 6). SQL tries indexers, not archive-only peers. Its coverage describes the inputs the answering holders have seen. `owc doctor` checks local files and SQL inputs, so an archive-only peer need not have any tables and an index-only peer need not have permanent archive chunks.
 
 ### What this costs
 
@@ -921,7 +924,7 @@ A fetcher learns only the addresses it was given. A dispatcher sees the crawls f
 - **The queue is working memory only.** It holds addresses still to fetch and those out on loan. When a crawl is done, its entries go. The dispatchers keep the named crawls, checkpoints and end notes as section 15 sets out.
 - **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while there is one dispatcher for the site.
 - **Choosing depth and freshness is not built.** A future crawl could skip a fetch if a recent enough capture already exists.
-- **A capture does not belong to a crawl.** It says that this address was fetched on this date. Status counts captures at the starting site that match the pattern between the start and the end.
+- **A capture does not belong to a crawl.** It says that this address was fetched on this date. The dispatcher records the capture IDs for each crawl in its checkpoint. The desktop activity chart matches the pattern and time on the starting site.
 
 ### How the queue works
 
