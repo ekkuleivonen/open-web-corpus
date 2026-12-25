@@ -293,14 +293,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
             CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
                 "title": "Pages by site",
                 "sql": "SELECT site, count(*) AS pages FROM pages WHERE site = 'small.co.uk' GROUP BY site",
-                "kind": "chart",
-                "spec": {
-                    "mark": "bar",
-                    "encoding": {
-                        "x": {"field": "site", "type": "nominal"},
-                        "y": {"field": "pages", "type": "quantitative"}
-                    }
-                }
+                "kind": "bars",
+                "spec": {"label_column": "site", "value_column": "pages"}
             }))),
         )
         .await
@@ -308,7 +302,11 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert_eq!(chart_res.is_error, Some(false), "{chart_res:?}");
     let chart_json: Value = serde_json::from_str(&result_text(&chart_res)).unwrap();
     assert_eq!(chart_json["title"], "Pages by site");
-    assert_eq!(chart_json["kind"], "chart");
+    assert_eq!(chart_json["kind"], "bars");
+    assert_eq!(
+        chart_json["spec"],
+        json!({"label_column": "site", "value_column": "pages"})
+    );
     assert_eq!(chart_json["columns"], json!(["site", "pages"]));
     assert_eq!(chart_json["total_rows"], 1);
     assert_eq!(chart_json["sample_rows"], json!([["small.co.uk", total]]));
@@ -320,14 +318,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
             CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
                 "title": "URLs captured",
                 "sql": "SELECT url, count(*) AS captures FROM pages WHERE site = 'small.co.uk' GROUP BY url ORDER BY url",
-                "kind": "chart",
-                "spec": {
-                    "mark": "bar",
-                    "encoding": {
-                        "x": {"field": "url", "type": "nominal"},
-                        "y": {"field": "captures", "type": "quantitative"}
-                    }
-                }
+                "kind": "bars",
+                "spec": {"label_column": "url", "value_column": "captures"}
             }))),
         )
         .await
@@ -560,7 +552,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             browser: Default::default(),
                             software_version: None,
                             solo: None,
-                            solo_import: None,
+                            moving: None,
                             connections: Default::default(),
                         }),
                     )
@@ -976,7 +968,7 @@ async fn mcp_reports_peer_not_running() {
 }
 
 #[tokio::test]
-async fn mcp_visualize_rejects_unsafe_specs_and_caps_samples() {
+async fn mcp_visualize_rejects_specs_it_cannot_draw_and_caps_samples() {
     let dir = tempfile::Builder::new()
         .prefix("owc")
         .tempdir_in("/tmp")
@@ -1008,6 +1000,28 @@ async fn mcp_visualize_rejects_unsafe_specs_and_caps_samples() {
                             &Response::answer(QueryAnswer {
                                 columns: vec!["site".into(), "pages".into()],
                                 rows,
+                            }),
+                        )
+                        .await;
+                        let _ =
+                            write_frame(&mut stream, &Response::answer_done(QueryStatus::Local))
+                                .await;
+                    }
+                    Some("below_zero") => {
+                        let _ = write_frame(
+                            &mut stream,
+                            &Response::answer(QueryAnswer {
+                                columns: vec!["at".into(), "change".into()],
+                                rows: vec![
+                                    vec![
+                                        ControlValue::Text("2026-01-31".into()),
+                                        ControlValue::Null,
+                                    ],
+                                    vec![
+                                        ControlValue::Text("2026-02-28T10:00:00Z".into()),
+                                        ControlValue::Float(-2.5),
+                                    ],
+                                ],
                             }),
                         )
                         .await;
@@ -1047,54 +1061,104 @@ async fn mcp_visualize_rejects_unsafe_specs_and_caps_samples() {
 
     for (case, args, expected_substr) in [
         (
-            "external url in data",
+            "unknown field",
             json!({
-                "title": "Bad chart",
+                "title": "Chart",
                 "sql": "many_rows",
-                "kind": "chart",
-                "spec": {"mark": "bar", "data": {"url": "https://evil.example/data.json"}}
-            }),
-            "url",
-        ),
-        (
-            "nested url in layer",
-            json!({
-                "title": "Nested url",
-                "sql": "many_rows",
-                "kind": "chart",
-                "spec": {"layer": [{"mark": {"type": "image", "url": "https://evil.example/a.png"}}]}
-            }),
-            "url",
-        ),
-        (
-            "inline data.values",
-            json!({
-                "title": "Inline values",
-                "sql": "many_rows",
-                "kind": "chart",
-                "spec": {"mark": "bar", "data": {"values": [{"site": "a.com", "pages": 1}]}}
-            }),
-            "data.values",
-        ),
-        (
-            "nested layer data.values",
-            json!({
-                "title": "Nested values",
-                "sql": "many_rows",
-                "kind": "chart",
-                "spec": {"layer": [{"mark": "line", "data": {"values": [{"x": 1}]}}]}
-            }),
-            "data.values",
-        ),
-        (
-            "chart missing mark or composition key",
-            json!({
-                "title": "No mark",
-                "sql": "many_rows",
-                "kind": "chart",
-                "spec": {"encoding": {"x": {"field": "site"}}}
+                "kind": "bars",
+                "spec": {"label_column": "site", "value_column": "pages", "mark": "bar"}
             }),
             "mark",
+        ),
+        (
+            "missing field",
+            json!({
+                "title": "Chart",
+                "sql": "many_rows",
+                "kind": "bars",
+                "spec": {"label_column": "site"}
+            }),
+            "value_column",
+        ),
+        (
+            "bars named by time",
+            json!({
+                "title": "Chart",
+                "sql": "below_zero",
+                "kind": "bars",
+                "spec": {"label_column": "at", "value_column": "at"}
+            }),
+            "count_over_time",
+        ),
+        (
+            "unknown period",
+            json!({
+                "title": "Chart",
+                "sql": "many_rows",
+                "kind": "count_over_time",
+                "spec": {"time_column": "site", "period": "fortnight"}
+            }),
+            "fortnight",
+        ),
+        (
+            "blank column",
+            json!({
+                "title": "Chart",
+                "sql": "many_rows",
+                "kind": "bars",
+                "spec": {"label_column": " ", "value_column": "pages"}
+            }),
+            "label_column",
+        ),
+        (
+            "column not in result",
+            json!({
+                "title": "Chart",
+                "sql": "many_rows",
+                "kind": "bars",
+                "spec": {"label_column": "site", "value_column": "visits"}
+            }),
+            "visits",
+        ),
+        (
+            "words where numbers belong",
+            json!({
+                "title": "Chart",
+                "sql": "many_rows",
+                "kind": "dots",
+                "spec": {"x_column": "pages", "y_column": "site"}
+            }),
+            "site",
+        ),
+        (
+            "words where times belong",
+            json!({
+                "title": "Chart",
+                "sql": "many_rows",
+                "kind": "count_over_time",
+                "spec": {"time_column": "site"}
+            }),
+            "site",
+        ),
+        (
+            "years where times belong",
+            json!({
+                "title": "Chart",
+                "sql": "many_rows",
+                "kind": "count_over_time",
+                "spec": {"time_column": "pages"}
+            }),
+            "pages",
+        ),
+        (
+            "below zero",
+            json!({
+                "title": "Chart",
+                "sql": "below_zero",
+                "kind": "bars",
+                "spec": {"label_column": "change", "value_column": "change"}
+            }),
+            "change",
         ),
         (
             "map missing country_column",
@@ -1151,7 +1215,7 @@ async fn mcp_visualize_rejects_unsafe_specs_and_caps_samples() {
                 "sql": "many_rows",
                 "kind": "pie"
             }),
-            "chart",
+            "count_over_time",
         ),
     ] {
         let res = client
@@ -1162,6 +1226,61 @@ async fn mcp_visualize_rejects_unsafe_specs_and_caps_samples() {
         let text = result_text(&res);
         assert!(text.contains(expected_substr), "case={case}: {text}");
     }
+
+    for (kind, spec) in [
+        (
+            "value_over_time",
+            json!({"time_column": "at", "value_column": "change", "unit": "£"}),
+        ),
+        (
+            "count_over_time",
+            json!({"time_column": "at", "period": "month"}),
+        ),
+        ("table", json!(null)),
+    ] {
+        let drawn = client
+            .call_tool(
+                CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                    "title": "Changes",
+                    "sql": "below_zero",
+                    "kind": kind,
+                    "spec": spec
+                }))),
+            )
+            .await
+            .unwrap();
+        assert_eq!(drawn.is_error, Some(false), "{kind}: {drawn:?}");
+        let answer: Value = serde_json::from_str(&result_text(&drawn)).unwrap();
+        assert_eq!(answer["kind"], kind);
+        assert_eq!(
+            answer["spec"],
+            if spec.is_null() { json!({}) } else { spec }
+        );
+    }
+
+    let unused = client
+        .call_tool(
+            CallToolRequestParams::new("visualize").with_arguments(args_map(json!({
+                "title": "Sites",
+                "sql": "many_rows",
+                "kind": "dots",
+                "spec": {
+                    "x_column": "pages",
+                    "y_column": "pages",
+                    "label_column": "",
+                    "unit": "pages",
+                    "period": "day"
+                }
+            }))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unused.is_error, Some(false), "{unused:?}");
+    let unused_json: Value = serde_json::from_str(&result_text(&unused)).unwrap();
+    assert_eq!(
+        unused_json["spec"],
+        json!({"x_column": "pages", "y_column": "pages"})
+    );
 
     let capped = client
         .call_tool(

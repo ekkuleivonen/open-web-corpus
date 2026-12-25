@@ -7,10 +7,10 @@ pub mod display;
 mod doctor;
 pub mod format;
 pub mod mcp;
+pub mod moving;
 pub mod network;
 pub mod query;
 mod replication;
-pub mod solo_import;
 
 #[cfg(test)]
 #[path = "../../query_cases.rs"]

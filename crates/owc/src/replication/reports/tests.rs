@@ -1332,14 +1332,14 @@ async fn a_failed_read_when_posting_stops_the_peer_even_if_repaired_before_the_n
     service.post_for_test();
     let first = service.own_peer_report().unwrap();
     let path = dir.path().join("contribution.json");
-    std::fs::write(&path, r#"{"disk_bytes":0}"#)?;
+    std::fs::write(&path, r#"{"cpu_millicores":0}"#)?;
     service.post_for_test();
     assert_eq!(service.own_peer_report().unwrap(), first);
     std::fs::write(path, "{}")?;
     let error = timeout(Duration::from_secs(5), local.exchange(dir.path()))
         .await?
         .unwrap_err();
-    assert!(error.to_string().contains("disk_bytes"));
+    assert!(error.to_string().contains("cpu_millicores"));
     Ok(())
 }
 
@@ -1741,4 +1741,40 @@ async fn posting_the_first_known_connection_repeats_the_offer_so_no_ranking_chan
         wait(|| own().contribution.memory_bytes == less).await;
     };
     tokio::select! { _ = local.reporting() => unreachable!(), () = check => Ok(()) }
+}
+
+#[tokio::test]
+async fn at_most_four_of_a_hundred_known_peers_are_asked_and_none_before_their_reports_are_overdue()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut network = Network::new(None).unwrap();
+    network.protection.report_stay_up_seconds = 20.try_into()?;
+    let local = peer(dir.path(), network).await;
+    let service = &local.replication;
+    let fleet = FleetSecret::load(dir.path())?;
+    let keys: Vec<_> = (0..100).map(|_| SecretKey::generate()).collect();
+    let bindings: Vec<_> = keys
+        .iter()
+        .map(|key| SignedFleetBinding::new(key, &fleet).into())
+        .collect();
+    for batch in bindings.chunks(BATCH) {
+        service.fleets.learn(batch, true)?;
+    }
+    let asked_at = |time| {
+        service.peer_reports.lock().unwrap().time = Some(time);
+        service.overdue_peers().len()
+    };
+    for key in &keys {
+        let report = make(key, &fleet, 100, Contribution::default());
+        let latest = &mut service.peer_reports.lock().unwrap().latest;
+        latest.insert(key.public(), report);
+    }
+    assert_eq!(asked_at(110), 0);
+    assert_eq!(asked_at(111), 4);
+    assert_eq!(asked_at(120), 4);
+    for key in &keys {
+        service.neighbours.lock().unwrap().connected(key.public());
+    }
+    assert_eq!(asked_at(120), 0);
+    Ok(())
 }

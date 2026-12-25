@@ -1,8 +1,9 @@
-use super::*;
+use owc_control::remote::{Remote, Request, compatible_peer};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
 };
+use tokio::process::Command;
 
 pub(super) struct Linux(pub(super) tempfile::TempDir);
 
@@ -11,7 +12,7 @@ impl Linux {
         let linux = Self(tempfile::tempdir_in("/tmp").unwrap());
         linux.tool(
             "uname",
-            r#"case "$1" in -m) echo aarch64;; *) echo Linux;; esac"#,
+            r#"case "$1" in -m) echo aarch64;; -n) echo studio;; *) echo Linux;; esac"#,
         );
         linux.tool("getconf", "exit 0");
         linux.tool("nproc", "echo 2");
@@ -20,7 +21,11 @@ impl Linux {
             "awk",
             r#"if [ "$2" = /proc/meminfo ]; then echo 900000; else exec /usr/bin/awk "$@"; fi"#,
         );
-        linux.tool("flock", "exit 0");
+        linux.tool(
+            "flock",
+            r#"[ "$1" = -n ] || exit 2
+exec /usr/bin/perl -e 'use Fcntl ":flock"; open(my $dir, "<&=", $ARGV[0]) or exit 2; exit(flock($dir, LOCK_EX | LOCK_NB) ? 0 : 1)' "$2""#,
+        );
         linux.tool(
             "mv",
             r#"if [ "$1" = -Tn ] || [ "$1" = -fT ]; then shift; fi; exec /bin/mv "$@""#,
@@ -54,23 +59,19 @@ impl Linux {
         let computer = remote.check("linux".into()).await.unwrap().computer;
         if computer.installed {
             let line = remote.line().await.unwrap();
-            assert!(remote::compatible_peer(line.as_bytes()).unwrap().is_none());
-            assert!(
-                remote::status(line.as_bytes())
-                    .unwrap()
-                    .recommended
-                    .unwrap()
-                    .cpu_millicores
-                    .is_some()
-            );
+            assert!(compatible_peer(line.as_bytes()).unwrap().is_none());
         }
         remote.finish().await.unwrap();
         Request {
             computer,
-            name: "News: Alice’s 'reviews' $(false)".into(),
-            limits: serde_json::from_str(r#"{"cpu_millicores":13}"#).unwrap(),
+            peer_id: None,
+            again: false,
         }
     }
+}
+
+async fn prepare(command: Command, request: &Request) -> Result<bool, String> {
+    Ok(Remote::prepare(command, request).await?.is_some())
 }
 
 #[tokio::test]
@@ -110,50 +111,6 @@ async fn missing_or_wrong_archive_digest_stops_before_extraction() {
 }
 
 #[tokio::test]
-async fn interrupted_setup_does_not_publish_or_replace_a_peer() {
-    let linux = Linux::new();
-    let root = linux.0.path();
-    fs::create_dir_all(root.join(".local/bin")).unwrap();
-    linux.tool(
-        ".local/bin/owc",
-        &format!(
-            "exec {} \"$@\"",
-            remote::quote(crate::bundled_owc().unwrap().to_str().unwrap())
-        ),
-    );
-    let r = linux.request().await;
-    let mut remote = Remote::open(linux.command(), Some(&r)).unwrap();
-    remote.check("linux".into()).await.unwrap();
-    remote.proceed().await.unwrap();
-    assert!(remote.peer().await.unwrap().is_none());
-    remote.proceed().await.unwrap();
-    let peer = remote.peer().await.unwrap().unwrap().peer_id;
-    remote.child.stdin.take();
-    assert!(remote.finish().await.is_err());
-    let data = root.join(".local/share/owc");
-    assert!(!data.join("peer").exists());
-    let saved = prepare(linux.command(), &r).await.unwrap().unwrap();
-    let limits: serde_json::Value =
-        serde_json::from_slice(&fs::read(data.join("peer/contribution.json")).unwrap()).unwrap();
-    assert_eq!(limits["cpu_millicores"], 13);
-    let disk_bytes = limits["disk_bytes"].as_u64().unwrap();
-    assert!(disk_bytes > 0);
-    if disk_bytes >= 1 << 30 {
-        assert_eq!(disk_bytes % (1 << 30), 0);
-    }
-    assert_ne!(peer, saved.peer_id);
-    let key = data.join("peer/peer.key");
-    let original = fs::read(&key).unwrap();
-    assert!(
-        prepare(linux.command(), &r)
-            .await
-            .unwrap_err()
-            .contains("already exists")
-    );
-    assert_eq!(fs::read(key).unwrap(), original);
-}
-
-#[tokio::test]
 async fn a_changed_destination_cannot_install_and_installing_alone_never_creates_a_peer() {
     let linux = Linux::new();
     let r = linux.request().await;
@@ -170,13 +127,13 @@ async fn a_changed_destination_cannot_install_and_installing_alone_never_creates
     linux.tool("tar", r#"cp "$RELEASE" "$4/owc""#);
     let mut cmd = linux.command();
     cmd.env("RELEASE", crate::bundled_owc().unwrap()).env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
-    assert!(prepare(cmd, &r).await.unwrap().is_none());
+    assert!(!prepare(cmd, &r).await.unwrap());
     assert!(linux.request().await.computer.installed);
     assert!(!linux.0.path().join(".local/share/owc/peer").exists());
 }
 
 #[tokio::test]
-async fn never_install_over_existing_data_or_through_a_redirected_folder() {
+async fn never_install_through_a_redirected_folder() {
     let linux = Linux::new();
     let root = linux.0.path();
     let r = linux.request().await;
@@ -198,7 +155,7 @@ async fn never_install_over_existing_data_or_through_a_redirected_folder() {
         prepare(linux.command(), &r)
             .await
             .unwrap_err()
-            .contains("already exists")
+            .contains("permissions")
     );
     assert!(!root.join(".local/bin").exists());
     assert_eq!(fs::read_dir(&existing).unwrap().count(), 0);

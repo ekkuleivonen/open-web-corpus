@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{process::Stdio, time::Duration};
+use std::{collections::BTreeMap, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Take},
     process::{Child, ChildStdout, Command},
@@ -7,9 +7,9 @@ use tokio::{
     time::timeout,
 };
 
-pub const LOST: &str =
-    "Setup interrupted. Check Find peer first. If the peer is missing, repeat setup.";
+pub const LOST: &str = "The connection was lost. Add the computer again to finish.";
 const UPDATE: &str = "Check the data folder and update owc to a release compatible with this app. No existing installation was replaced.";
+const NEWER: &str = "That computer has a newer OWC. Update this one first.";
 pub const INVALID: &str = "Could not read the remote computer’s details.";
 pub const KEY_LOGIN: &str = "This computer refused key login, and OWC doesn’t use passwords. Set up key login in a terminal with ssh-copy-id user@computer, then retry.";
 
@@ -25,26 +25,32 @@ pub struct Computer {
     pub home: String,
     pub arch: String,
     pub boot: String,
+    pub hostname: String,
     pub installed: bool,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Preparation {
+    Install,
+    Update,
+    Ready,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Check {
     pub computer: Computer,
-    cores: u32,
-    memory_mb: u64,
-    storage_mb: u64,
-    pub version: &'static str,
-    pub recommended: Option<crate::Contribution>,
+    pub cores: u32,
+    pub storage_mb: u64,
+    pub preparation: Preparation,
+    pub peer: Option<Peer>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
     pub computer: Computer,
-    pub name: String,
-    pub limits: crate::fleet::Amounts,
+    pub peer_id: Option<String>,
+    pub again: bool,
 }
 
 impl Request {
@@ -57,13 +63,6 @@ impl Request {
         }
         Ok(())
     }
-}
-
-fn available(peer: Option<Peer>) -> Result<(), String> {
-    if peer.is_some() {
-        return Err("A peer already exists. Use Find peer to connect.".into());
-    }
-    Ok(())
 }
 
 pub fn quote(value: &str) -> String {
@@ -86,17 +85,13 @@ pub fn with_installer(script: &str) -> String {
     )
 }
 
-fn script(request: Option<&Request>, joining: bool) -> String {
+fn script(request: Option<&Request>) -> String {
     let body = with_installer(include_str!("setup.sh"));
     let action = match request {
         None => "check".to_string(),
         Some(r) if !r.computer.installed => "install".into(),
-        Some(r) if joining => format!("join {}", r.limits.arguments().join(" ")),
-        Some(r) => format!(
-            "create --name={} {}",
-            quote(&r.name),
-            r.limits.arguments().join(" ")
-        ),
+        Some(r) if r.again => "join --again".into(),
+        Some(_) => "join".into(),
     };
     format!("exec sh -c {} setup {action}", quote(&body))
 }
@@ -110,40 +105,24 @@ pub struct Remote {
 
 impl Remote {
     pub fn open(command: Command, request: Option<&Request>) -> Result<Self, String> {
-        Self::spawn(command, script(request, false))
+        Self::spawn(command, script(request))
     }
 
-    pub async fn prepare(
-        command: Command,
-        request: &Request,
-        joining: bool,
-    ) -> Result<Option<Self>, String> {
-        let mut remote = Self::spawn(command, script(Some(request), joining))?;
+    pub async fn prepare(command: Command, request: &Request) -> Result<Option<Self>, String> {
+        let mut remote = Self::spawn(command, script(Some(request)))?;
         let check = remote.check(request.computer.ssh.clone()).await?;
         request.validate(&check)?;
         remote.proceed().await?;
         let line = remote.line().await?;
-        available(compatible_peer(line.as_bytes())?)?;
+        let found = compatible_peer(line.as_bytes())?;
         if !check.computer.installed {
             remote.proceed().await?;
-            available(remote.peer().await?)?;
+            remote.peer().await?;
             remote.finish().await?;
             return Ok(None);
         }
-        if joining {
-            let max = status(line.as_bytes())?.recommended.ok_or(UPDATE)?;
-            let limits = request.limits;
-            for (limit, recommended) in [
-                (limits.cpu_millicores, max.cpu_millicores),
-                (limits.memory_bytes, max.memory_bytes),
-                (limits.disk_bytes, max.disk_bytes),
-            ] {
-                if limit.is_some_and(|n| recommended.is_none_or(|r| n > r)) {
-                    return Err(
-                        "The computer’s resources changed. Review the contribution again.".into(),
-                    );
-                }
-            }
+        if found.map(|peer| peer.peer_id) != request.peer_id {
+            return Err("The peer there changed. Check the computer again.".into());
         }
         Ok(Some(remote))
     }
@@ -190,6 +169,17 @@ impl Remote {
         })
     }
 
+    async fn said(&mut self) -> Vec<u8> {
+        match self.errors.take() {
+            Some(errors) => timeout(Duration::from_secs(1), errors)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
     pub async fn finish(&mut self) -> Result<(), String> {
         let message = match self.child.wait().await.map_err(|_| self.lost)?.code() {
             Some(0) => return Ok(()),
@@ -200,23 +190,29 @@ impl Remote {
             Some(25) => {
                 "Could not download, verify SHA-256 or run the matching release. Check the release and available disk space."
             }
-            Some(26) => "The destination is busy or already exists. Check Find peer.",
-            Some(27) => "Could not create the peer. Check the data folder permissions.",
+            Some(26) => {
+                "Another change is in progress on that computer. Try again when it finishes."
+            }
             Some(28) => {
                 "Could not install the browser for this release. Check that the computer can reach GitHub and has about 500 MB free."
             }
             Some(30) => MANUAL,
             Some(31) => "Another change is in progress. Check again when it finishes.",
             Some(32) => "Could not replace owc. Check the installation and the stopped peer.",
+            Some(27) => {
+                let errors = self.said().await;
+                let reason = String::from_utf8_lossy(&errors);
+                let reason = reason
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.strip_prefix("owc: "));
+                return Err(match reason {
+                    Some(reason) => format!("OWC couldn’t join there: {reason}"),
+                    None => "OWC couldn’t join there.".into(),
+                });
+            }
             Some(255) => {
-                let errors = match self.errors.take() {
-                    Some(errors) => timeout(Duration::from_secs(1), errors)
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .unwrap_or_default(),
-                    None => Vec::new(),
-                };
+                let errors = self.said().await;
                 if refused_key_login(&errors) {
                     return Err(KEY_LOGIN.into());
                 }
@@ -258,7 +254,18 @@ impl Remote {
     pub async fn check(&mut self, ssh: String) -> Result<Check, String> {
         let line = self.line().await?;
         let fields: Vec<_> = line.split('\t').collect();
-        let [user, home, arch, cores, memory, storage, installed, boot] = fields.as_slice() else {
+        let [
+            user,
+            home,
+            arch,
+            cores,
+            _,
+            storage,
+            installed,
+            boot,
+            hostname,
+        ] = fields.as_slice()
+        else {
             return Err(INVALID.into());
         };
         if boot.is_empty()
@@ -275,6 +282,11 @@ impl Remote {
                 .map(|n| n / 1_000_000)
                 .ok_or(INVALID)
         };
+        let installed = match *installed {
+            "0" => false,
+            "1" => true,
+            _ => return Err(INVALID.into()),
+        };
         Ok(Check {
             computer: Computer {
                 ssh,
@@ -282,17 +294,17 @@ impl Remote {
                 home: home.to_string(),
                 arch: arch.to_string(),
                 boot: boot.to_string(),
-                installed: match *installed {
-                    "0" => false,
-                    "1" => true,
-                    _ => return Err(INVALID.into()),
-                },
+                hostname: hostname.to_string(),
+                installed,
             },
             cores: cores.parse().map_err(|_| INVALID)?,
-            memory_mb: mb(memory)?,
             storage_mb: mb(storage)?,
-            version: env!("CARGO_PKG_VERSION"),
-            recommended: None,
+            preparation: if installed {
+                Preparation::Ready
+            } else {
+                Preparation::Install
+            },
+            peer: None,
         })
     }
 
@@ -306,9 +318,13 @@ pub async fn check_remote(ssh: String) -> Result<Check, String> {
         let mut remote = Remote::open(remote_command(&ssh)?, None)?;
         let mut check = remote.check(ssh).await?;
         if check.computer.installed {
-            let line = remote.line().await?;
-            available(compatible_peer(line.as_bytes())?)?;
-            check.recommended = Some(status(line.as_bytes())?.recommended.ok_or(UPDATE)?);
+            let status = status(remote.line().await?.as_bytes())?;
+            match status.control_protocol {
+                Some(n) if n > crate::PROTOCOL_VERSION => return Err(NEWER.into()),
+                Some(crate::PROTOCOL_VERSION) => (),
+                _ => check.preparation = Preparation::Update,
+            }
+            check.peer = status.peer;
         }
         remote.finish().await?;
         Ok(check)
@@ -347,6 +363,62 @@ pub struct Peer {
     pub state: PeerState,
     #[serde(default)]
     pub solo: bool,
+    #[serde(default, deserialize_with = "or_default")]
+    pub fleet_ids: BTreeMap<String, String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub removed: Vec<String>,
+    #[serde(default)]
+    pub moving: Option<crate::MoveStatus>,
+}
+
+fn or_default<'de, D, T>(input: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::deserialize(input)?.unwrap_or_default())
+}
+
+impl Peer {
+    fn is_alone(&self) -> bool {
+        self.solo
+            || !self
+                .fleet_ids
+                .keys()
+                .any(|id| *id != self.peer_id && !self.removed.contains(id))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Already,
+    Here,
+    There,
+    Ask,
+}
+
+pub fn direction(here: &Peer, there: Option<&Peer>) -> Result<Direction, String> {
+    let Some(there) = there else {
+        return Ok(Direction::Here);
+    };
+    if there.fleet_id == here.fleet_id {
+        return Ok(Direction::Already);
+    }
+    if there.network_id == here.network_id {
+        return Err("That computer is already in this network, but not as one of yours. Delete its peer there first.".into());
+    }
+    Ok(if there.solo {
+        Direction::Here
+    } else if here.solo {
+        Direction::There
+    } else if there.is_alone() {
+        Direction::Here
+    } else if here.is_alone() {
+        Direction::There
+    } else {
+        Direction::Ask
+    })
 }
 
 fn check_version(version: u32) -> Result<(), String> {
@@ -362,7 +434,7 @@ pub fn compatible_peer(bytes: &[u8]) -> Result<Option<Peer>, String> {
     let result = status(bytes)?;
     match result.control_protocol {
         Some(crate::PROTOCOL_VERSION) => Ok(result.peer),
-        Some(n) if n > crate::PROTOCOL_VERSION => Err("Update this app before using the newer remote owc.".into()),
+        Some(n) if n > crate::PROTOCOL_VERSION => Err(NEWER.into()),
         _ => Err("Update owc to a release compatible with this app. No existing installation was replaced.".into()),
     }
 }
@@ -380,13 +452,18 @@ pub fn status(bytes: &[u8]) -> Result<Status, String> {
 }
 
 pub fn validate_alias(alias: &str) -> Result<(), String> {
-    if alias.is_empty()
-        || alias.starts_with('-')
-        || !alias
+    let (name, port) = match alias.strip_prefix("ssh://") {
+        Some(rest) => rest.rsplit_once(':').unwrap_or((rest, "22")),
+        None => (alias, "22"),
+    };
+    if name.is_empty()
+        || name.starts_with('-')
+        || port.parse::<u16>().is_err()
+        || !name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
     {
-        return Err("Use a computer name or SSH alias, optionally with user@.".into());
+        return Err("Use a computer name, user@computer or ssh://user@computer:port.".into());
     }
     Ok(())
 }
@@ -441,6 +518,65 @@ mod tests {
         command.args(["-c", &format!("printf '%s\\n' '{errors}' >&2; exit 255")]);
         let mut remote = Remote::spawn(command, "ssh".into()).unwrap();
         remote.finish().await.unwrap_err()
+    }
+
+    fn peer(id: &str, network: &str, solo: bool, others: &[&str]) -> Peer {
+        Peer {
+            fleet_id: Some(format!("{id}-fleet")),
+            network_id: network.into(),
+            name: None,
+            peer_id: id.into(),
+            state: PeerState::Running,
+            solo,
+            fleet_ids: [id]
+                .iter()
+                .chain(others)
+                .map(|id| (id.to_string(), String::new()))
+                .collect(),
+            removed: Vec::new(),
+            moving: None,
+        }
+    }
+
+    #[test]
+    fn the_computer_that_is_alone_moves_and_only_two_shared_networks_need_a_question() {
+        let mine = |solo, others: &[&str]| peer("mine", "a", solo, others);
+        let theirs = |solo, others: &[&str]| peer("theirs", "b", solo, others);
+        for (here, there, expected) in [
+            (mine(true, &[]), None, Direction::Here),
+            (mine(true, &[]), Some(theirs(true, &[])), Direction::Here),
+            (mine(true, &[]), Some(theirs(false, &[])), Direction::There),
+            (
+                mine(false, &[]),
+                Some(theirs(false, &["x"])),
+                Direction::There,
+            ),
+            (
+                mine(false, &["x"]),
+                Some(theirs(false, &[])),
+                Direction::Here,
+            ),
+            (
+                mine(false, &["x"]),
+                Some(theirs(false, &["y"])),
+                Direction::Ask,
+            ),
+        ] {
+            assert_eq!(direction(&here, there.as_ref()), Ok(expected));
+        }
+        let mut gone = theirs(false, &["y"]);
+        gone.removed.push("y".into());
+        assert_eq!(
+            direction(&mine(false, &["x"]), Some(&gone)),
+            Ok(Direction::Here)
+        );
+        let mut same = theirs(false, &[]);
+        same.fleet_id = mine(false, &[]).fleet_id;
+        assert_eq!(
+            direction(&mine(false, &[]), Some(&same)),
+            Ok(Direction::Already)
+        );
+        assert!(direction(&mine(false, &[]), Some(&peer("other", "a", false, &[]))).is_err());
     }
 
     #[tokio::test]

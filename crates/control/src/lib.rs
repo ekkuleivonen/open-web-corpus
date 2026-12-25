@@ -22,11 +22,11 @@ pub use protocol::{
     COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureCoverage, CaptureEvent, Contribution,
     ControlError, CrawlArgs, CrawlReport, CrawlState, CrawlStatus, DeleteViewRequest, DoctorReport,
     ErrorCode, FleetCrawl, HolderJob, HolderReadiness, LOG_LEVELS, LogEntry, MAX_LOG_ENTRIES,
-    PROTOCOL_VERSION, Problem, QueryAnswer, QueryHit, QueryMode, QueryReply, QueryStatus,
-    RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE,
+    MoveStatus, PROTOCOL_VERSION, Problem, QueryAnswer, QueryHit, QueryMode, QueryReply,
+    QueryStatus, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE,
     RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED,
     RESPONSE_VIEW, RESPONSE_VIEWS, RESPONSE_VIEWS_DELETED, RecentLogs, Request, Response,
-    SaveViewRequest, SealedFile, SoloImportStatus, StatusInfo, Value, ViewColumn, ViewInfo,
+    SaveViewRequest, SealedFile, StatusInfo, Value, ViewColumn, ViewInfo,
 };
 
 #[cfg(unix)]

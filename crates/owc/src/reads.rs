@@ -669,7 +669,7 @@ fn describe_status(
         }
         sections
     };
-    if let Some(import) = &info.solo_import {
+    if let Some(import) = &info.moving {
         let mut line = if let Some(error) = &import.error {
             theme.warn(format!(
                 "Moving captures paused ({}/{} captures, {} left): {error}",
@@ -844,14 +844,14 @@ pub async fn status(
     {
         protection["segment_archive_bytes"] = bytes;
     }
-    let solo_import = status
+    let moving = status
         .as_ref()
-        .and_then(|s| s.solo_import.clone())
-        .or_else(|| folder.parent().and_then(owc::solo_import::disk_status));
+        .and_then(|s| s.moving.clone())
+        .or_else(|| folder.parent().and_then(owc::moving::disk_status));
     result["peer"] = json!({
         "networkId": network, "name": saved.network.name, "peerId": peer, "state": state,
         "solo": saved.solo,
-        "soloImport": solo_import,
+        "moving": moving,
         "softwareVersion": status.as_ref().and_then(|s| s.software_version.as_deref()),
         "fleetId": saved.fleet_id.to_string(),
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
@@ -1247,7 +1247,7 @@ mod tests {
                 allow_no_sandbox: false,
             }),
             solo: Some(false),
-            solo_import: None,
+            moving: None,
             connections,
         }
     }

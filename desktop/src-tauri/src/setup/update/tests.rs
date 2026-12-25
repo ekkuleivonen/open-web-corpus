@@ -23,7 +23,9 @@ if [ "$3" = status ] && [ "$4" = --json ]; then
     peer=${NEW_PEER:-$peer}
     protocol=${NEW_PROTOCOL:-$protocol}
   fi
-  echo "{\"version\":1,\"controlProtocol\":$protocol,\"peer\":{\"networkId\":\"NETWORK\",\"fleetId\":\"FLEET\",\"peerId\":\"$peer\",\"state\":\"$state\"}}"
+  known=null
+  if [ "$state" = running ]; then known="{\"$peer\":\"FLEET\"}"; fi
+  echo "{\"version\":1,\"controlProtocol\":$protocol,\"peer\":{\"fleetIds\":$known,\"networkId\":\"NETWORK\",\"fleetId\":\"FLEET\",\"peerId\":\"$peer\",\"state\":\"$state\"}}"
   exit
 fi
 echo "$version $3 $4" >> "$HOME/actions"
@@ -292,168 +294,183 @@ async fn cancel_or_recover_before_confirmation_and_do_not_repeat_an_interrupted_
     assert!(root.join("stopped").exists());
 }
 
-#[tokio::test]
-async fn adding_over_ssh_keeps_the_ticket_out_of_arguments_and_starts_a_distinct_peer_in_my_fleet()
-{
-    use owc_control::{
-        Client,
-        fleet::{Icon, Limit, Operation, Profile, Reply},
-        peer_dir, remote,
-    };
-    let linux = Linux::new();
-    let root = linux.0.path();
-    let remote_data = root.join(".local/share/owc");
-    let laptop = root.join("laptop");
-    let cli = crate::bundled_owc().unwrap();
-    struct Stop(std::path::PathBuf);
-    impl Drop for Stop {
-        fn drop(&mut self) {
+struct Pair {
+    linux: Linux,
+    laptop: std::path::PathBuf,
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        for data in [&self.laptop, &self.there()] {
             let _ = std::process::Command::new(crate::bundled_owc().unwrap())
                 .arg("--data")
-                .arg(&self.0)
+                .arg(data)
                 .args(["peer", "stop"])
                 .output();
         }
     }
-    let _peers = [Stop(laptop.clone()), Stop(remote_data.clone())];
-    fs::create_dir_all(root.join(".local/bin")).unwrap();
-    linux.tool(
-        ".local/bin/owc",
-        r#"printf '%s\n' "$@" >> "$HOME/commands"
+}
+
+impl Pair {
+    fn new() -> Self {
+        let linux = Linux::new();
+        let root = linux.0.path();
+        fs::create_dir_all(root.join(".local/bin")).unwrap();
+        linux.tool(
+            ".local/bin/owc",
+            r#"printf '%s\n' "$@" >> "$HOME/commands"
 exec "$RELEASE" "$@""#,
-    );
-    linux.tool(
-        "ssh",
-        r#"printf '%s\n' "$@" >> "$HOME/commands"
+        );
+        linux.tool(
+            "ssh",
+            r#"printf '%s\n' "$@" >> "$HOME/commands"
 while [ "$1" != -- ]; do shift; done
 [ "$2" = linux ] || exit 255
 exec sh -c "$3""#,
-    );
-    let created = Command::new(&cli)
-        .arg("--data")
-        .arg(&laptop)
-        .args(["network", "create", "--yes", "--name", "Nordic news"])
-        .output()
-        .await
-        .unwrap();
-    assert!(created.status.success(), "{created:?}");
-    let client = async || Client::connect(&peer_dir(&laptop)).await.unwrap();
-    let first = client().await.status().await.unwrap();
-    let mut check = linux.command();
-    check.env("RELEASE", &cli);
-    let mut remote = Remote::open(check, None).unwrap();
-    let mut computer = remote.check("linux".into()).await.unwrap().computer;
-    assert!(remote.peer().await.unwrap().is_none());
-    remote.finish().await.unwrap();
-    let add = async |computer: &remote::Computer| {
-        Command::new(&cli)
+        );
+        let laptop = root.join("laptop");
+        Self { linux, laptop }
+    }
+
+    fn there(&self) -> std::path::PathBuf {
+        self.linux.0.path().join(".local/share/owc")
+    }
+
+    async fn owc(&self, data: &std::path::Path, args: &[&str]) -> std::process::Output {
+        let root = self.linux.0.path();
+        Command::new(crate::bundled_owc().unwrap())
             .arg("--data")
-            .arg(&laptop)
-            .args([
-                "fleet",
-                "add",
-                "linux",
-                "--expected-peer",
-                &first.peer_id,
-                "--cpu-millicores=17",
-                "--reviewed",
-            ])
-            .arg(serde_json::to_string(computer).unwrap())
-            .env("RELEASE", &cli)
+            .arg(data)
+            .args(args)
+            .env("RELEASE", crate::bundled_owc().unwrap())
             .env("HOME", root.canonicalize().unwrap())
             .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
             .output()
             .await
             .unwrap()
-    };
-    computer.boot = "changed".into();
-    assert!(!add(&computer).await.status.success());
-    assert!(!remote_data.join("peer").exists());
-    computer.boot = "boot".into();
-    let result = add(&computer).await;
-    assert!(result.status.success(), "{result:?}");
-    let id = String::from_utf8(result.stdout).unwrap().trim().to_owned();
-    let other = async || {
-        Client::connect(&peer_dir(&remote_data))
+    }
+
+    async fn ok(&self, data: &std::path::Path, args: &[&str]) -> String {
+        let output = self.owc(data, args).await;
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    async fn review(&self) -> serde_json::Value {
+        let review = self
+            .ok(&self.laptop, &["fleet", "add", "linux", "--review"])
+            .await;
+        serde_json::from_str(&review).unwrap()
+    }
+
+    async fn add(&self, review: &serde_json::Value, keep: &[&str]) -> std::process::Output {
+        let reviewed = serde_json::json!({
+            "computer": review["computer"],
+            "peerId": review["peer"]["peerId"],
+        })
+        .to_string();
+        let args = [&["fleet", "add", "linux", "--reviewed", &reviewed], keep].concat();
+        self.owc(&self.laptop, &args).await
+    }
+
+    async fn status(&self, data: &std::path::Path) -> owc_control::StatusInfo {
+        owc_control::Client::connect(&owc_control::peer_dir(data))
             .await
             .unwrap()
             .status()
             .await
             .unwrap()
-    };
-    let added = other().await;
-    assert_eq!(added.peer_id, id);
-    assert_eq!(added.network_id, first.network_id);
-    assert_eq!(added.fleet_id, first.fleet_id);
-    assert_ne!(added.peer_id, first.peer_id);
-    assert_eq!(added.contribution.cpu_millicores, Some(17));
-    assert!(!add(&computer).await.status.success());
-    let commands = fs::read_to_string(root.join("commands")).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_computer_on_its_own_adds_resets_and_adds_back_another_over_ssh() {
+    let pair = Pair::new();
+    let (laptop, there) = (&pair.laptop, &pair.there());
+    pair.ok(laptop, &["network", "create", "--solo", "--yes"])
+        .await;
+    let before = pair.status(laptop).await;
+
+    let review = pair.review().await;
+    assert_eq!(review["direction"], "here");
+    assert_eq!(review["computer"]["hostname"], "studio");
+    let mut changed = review.clone();
+    changed["computer"]["boot"] = "changed".into();
+    assert!(!pair.add(&changed, &[]).await.status.success());
+    assert!(!there.join("peer").exists());
+
+    let added = pair.add(&review, &[]).await;
+    assert!(added.status.success(), "{added:?}");
+    let here = pair.status(laptop).await;
+    let other = pair.status(there).await;
+    assert_eq!(here.peer_id, before.peer_id);
+    assert!(!here.is_solo());
+    assert_eq!(other.network_id, here.network_id);
+    assert_eq!(other.fleet_id, here.fleet_id);
+    let commands = fs::read_to_string(pair.linux.0.path().join("commands")).unwrap();
     assert!(!commands.contains("owc3"));
     assert!(commands.contains("-oStrictHostKeyChecking=yes"));
     assert!(commands.contains("\njoin\n--yes\n--stdin\n"));
-    let manage = async |op| client().await.fleet(id.clone(), op).await.unwrap();
-    let reachable = async || {
-        timeout(Duration::from_secs(20), async {
-            loop {
-                if let Reply::Details(details) = manage(Operation::Inspect).await {
-                    break details;
-                }
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        })
-        .await
-        .unwrap()
-    };
-    assert_eq!(reachable().await.peer_id, id);
-    let profile = Profile {
-        name: "Helsinki".into(),
-        icon: Icon::CloudVm,
-    };
-    assert!(
-        matches!(manage(Operation::Rename(profile.clone())).await,Reply::Details(d) if d.profile == profile)
-    );
-    let edit = Operation::Edit {
-        cpu_millicores: Limit::Keep,
-        memory_bytes: Limit::At(1),
-        disk_bytes: Limit::Keep,
-    };
-    assert!(
-        matches!(manage(edit).await,Reply::Details(d) if d.contribution.memory_bytes == Some(1))
-    );
-    timeout(Duration::from_secs(5), async {
-        while client()
-            .await
-            .status()
-            .await
-            .unwrap()
-            .neighbours
-            .get(&id)
-            .and_then(|info| info.as_ref()?.memory_bytes)
-            != Some(1)
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(other().await.contribution.memory_bytes, Some(1));
-    let command = || {
-        let mut command = linux.command();
-        command.env("RELEASE", &cli);
-        command
-    };
-    let installed = inspect(command(), "linux").await.unwrap().installed;
-    assert_eq!(installed.peer.as_ref().unwrap().peer_id, id);
-    lifecycle(command(), &installed, Action::Restart)
-        .await
-        .unwrap();
-    let reconnected = reachable().await;
-    assert_eq!(reconnected.profile, profile);
-    assert_eq!(reconnected.limits.unwrap().memory_bytes, Some(1));
-    assert_eq!(other().await.peer_id, id);
-    assert_eq!(
-        client().await.status().await.unwrap().peer_id,
-        first.peer_id
-    );
+
+    let review = pair.review().await;
+    assert_eq!(review["direction"], "already");
+    assert!(pair.add(&review, &[]).await.status.success());
+    assert_eq!(pair.status(there).await.peer_id, other.peer_id);
+
+    pair.ok(
+        laptop,
+        &["fleet", "remove", &other.peer_id, "--over", "linux"],
+    )
+    .await;
+    assert!(!there.join("peer").exists());
+    assert!(pair.status(laptop).await.removed.contains(&other.peer_id));
+
+    let review = pair.review().await;
+    assert_eq!(review["direction"], "here");
+    assert!(pair.add(&review, &[]).await.status.success());
+    let back = pair.status(there).await;
+    assert_ne!(back.peer_id, other.peer_id);
+    assert_eq!(back.fleet_id, here.fleet_id);
+}
+
+#[tokio::test]
+async fn a_computer_on_its_own_goes_to_the_network_of_the_one_it_adds() {
+    let pair = Pair::new();
+    let (laptop, there) = (&pair.laptop, &pair.there());
+    pair.ok(laptop, &["network", "create", "--solo", "--yes"])
+        .await;
+    pair.ok(there, &["network", "create", "--name=Nordic", "--yes"])
+        .await;
+    let theirs = pair.status(there).await;
+    let review = pair.review().await;
+    assert_eq!(review["direction"], "there");
+    let added = pair.add(&review, &[]).await;
+    assert!(added.status.success(), "{added:?}");
+    let here = pair.status(laptop).await;
+    assert_eq!(here.name.as_deref(), Some("Nordic"));
+    assert_eq!(here.fleet_id, theirs.fleet_id);
+    assert_eq!(pair.status(there).await.peer_id, theirs.peer_id);
+    let commands = fs::read_to_string(pair.linux.0.path().join("commands")).unwrap();
+    assert!(!commands.contains("owc3"));
+}
+
+#[tokio::test]
+async fn a_removed_computer_that_was_off_comes_back_with_its_pages() {
+    let pair = Pair::new();
+    let (laptop, there) = (&pair.laptop, &pair.there());
+    pair.ok(laptop, &["network", "create", "--name=Home", "--yes"])
+        .await;
+    let review = pair.review().await;
+    assert!(pair.add(&review, &[]).await.status.success());
+    let removed = pair.status(there).await.peer_id;
+    pair.ok(there, &["peer", "stop"]).await;
+    pair.ok(laptop, &["fleet", "remove", &removed]).await;
+
+    let review = pair.review().await;
+    assert_eq!(review["direction"], "here");
+    let added = pair.add(&review, &[]).await;
+    assert!(added.status.success(), "{added:?}");
+    let back = pair.status(there).await;
+    assert_ne!(back.peer_id, removed);
+    assert_eq!(back.fleet_id, pair.status(laptop).await.fleet_id);
 }

@@ -193,9 +193,10 @@ async function mountWorkspace(t, control = {}, { activeCrawls = 0, storage, solo
       }),
       useChangeConnection: () => ({ mutate: () => {}, isPending: false }),
     },
-    "@/features/network/network-switcher": {
-      NetworkSwitcher: () =>
-        createElement("button", { type: "button", "data-testid": "network-switcher" }, "This computer"),
+    "@/features/network/invitations": { InviteDialog: () => null, InviteSomeone: () => null },
+    "@/features/computers/menu": {
+      ComputersMenu: () =>
+        createElement("button", { type: "button", "data-testid": "computers-menu" }, "This computer"),
     },
     "@tanstack/react-router": {
       Link: ({ to, children, ...rest }) => createElement("a", { href: to, ...rest }, children),
@@ -763,15 +764,13 @@ test("formatSql breaks single-line clauses and long WHERE conditions while prese
   );
 });
 
-test("My fleet and Network open in solo mode and the status bar leads to Network", async (t) => {
+test("Network opens in solo mode, from the sidebar and from the status bar", async (t) => {
   const ui = await mountWorkspace(t, {}, { solo: true });
-  for (const [label, view] of [["My fleet", "peer"], ["Network", "network"]]) {
-    await ui.keydown({ key: "\\", ctrlKey: true });
-    const nav = document.querySelector('nav[aria-label="Peer and network"]');
-    const button = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes(label));
-    await act(async () => button.click());
-    assert.equal(ui.api().operationalView, view);
-  }
+  await ui.keydown({ key: "\\", ctrlKey: true });
+  const nav = document.querySelector('nav[aria-label="Peer and network"]');
+  const button = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes("Network"));
+  await act(async () => button.click());
+  assert.equal(ui.api().operationalView, "network");
   await act(async () => ui.api().closeOperational());
   await ui.click("Join a network");
   assert.equal(ui.api().operationalView, "network");

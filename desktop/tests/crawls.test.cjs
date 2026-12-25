@@ -10,7 +10,7 @@ const load = (name, imports = {}) => loader(imports)(`@/features/crawls/${name}`
 const history = load("history");
 const { initialHistory, historyPage, changeHistory, summary, validKey, timestamp, duration, pageSize } = history;
 const captures = load("captures");
-const { activity, activitySql, outcomes, capturesSql } = captures;
+const { activity, activitySql, capturesSql, median, shortUrl } = captures;
 const fleetCrawl = {
   site: "example.org", name: "news", pattern: "https://example.org/*", from: "https://example.org/start",
   began: "1798000000123456789", limit: 10, starter: "vps", fleet_id: "mine",
@@ -22,7 +22,7 @@ const progress = {
   dispatchers: 2, dispatch_answered: 2, holders: [{ peer_id: "vps", job: "Both", ready: 9, archived: 12 }],
 };
 const crawl = summary(fleetCrawl, progress);
-const filters = { outcome: "", flagged: false };
+const filters = { flagged: false, url: "" };
 
 function rows(db, sql) {
   const statement = db.prepare(sql);
@@ -106,7 +106,7 @@ test("preview and activity match only the starting site, whole host labels and l
     const statement = db.prepare(capturesSql(item, filters));
     statement.setReadBigInts(true);
     const result = statement.all();
-    assert.equal(activity(rows(db, activitySql(item))).total.captures, result.length);
+    assert.equal(activity(rows(db, activitySql(item))).total, result.length);
     return result.map((r) => Number(r.capture_id));
   };
   assert.deepEqual(matched(wildcard), [3, 2]);
@@ -120,39 +120,36 @@ test("preview and activity match only the starting site, whole host labels and l
   }
 });
 
-test("repeated fetchers, gaps and overlapping flags agree with the bounded preview and editor SQL", (t) => {
+test("captures per peer, gaps and the failed filter agree between the activity, preview, editor and export SQL", (t) => {
   const { db, add } = database(t);
   const item = { ...crawl, began: "1000000", ended: "4000000" };
   const url = "https://example.org/";
   add(1, url, 1000000, 302);
   add(2, url, 1000000, null, "vps", 1);
-  add(3, url, 4000000, 200, "vps", 1);
+  add(3, `${url}100%_a`, 4000000, 200, "vps", 1);
   add(4, url, 5000000, 200, "alice", 1);
-  for (let i = 0; i < 30; i++) add(10 + i, url, 4000000);
+  for (let i = 0; i < 1100; i++) add(10 + i, url, 4000000);
   const groups = rows(db, activitySql(item));
   const data = activity(groups);
-  assert.equal(data.total.peers.size, 2);
-  assert.deepEqual(data.total.peers.get("vps"), { peer: "vps", fleet: "my", captures: 2 });
-  assert.equal(data.total.peers.get("alice").captures, 31);
-  assert.equal(data.buckets[0].peers.size, 2);
-  assert.equal(data.buckets[1].captures, 0);
-  assert.equal(data.buckets.at(-1).peers.get("vps").captures, 1);
-  assert.equal(data.flagged, 2);
-  assert.equal(data.counts[outcomes.indexOf("No response")], 1);
-  assert.equal(data.counts[outcomes.indexOf("3xx")], 1);
-  assert.equal(data.counts[outcomes.indexOf("2xx")], 31);
-  for (const flagged of [false, true]) {
-    for (const outcome of ["", ...outcomes]) {
-      const sql = capturesSql(item, { outcome, flagged });
-      assert.match(sql, /ORDER BY observed_at DESC, capture_id\s+LIMIT 1000$/);
-      const selected = rows(db, sql);
-      if (flagged && outcome === "2xx") assert.deepEqual(selected.map((r) => r.at(-1)), [3]);
-      if (!flagged && !outcome) assert.equal(selected.length, 33);
-      const preview = rows(db, capturesSql(item, { outcome, flagged }, true));
-      assert.deepEqual(preview, selected.slice(0, 15).map((row) => row.slice(0, 4)));
-    }
+  assert.deepEqual(data.peers.toSorted((a, b) => a - b), [2, 1101]);
+  assert.deepEqual([data.total, data.buckets[0], data.buckets[1], data.buckets.at(-1)], [1103, 2, 0, 1101]);
+  for (const [chosen, matches] of [[filters, 1103], [{ flagged: true, url: "" }, 2], [{ flagged: true, url: " 0%_A " }, 1]]) {
+    const [preview, editor, all] = ["preview", "editor", "all"].map((wanted) => rows(db, capturesSql(item, chosen, wanted)));
+    assert.equal(all.length, matches);
+    assert.deepEqual(editor, all.slice(0, 1000));
+    assert.deepEqual(preview, all.slice(0, 15).map((row) => row.slice(0, 4)));
   }
   assert.throws(() => activity(Array(8193).fill(groups[0])), /Too many/);
+});
+
+test("the median is the middle peer, or halfway between the middle two", () => {
+  assert.equal(median([215, 128]), 172);
+  assert.equal(median([1000, 9, 10]), 10);
+});
+
+test("a listed address leaves out the host only when the pattern has a single host", () => {
+  assert.equal(shortUrl("https://example.org/a/b?q=1", "example.org/*"), "/a/b?q=1");
+  assert.equal(shortUrl("https://blog.example.org/a", "*.example.org/*"), "blog.example.org/a");
 });
 
 test("summary refreshes reuse historical activity and switching crawl or network discards late capture replies", async () => {
@@ -171,7 +168,7 @@ test("summary refreshes reuse historical activity and switching crawl or network
   const observer = new QueryObserver(client, first);
   const stop = observer.subscribe(() => {});
   try {
-    const answer = { rows: [], coverage: "first" };
+    const answer = { rows: [] };
     calls[0].resolve(answer);
     await client.fetchQuery(first);
     observer.setOptions(activityQuery(scope, { ...crawl }));
@@ -192,11 +189,11 @@ test("summary refreshes reuse historical activity and switching crawl or network
     observer.setOptions(next);
     assert.equal(calls[2].signal.aborted, true);
     assert.deepEqual(calls[3].scope, network);
-    calls[3].resolve({ ...answer, coverage: "current" });
+    calls[3].resolve({ rows: [[1000, 1000, 0, "vps", 7]] });
     calls[1].resolve(answer);
     calls[2].resolve(answer);
     await Promise.all([pending, client.fetchQuery(next)]);
-    assert.equal(observer.getCurrentResult().data.coverage, "current");
+    assert.equal(observer.getCurrentResult().data.value.total, 7);
   } finally {
     stop();
     client.clear();
@@ -221,53 +218,16 @@ test("local crawl times keep exact capture precision and distinguish intervals a
   assert.match(timeDisplay.intervalLabel(midnight - 1000, 2000).text, /15 Dec 2026.*23:59:59.*16 Dec 2026.*00:00:01/);
 });
 
-test("activity charts scale independently but share one selected interval and only peers in this fleet get a badge", () => {
-  const { CrawlActivity } = load("activity", {
-    "@/components/ui/button": {},
-    "@/lib/text": load("../../lib/text"),
-    "./display": display,
-  });
-  const chart = (rows) => renderToStaticMarkup(createElement(display.PeerNames.Provider, { value: () => "Helsinki" },
-    createElement(CrawlActivity, { data: activity(rows), fleet: "mine" })));
-  const html = chart([
-    [1000, 1001, 0, "vps", "mine", 10, 0],
-    [1000, 1001, 1, "vps", "mine", 1, 0],
-    [1000, 1001, 1, "alice", "other", 2, 0],
-  ]);
-  assert.match(html, /aria-label="Captures: 0 to 10"/);
-  assert.match(html, /aria-label="Fetching peers: 0 to 2"/);
-  assert.deepEqual(html.match(/data-lit="\d+"/g), ['data-lit="5"', 'data-lit="2"', 'data-lit="1"', 'data-lit="2"']);
-  assert.doesNotMatch(html, /owc-matrix-cell/);
-  assert.equal(html.match(/type="range"/g).length, 1);
-  assert.match(html, /aria-valuetext="[^"]+3 captures · 2 fetching peers"/);
-  assert.match(html, /2 peers · 13 captures/);
-  const [mine, other] = html.split("<tbody>")[1].split("</tr>");
-  assert.match(mine, /Helsinki.*Copy peer ID: vps.*Yours.*<td>1<\/td><td>11<\/td>/);
-  assert.match(other, /alice.*<td>2<\/td><td>2<\/td>/);
-  assert.doesNotMatch(other, /Yours|fleet|Helsinki/i);
-  const single = chart([[1000, 1000, 0, "vps", "mine", 1, 0]]);
-  assert.doesNotMatch(single, /type="range"|data-lit/);
-  assert.match(single, /1 capture · 1 fetching peer/);
-});
-
-test("capture previews inherit only matching coverage and keep an indexing warning beside empty results", () => {
-  const groups = { isSuccess: true, data: { value: activity([]), coverage: "Indexed" } };
-  const { CaptureDetails } = load("capture-details", {
-    "@tanstack/react-query": { useQuery: (answer) => answer },
-    "@/app/session": { useOpenQuery: () => null },
-    "@/components/layout/screen": { InspectorSection: "section" },
-    "./activity": {},
-    "./captures": load("captures"),
-    "./queries": { activityQuery: () => groups, previewQuery: (_, crawl) => crawl.preview },
-  });
-  function show(coverage, uncertain) {
-    const preview = { isSuccess: true, data: { value: [], coverage, uncertain } };
-    return renderToStaticMarkup(createElement(CaptureDetails, { crawl: { ...crawl, saved: 0, preview } }));
-  }
-  assert.equal(show("Indexed").match(/Indexed/g).length, 1);
-  const pending = show("Indexing pending", true);
-  assert.match(pending, /Indexed.*Indexing pending.*Check indexing before ruling out/);
-  assert.doesNotMatch(pending, /No matching captures/);
+test("the captures graph shows gaps, pulses only while the crawl collects and needs more than one interval", () => {
+  const { CapturesGraph } = load("activity", { "./captures": captures });
+  const graph = (rows, live) => renderToStaticMarkup(createElement(CapturesGraph, { data: rows && activity(rows), live }));
+  const rows = [[1000, 1002, 0, "vps", 10], [1000, 1002, 2, "vps", 1], [1000, 1002, 2, "alice", 2]];
+  const still = graph(rows, false);
+  assert.deepEqual(still.match(/data-lit="\d+"/g), ['data-lit="5"', 'data-lit="0"', 'data-lit="2"']);
+  assert.doesNotMatch(still, /owc-matrix-cell/);
+  assert.equal(graph(rows, true).match(/owc-matrix-cell/g).length, 1);
+  assert.equal(graph([[1000, 1000, 0, "vps", 1]], false), "");
+  assert.doesNotMatch(graph(undefined, true), /<title>|owc-matrix-cell/);
 });
 
 const layout = {
@@ -277,48 +237,79 @@ const layout = {
 };
 const detailImports = {
   "@/components/layout/screen": layout,
-  "@/features/peer/details": { RecentLogs: ({ logs }) => logs.join(" ") },
-  "@/features/peer/fleet": { members: () => ["here", "vps"], inspection: ({ peerId }) => ({ queryKey: ["fleet", peerId], queryFn: async () => ({ logs: [`logs from ${peerId}`] }) }) },
-  "@tanstack/react-router": { Link: ({ to, children }) => createElement("a", { href: to }, children) },
-  "@/app/session": {}, "@/lib/native": {}, "./history": history, "./display": display,
-  "./capture-details": { CaptureDetails: ({ children }) => children },
+  "@/app/session": { useOpenQuery: () => () => {} }, "@/lib/native": {}, "@/lib/control": { control: {} },
+  "./history": history, "./display": display, "./captures": captures,
+  "./activity": load("activity", { "./captures": captures }),
+  "./capture-list": load("capture-list", { "@/components/layout/screen": layout, "./captures": captures }),
 };
 const peer = { peerId: "here", fleetId: "mine", fleetIds: { here: "mine", vps: "mine" }, networkId: "test" };
 
-test("a lifecycle survives missing replies without claiming zero captures or indexing", () => {
-  const { CrawlDetails } = load("details", detailImports);
-  const show = (status, starter = "vps") => renderToStaticMarkup(createElement(CrawlDetails, {
-    crawl: summary({ ...fleetCrawl, starter }, status), peer, now: 1798000123000,
-  }));
-  const none = { ...progress, partial: true, archive_answered: 0, places: 0, redirects: 0, flagged: 0, moved: null, lost: false, captures: 0, ready_captures: 0 };
+function panel(status, { groups = {}, listed = {}, connected = peer, from = fleetCrawl } = {}) {
+  const { CrawlDetails } = load("details", {
+    ...detailImports,
+    "@tanstack/react-query": { useQuery: (query) => query, useMutation: () => ({}) },
+    "./queries": { activityQuery: () => groups, previewQuery: () => listed },
+  });
+  return renderToStaticMarkup(createElement(CrawlDetails, { crawl: summary(from, status), peer: connected, now: 1798000123000 }));
+}
+const read = (rows) => ({ data: { value: rows } });
+const byPeer = (...counts) => read(activity(counts.map((n, i) => [1000, 1040, 0, `p${i}`, n])));
+const figures = (html) => [...html.matchAll(/font-semibold text-foreground">([^<]+)</g)].map((m) => m[1]);
+
+test("the figures are the crawl's captures, its peers and, with several peers, the median", () => {
+  assert.deepEqual(figures(panel({ ...progress, captures: 343 }, { groups: byPeer(215, 128) })), ["343", "2", "172"]);
+  assert.deepEqual(figures(panel(progress, { groups: byPeer(12) })), ["12", "1"]);
+  assert.deepEqual(figures(panel(progress)), ["12", "—"]);
+  const none = { ...progress, partial: true, archive_answered: 0, captures: 0, ready_captures: 0, flagged: 0 };
   for (const state of ["StillCollecting", "LimitReached", "Finished"]) {
-    const html = show({ ...none, state });
+    const html = panel({ ...none, state });
     assert.ok(html.includes(history.statuses[state] + " · Partial"));
-    assert.match(html, /Saved<\/div><div[^>]*>Progress unknown<.*Indexed<\/div><div[^>]*>—</);
-    assert.doesNotMatch(html, /redirects|awaiting indexing/);
+    assert.deepEqual(figures(html), ["—", "—"]);
   }
-  const noIndex = { ...progress, partial: true, index_answered: 0, ready_captures: 0 };
-  assert.match(show(noIndex), /Saved<\/div><div[^>]*>12<.*Indexing unknown.*2 redirects · 1 flagged/);
-  assert.match(show({ ...noIndex, indexers: 0 }), /Indexed<\/div><div[^>]*>0</);
-  assert.match(show(progress, "here"), /Indexed<\/div><div[^>]*>9<.*2 redirects · 1 flagged.*href="\/logs".*Crawl copies2 of 2.*End note copies1 of 2.*Archiver replies2 of 2.*Both/);
-  assert.match(show({ ...progress, moved: "https://new.example/" }), /has moved to https:\/\/new\.example\/, outside the pattern/);
-  assert.match(show({ ...progress, lost: true }), /do not lead to a page/);
-  assert.match(show({ ...progress, crawl_copies: 1 }), /Crawl copies1 of 2 · Not durable yet/);
-  assert.match(show({ ...progress, archivers: 3 }), /Archive copies1 of 3 · Not durable yet/);
-  assert.match(show(none), /Archive copiesUnknown/);
-  assert.match(show({ ...progress, archive_copies: 2, archive_fleets: 2 }), /Fleets with a copy2/);
-  assert.doesNotMatch(show({ ...progress, end_note_copies: 2, archive_copies: 2 }), /Not durable yet/);
-  assert.doesNotMatch(show(progress, null), /Starter logs/);
-  const unknown = { ...none, state: "Unknown", pattern: null, began: null };
-  assert.match(show(unknown), /example.org\/\*.*Progress unknown/);
-  assert.match(show(null), /example.org\/\*.*Progress unavailable/);
+});
+
+test("failures, the limit, missing captures and holder coverage appear only when they matter", () => {
+  const healthy = { ...progress, awaiting_indexing: 0, flagged: 0, limit: 1000, end_note_copies: 2, archive_copies: 2 };
+  const shows = (change, options) => {
+    const html = panel({ ...healthy, ...change }, options);
+    return [/ failed</, /page limit/, /not searchable/, /Holder coverage/, /Crawl again/].map((part) => Number(part.test(html))).join("");
+  };
+  const live = { state: "StillCollecting", ended: null };
+  assert.equal(shows({}), "00001");
+  assert.equal(shows(live), "00000");
+  assert.equal(shows({ ...live, flagged: 2, places: 900 }), "11000");
+  assert.equal(shows({ ...live, places: 899 }), "00000");
+  assert.equal(shows({ ...live, awaiting_indexing: 5, crawl_copies: 1, partial: true }), "00000");
+  assert.equal(shows({ awaiting_indexing: 5 }), "00101");
+  for (const change of [{ crawl_copies: 1 }, { end_note_copies: 1 }, { archive_copies: 1 }, { partial: true }]) {
+    assert.equal(shows(change), "00011");
+    assert.equal(shows(change, { connected: { ...peer, solo: true } }), "00001");
+  }
+  assert.match(panel({ ...progress, moved: "https://new.example/" }), /has moved to https:\/\/new\.example\/, outside the pattern/);
+  assert.match(panel({ ...progress, lost: true }), /do not lead to a page/);
+});
+
+test("a failed read offers another try unless the running crawl will read again by itself", () => {
+  const failed = { isError: true, error: "offline" };
+  const live = { ...progress, state: "StillCollecting", ended: null };
+  const known = { ...failed, ...byPeer(12) };
+  assert.match(panel(progress, { groups: known }), /offline.*Try again/);
+  assert.match(panel(live, { groups: failed }), /offline.*Try again/);
+  assert.match(panel(live, { groups: byPeer(12), listed: failed }), /Try again/);
+  assert.doesNotMatch(panel(live, { groups: known, listed: read([]) }), /Try again/);
+});
+
+test("a crawl with no readable status keeps what the crawl list knows", () => {
+  const unknown = { ...progress, partial: true, archive_answered: 0, state: "Unknown", pattern: null, began: null };
+  assert.match(panel(unknown), /example.org\/\*.*Progress unknown/);
+  assert.match(panel(null), /example.org\/\*.*Progress unavailable/);
   assert.equal(summary(fleetCrawl, unknown).began, fleetCrawl.began);
   assert.equal(summary(fleetCrawl, null).from, fleetCrawl.from);
   assert.equal(summary(fleetCrawl, unknown).limit, fleetCrawl.limit);
   assert.equal(summary(fleetCrawl, undefined).status, "Pending");
 });
 
-test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, repeat and an unknown watch use the right peer and key", async (t) => {
+test("a slow lookup does not hide fleet rows; keyboard selection, the failed filter, export, repeat and an unknown watch use the right crawl", async (t) => {
   const { JSDOM } = require("jsdom");
   const { act } = require("react");
   const { window } = new JSDOM("<main></main>");
@@ -342,7 +333,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   const watched = { ...fleetCrawl, name: "other", pattern: null, began: null, starter: null };
   const list = [fleetCrawl, { ...fleetCrawl, name: "slow" }, { ...fleetCrawl, name: "offline" }];
   const calls = [];
-  let repeat, draft;
+  let repeat, draft, saved;
   const control = {
     listCrawls: async () => [...list],
     crawlStatus: async (_, key) => {
@@ -355,15 +346,15 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
       list.push(watched);
       return { ...progress, ...watched, state: "Unknown", partial: true, holders: [] };
     },
-    sql: async (sql) => { calls.push(sql); return { rows: [], coverage: "" }; },
+    sql: async (sql) => { calls.push(sql); return { rows: sql.startsWith("WITH") ? [] : [["2026-12-23T04:26:41Z", "https://example.org/a", 404, '["http_error"]', "vps", "mine", "c1"]] }; },
   };
   const { createStore } = loader({})("@/lib/store");
   const session = { watchedCrawl: createStore(null), openNewCrawl: (scope, initial) => { repeat = { scope, initial }; }, useOpenQuery: (origin, scope) => (sql) => { draft = { origin, scope, sql }; } };
   const queries = load("queries", { "@/lib/control": { control }, "@/features/peer/queries": {}, "./history": history, "./captures": captures });
-  const captureDetails = load("capture-details", {
-    "@/components/layout/screen": layout, "@/app/session": session, "./queries": queries, "./captures": captures, "./activity": {},
+  const details = load("details", {
+    ...detailImports, "@/lib/control": { control }, "@/app/session": session, "./queries": queries,
+    "@/lib/native": { exportCsv: async (name, contents) => { saved = { name, contents }; } },
   });
-  const details = load("details", { ...detailImports, "./capture-details": captureDetails, "@/app/session": session });
   const { CrawlView, CrawlsScreen } = load("crawls-screen", {
     "@/components/layout/screen": layout, "@/app/session": session, "@/lib/native": { shortcut: () => "" },
     "@/features/peer/fleet": { useKnownPeers: () => () => undefined },
@@ -379,11 +370,15 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   assert.match(grid.textContent, /newsFinished.*offlineProgress unavailable.*slowChecking/);
   await act(async () => grid.parentNode.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })));
   assert.equal(calls.length, 2);
-  assert.ok(document.querySelector("aside a") === null);
-  await click("Starter logs");
-  assert.match(document.querySelector("aside").textContent, /logs from vps/);
+  await click("1 failed");
+  const failed = { flagged: true, url: "" };
+  assert.deepEqual(calls.slice(2), [capturesSql(crawl, failed, "preview")]);
   await click("Open in SQL");
-  assert.deepEqual(draft, { origin: "/crawls", scope: { generation: 3, networkId: "test" }, sql: capturesSql(crawl, filters) });
+  assert.deepEqual(draft, { origin: "/crawls", scope: { generation: 3, networkId: "test" }, sql: capturesSql(crawl, failed) });
+  await click("Export");
+  assert.equal(calls[3], capturesSql(crawl, failed, "all"));
+  assert.equal(saved.name, "owc-crawl-example.org-news.csv");
+  assert.match(saved.contents, /https:\/\/example\.org\/a.*c1/);
   await click("Crawl again");
   assert.deepEqual(repeat, { scope: { generation: 3, networkId: "test" }, initial: { pattern: fleetCrawl.pattern, from: fleetCrawl.from, limit: 10 } });
   await click("Started here");
@@ -398,7 +393,7 @@ test("a slow lookup does not hide fleet rows; keyboard selection, remote logs, r
   assert.equal(validKey("example.org/" + "ä".repeat(129)), false);
   await type("example.org/other");
   await click("Watch crawl");
-  assert.deepEqual(calls.slice(2), [[{ generation: 3, networkId: "test" }, "example.org/other"]]);
+  assert.deepEqual(calls.slice(4), [[{ generation: 3, networkId: "test" }, "example.org/other"]]);
   assert.match(document.querySelector('[aria-selected="true"]').textContent, /example.org\/other/);
   assert.match(document.querySelector("aside").textContent, /Progress unknown.*pattern and start time/);
 });
@@ -407,7 +402,7 @@ test("the desktop peer runs preview, editor and activity SQL and excludes adjace
   const owc = require("./peer.cjs")(t);
   const address = "https://127.0.0.1/a'b.%25_+($)[x]/here?q=1";
   owc("crawl", address, "--limit", "1");
-  const { fleetId, peerId } = JSON.parse(owc("status", "--json")).peer;
+  const { peerId } = JSON.parse(owc("status", "--json")).peer;
   const deadline = Date.now() + 15000;
   let record;
   do {
@@ -418,9 +413,9 @@ test("the desktop peer runs preview, editor and activity SQL and excludes adjace
   const item = summary(record, record.status);
   assert.equal(item.starter, peerId);
   const group = owc("sql", activitySql(item)).split("\n")[1].trim().split(/\s+/);
-  assert.deepEqual(group.slice(2, 8), ["0", peerId, fleetId, "1", "1", "1"]);
-  for (const preview of [true, false]) {
-    const sql = capturesSql(item, { outcome: "No response", flagged: true }, preview);
+  assert.deepEqual(group.slice(2, 5), ["0", peerId, "1"]);
+  for (const wanted of ["preview", "editor", "all"]) {
+    const sql = capturesSql(item, { flagged: true, url: "" }, wanted);
     const answer = owc("sql", sql);
     assert.ok(answer.includes(address));
     assert.match(answer, /NULL\s+\["refused"\]/);
@@ -430,41 +425,6 @@ test("the desktop peer runs preview, editor and activity SQL and excludes adjace
   assert.match(owc("sql", capturesSql(exact, filters)), /\(1 row,.*Holder for 127\.0\.0\.1/);
   assert.match(owc("sql", capturesSql({ ...exact, began: String(BigInt(ns) + 1n), ended: null }, filters)), /\(0 rows,/);
   assert.match(owc("sql", activitySql({ ...item, ended: String(BigInt(ns) - 1n) })), /\(0 rows,/);
-});
-
-test("choosing an interval updates both readings and keeps the selected fetchers when a chart is hidden", async (t) => {
-  const { JSDOM } = require("jsdom");
-  const { act } = require("react");
-  const { window } = new JSDOM("<main></main>");
-  global.window = window;
-  global.document = window.document;
-  global.IS_REACT_ACT_ENVIRONMENT = true;
-  const { createRoot } = require("react-dom/client");
-  const root = createRoot(document.querySelector("main"));
-  t.after(async () => {
-    await act(async () => root.unmount());
-    window.close();
-    delete global.window;
-    delete global.document;
-    delete global.IS_REACT_ACT_ENVIRONMENT;
-  });
-  const { CrawlActivity } = load("activity", { "./display": display });
-  const data = activity([[1000, 1001, 0, "a", "one", 180, 0], [1000, 1001, 1, "b", "two", 3, 0]]);
-  await act(async () => root.render(createElement(CrawlActivity, { data, fleet: "one" })));
-  const slider = document.querySelector('input[type="range"]');
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(slider, "0");
-    slider.dispatchEvent(new window.Event("input", { bubbles: true }));
-  });
-  assert.match(slider.getAttribute("aria-valuetext"), /180 captures · 1 fetching peer/);
-  assert.deepEqual([...document.querySelectorAll("[data-lit]")].map((c) => c.getAttribute("class").includes("info")), [true, false, true, false]);
-  await act(async () => root.render(createElement(CrawlActivity, { data, fleet: "one", live: true })));
-  const pulsing = [...document.querySelectorAll("[class*='owc-matrix-cell']")];
-  assert.deepEqual(pulsing.map((tile) => tile.parentNode.previousElementSibling !== null && tile.parentNode.nextElementSibling === null), [true, true]);
-  await act(async () => document.querySelector('[title="Hide captures"]').click());
-  assert.deepEqual([...document.querySelectorAll('[role="img"]')].map((c) => c.getAttribute("aria-label")), ["Fetching peers: 0 to 1"]);
-  assert.equal(slider.value, "0");
-  assert.equal(document.querySelector("tbody td:nth-child(2)").textContent, "180");
 });
 
 test("the crawl meter fills by places used, not by captures", () => {

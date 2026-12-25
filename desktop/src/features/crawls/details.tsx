@@ -1,22 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { Copy, Compass } from "lucide-react";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { Compass, Copy, Download, SquareTerminal } from "lucide-react";
 import { useState } from "react";
-import { openNewCrawl } from "@/app/session";
+import { openNewCrawl, useOpenQuery } from "@/app/session";
 import { useOptionalResearch } from "@/app/research";
 import { InspectorSection, PropertyList } from "@/components/layout/screen";
 import { StateLabel, type Tone } from "@/components/state-dot";
-import { CrawlTileMeter } from "@/components/tile-meters";
-import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
-import { RecentLogs } from "@/features/peer/details";
-import { inspection, members } from "@/features/peer/fleet";
-import type { Member, PeerStatus, Scope, CrawlStatus } from "@/lib/control";
-import { copyText } from "@/lib/native";
+import { control, type PeerStatus, type Scope, type CrawlStatus } from "@/lib/control";
+import { toCsv } from "@/lib/csv";
+import { copyText, exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
-import { type Crawl, type Status, duration, statuses, timestamp } from "./history";
-import { CaptureDetails } from "./capture-details";
+import { CapturesGraph } from "./activity";
+import { CaptureList } from "./capture-list";
+import { captureColumns, type CaptureFilters, capturesSql, median } from "./captures";
+import { type Crawl, type Status, duration, statuses } from "./history";
 import { PeerId } from "./display";
+import { activityQuery, previewQuery } from "./queries";
 
 const tones: Record<Status, Tone> = {
   StillCollecting: "info", LimitReached: "success", Finished: "success",
@@ -38,40 +37,31 @@ export function indexedCount(crawl: Crawl) {
   return crawl.saved !== null ? "Indexing unknown" : "—";
 }
 
-function RemoteLogs({ member }: { member: Member }) {
-  const query = useQuery(inspection(member));
-  if (query.isError) return <p role="alert" className="p-3 text-xs">Starter logs unavailable: {String(query.error)}</p>;
-  if (query.isPending) return <p role="status" className="p-3 text-xs">Reading starter logs…</p>;
-  return <RecentLogs logs={query.data.logs} />;
-}
-
 function Coverage({
   progress: p,
   peer,
-  finished,
   onGrowNetwork,
 }: {
   progress: CrawlStatus;
   peer: PeerStatus;
-  finished: boolean;
   onGrowNetwork?: () => void;
 }) {
   const isOnlyThisPeer = p.archivers === 1 && p.holders.length === 1 && p.holders[0]?.peer_id === peer.peerId;
   const copies = (count: number, holders: number) =>
     `${count} of ${holders}${count === 1 ? (holders === 1 ? (isOnlyThisPeer ? " · This peer only" : " · One holder") : " · Not durable yet") : ""}`;
-  const endNoteDurable = !finished || p.end_note_copies >= 2;
   const durableSummary = p.partial
     ? "Partial"
     : p.archivers <= 1
       ? isOnlyThisPeer
         ? "This peer only"
         : "One archiver"
-      : p.archive_copies >= 2 && p.crawl_copies >= 2 && endNoteDurable
-        ? "Durable"
+      : p.archive_copies >= 2 && p.crawl_copies >= 2 && p.end_note_copies >= 2
+        ? null
         : "Not durable yet";
+  if (!durableSummary) return null;
   return (
     <InspectorSection>
-      <details open={durableSummary !== "Durable"} className="space-y-2.5">
+      <details className="space-y-2.5">
         <summary className="flex cursor-default items-center justify-between gap-2 text-xs font-medium">
           <span>Holder coverage</span>
           <span className="text-[11px] font-normal text-muted-foreground">{durableSummary}</span>
@@ -97,7 +87,6 @@ function Coverage({
           ["Archiver replies", `${p.archive_answered} of ${p.archivers}`],
           ["Indexer replies", `${p.index_answered} of ${p.indexers}`],
         ]} />
-        {p.partial && <p className="text-xs text-warning-foreground">Partial coverage. Counts reflect only the replies received for this site.</p>}
         {!!p.holders.length && <table className="type-telemetry w-full text-right text-[11px]">
           <thead>
             <tr className="font-mono text-[10px] tracking-[0.07em] uppercase text-muted-foreground">
@@ -134,83 +123,92 @@ function Coverage({
   );
 }
 
-type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number; stale: boolean };
+function Figure({ value, label }: { value: number | null; label: string }) {
+  return (
+    <div>
+      <div className="type-telemetry text-[17px] leading-tight font-semibold text-foreground">{value === null ? "—" : formatNumber(value)}</div>
+      <div className="text-[11px] text-muted-foreground">{label}</div>
+    </div>
+  );
+}
 
-export function CrawlDetails({ crawl, scope, peer, now, stale }: Props) {
-  const { pattern, from, limit, starter, progress } = crawl;
+const nearLimit = 0.9;
+
+type Props = { crawl: Crawl; scope: Scope; peer: PeerStatus; now: number };
+
+export function CrawlDetails({ crawl, scope, peer, now }: Props) {
+  const { pattern, from, limit, progress, status } = crawl;
   const research = useOptionalResearch();
-  const [logs, showLogs] = useState(false);
-  const remote = starter && starter !== peer.peerId && members(peer).includes(starter);
+  const openQuery = useOpenQuery("/crawls", scope);
+  const [filters, filter] = useState<CaptureFilters>({ flagged: false, url: "" });
+  const activity = useQuery({ ...activityQuery(scope, crawl), placeholderData: keepPreviousData });
+  const preview = useQuery({ ...previewQuery(scope, crawl, filters), placeholderData: keepPreviousData });
+  const sql = capturesSql(crawl, filters);
+  const save = useMutation({
+    networkMode: "always",
+    mutationFn: async () => {
+      const { rows } = await control.sql(capturesSql(crawl, filters, "all")!, undefined, scope);
+      await exportCsv(`owc-crawl-${crawl.id.replace(/[^a-z0-9._-]+/gi, "-")}.csv`, toCsv(captureColumns, rows));
+    },
+  });
+  const live = status === "StillCollecting";
+  const finished = status === "Finished" || status === "LimitReached";
+  const data = activity.data?.value;
+  const captures = crawl.saved ?? data?.total ?? null;
+  const time = duration(crawl, now);
+  const failed = crawl.saved === null ? 0 : progress?.flagged ?? 0;
+  const missing = finished && crawl.indexed !== null ? progress?.awaiting_indexing ?? 0 : 0;
+  const error = activity.error ?? preview.error;
+  const unread = !!error && !(live && data && preview.data);
   return (
     <>
       <InspectorSection>
-        {pattern && <p className="type-telemetry text-[12.5px] leading-snug font-medium text-foreground wrap-anywhere select-text">{pattern}</p>}
-        <button className="type-telemetry text-left text-[11px] text-muted-foreground break-all transition-colors hover:text-foreground hover:underline" title="Copy crawl key" onClick={() => copyText(crawl.id)}>
-          {crawl.id} <Copy className="inline size-3" />
-        </button>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <p className="type-telemetry text-[12.5px] leading-snug font-medium text-foreground wrap-anywhere select-text">{pattern ?? crawl.id}</p>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
           <CrawlStatus crawl={crawl} />
-          {crawl.updated && <span className="text-muted-foreground"><Timestamp value={timestamp(crawl.updated)} now={now} /></span>}
+          {time !== "—" && <span className="text-muted-foreground tabular-nums">· {time}</span>}
         </div>
-        {stale && <p className="text-xs text-warning-foreground">Showing the last fleet crawl list.</p>}
-        <div className="grid grid-cols-3 gap-2 rounded-lg border border-border/60 bg-background/50 px-3 py-2.5 wrap-anywhere">
-          {[["Saved", savedCount(crawl)], ["Indexed", indexedCount(crawl)], ["Limit", limit === null ? "—" : formatNumber(limit)]].map(([label, value]) => (
-            <div key={label} className="space-y-0.5">
-              <div className="type-label">{label}</div>
-              <div className="type-telemetry text-[15px] font-semibold text-foreground">{value}</div>
-            </div>
-          ))}
+        <div className="grid grid-cols-3 gap-2 pt-1">
+          <Figure value={captures} label={captures === 1 ? "capture" : "captures"} />
+          <Figure value={data?.peers.length ?? null} label={data?.peers.length === 1 ? "peer" : "peers"} />
+          {data && data.peers.length > 1 && <Figure value={median(data.peers)} label="median per peer" />}
         </div>
-        {crawl.saved !== null && crawl.indexed !== null && (
-          <CrawlTileMeter
-            indexed={crawl.indexed}
-            awaiting={progress?.awaiting_indexing ?? 0}
-            captured={crawl.saved}
-            places={progress?.places}
-            limit={limit}
-            active={crawl.status === "StillCollecting"}
-            tiles={40}
-            size="sm"
-          />
+        {(failed > 0 || filters.flagged) && (
+          <Button size="xs" variant={filters.flagged ? "secondary" : "link"} className={filters.flagged ? "" : "px-0"}
+            aria-pressed={filters.flagged} onClick={() => filter({ ...filters, flagged: !filters.flagged })}>
+            {formatNumber(failed)} failed
+          </Button>
         )}
-        {crawl.saved !== null && progress && progress.redirects + progress.flagged > 0 && <p className="type-telemetry text-[11px] text-muted-foreground">{count(progress.redirects, "redirect")} · {formatNumber(progress.flagged)} flagged</p>}
+        {crawl.saved !== null && limit !== null && progress && progress.places >= limit * nearLimit && (
+          <p className="text-xs text-muted-foreground">{formatNumber(progress.places)} of {formatNumber(limit)} page limit</p>
+        )}
+        {missing > 0 && <p className="text-xs text-muted-foreground">{count(missing, "capture")} not searchable yet</p>}
         {progress?.moved && <p className="text-xs wrap-anywhere">The starting page has moved to {progress.moved}, outside the pattern. Start a crawl there for more.</p>}
         {progress?.lost && <p className="text-xs">The redirects from the starting page do not lead to a page.</p>}
-        {crawl.indexed !== null && progress && <p className="type-telemetry text-[11px] text-muted-foreground">{formatNumber(progress.awaiting_indexing)} awaiting indexing</p>}
-        <div className="flex flex-wrap gap-2">
-          {research && pattern && (
-            <Button size="xs" onClick={() => research.openBrowse(`pattern:${pattern}`)}>
-              <Compass />
-              Browse pattern
-            </Button>
-          )}
-          {pattern && <Button size="xs" variant="outline" onClick={() => openNewCrawl(scope, { pattern, limit, from })}>Crawl again</Button>}
-          {starter === peer.peerId && <Button size="xs" variant="outline" asChild><Link to="/logs">Starter logs</Link></Button>}
-          {remote && <Button size="xs" variant="outline" aria-expanded={logs} onClick={() => showLogs(!logs)}>Starter logs</Button>}
-        </div>
-        {starter && starter !== peer.peerId && !remote && <p className="text-xs">Starter logs unavailable outside your current fleet.</p>}
-      </InspectorSection>
-      {logs && remote && <RemoteLogs member={{ ...scope, peerId: starter, fleetId: peer.fleetId }} />}
-      <CaptureDetails scope={scope} crawl={crawl} fleet={peer.fleetId}>
-        <InspectorSection title="Progress">
-          <PropertyList rows={[
-            ["Start from", from ?? "Unknown"],
-            ["Last update", crawl.updated ? <Timestamp value={timestamp(crawl.updated)} /> : "Unknown"],
-            ["Started", crawl.began ? <Timestamp value={timestamp(crawl.began)} /> : "Unknown"],
-            ["Finished", crawl.ended ? <Timestamp value={timestamp(crawl.ended)} /> : "Not confirmed"],
-            ["Duration", duration(crawl, now)],
-            ["Starter", starter ? <PeerId peer={starter} yours={remote || starter === peer.peerId} /> : "Unknown"],
-          ]} />
-        </InspectorSection>
-        {progress && (
-          <Coverage
-            progress={progress}
-            peer={peer}
-            finished={crawl.ended !== null}
-            onGrowNetwork={research ? () => research.openOperational("network") : undefined}
-          />
+        {sql && !unread && <CapturesGraph data={data} live={live} />}
+        {unread && (
+          <div role="alert" className="space-y-1.5 text-xs">
+            <p className="text-destructive-foreground wrap-anywhere select-text">Couldn’t read the captures. {String(error)}</p>
+            <Button size="xs" variant="outline" disabled={activity.isFetching || preview.isFetching} onClick={() => {
+              if (activity.isError) void activity.refetch();
+              if (preview.isError) void preview.refetch();
+            }}>Try again</Button>
+          </div>
         )}
-      </CaptureDetails>
+        {!sql && <p className="text-xs text-muted-foreground">A saved pattern and start time are needed to look up captures.</p>}
+        <div className="flex flex-wrap gap-2 pt-1">
+          {research && pattern && (
+            <Button size="xs" variant="outline" onClick={() => research.openBrowse(`pattern:${pattern}`)}><Compass />Browse</Button>
+          )}
+          {sql && <Button size="xs" variant="outline" onClick={() => openQuery(sql)}><SquareTerminal />Open in SQL</Button>}
+          {sql && <Button size="xs" variant="outline" disabled={save.isPending || !preview.data?.value.length} onClick={() => save.mutate()}><Download />Export</Button>}
+          {finished && pattern && <Button size="xs" variant="outline" onClick={() => openNewCrawl(scope, { pattern, limit, from })}>Crawl again</Button>}
+        </div>
+      </InspectorSection>
+      {finished && progress && !peer.solo && (
+        <Coverage progress={progress} peer={peer} onGrowNetwork={research ? () => research.openOperational("network") : undefined} />
+      )}
+      {sql && pattern && <CaptureList pattern={pattern} filters={filters} filter={filter} captures={preview} />}
     </>
   );
 }

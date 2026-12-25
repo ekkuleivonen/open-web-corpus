@@ -76,7 +76,7 @@ function captureQuery<T>(scope: Scope, crawl: Crawl, sql: string | null, read: (
     networkMode: "always",
     queryFn: sql === null ? skipToken : async ({ signal }) => {
       const answer = await control.sql(sql, signal, scope);
-      return { value: read(answer.rows), coverage: answer.coverage, uncertain: answer.indexingUncertain, revision };
+      return { value: read(answer.rows), uncertain: answer.indexingUncertain, revision };
     },
     staleTime: ({ state }) => state.data?.revision === revision ? Infinity : 0,
     refetchInterval: ({ state }) => {
@@ -92,7 +92,7 @@ export function activityQuery(scope: Scope, crawl: Crawl) {
 }
 
 export function previewQuery(scope: Scope, crawl: Crawl, filters: CaptureFilters) {
-  return captureQuery(scope, crawl, capturesSql(crawl, filters, true), (rows) => rows);
+  return captureQuery(scope, crawl, capturesSql(crawl, filters, "preview"), (rows) => rows);
 }
 
 export function useRequestCrawl(scope: Scope) {

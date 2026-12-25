@@ -3,6 +3,7 @@ use std::io;
 use bytes::Bytes;
 use iroh_base::{EndpointId, SecretKey};
 use owc_body::MAX_BODY;
+use owc_keys::FleetBinding;
 use url::Url;
 
 use crate::archive::{MAX_METADATA, Metadata, decompress};
@@ -18,7 +19,54 @@ pub struct SignedCapture {
     pub(crate) document: Option<Bytes>,
 }
 
+pub struct FormerPeer {
+    key: SecretKey,
+    fleet: FleetBinding,
+}
+
+impl FormerPeer {
+    pub fn new(key: SecretKey, fleet: FleetBinding) -> io::Result<Self> {
+        fleet.verify(key.public())?;
+        Ok(Self { key, fleet })
+    }
+
+    fn record(&self, original: &CaptureRecord, follows: Option<[u8; 32]>) -> CaptureRecord {
+        let mut record = original.clone();
+        record.version = 2;
+        record.peer = (*self.key.public().as_bytes()).into();
+        record.fleet_id = (*self.fleet.fleet_id.as_bytes()).into();
+        record.network_id = self.fleet.network_id.into();
+        record.fleet_signature = self.fleet.signature.to_bytes().into();
+        record.follows = follows.map(Into::into);
+        record
+    }
+
+    pub fn capture_id(&self, original: &CaptureRecord, follows: Option<[u8; 32]>) -> [u8; 32] {
+        sha256(&self.record(original, follows).encode())
+    }
+
+    pub fn sign(
+        &self,
+        original: &SignedCapture,
+        follows: Option<[u8; 32]>,
+    ) -> io::Result<SignedCapture> {
+        SignedCapture::prepare(
+            &self.key,
+            self.record(&original.record, follows),
+            original.body.clone(),
+            original.document.clone(),
+        )
+    }
+}
+
 impl SignedCapture {
+    pub fn author(encoded: &[u8]) -> io::Result<(EndpointId, EndpointId)> {
+        let record =
+            CaptureRecord::decode(encoded).ok_or_else(|| corrupt("unreadable capture".into()))?;
+        let id = |bytes| EndpointId::from_bytes(bytes).map_err(io::Error::other);
+        Ok((id(&record.peer)?, id(&record.fleet_id)?))
+    }
+
     pub(crate) fn prepare(
         key: &SecretKey,
         mut record: CaptureRecord,

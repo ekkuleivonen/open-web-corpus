@@ -1,17 +1,16 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useOptionalResearch } from "@/app/research";
 import { clearQuery } from "@/features/query/run";
-import type { NewCrawl, Scope, SetupReview } from "@/lib/control";
+import type { NewCrawl, Scope } from "@/lib/control";
 import { formatSql } from "@/lib/sql";
 import { createStore } from "@/lib/store";
 
 export const newCrawlSheet = createStore<{ scope: Scope; initial: NewCrawl } | null>(null);
 export const watchedCrawl = createStore<string | null>(null);
 export const selectedViewName = createStore<string | null>(null);
-export type SetupIntent = "auto" | "welcome" | "join" | "picker" | "remote";
-export const setupIntent = createStore<SetupIntent>("auto");
-export type CompletedSetup = { generation: number; action: SetupReview["action"]; addComputer?: boolean };
-export const completedSetup = createStore<CompletedSetup | null>(null);
+export const autoOpen = createStore(true);
+export const joiningIn = createStore<number | null>(null);
+export const inviting = createStore(false);
 
 type QueryOrigin = "/crawls" | "/browse" | "/views";
 export const queryDraft = createStore<{ sql: string; from?: QueryOrigin; scope?: Scope } | null>(null);

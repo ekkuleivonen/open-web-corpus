@@ -224,7 +224,7 @@ function DetailsDialog({
   const provenanceRows: [string, ReactNode][] = [
     ["Capture ID", <CopyableValue value={capture.id} label="Capture ID" />],
     ["Fetcher peer", capture.peer ? <CopyableValue value={capture.peer} label="Fetcher peer" /> : dash],
-    ["Fetcher fleet", capture.fleetId ? <CopyableValue value={capture.fleetId} label="Fetcher fleet" /> : dash],
+    ["Fetcher’s owner", capture.fleetId ? <CopyableValue value={capture.fleetId} label="Fetcher’s owner" /> : dash],
   ];
 
   return (

@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useState } from "react";
+import { useIsMutating } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
@@ -8,19 +9,16 @@ import { CrawlsScreen, CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { LogsScreen } from "@/features/logs/logs-screen";
 import { NetworkScreen } from "@/features/network/network-screen";
-import { PeerScreen } from "@/features/peer/peer-screen";
 import { BrowserSandboxBanner } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { useFleetUpdateWatcher } from "@/features/update/use-app-update";
 import { QueryScreen } from "@/features/query/query-screen";
 import { ViewsScreen } from "@/features/views/views-screen";
-import { Finish } from "@/features/network/setup";
+import { MessagePage, WaitingPage } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
-import { useChoices, useChangeConnection } from "@/features/network/queries";
+import { replacingPeer, useChoices, useChangeConnection } from "@/features/network/queries";
 import { control, type BrowserCheck, type Scope } from "@/lib/control";
-import { useStore } from "@/lib/store";
-import { completedSetup } from "@/app/session";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
@@ -36,7 +34,7 @@ export function Shell() {
   const change = useChangeConnection();
   const [action, setAction] = useState<PeerAction | null>(null);
   const current = choices.data;
-  const completion = useStore(completedSetup);
+  const replacing = useIsMutating({ mutationKey: replacingPeer }) > 0;
   function run(next: PeerAction) {
     if (!current?.selected || change.isPending) return;
     setAction(next);
@@ -47,49 +45,34 @@ export function Shell() {
     <RunPeerAction.Provider value={run}>
       <NetworkScope />
       <NewCrawlDialog />
-      <MenuBar choices={current} state={state} blocked={!!action} />
+      <MenuBar state={state} />
       {action && current?.selected ? (
-        <main className="flex h-screen overflow-y-auto bg-background p-8 text-sm text-foreground">
-          <div className="m-auto max-w-md space-y-4 wrap-anywhere" aria-live="polite">
-            <p>{current.selected.ssh ?? "This computer"}</p>
-            {change.error ? (
-              <>
-                <p role="alert" className="text-destructive-foreground select-text">
-                  {String(change.error)}
-                </p>
-                <Button
-                  onClick={() =>
-                    change.mutate(() => control.selectConnection(current.selected), {
-                      onSuccess: () => setAction(null),
-                    })
-                  }
-                >
-                  Check peer state
-                </Button>
-              </>
-            ) : (
-              <h1 className="text-2xl font-semibold">
-                {{ start: "Starting", stop: "Stopping", restart: "Restarting" }[action]} peer…
-              </h1>
-            )}
-          </div>
-        </main>
-      ) : state === "workspace" && status.data?.peer ? (
-        completion?.generation === status.data.generation ? (
-          <Finish
-            status={status.data}
-            action={completion.action}
-            addComputer={completion.addComputer}
-            done={() => completedSetup.set(null)}
-          />
+        change.error ? (
+          <MessagePage>
+            <p role="alert" className="text-destructive-foreground select-text">
+              {String(change.error)}
+            </p>
+            <Button
+              variant="outline"
+              onClick={() =>
+                change.mutate(() => control.selectConnection(current.selected!), {
+                  onSuccess: () => setAction(null),
+                })
+              }
+            >
+              Check again
+            </Button>
+          </MessagePage>
         ) : (
-          <Workspace
-            scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
-            peer={status.data.peer}
-            browser={status.data.peer.browser}
-            key={`${status.data.generation}/${status.data.peer.networkId}`}
-          />
+          <WaitingPage>{{ start: "Starting", stop: "Stopping", restart: "Restarting" }[action]} OWC…</WaitingPage>
         )
+      ) : (state === "workspace" || replacing) && status.data?.peer ? (
+        <Workspace
+          scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
+          peer={status.data.peer}
+          browser={status.data.peer.browser}
+          key={`${status.data.generation}/${status.data.peer.networkId}`}
+        />
       ) : (
         <StartPage choices={choices} status={status} state={state} />
       )}
@@ -166,8 +149,6 @@ export function ResearchPanels() {
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {operationalView === "crawls" ? (
             <CrawlsScreen />
-          ) : operationalView === "peer" ? (
-            <PeerScreen />
           ) : operationalView === "logs" ? (
             <LogsScreen />
           ) : operationalView === "views" ? (
@@ -187,7 +168,7 @@ function RouteResearchBridge() {
   const { openOperational, setResearchView } = useResearch();
 
   const syncRoute = useEffectEvent((path: string) => {
-    if (path === "/crawls" || path === "/peer" || path === "/logs" || path === "/network" || path === "/views") {
+    if (path === "/crawls" || path === "/logs" || path === "/network" || path === "/views") {
       openOperational(path.slice(1) as OperationalView);
       void navigate({ to: "/browse", replace: true });
     } else if (path === "/sql") {

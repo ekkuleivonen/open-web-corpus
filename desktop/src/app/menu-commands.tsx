@@ -55,10 +55,6 @@ export function MenuCommands({ scope }: { scope: Scope }) {
         research.openOperational("crawls");
         return;
       }
-      if (id === "go-peer") {
-        research.openOperational("peer");
-        return;
-      }
       if (id === "go-logs") {
         research.openOperational("logs");
         return;

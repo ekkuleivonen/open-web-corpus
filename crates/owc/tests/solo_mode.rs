@@ -78,21 +78,21 @@ async fn wait_complete(peer: &Path) {
     panic!("peer browser did not become complete in time");
 }
 
-async fn wait_solo_import_done(data: &Path) {
+async fn wait_moved(data: &Path) {
     let peer = peer_dir(data);
-    let staged = owc::solo_import::staged_dir(data);
+    let staged = owc::moving::staged_dir(data);
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
         if !staged.exists()
             && let Ok(client) = Client::connect(&peer).await
             && let Ok(status) = client.status().await
-            && status.solo_import.is_none()
+            && status.moving.is_none()
         {
             return;
         }
         sleep(Duration::from_millis(100)).await;
     }
-    panic!("solo import did not finish in time");
+    panic!("moving pages did not finish in time");
 }
 
 async fn query_sql(peer: &Path, sql: &str) -> Vec<Vec<owc_control::Value>> {
@@ -403,7 +403,7 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
     );
     let review_json: serde_json::Value = serde_json::from_slice(&review_out.stdout).unwrap();
     assert!(review_json["replaces"].is_null(), "{review_json}");
-    assert!(!review_json["migratesSolo"].is_null(), "{review_json}");
+    assert!(!review_json["moves"].is_null(), "{review_json}");
 
     let joined = run_cli_stdin(
         &["--data", solo_data, "join", "--stdin", "--yes"],
@@ -416,7 +416,7 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
         String::from_utf8_lossy(&joined.stderr)
     );
     wait_complete(&solo_peer).await;
-    wait_solo_import_done(solo_dir.path()).await;
+    wait_moved(solo_dir.path()).await;
 
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut rows = Vec::new();
@@ -490,7 +490,6 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
     let mut new_redir_id = None;
     let mut final_follows = None;
     let mut final_body = None;
-    let mut final_peer = None;
     let mut final_fleet = None;
     let mut final_network = None;
     for path in warcs {
@@ -507,7 +506,6 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
                 let verified = signed_capture(slice, entry.capture_id).unwrap();
                 final_follows = verified.record().follows.map(|f| *f);
                 final_body = Some(verified.body().to_vec());
-                final_peer = Some(*verified.record().peer);
                 final_fleet = Some(*verified.record().fleet_id);
                 final_network = Some(*verified.record().network_id);
             }
@@ -519,7 +517,6 @@ async fn solo_join_imports_captures_redirects_gzip_and_views_through_ranking() {
     assert!(new_redir_id.is_some());
     assert_eq!(final_follows, new_redir_id);
     assert_eq!(final_body.as_deref(), Some(expected_gz.as_slice()));
-    assert_eq!(final_peer, Some(*joined_membership.peer.as_bytes()));
     assert_eq!(final_fleet, Some(*joined_membership.fleet_id.as_bytes()));
     assert_eq!(final_network, Some(host_membership.network.network_id()));
 }
@@ -541,7 +538,7 @@ async fn crash_between_staging_renames_recovers_solo_peer_and_offline_fleet_view
     assert!(created.status.success());
     let peer = peer_dir(dir.path());
     let (before, _) = Membership::load(&peer).unwrap();
-    let staged = owc::solo_import::staged_dir(dir.path());
+    let staged = owc::moving::staged_dir(dir.path());
     fs::rename(&peer, &staged).unwrap();
     fs::write(staged.join("solo-import.json"), b"{}").unwrap();
     let leftover_stage = dir.path().join(".owc-solo-stage-leftover");
@@ -685,7 +682,7 @@ async fn crash_between_staging_renames_recovers_solo_peer_and_offline_fleet_view
         String::from_utf8_lossy(&joined.stderr)
     );
     wait_complete(&peer).await;
-    wait_solo_import_done(dir.path()).await;
+    wait_moved(dir.path()).await;
 
     assert!(
         run_cli(&["--data", host_data, "peer", "start"])
@@ -799,7 +796,7 @@ async fn solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly
         String::from_utf8_lossy(&replaced.stderr)
     );
     wait_complete(&solo_peer).await;
-    assert!(!owc::solo_import::staged_dir(solo_dir.path()).exists());
+    assert!(!owc::moving::staged_dir(solo_dir.path()).exists());
     let rows = query_sql(&solo_peer, "SELECT url FROM captures").await;
     assert!(rows.is_empty(), "expected no imported captures: {rows:?}");
     stop_peer(solo_dir.path()).await;
@@ -852,7 +849,7 @@ async fn solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly
         "{}",
         String::from_utf8_lossy(&staged_join.stderr)
     );
-    let staged = owc::solo_import::staged_dir(corrupt_dir.path());
+    let staged = owc::moving::staged_dir(corrupt_dir.path());
     let mut staged_warcs = Vec::new();
     collect_warc_files(&staged.join("archive"), &mut staged_warcs);
     assert_eq!(staged_warcs.len(), 1);
@@ -873,7 +870,7 @@ async fn solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly
             .await
             .unwrap();
         if status
-            .solo_import
+            .moving
             .as_ref()
             .and_then(|s| s.error.as_deref())
             .is_some()
@@ -906,10 +903,10 @@ async fn solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly
             .await
             .unwrap();
         if status
-            .solo_import
+            .moving
             .as_ref()
             .and_then(|s| s.error.as_deref())
-            .is_some_and(|e| e.contains("damaged solo archive chunk"))
+            .is_some_and(|e| e.contains("damaged old archive chunk"))
         {
             break;
         }
@@ -923,4 +920,276 @@ async fn solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly
 
     stop_peer(corrupt_dir.path()).await;
     stop_peer(host_dir.path()).await;
+}
+
+async fn succeed(args: &[&str], stdin: &[u8]) -> Vec<u8> {
+    let out = run_cli_stdin(args, stdin).await;
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+async fn fleet_invitation(data: &Path) -> Vec<u8> {
+    let folder = short_dir();
+    let file = folder.path().join("fleet.invitation");
+    let data = data.to_str().unwrap();
+    succeed(
+        &["--data", data, "fleet", "invite", file.to_str().unwrap()],
+        b"",
+    )
+    .await;
+    fs::read(file).unwrap()
+}
+
+fn record_page(peer: &Path, url: &str, observed_at: i64) {
+    let (_, _, mut store) = Membership::open_store(peer).unwrap();
+    let html = format!("<html><body>{url}</body></html>");
+    let mut page = CaptureRecord::new(url, observed_at, "c1");
+    page.http_status = Some(200);
+    page.media_type = Some("text/html".into());
+    page.format = Some("html".into());
+    page.response_headers = vec![header(b"content-type", b"text/html")];
+    let segment = Segment::of(&url::Url::parse(url).unwrap()).unwrap();
+    store
+        .record_response(&segment, page, Some(html.as_bytes()), Some(html.as_bytes()))
+        .unwrap();
+}
+
+fn held_captures(peer: &Path) -> usize {
+    owc::moving::seal_store(peer).unwrap();
+    let mut files = Vec::new();
+    collect_warc_files(&peer.join("archive"), &mut files);
+    files
+        .iter()
+        .flat_map(|file| scan_capture_ranges(&fs::read(file).unwrap()).unwrap())
+        .map(|entry| entry.capture_id)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+async fn wait_rows(peer: &Path, sql: &str, expected: usize) -> Vec<Vec<owc_control::Value>> {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        let rows = query_sql(peer, sql).await;
+        if rows.len() == expected {
+            return rows;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected {expected} rows: {rows:?}"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn start_network(data: &Path, name: &str) {
+    let data_text = data.to_str().unwrap();
+    succeed(
+        &[
+            "--data", data_text, "network", "create", "--name", name, "--yes",
+        ],
+        b"",
+    )
+    .await;
+    wait_complete(&peer_dir(data)).await;
+}
+
+async fn join(data: &Path, invitation: &[u8]) {
+    let data_text = data.to_str().unwrap();
+    succeed(
+        &["--data", data_text, "join", "--stdin", "--yes"],
+        invitation,
+    )
+    .await;
+    wait_complete(&peer_dir(data)).await;
+    wait_moved(data).await;
+}
+
+async fn share_a_page_each(pair: [&Path; 2]) {
+    for data in pair {
+        stop_peer(data).await;
+    }
+    record_page(&peer_dir(pair[0]), "https://example.com/one", 1);
+    record_page(&peer_dir(pair[1]), "https://example.com/two", 2);
+    for seconds in [3, 6, 12, 24, 48] {
+        for data in pair {
+            succeed(&["--data", data.to_str().unwrap(), "peer", "start"], b"").await;
+        }
+        for data in pair {
+            wait_complete(&peer_dir(data)).await;
+        }
+        sleep(Duration::from_secs(seconds)).await;
+        for data in pair {
+            stop_peer(data).await;
+        }
+        if pair.map(|data| held_captures(&peer_dir(data))) == [2, 2] {
+            break;
+        }
+    }
+    for data in pair {
+        succeed(&["--data", data.to_str().unwrap(), "peer", "start"], b"").await;
+        wait_complete(&peer_dir(data)).await;
+    }
+}
+
+const URLS: &str = "SELECT url FROM captures ORDER BY observed_at";
+
+fn page(path: &str) -> Vec<owc_control::Value> {
+    vec![owc_control::Value::Text(format!(
+        "https://example.com/{path}"
+    ))]
+}
+
+#[tokio::test]
+async fn pages_held_by_two_moving_computers_arrive_once() {
+    let dirs: [tempfile::TempDir; 3] = std::array::from_fn(|_| short_dir());
+    let [home, first, second] = dirs.each_ref().map(|dir| dir.path());
+    start_network(home, "Home").await;
+    start_network(first, "Old").await;
+    join(second, &fleet_invitation(first).await).await;
+    share_a_page_each([first, second]).await;
+
+    let invitation = fleet_invitation(home).await;
+    join(first, &invitation).await;
+    join(second, &invitation).await;
+    let rows = wait_rows(&peer_dir(home), URLS, 2).await;
+    assert_eq!(rows, [page("one"), page("two")]);
+    for data in [home, first, second] {
+        stop_peer(data).await;
+    }
+}
+
+#[tokio::test]
+async fn a_copy_that_is_still_being_written_moves_too() {
+    let dirs: [tempfile::TempDir; 3] = std::array::from_fn(|_| short_dir());
+    let [home, writer, follower] = dirs.each_ref().map(|dir| dir.path());
+    start_network(home, "Home").await;
+    start_network(writer, "Old").await;
+    join(follower, &fleet_invitation(writer).await).await;
+    stop_peer(writer).await;
+    record_page(&peer_dir(writer), "https://example.com/one", 1);
+    succeed(&["--data", writer.to_str().unwrap(), "peer", "start"], b"").await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut copies = Vec::new();
+        collect_warc_files(&peer_dir(follower).join("archive"), &mut copies);
+        if copies
+            .iter()
+            .any(|copy| fs::metadata(copy).is_ok_and(|file| file.len() > 0))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no copy arrived");
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    join(follower, &fleet_invitation(home).await).await;
+    let rows = wait_rows(&peer_dir(home), URLS, 1).await;
+    assert_eq!(rows, [page("one")]);
+    for data in [home, writer, follower] {
+        stop_peer(data).await;
+    }
+}
+
+#[tokio::test]
+async fn pages_other_people_fetched_stay_in_the_network_you_leave() {
+    let dirs: [tempfile::TempDir; 3] = std::array::from_fn(|_| short_dir());
+    let [home, mine, stranger] = dirs.each_ref().map(|dir| dir.path());
+    start_network(home, "Home").await;
+    start_network(mine, "Shared").await;
+    let public = succeed(
+        &["--data", mine.to_str().unwrap(), "network", "invite"],
+        b"",
+    )
+    .await;
+    join(stranger, &public).await;
+    share_a_page_each([mine, stranger]).await;
+
+    join(mine, &fleet_invitation(home).await).await;
+    let rows = wait_rows(&peer_dir(home), URLS, 1).await;
+    assert_eq!(rows, [page("one")]);
+    let rows = wait_rows(&peer_dir(stranger), URLS, 2).await;
+    assert_eq!(rows, [page("one"), page("two")]);
+    for data in [home, mine, stranger] {
+        stop_peer(data).await;
+    }
+}
+
+#[tokio::test]
+async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when_it_can() {
+    let dirs: [tempfile::TempDir; 2] = std::array::from_fn(|_| short_dir());
+    let [home, there] = dirs.each_ref().map(|dir| dir.path());
+    let bin = there.join(".local/bin");
+    let data = there.join(".local/share/owc");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    std::os::unix::fs::symlink(owc_bin(), bin.join("owc")).unwrap();
+    let ssh = there.join("ssh");
+    fs::write(
+        &ssh,
+        format!(
+            "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nHOME={} exec sh -c \"$3\"\n",
+            there.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    start_network(home, "Home").await;
+    join(&data, &fleet_invitation(home).await).await;
+    for data in [home, &data] {
+        stop_peer(data).await;
+    }
+    record_page(&peer_dir(&data), "https://example.com/only", 1);
+    let start = async |data: &Path| {
+        succeed(&["--data", data.to_str().unwrap(), "peer", "start"], b"").await;
+        wait_complete(&peer_dir(data)).await;
+    };
+    let limits = peer_dir(home).join("contribution.json");
+    let offered = fs::read(&limits).unwrap();
+    fs::write(&limits, r#"{"disk_bytes":1}"#).unwrap();
+    start(home).await;
+    start(&data).await;
+
+    let client = Client::connect(&peer_dir(&data)).await.unwrap();
+    let peer_id = client.status().await.unwrap().peer_id;
+    let remove = async || {
+        Command::new(owc_bin())
+            .env("OWC_DIRECT_ONLY", "1")
+            .env("PATH", format!("{}:/usr/bin:/bin", there.display()))
+            .args([
+                "--data",
+                home.to_str().unwrap(),
+                "fleet",
+                "remove",
+                &peer_id,
+                "--over",
+                "studio",
+            ])
+            .output()
+            .await
+            .unwrap()
+    };
+    let refused = remove().await;
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(
+        Client::connect(&peer_dir(&data))
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap()
+            .peer_id,
+        peer_id
+    );
+    fs::write(&limits, offered).unwrap();
+    let removed = remove().await;
+    assert!(removed.status.success(), "{removed:?}");
+    assert!(!peer_dir(&data).exists());
+    let rows = wait_rows(&peer_dir(home), URLS, 1).await;
+    assert_eq!(rows, [page("only")]);
+    stop_peer(home).await;
 }

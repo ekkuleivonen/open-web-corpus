@@ -28,8 +28,14 @@ elif [ "$1" != manage ]; then
 fi
 while read -r action; do
   case "$action" in
-    stop|start)
-      if "$owc" --data "$data" peer "$action" 9<&- </dev/null >/dev/null; then echo ok; else echo failed; fi ;;
+    stop)
+      if "$owc" --data "$data" peer stop 9<&- </dev/null >/dev/null; then echo ok; else echo failed; fi ;;
+    start)
+      exec 9<&-
+      if "$owc" --data "$data" peer start </dev/null >/dev/null; then result=ok; else result=failed; fi
+      exec 9<"$data"
+      flock -n 9 || exit 31
+      echo "$result" ;;
     browser)
       [ "$1" = apply ] || exit 30
       "$tmpbin/owc" --data "$data" browser install 9<&- </dev/null >/dev/null 2>&1 || exit 28

@@ -114,9 +114,10 @@ impl Replication {
                 .acquire_many_owned(bytes.try_into()?)
                 .await?;
             let capture = capture.clone();
+            let author = EndpointId::from_bytes(&capture.record().peer)?;
             let checked = blocking(move || {
                 SignedCapture::from_peer(
-                    id,
+                    author,
                     capture.encoded().to_vec(),
                     *capture.signature(),
                     capture.body().to_vec().into(),
@@ -177,14 +178,17 @@ impl Replication {
             Ok::<_, anyhow::Error>((record, count, bytes, permit))
         })
         .await??;
+        let fleet = self.fleets.fleet_id(peer);
         let capture = blocking(move || {
-            SignedCapture::from_peer(
-                peer,
+            let (author, author_fleet) = SignedCapture::author(&bytes[64..64 + record])?;
+            ensure!(author == peer || fleet == Some(author_fleet));
+            Ok::<_, anyhow::Error>(SignedCapture::from_peer(
+                author,
                 bytes[64..64 + record].to_vec(),
                 bytes[..64].try_into().unwrap(),
                 bytes.slice(64 + record..),
                 None,
-            )
+            )?)
         })
         .await??;
         ensure!(!self.fleets.removed(peer));

@@ -469,3 +469,122 @@ async fn the_network_secret_alone_does_not_admit_a_gossip_connection() -> anyhow
     assert!(peer.status(0).neighbours.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_neighbour_passes_on_the_address_of_a_peer_gossip_never_mentions()
+-> anyhow::Result<()> {
+    let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let start = async |n: usize, network| {
+        Discovery::with_builder(dirs[n].path(), network, Endpoint::builder(presets::Minimal))
+            .await
+            .unwrap()
+    };
+    let middle = start(0, Network::new(None).unwrap()).await;
+    let joined = || Network::join(&middle.invite()).unwrap().network;
+    let silent = start(1, joined()).await;
+    let newcomer = start(2, joined()).await;
+    let addr = silent.router.endpoint().addr();
+    let id = addr.id;
+    let _open = middle
+        .router
+        .endpoint()
+        .connect(addr, replication::ALPN)
+        .await?;
+    middle.neighbours().connected(id);
+    let dial = || newcomer.router.endpoint().connect(id, replication::ALPN);
+    assert!(dial().await.is_err());
+    let reached = timeout(Duration::from_secs(10), async {
+        while dial().await.is_err() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+    tokio::select! {
+        result = middle.exchange(dirs[0].path()) => result,
+        result = newcomer.exchange(dirs[2].path()) => result,
+        result = reached => Ok(result?),
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Cut(Arc<Mutex<Option<BTreeMap<EndpointId, usize>>>>);
+
+#[derive(Debug)]
+struct Side(EndpointId, Cut);
+
+impl EndpointHooks for Side {
+    async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
+        let cut = self.1.0.lock().unwrap();
+        let side = |id| cut.as_ref().and_then(|sides| sides.get(id));
+        match (side(&self.0), side(&addr.id)) {
+            (Some(own), Some(other)) if own != other => BeforeConnectOutcome::Reject,
+            _ => BeforeConnectOutcome::Accept,
+        }
+    }
+}
+
+#[tokio::test]
+async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
+    let mut network = Network::new(None).unwrap();
+    network.protection.report_stay_up_seconds = 4.try_into().unwrap();
+    let dirs = [(); 5].map(|()| tempfile::tempdir().unwrap());
+    let keys: Vec<_> = dirs
+        .iter()
+        .map(|dir| {
+            let secret = owc_keys::FleetSecret::generate(network.network_id());
+            owc_keys::create(dir.path(), &secret).unwrap().public()
+        })
+        .collect();
+    let cut = Cut::default();
+    *cut.0.lock().unwrap() = Some((1..5).map(|n| (keys[n], (n - 1) / 2)).collect());
+    let start = async |n: usize, network| {
+        let builder = Endpoint::builder(presets::Minimal).hooks(Side(keys[n], cut.clone()));
+        Arc::new(
+            Discovery::with_builder(dirs[n].path(), network, builder)
+                .await
+                .unwrap(),
+        )
+    };
+    let run = |peer: &Arc<Discovery>| {
+        let peer = peer.clone();
+        tokio::spawn(async move {
+            tokio::join!(peer.exchange(peer.replication.dir()), peer.reporting()).0
+        })
+    };
+    let middle = start(0, network).await;
+    let mut tasks = vec![run(&middle)];
+    let mut peers = Vec::new();
+    for n in 1..5 {
+        let joined = Network::join(&middle.invite()).unwrap().network;
+        let peer = start(n, joined).await;
+        tasks.push(run(&peer));
+        peers.push(peer);
+    }
+    let boards = async |count: usize| {
+        timeout(Duration::from_secs(20), async {
+            while peers
+                .iter()
+                .any(|peer| peer.replication.network_view().reports.len() != count)
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "expected {count} reports on every board, found {:?}",
+                peers
+                    .iter()
+                    .map(|peer| peer.replication.network_view().reports.len())
+                    .collect::<Vec<_>>()
+            )
+        })
+    };
+    boards(5).await;
+    middle.router.endpoint().close().await;
+    boards(2).await;
+    *cut.0.lock().unwrap() = None;
+    boards(4).await;
+    for task in tasks {
+        task.abort();
+    }
+}

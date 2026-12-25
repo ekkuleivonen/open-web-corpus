@@ -2,7 +2,6 @@ import { createHashHistory, createRootRoute, createRoute, createRouter, redirect
 import { CrawlsScreen } from "@/features/crawls/crawls-screen";
 import { NetworkScreen } from "@/features/network/network-screen";
 import { LogsScreen } from "@/features/logs/logs-screen";
-import { PeerScreen } from "@/features/peer/peer-screen";
 import { QueryScreen } from "@/features/query/query-screen";
 import { ViewsScreen } from "@/features/views/views-screen";
 import { Shell } from "./shell";
@@ -21,7 +20,6 @@ const routeTree = rootRoute.addChildren([
   createRoute({ getParentRoute: () => rootRoute, path: "/sql", component: QueryScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/agent" }),
   createRoute({ getParentRoute: () => rootRoute, path: "/crawls", component: CrawlsScreen }),
-  createRoute({ getParentRoute: () => rootRoute, path: "/peer", component: PeerScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/logs", component: LogsScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/network", component: NetworkScreen }),
   createRoute({ getParentRoute: () => rootRoute, path: "/views", component: ViewsScreen }),

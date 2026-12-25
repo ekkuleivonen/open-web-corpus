@@ -99,7 +99,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 | R4 | Hours of the day it usually runs | Choose holders whose hours cover each other | Weekly | Partly, as for R3 |
 | R5 | Restarts and crashes in the last week | A flaky computer | Daily | No |
 | R6 | Laptop or always-on; battery or mains | How likely it is to stop soon | On change | No |
-| R7 | Planned absence: back at a given time, taking no new work, or leaving for good | Wait instead of repairing, or hand its files on first | On event | No |
+| R7 | Planned absence: back at a given time, taking no new work, or leaving for good | Wait instead of repairing, or hand its files on first | On event | Leaving for good: yes, by offering no storage. The rest: no |
 | R8 | CPU busy over the last 24 hours | A smaller share of work for a busy peer | Daily | No |
 | R9 | CPU busy over the last 30 minutes | Which copy to query now | Minutes | Partly, by timing replies |
 | R10 | Memory in use | Whether a large capture or query fits now | Minutes | No |
@@ -183,6 +183,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 - **Live.** A new report is broadcast to the whole network at once. In the test world it reached the last of 50 peers in about two seconds.
 - **Repair.** Neighbours compare a short digest of their boards when a link comes up and every 30 seconds. On the periodic check, only the peer with the lower peer ID asks, carrying its own digest so both sides note a match over one connection. If a neighbour is running an earlier build that only handles the older digest request, the peer falls back to it and retries the combined check periodically. Only if the digests differ does either side ask that neighbour for missing reports; if the responder is behind, it opens its own outgoing request to pull them without triggering another comparison, and waits before retrying for the same digest if it made no progress unless the digest or fleet bindings change. A peer also compares when it learns a new fleet binding and when it wakes.
+- **Groups that lost touch.** When a neighbour stops, iroh-gossip tries other peers it has heard of, but forgets one after a single failed attempt. A peer that still has a neighbour can then run out of peers to try, so groups whose only link was a peer that stopped would stay apart. Each time a peer renews its own report, it picks up to four known peers at random that are not its neighbours and whose reports are overdue or off the board. It asks them at the same time, and makes the first that answers a neighbour through iroh-gossip. One such link is enough for the groups’ boards to match again. The peer needs an address for that. iroh-gossip passes some addresses on by chance, so whenever a peer gains a neighbour it also asks for the addresses of up to eight of that neighbour’s own contacts. Of two peers that shared a neighbour, the one that linked later then usually knows the other’s address after the neighbour stops. A peer keeps up to 128 such addresses in memory.
 - **A newcomer** compares with its first neighbours straight away.
 - **Not kept on disk.** A peer that restarts posts its own report again and gets the rest from a neighbour.
 
@@ -228,6 +229,7 @@ In the test world, with real admission and five runs at each size, measured on a
 - **Most of the remaining idle traffic is iroh’s five-second heartbeat.** iroh 1.7 clamps per-path QUIC keep-alives to five seconds, which costs about 0.11 MB an hour TX for each open connection. With one gossip connection and one request connection per neighbour, five neighbours have a heartbeat floor near 1.1 MB an hour TX (~1.6 GB a month total). Getting lower needs either carrying board checks on the gossip connection or lifting that clamp upstream.
 - **The board is only as fast as the fleet bindings under it.** A report from a peer whose binding has not arrived yet is refused. On an overloaded machine, two runs left a newcomer short of a few bindings after 90 seconds.
 - **After a quick restart, the other peers keep the peer’s previous report for about half a minute** in small networks, until their old connections to it time out. The peer stays on the board meanwhile.
+- **Looking for lost peers costs at most four requests each time a peer renews its report.** With the default of three days that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
 - **One signed report is about 1.4 KB.**
@@ -629,7 +631,7 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 - **A peer that comes back rejoins in ranking order.** It catches up before taking new bytes. A returning first holder takes the work back as in section 9.
 - **A peer lets go of a segment only when two things are true.** It is no longer one of the segment’s holders, and the holders have confirmed that they hold everything it holds. Nobody ever drops the last copy.
 - **A segment is let go of as a whole,** never one chunk at a time. A peer that is still writing a segment keeps it until it stops. Section 6 describes how a segment itself splits.
-- **A peer leaving on purpose says so first.** It hands its sites over, then lets go.
+- **A peer leaving on purpose says so first.** It reports that it offers no storage, and every ranking then leaves it out. It hands its sites over like any other displaced holder, then lets go. **Remove** waits for that before it resets a computer.
 
 ### How long a report stays up is a network setting
 

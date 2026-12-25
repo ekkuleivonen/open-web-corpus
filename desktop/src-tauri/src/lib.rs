@@ -1,5 +1,5 @@
 mod agent;
-mod clipboard;
+mod computers;
 mod connection;
 mod crawls;
 #[cfg(target_os = "macos")]
@@ -7,6 +7,7 @@ mod menu_bar;
 mod owc_command;
 mod reads;
 mod setup;
+mod sign_in;
 mod ssh;
 mod update;
 mod views;
@@ -52,7 +53,7 @@ struct PeerStatus {
     browser: Option<owc_control::BrowserCheck>,
     software_version: Option<String>,
     solo: bool,
-    solo_import: Option<owc_control::SoloImportStatus>,
+    moving: Option<owc_control::MoveStatus>,
 }
 
 impl From<StatusInfo> for PeerStatus {
@@ -71,7 +72,7 @@ impl From<StatusInfo> for PeerStatus {
             browser: info.browser,
             software_version: info.software_version,
             solo,
-            solo_import: info.solo_import,
+            moving: info.moving,
         }
     }
 }
@@ -489,12 +490,11 @@ const CLOSE_RESEARCH: &str = "close-research";
 const CLOSE_WINDOW: &str = "close-window";
 const REFRESH: &str = "refresh";
 
-const GO_ITEMS: [(&str, &str, &str); 8] = [
+const GO_ITEMS: [(&str, &str, &str); 7] = [
     ("go-browse", "Browse", "CmdOrCtrl+1"),
     ("go-sql", "SQL", "CmdOrCtrl+2"),
     ("go-agent", "Agent", "CmdOrCtrl+3"),
     ("go-crawls", "Crawls", "CmdOrCtrl+4"),
-    ("go-peer", "My fleet", "CmdOrCtrl+5"),
     ("go-logs", "Logs", "CmdOrCtrl+6"),
     ("go-network", "Network", "CmdOrCtrl+7"),
     ("go-views", "Views", "CmdOrCtrl+8"),
@@ -604,12 +604,6 @@ pub fn run() {
                 app.path().app_config_dir()?.join("computers.json"),
                 data.clone(),
             )?);
-            let private_clipboard = clipboard::PrivateClipboard::system();
-            let handle = app.handle().clone();
-            private_clipboard.on_change(move |status| {
-                let _ = handle.emit(clipboard::PRIVATE_CLIPBOARD_EVENT, status);
-            });
-            app.manage(private_clipboard);
             app.manage(update::AppUpdateState::new(data.clone()));
             std::thread::spawn(owc_ai::warm_shell_path);
             tauri::async_runtime::spawn(install_browser(data));
@@ -642,7 +636,7 @@ pub fn run() {
             }
             if id == owc_command::INSTALL_OWC {
                 owc_command::install(app);
-            } else if (is_app_command(id) || id.starts_with("tray:"))
+            } else if is_app_command(id)
                 && let Err(error) = app.emit(MENU_EVENT, id)
             {
                 eprintln!("could not pass the menu command {id} to the window: {error}");
@@ -687,10 +681,6 @@ pub fn run() {
             connection::local::review_delete,
             connection::local::delete_peer,
             connection::local::network_invitation,
-            connection::local::save_private_file,
-            connection::local::copy_private_invitation,
-            connection::local::clear_private_invitation,
-            connection::local::private_invitation_status,
             sql,
             cancel_sql,
             query,
@@ -698,14 +688,17 @@ pub fn run() {
             export_csv,
             reads::discover,
             connection::fleet::fleet_peer,
-            connection::fleet::add_computer,
+            computers::review_computer,
+            computers::add_computer,
+            computers::remove_computer,
+            computers::mark_computers,
+            computers::forget_computer,
+            computers::computer_there,
+            computers::older_data,
+            sign_in::sign_in,
+            sign_in::ssh_hosts,
             setup::update::check_member,
             setup::update::change_member,
-            setup::check_remote,
-            setup::prepare_remote,
-            setup::update::inspect_update,
-            setup::update::update_remote,
-            connection::save_connection,
             connection::forget_connection,
             update::app_update_status,
             update::check_app_update,
@@ -736,7 +729,6 @@ pub fn run() {
                 _ => {}
             }
             if matches!(event, tauri::RunEvent::Exit) {
-                app.state::<clipboard::PrivateClipboard>().clear_on_exit();
                 app.state::<agent::AgentSessions>().shutdown();
                 app.state::<Connections>().shutdown();
             }

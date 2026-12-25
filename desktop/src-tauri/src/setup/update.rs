@@ -99,6 +99,12 @@ async fn inventory(remote: &mut Remote, ssh: &str) -> Result<Installation, Strin
     };
     let version = release.strip_prefix("owc ").ok_or(MANUAL)?;
     let status = status(remote.line().await?.as_bytes()).map_err(|_| MANUAL)?;
+    let peer = status.peer.map(|peer| Peer {
+        fleet_ids: Default::default(),
+        removed: Vec::new(),
+        moving: None,
+        ..peer
+    });
     if boot.is_empty()
         || !data.starts_with('/')
         || data.chars().any(char::is_control)
@@ -116,7 +122,7 @@ async fn inventory(remote: &mut Remote, ssh: &str) -> Result<Installation, Strin
         boot: boot.to_string(),
         version: version.into(),
         protocol: status.control_protocol,
-        peer: status.peer,
+        peer,
     })
 }
 
@@ -210,27 +216,14 @@ async fn apply(command: Command, confirmed: &Installation) -> Result<(), String>
     remote.finish().await
 }
 
-#[tauri::command]
-pub async fn inspect_update(ssh: String) -> Result<Review, String> {
-    timeout(
-        Duration::from_secs(60),
-        inspect(remote_command(&ssh)?, &ssh),
-    )
-    .await
-    .map_err(|_| LOST)?
-}
-
-#[tauri::command]
-pub async fn update_remote(
-    state: tauri::State<'_, crate::Connections>,
-    generation: u64,
-    installed: Installation,
-) -> Result<(), String> {
-    state.check_update(generation, &installed.ssh)?;
-    timeout(
-        Duration::from_secs(300),
-        apply(remote_command(&installed.ssh)?, &installed),
-    )
+pub async fn bring_up_to_date(ssh: &str) -> Result<(), String> {
+    timeout(Duration::from_secs(300), async {
+        let review = inspect(remote_command(ssh)?, ssh).await?;
+        if let Some(blocked) = review.blocked {
+            return Err(blocked);
+        }
+        apply(remote_command(ssh)?, &review.installed).await
+    })
     .await
     .map_err(|_| LOST)?
 }

@@ -142,7 +142,6 @@ impl Limits {
         for (name, value) in [
             ("cpu_millicores", limits.cpu_millicores),
             ("memory_bytes", limits.memory_bytes),
-            ("disk_bytes", limits.disk_bytes),
         ] {
             if value == Some(0) {
                 return Err(format!(
@@ -260,12 +259,12 @@ impl Capacity {
     }
 
     pub fn check(&self, contribution: &Contribution) -> Result<(), String> {
-        for (name, available, offered) in [
-            ("CPU", self.cpu, contribution.cpu_millicores),
-            ("memory", self.memory, contribution.memory_bytes),
-            ("storage", self.disk, contribution.disk_bytes),
+        for (name, available, offered, least) in [
+            ("CPU", self.cpu, contribution.cpu_millicores, 1),
+            ("memory", self.memory, contribution.memory_bytes, 1),
+            ("storage", self.disk, contribution.disk_bytes, 0),
         ] {
-            if available.is_none_or(|n| n / 2 == 0) || offered.is_none_or(|n| n == 0) {
+            if available.is_none_or(|n| n / 2 == 0) || offered.is_none_or(|n| n < least) {
                 return Err(format!(
                     "cannot measure enough {name} for a positive contribution"
                 ));

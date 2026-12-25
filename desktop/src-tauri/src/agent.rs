@@ -507,7 +507,7 @@ mod tests {
             sql: None,
             neighbours: Default::default(),
             solo: None,
-            solo_import: None,
+            moving: None,
             connections: Default::default(),
         })
     }

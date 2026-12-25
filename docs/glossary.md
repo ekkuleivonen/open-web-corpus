@@ -4,7 +4,11 @@
 
 **Network** — One or more peers that can work together. Sharing a network doesn’t give you control over other members’ peers. A peer in **solo mode** has not opened or joined a shareable network yet.
 
-**Solo mode** — A local-only peer on one computer that has not created or joined a network yet. It captures, crawls, indexes, queries and saves views locally, with networking disabled and invitations refused. Starting a network promotes it in place; joining a network replaces it in place and imports its local captures and views through the ranking.
+**Solo mode** — A local-only peer on one computer that has not created or joined a network yet. It captures, crawls, indexes, queries and saves views locally, with networking disabled and invitations refused. Adding a computer or inviting someone promotes it in place; joining a network **moves** it there.
+
+**Move** — What happens when a computer changes network. It gets a new peer ID, and the captures its fleet fetched are signed again and delivered through the new network’s ranking. Captures other fleets fetched stay in the network it leaves. In the desktop app all your computers move together.
+
+**Leaving peer** — A peer that reports it offers no storage. Every ranking leaves it out. It hands its sites to the current holders, and lets go when they have confirmed every capture. Removing a computer waits for this before resetting it.
 
 **Network ID** — The public identifier of one network. It doesn’t grant access to the network.
 
@@ -18,7 +22,7 @@
 
 For example, you manage the peers on your laptop and home server. Alice manages the peer on her desktop. If all three peers join the same network, your fleet still consists of just the two you manage.
 
-**Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**.
+**Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**. The desktop app calls the computers in your fleet **your computers**.
 
 **Invitation** — A signed message that lets a new peer join a network. It includes the network settings and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
 
@@ -52,7 +56,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
-**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work.
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports in memory, for three days by default.
 
@@ -114,7 +118,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
 
-**Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. Selecting a peer in **My fleet** does not change this connection. **This computer** means the computer running the desktop.
+**Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. In the desktop app that is the peer on **this computer**, the one running the app.
 
 **AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex or Antigravity) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
 
@@ -139,6 +143,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 **Agent** — The desktop investigation view inside a **Research** where you work with a local **AI harness** over ACP and MCP, using read-only SQL, inline SQL-backed visualisations (charts, maps and evidence tables) and explicitly approved crawl or fleet **view** changes against the **connected peer**.
 
 **Research** — An independent scope of work in the desktop app combining **Browse**, **SQL** and **Agent** views while keeping each view’s state intact as you switch between them. Manage researches and peer/network screens (**Crawls**, **Views**, **My fleet**, **Logs**, **Network**) from the auto-hiding left sidebar.
+
+**Chart** — A drawing of SQL rows made by the **Agent**. There are five kinds. **Bars** compare named things. A **count over time** adds up how many fall in each period. A **value over time** shows each reading of a number and joins readings that stayed the same with a strong line. A **grid** compares two categories, or one category over time, darker for more in light mode and lighter for more in dark mode. **Dots** place each row by two numbers. Maps and evidence tables are visualisations but not charts.
 
 **Tile** — A small square the desktop app uses to draw amounts and progress. In a chart, each tile, row or column of tiles stands for a stated amount or share, and an amount above zero always lights at least one. On the world map, each country has one or more tiles, shaded by its value. A tile pulses only while work is unfinished. The pattern behind the logo on the **Start Page** is decoration, not tiles, so its slow shimmer means nothing.
 

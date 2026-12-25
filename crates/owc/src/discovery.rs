@@ -15,9 +15,7 @@ use iroh::{
     protocol::Router,
 };
 use iroh_gossip::{DeliveryScope, Event, Gossip, TopicId};
-use owc_control::{
-    Contribution, PROTOCOL_VERSION, SoloImportStatus, StatusInfo, reports::Connection,
-};
+use owc_control::{Contribution, MoveStatus, PROTOCOL_VERSION, StatusInfo, reports::Connection};
 use tokio::time::{Instant, interval, sleep_until};
 
 use self::contacts::Contacts;
@@ -77,7 +75,7 @@ impl Neighbours {
 pub(crate) struct Discovery {
     network: Network,
     solo: bool,
-    pub(crate) solo_import: Arc<Mutex<Option<SoloImportStatus>>>,
+    pub(crate) moving: Arc<Mutex<Option<MoveStatus>>>,
     pub replication: Arc<Replication>,
     router: Router,
     gossip: Gossip,
@@ -232,7 +230,7 @@ impl Discovery {
         Ok(Self {
             network,
             solo,
-            solo_import: Arc::new(Mutex::new(None)),
+            moving: Arc::new(Mutex::new(None)),
             replication,
             router,
             gossip,
@@ -280,7 +278,7 @@ impl Discovery {
             browser: Some(self.replication.browser_check()),
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
-            solo_import: self.solo_import.lock().unwrap().clone(),
+            moving: self.moving.lock().unwrap().clone(),
             connections: BTreeMap::new(),
         }
     }
@@ -362,10 +360,11 @@ impl Discovery {
                 .seed(&self.network, &lookup, &mut bootstrap, fleets);
             self.gossip.subscribe(topic, bootstrap.clone()).await
         };
-        let mut events = subscribe().await?;
-        anyhow::ensure!(events.max_content_size() >= replication::reports::MAX_REPORT);
+        let (mut sender, mut events) = subscribe().await?.split();
+        anyhow::ensure!(sender.max_content_size() >= replication::reports::MAX_REPORT);
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
+        let mut rejoining: Option<tokio::task::AbortHandle> = None;
         let countries = endpoint.watch_addr().stream().then(|addr| async move {
             tokio::task::spawn_blocking(move || contribution::country(&addr))
                 .await
@@ -395,7 +394,17 @@ impl Discovery {
                 }
                 _ = self.replication.peer_report_posted.notified(), if events.is_joined() => {
                     if let Some(report) = self.replication.own_peer_report() {
-                        events.broadcast(report.into()).await?;
+                        sender.broadcast(report.into()).await?;
+                    }
+                    if rejoining.as_ref().is_none_or(|task| task.is_finished()) {
+                        let replication = self.replication.clone();
+                        let sender = sender.clone();
+                        rejoining = Some(deliveries.spawn(async move {
+                            if let Some(id) = replication.reachable_overdue_peer().await {
+                                tracing::info!(peer = %id, "rejoining a peer with an overdue report");
+                                let _ = sender.join_peers(vec![id]).await;
+                            }
+                        }));
                     }
                     continue;
                 }
@@ -413,6 +422,7 @@ impl Discovery {
                             sharing.entry(id).or_insert_with(|| {
                                 deliveries.spawn(self.replication.clone().share_fleets(id))
                             });
+                            deliveries.spawn(self.replication.clone().learn_addresses(id));
                             self.refresh_contacts(dir).await;
                         }
                         Event::NeighborDown(id) => {
@@ -446,7 +456,7 @@ impl Discovery {
                             sharing.clear();
                             self.neighbours().connected.clear();
                             self.replication.changed.notify_one();
-                            events = subscribe().await?;
+                            (sender, events) = subscribe().await?.split();
                             continue;
                         }
                         _ => continue,

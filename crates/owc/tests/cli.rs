@@ -146,7 +146,6 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     assert!(!after.status.success());
 }
 
-#[cfg(target_os = "linux")]
 fn store_with_failed_fetches(peer_dir: &Path) {
     let mut store = Store::open(peer_dir).unwrap();
     let segment = Segment::from_key("example.com");
@@ -756,7 +755,7 @@ async fn start_cannot_create_or_replace_a_missing_or_damaged_identity() {
 }
 
 #[tokio::test]
-async fn an_older_collection_is_kept_until_replaced_and_never_adopted() {
+async fn an_older_or_damaged_collection_is_set_aside_and_never_adopted() {
     let dir = short_dir();
     let data = dir.path().to_str().unwrap();
     let old = dir.path().join("networks/old");
@@ -767,18 +766,21 @@ async fn an_older_collection_is_kept_until_replaced_and_never_adopted() {
     assert!(status.status.success(), "{status:?}");
     let create = ["--data", data, "network", "create", "--yes", "--no-start"];
     let result = run_cli(&create).await;
-    assert!(!result.status.success());
-    let refused = String::from_utf8_lossy(&result.stderr);
-    assert!(refused.contains("older OWC version"), "{refused}");
-    assert!(refused.contains(&old.display().to_string()), "{refused}");
-    assert!(refused.contains("--replace"), "{refused}");
-    assert!(!peer_dir(dir.path()).exists());
-    assert_eq!(fs::read(&evidence).unwrap(), b"keep");
-
-    let replaced = run_cli(&[create.as_slice(), &["--replace"]].concat()).await;
-    assert!(replaced.status.success(), "{replaced:?}");
-    assert!(!dir.path().join("networks").exists());
+    assert!(result.status.success(), "{result:?}");
+    let kept = dir.path().join("older-data/networks/old/a.warc.gz");
+    assert_eq!(fs::read(&kept).unwrap(), b"keep");
+    assert!(!evidence.exists());
     assert!(peer_dir(dir.path()).join("peer.key").exists());
+    let told = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        told.contains(&dir.path().join("older-data").display().to_string()),
+        "{told}"
+    );
+
+    fs::write(peer_dir(dir.path()).join("network.json"), b"damaged").unwrap();
+    assert!(run_cli(&create).await.status.success());
+    assert!(dir.path().join("older-data-2/peer/peer.key").exists());
+    assert_eq!(fs::read(&kept).unwrap(), b"keep");
 }
 
 struct Computer(tempfile::TempDir);
@@ -953,7 +955,6 @@ async fn broken_contributions_stop_the_peer_and_prevent_restart() {
         (Some("{"), "invalid contribution"),
         (Some(r#"{"cpu_millicores":0}"#), "cpu_millicores"),
         (Some(r#"{"memory_bytes":0}"#), "memory_bytes"),
-        (Some(r#"{"disk_bytes":0}"#), "disk_bytes"),
         (None, "cannot read"),
     ] {
         let mut peer = Command::new(owc_bin())
@@ -1658,7 +1659,15 @@ async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membershi
         assert!(!text.contains(trimmed));
     }
 
-    desktop.run(&["fleet", "remove", &desktop_id]).await;
+    let own = desktop.command(&["fleet", "remove", &desktop_id]).await;
+    assert!(!own.status.success());
+    assert!(peer_dir(desktop.0.path()).exists());
+    owc_control::Client::connect(&peer_dir(desktop.0.path()))
+        .await
+        .unwrap()
+        .remove(desktop_id.clone())
+        .await
+        .unwrap();
     assert_eq!(
         desktop.status().await["removed"],
         serde_json::json!([&desktop_id])

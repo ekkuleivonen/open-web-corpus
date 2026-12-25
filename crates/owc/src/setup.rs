@@ -11,15 +11,13 @@ use owc::display::{
     parse_gib_bytes, short_id, terminal_prose_width, wrap_prose, write_stderr, write_stdout,
 };
 use owc::format::start_command_hint;
-use owc::network::{Joined, Membership, Network, Protection, SOLO_REFUSAL};
-use owc_control::remote::{self, Computer, PeerState, Remote};
+use owc::network::{Joined, Membership, Network, Protection};
 use owc_control::{Contribution, MAX_INVITATION, check_network_name, check_socket_path, peer_dir};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
-use tokio::time::{Duration, timeout};
 
-use owc::solo_import::{SoloImportManifest, seal_solo_store, staged_dir, write_manifest};
+use owc::moving::{MoveManifest, seal_store, staged_dir, write_manifest};
 
 use super::replace::{self, Found};
 
@@ -42,131 +40,10 @@ pub struct Start {
     review: bool,
     #[arg(long, hide = true, requires = "yes")]
     reviewed: Option<String>,
-}
-
-#[derive(clap::Args)]
-pub struct Add {
-    destination: String,
-    #[arg(long, hide = true, requires = "expected_peer")]
-    reviewed: Option<String>,
-    #[arg(long, hide = true, requires = "reviewed")]
-    expected_peer: Option<String>,
-    #[command(flatten)]
-    limits: Limits,
-}
-
-impl Add {
-    pub async fn run(mut self, folder: &Path) -> Result<Option<String>, String> {
-        let (saved, key) = Membership::load(folder)?;
-        if saved.solo {
-            return Err(SOLO_REFUSAL.into());
-        }
-        let name = super::reads::network_label(saved.network.name.as_deref());
-        let native = self.reviewed.is_some();
-        let computer: Computer = if let Some(json) = self.reviewed {
-            serde_json::from_str(&json).map_err(|_| "Invalid destination.")?
-        } else {
-            if !io::stderr().is_terminal() {
-                return Err(
-                    "Use a terminal to review the destination, or transfer a private invitation."
-                        .into(),
-                );
-            }
-            let theme = Theme::for_stderr();
-            let width = terminal_prose_width(true);
-            let mut check = remote::check_remote(self.destination.clone()).await?;
-            if !check.computer.installed {
-                let question = format!(
-                    "Install owc {} in {}:.local/bin for {}?",
-                    check.version, self.destination, check.computer.user
-                );
-                if !ask_confirm(&question, &theme)? {
-                    return Err("setup cancelled".into());
-                }
-                let mut expected = check.computer;
-                let request = remote::Request {
-                    computer: expected,
-                    name: String::new(),
-                    limits: Default::default(),
-                };
-                timeout(
-                    Duration::from_secs(300),
-                    Remote::prepare(remote::remote_command(&self.destination)?, &request, true),
-                )
-                .await
-                .map_err(|_| remote::LOST)??;
-                expected = request.computer;
-                expected.installed = true;
-                check = remote::check_remote(self.destination.clone()).await?;
-                if check.computer != expected {
-                    return Err("The destination changed. Check it again.".into());
-                }
-            }
-            write_stderr(&wrap_prose(
-                &format!(
-                    "Add {} as {} in {}/.local/share/owc. This sends your fleet secret over SSH and starts a new peer there.",
-                    self.destination, check.computer.user, check.computer.home
-                ),
-                width,
-            ));
-            confirm(
-                name,
-                &check.recommended.ok_or(remote::INVALID)?,
-                &mut self.limits,
-                "Add and start peer",
-                "the peer’s computer",
-                &theme,
-                width,
-            )?;
-            check.computer
-        };
-        if computer.ssh != self.destination
-            || self
-                .expected_peer
-                .is_some_and(|id| id != saved.peer.to_string())
-        {
-            return Err("The connection changed.".into());
-        }
-        let request = remote::Request {
-            computer,
-            name: String::new(),
-            limits: self.limits.amounts(),
-        };
-        timeout(Duration::from_secs(300), async {
-            let command = remote::remote_command(&self.destination)?;
-            let Some(remote) = Remote::prepare(command, &request, true).await? else {
-                return Ok(None);
-            };
-            let mut client = owc_control::Client::connect(folder).await.map_err(|e| e.to_string())?;
-            let current = client.check_target().await.map_err(|e| e.to_string())?;
-            if current.peer_id != saved.peer.to_string()
-                || current.fleet_id != saved.fleet_id.to_string()
-                || current.network_id != saved.network.id()
-                || current.removed.contains(&current.peer_id)
-            {
-                return Err("Not a current member of this fleet.".into());
-            }
-            let ticket = client.invite().await.map_err(|e| e.to_string())?;
-            let invitation = Network::fleet_invitation(folder, &saved, &key, &ticket)?;
-            let peer = remote.join(&invitation).await?;
-            if peer.network_id != current.network_id
-                || peer.fleet_id.as_ref() != Some(&current.fleet_id)
-                || current.fleet_ids.contains_key(&peer.peer_id)
-                || peer.state != PeerState::Running
-            {
-                return Err("Could not confirm the new peer. Check its identity and state before continuing.".into());
-            }
-            Ok(Some(if native {
-                peer.peer_id
-            } else {
-                format!(
-                    "{} Added peer {} to {name}. Looking for other peers.",
-                    Theme::for_stdout().ok("✓"),
-                    short_id(&peer.peer_id)
-                )
-            }))
-        }).await.map_err(|_| remote::LOST)?
-    }
+    #[arg(long, hide = true, requires = "yes")]
+    again: bool,
+    #[arg(skip)]
+    quiet: bool,
 }
 
 fn render_config(theme: &Theme) -> RenderConfig<'static> {
@@ -333,7 +210,7 @@ fn edit(
     Ok(())
 }
 
-fn confirm(
+pub(super) fn confirm(
     name: &str,
     recommended: &Contribution,
     limits: &mut Limits,
@@ -413,6 +290,19 @@ fn confirm(
 }
 
 impl Start {
+    pub fn quiet(limits: Limits) -> Self {
+        Self {
+            yes: true,
+            no_start: false,
+            replace: false,
+            limits,
+            review: false,
+            reviewed: None,
+            again: false,
+            quiet: true,
+        }
+    }
+
     pub async fn create(
         self,
         data: &Path,
@@ -509,9 +399,6 @@ impl Start {
             return Err("the setup details changed; review again".into());
         }
         if self.reviewed.is_some() {
-            if self.limits.disk_bytes.is_none() && recommended.disk_bytes.is_some() {
-                return Err("the setup details changed; review again".into());
-            }
             for (limit, max) in [
                 (self.limits.cpu_millicores, recommended.cpu_millicores),
                 (self.limits.memory_bytes, recommended.memory_bytes),
@@ -555,7 +442,7 @@ impl Start {
             )?;
         }
         let existing_limits = Limits::read(&folder).unwrap_or_default();
-        if self.yes && self.reviewed.is_none() {
+        if self.yes {
             self.limits.cpu_millicores = self
                 .limits
                 .cpu_millicores
@@ -604,7 +491,7 @@ impl Start {
                 )
             })?
         };
-        if self.reviewed.is_some() {
+        if self.quiet || self.reviewed.is_some() {
             return Ok(Some(saved.peer.to_string()));
         }
         if let Some(output) = result {
@@ -649,9 +536,20 @@ impl Start {
             rpassword::prompt_password("Paste invitation (hidden): ")
                 .map_err(|_| "could not read the invitation")?
         };
-        let ticket = ticket.trim();
+        self.join_with(data, data_flag, ticket.trim(), backup, existing)
+            .await
+    }
+
+    pub async fn join_with(
+        self,
+        data: &Path,
+        data_flag: Option<&Path>,
+        ticket: &str,
+        backup: Option<PathBuf>,
+        existing: Option<Found>,
+    ) -> Result<Option<String>, String> {
         let mut joined = Network::join(ticket)?;
-        if !self.review && self.reviewed.is_none() {
+        if !self.review && !self.quiet && self.reviewed.is_none() {
             let theme = Theme::for_stderr();
             write_stderr(&format!("{} Invitation read", theme.ok("✓")));
         }
@@ -706,21 +604,28 @@ impl Start {
         if let Some(current) = existing
             .as_ref()
             .and_then(|found| found.same_network(&network.id()))
+            && !self.again
         {
             return Err(format!(
                 "this computer’s peer is already in {current}; start it with `owc peer start`"
             ));
         }
-        let migrating_solo =
-            !solo && !self.replace && existing.as_ref().is_some_and(Found::is_solo);
-        if migrating_solo && staged_dir(data).try_exists().map_err(|e| e.to_string())? {
+        let moving = !solo
+            && !self.replace
+            && existing.as_ref().is_some_and(|found| {
+                found.is_solo() || (action != "create" && found.is_readable())
+            });
+        if moving && staged_dir(data).try_exists().map_err(|e| e.to_string())? {
             return Err(
-                "a previous solo import is still in progress; wait for it to finish before joining another network"
+                "this computer is still moving its pages from the last network; try again when it finishes"
                     .into(),
             );
         }
+        let set_aside =
+            !self.replace && existing.as_ref().is_some_and(|found| !found.is_readable());
         if let Some(found) = &existing
-            && !migrating_solo
+            && !moving
+            && !set_aside
             && self.yes
             && !self.replace
         {
@@ -735,12 +640,12 @@ impl Start {
         };
         let recommended = Limits::recommended(data);
         if self.review {
-            let replaces = if migrating_solo {
+            let replaces = if moving || set_aside {
                 None
             } else {
                 existing.as_ref().map(Found::json)
             };
-            let migrates_solo = existing.as_ref().filter(|_| migrating_solo).map(|found| {
+            let moves = existing.as_ref().filter(|_| moving).map(|found| {
                 json!({
                     "archiveFiles": found.archive_files(),
                     "archiveBytes": found.archive_bytes(),
@@ -753,7 +658,7 @@ impl Start {
                     "recommended": recommended,
                     "fingerprint": fingerprint.to_string(),
                     "replaces": replaces,
-                    "migratesSolo": migrates_solo,
+                    "moves": moves,
                 })
                 .to_string(),
             ));
@@ -766,7 +671,7 @@ impl Start {
             return Err("the setup details changed; review again".into());
         }
         if self.reviewed.is_some() {
-            if self.limits.disk_bytes.is_none() && recommended.disk_bytes.is_some() {
+            if !moving && self.limits.disk_bytes.is_none() && recommended.disk_bytes.is_some() {
                 return Err("the setup details changed; review again".into());
             }
             for (limit, max) in [
@@ -803,15 +708,15 @@ impl Start {
                 wrap_prose(summary, width)
             ));
             if let Some(found) = &existing {
-                if migrating_solo {
+                if moving {
                     write_stderr(&format!(
                         "\n{}",
                         stderr_theme.muted(wrap_prose(
-                            "Your captures and saved views will automatically move into this network. Crawl history won’t transfer.",
+                            "The pages your computers fetched and your saved views will move into this network. Pages other people fetched stay behind. Crawl history won’t transfer.",
                             width
                         ))
                     ));
-                } else {
+                } else if !set_aside {
                     write_stderr(&format!(
                         "\n{}",
                         stderr_theme.warn(wrap_prose(&found.describe(), width))
@@ -836,6 +741,24 @@ impl Start {
                 width,
             )?;
         }
+        if moving && self.yes {
+            let kept = Limits::read(&folder).unwrap_or_default();
+            let within = |limit: Option<u64>, max: Option<u64>| {
+                limit.filter(|n| *n > 0 && max.is_some_and(|max| *n <= max))
+            };
+            self.limits.cpu_millicores = self
+                .limits
+                .cpu_millicores
+                .or(within(kept.cpu_millicores, recommended.cpu_millicores));
+            self.limits.memory_bytes = self
+                .limits
+                .memory_bytes
+                .or(within(kept.memory_bytes, recommended.memory_bytes));
+            self.limits.disk_bytes = self
+                .limits
+                .disk_bytes
+                .or(within(kept.disk_bytes, recommended.disk_bytes));
+        }
         if let Some(cap) = self.limits.disk_bytes {
             if recommended.disk_bytes.is_none_or(|rec| cap > rec) {
                 return Err("storage limit exceeds the recommended contribution".into());
@@ -846,21 +769,18 @@ impl Start {
         if !self.no_start {
             check_socket_path(&folder).map_err(|e| e.to_string())?;
         }
-        let saved = if migrating_solo {
+        let saved = if moving {
             let found = existing.as_ref().unwrap();
             let setup_lock = replace::lock_setup(data)?;
             let staged = staged_dir(data);
             if staged.try_exists().map_err(|e| e.to_string())? {
                 return Err(
-                    "a previous solo import is still in progress; wait for it to finish before joining another network"
+                    "this computer is still moving its pages from the last network; try again when it finishes"
                         .into(),
                 );
             }
             let lock = replace::stop_and_lock(data, found).await?;
             let (source_saved, _) = Membership::load(&folder)?;
-            if !source_saved.solo {
-                return Err("the data folder changed since the review; review again".into());
-            }
             let stage = tempfile::Builder::new()
                 .prefix(replace::STAGE_PREFIX)
                 .permissions(fs::Permissions::from_mode(0o700))
@@ -873,10 +793,11 @@ impl Start {
             }
             .map_err(|e| e.to_string())?;
             drop(lock);
-            seal_solo_store(&folder)?;
-            let manifest = SoloImportManifest {
+            seal_store(&folder)?;
+            let manifest = MoveManifest {
                 source_peer: source_saved.peer,
                 source_network_id: source_saved.network.network_id(),
+                source_fleet_id: Some(source_saved.fleet_id),
                 target_peer: target_saved.peer,
                 target_network_id: target_saved.network.network_id(),
                 target_fleet_id: target_saved.fleet_id,
@@ -896,7 +817,7 @@ impl Start {
                 renameat_with(CWD, &stage_path, CWD, &folder, RenameFlags::NOREPLACE)
             {
                 let _ = fs::rename(&staged, &folder);
-                let _ = owc::solo_import::remove_manifest(&folder);
+                let _ = owc::moving::remove_manifest(&folder);
                 let _ = fs::remove_dir_all(&stage_path);
                 let _ = File::open(data).and_then(|dir| dir.sync_all());
                 return Err(format!("could not install joined peer: {error}"));
@@ -920,7 +841,7 @@ impl Start {
                 None => network.initialise(stage.path()),
             }
             .map_err(|e| e.to_string())?;
-            replace::install(data, existing.as_ref(), Some(stage)).await?;
+            replace::install(data, existing.as_ref(), Some(stage), set_aside).await?;
             drop(setup_lock);
             saved
         };
@@ -957,7 +878,7 @@ impl Start {
             };
             super::run_peer_start(data, peers).await.map_err(|e| format!("peer created; check `owc status` and use `owc peer start` if stopped, not setup: {e}"))?
         };
-        if self.reviewed.is_some() {
+        if self.quiet || self.reviewed.is_some() {
             return Ok(Some(saved.peer.to_string()));
         }
         if let Some(output) = result {
@@ -1000,6 +921,8 @@ mod tests {
             limits: Limits::default(),
             review: false,
             reviewed: None,
+            again: false,
+            quiet: false,
         };
         let joined = Joined {
             network: Network::create(None, Protection::default()).unwrap(),

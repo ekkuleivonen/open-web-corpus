@@ -6,15 +6,15 @@ export function connectionState(target: Target | null, status: NetworkStatus | u
     const message = String(error);
     if (message.includes("control protocol mismatch"))
       return message.includes("update this client") ? "update-app" : "update-peer";
-    return target.ssh ? "ssh-error" : "local-error";
+    return "local-error";
   }
   if (!status) return "connecting";
   if (status.confirm) return "confirm";
-  if (!status.peer) return target.ssh ? "remote-stopped" : "local-stopped";
+  if (!status.peer) return "local-stopped";
   return "workspace";
 }
 
 export function connectionLabel(state: ReturnType<typeof connectionState>) {
-  if (state === "workspace") return "Connected";
-  return state === "connecting" ? "Connecting" : "Disconnected";
+  if (state === "workspace") return "Running";
+  return state === "connecting" ? "Opening…" : "Not running";
 }

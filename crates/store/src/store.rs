@@ -682,39 +682,6 @@ impl Store {
         SignedCapture::prepare(&self.key, record, body, document)
     }
 
-    pub fn imported_capture_id(
-        &self,
-        original: &CaptureRecord,
-        follows: Option<[u8; 32]>,
-    ) -> [u8; 32] {
-        let mut record = original.clone();
-        record.version = 2;
-        record.peer = (*self.key.public().as_bytes()).into();
-        record.fleet_id = (*self.fleet.fleet_id.as_bytes()).into();
-        record.network_id = self.fleet.network_id.into();
-        record.fleet_signature = self.fleet.signature.to_bytes().into();
-        record.follows = follows.map(Into::into);
-        crate::record::sha256(&record.encode())
-    }
-
-    pub fn re_sign_capture(
-        &self,
-        original: &SignedCapture,
-        follows: Option<[u8; 32]>,
-    ) -> io::Result<SignedCapture> {
-        let mut record = original.record.clone();
-        record.follows = follows.map(Into::into);
-        record.fleet_id = (*self.fleet.fleet_id.as_bytes()).into();
-        record.network_id = self.fleet.network_id.into();
-        record.fleet_signature = self.fleet.signature.to_bytes().into();
-        SignedCapture::prepare(
-            &self.key,
-            record,
-            original.body.clone(),
-            original.document.clone(),
-        )
-    }
-
     pub fn record_response(
         &mut self,
         segment: &Segment,
@@ -1434,6 +1401,13 @@ impl Store {
             sync_dir(location.parent().unwrap())?;
         }
         Ok(())
+    }
+
+    pub fn sites_held(&self) -> usize {
+        self.archive_sites
+            .iter()
+            .filter(|site| self.has_site(site) && !self.transient(site))
+            .count()
     }
 
     pub fn following(&self, site: &str) -> bool {

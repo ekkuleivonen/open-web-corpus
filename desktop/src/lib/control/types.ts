@@ -38,7 +38,7 @@ export type BrowserCheck = {
   allowNoSandbox: boolean;
 };
 
-export type SoloImportStatus = {
+export type MoveStatus = {
   imported: number;
   total: number;
   bytesRemaining: number;
@@ -59,11 +59,11 @@ export type PeerStatus = {
   browser: BrowserCheck | null;
   softwareVersion?: string | null;
   solo?: boolean;
-  soloImport?: SoloImportStatus | null;
+  moving?: MoveStatus | null;
 };
 
 export type Target = { ssh: string | null; data: string | null };
-export type Connection = { target: Target; peerId: string };
+export type Connection = { target: Target; peerId: string; pending?: Pending; name?: string };
 
 export type Choices = { generation: number; selected: Target | null; saved: Connection[] };
 
@@ -221,21 +221,6 @@ export type LogEntry = {
   fields: Record<string, string | number> & { timestamp: string; level: string; message: string; took_ms?: number };
 };
 
-export type RemoteCheck = {
-  computer: { ssh: string; user: string; home: string; arch: string; boot: string; installed: boolean };
-  cores: number;
-  memoryMb: number;
-  storageMb: number;
-  version: string;
-  recommended: Contribution | null;
-};
-
-export type FirstPeer = {
-  computer: RemoteCheck["computer"];
-  name: string;
-  limits: Limits;
-};
-
 export type UpdateReview = {
   installed: { ssh: string; data: string; boot: string; user: string; home: string; version: string; protocol: number | null; peer: PeerEntry | null };
   proposed: string;
@@ -246,9 +231,8 @@ export type UpdateReview = {
 export type Limits = Partial<Pick<Contribution, "cpu_millicores" | "memory_bytes" | "disk_bytes">>;
 export type SetupInput = {
   source: { create: string } | { paste: string } | { file: string };
-  recovery?: string;
 };
-export type MigratesSolo = {
+export type Moves = {
   archiveFiles: number;
   archiveBytes: number;
 };
@@ -258,7 +242,7 @@ export type SetupReview = {
   fingerprint: string;
   recommended: Contribution;
   replaces: Replaces | null;
-  migratesSolo?: MigratesSolo | null;
+  moves?: Moves | null;
 };
 export type Replaces = {
   kind: "older" | "unreadable" | "peer";
@@ -315,5 +299,17 @@ export type Edit = Record<keyof Limits, "Keep" | "Recommended" | { At: number }>
 export type Operation = "Inspect" | { Rename: Profile } | { Edit: Edit };
 export type FleetReply = { Details: PeerDetails } | "Unreachable" | "Rejected" | "UnsupportedProtocol" | { Failed: string };
 export type RemoteAction = "start" | "stop" | "restart" | "update";
-export type ClipboardStatus = { active: boolean; remainingMs: number; ttlMs: number; clearError: string | null };
-export type ClearOutcome = "cleared" | "alreadyChanged" | "idle";
+export type Pending = "move" | "remove";
+export type SignIn =
+  | { state: "ready" }
+  | { state: "trust"; key: string }
+  | { state: "password"; wrong: boolean }
+  | { state: "passphrase"; wrong: boolean };
+export type ComputerReview = {
+  computer: { ssh: string; hostname: string; installed: boolean };
+  cores: number;
+  storageMb: number;
+  preparation: "install" | "update" | "ready";
+  peer: PeerEntry | null;
+  direction: "already" | "here" | "there" | "ask";
+};

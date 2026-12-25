@@ -18,6 +18,7 @@ import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
 import type { AgentOutputs, OutputCrawlEntry } from "@/features/agent/state";
+import type { VisualKind } from "@/features/agent/visual-spec";
 import { control, type Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 
@@ -32,7 +33,7 @@ export type OutputsIslandProps = {
   onToggleCrawlWatch: (itemId: string) => void;
 };
 
-function VisualKindIcon({ kind }: { kind: "chart" | "map" | "table" }) {
+function VisualKindIcon({ kind }: { kind: VisualKind }) {
   if (kind === "map") return <Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
   if (kind === "table") return <Table2 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
   return <BarChart3 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;

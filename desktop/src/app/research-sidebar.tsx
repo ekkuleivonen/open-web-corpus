@@ -4,7 +4,6 @@ import {
   PinOff,
   Plus,
   ScrollText,
-  Server,
   Waypoints,
   Workflow,
   X,
@@ -38,7 +37,6 @@ const OPERATIONAL_ITEMS: readonly {
 }[] = [
   { view: "crawls", label: "Crawls", key: "4", icon: Workflow },
   { view: "views", label: "Views", key: "8", icon: Layers },
-  { view: "peer", label: "My fleet", key: "5", icon: Server },
   { view: "logs", label: "Logs", key: "6", icon: ScrollText },
   { view: "network", label: "Network", key: "7", icon: Waypoints },
 ];

@@ -124,10 +124,9 @@ async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     let info = details(&desktop, &server, edit(Limit::Recommended)).await;
     assert_eq!(info.limits.unwrap().memory_bytes, None);
     assert_eq!(info.limits.unwrap().cpu_millicores, Some(1));
-    assert_eq!(
-        details(&laptop, &laptop, Operation::Inspect).await.profile,
-        Profile::default()
-    );
+    let unnamed = details(&laptop, &laptop, Operation::Inspect).await.profile;
+    assert_eq!(unnamed.icon, Profile::default().icon);
+    assert!(!unnamed.name.is_empty());
     Ok(())
 }
 

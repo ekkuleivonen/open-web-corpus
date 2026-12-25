@@ -10,19 +10,19 @@ import {
   isBlankBrowse,
   researchElementId,
 } from "@/app/research-state";
-import { setupIntent } from "@/app/session";
+import { openDialog } from "@/features/computers/list";
+import { joiningIn } from "@/app/session";
 import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import {
   CorpusTelemetry,
   HOSTS_OVERVIEW_SQL,
-  StartPageMark,
   buildBrowseCorpusChips,
   useStartPageCorpus,
 } from "@/components/start-page-corpus";
+import { StartPageMark } from "@/components/start-page-mark";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { useChangeConnection } from "@/features/network/queries";
-import { control, type Scope } from "@/lib/control";
+import { type Scope } from "@/lib/control";
 import { isMac, shortcut } from "@/lib/native";
 import { detectUrlCandidate, formatCoverage } from "./history";
 import { OmniboxInput } from "./omnibox";
@@ -203,7 +203,6 @@ function BrowseContent({
   const toolbarInputRef = useRef<HTMLInputElement | null>(null);
   const corpus = useStartPageCorpus(scope, active && blank);
   const liveChips = buildBrowseCorpusChips(corpus);
-  const changeConnection = useChangeConnection();
   const isSinglePeerNetwork = !corpus.solo && corpus.boardPeers !== null && corpus.boardPeers <= 1;
 
   useEffect(() => {
@@ -389,20 +388,20 @@ function BrowseContent({
                     {isSinglePeerNetwork && (
                       <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
                         <UserPlus className="size-3.5 text-info-foreground" />
-                        <span>Running on this computer only.</span>
+                        <span>Running on one computer only.</span>
                         <button
                           type="button"
-                          onClick={() => openOperational("network")}
+                          onClick={() => openDialog.set({ add: null })}
                           className="font-medium text-info-foreground hover:underline"
                         >
-                          Add a peer for backups & faster crawls
+                          Add another for backups & faster crawls
                         </button>
                         <span aria-hidden className="text-border">·</span>
                         <button
                           type="button"
                           onClick={() => {
-                            setupIntent.set("join");
-                            changeConnection.mutate(() => control.selectConnection(null));
+                            joiningIn.set(scope.generation);
+                            openOperational("network");
                           }}
                           className="hover:text-foreground hover:underline"
                         >
