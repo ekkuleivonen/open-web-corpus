@@ -167,7 +167,13 @@ where
         pause_indexing,
         fleet_auto_update,
     } = options;
-    let (saved, key, mut store) = Membership::open_store(&data)?;
+    let peer = Arc::new(std::sync::OnceLock::<Arc<crate::replication::Replication>>::new());
+    let clock = peer.clone();
+    let (saved, key, mut store) = Membership::open_store_with_clock(&data, move || {
+        clock
+            .get()
+            .map_or(SystemTime::UNIX_EPOCH, |peer| peer.archive_now())
+    })?;
     let peer_id = store.peer().to_string();
     let max_age = saved.network.protection.max_age();
     let solo = saved.solo;
@@ -185,7 +191,10 @@ where
     };
     let readers = Readers::new();
     let replication = discovery.replication.clone();
+    peer.set(replication.clone()).unwrap();
+    let clock = replication.clone();
     let policy = RowsPolicy {
+        now: Box::new(move || clock.archive_now()),
         max_age,
         pause_indexing,
         ..replication.rows_policy()
@@ -292,15 +301,7 @@ where
     let exchange = discovery.exchange(&data);
     let mut replicate = Box::pin(discovery.replicate());
     let mut reporting = Box::pin(async {
-        let _ = discovery
-            .replication
-            .browser
-            .subscribe()
-            .wait_for(|check| {
-                check.checked_at.is_some()
-                    && (check.clock_problem.is_none() || check.page.is_some())
-            })
-            .await;
+        discovery.replication.first_report_time().await;
         discovery.reporting().await
     });
     let mut sealing = Box::pin(seal_when_due(
@@ -557,19 +558,20 @@ async fn seal_when_due(
     mut due: watch::Receiver<Option<SystemTime>>,
     peer: &crate::replication::Replication,
 ) -> std::io::Error {
+    peer.first_report_time().await;
     let mut checked = None;
     loop {
         let next = *due.borrow_and_update();
         if let Some(when) = next {
             let limit = Duration::from_secs(30);
-            let wait = when.duration_since(SystemTime::now()).unwrap_or_default();
+            let wait = when.duration_since(peer.archive_now()).unwrap_or_default();
             let deferred = wait.is_zero() && checked == next;
             tokio::select! {
                 _ = due.changed() => continue,
                 _ = peer.board_matched.notified(), if deferred => {}
                 _ = tokio::time::sleep(if deferred { limit } else { wait.min(limit) }) => {}
             }
-            checked = (when <= SystemTime::now()).then_some(when);
+            checked = (when <= peer.archive_now()).then_some(when);
             let store = Arc::clone(&store);
             match tokio::task::spawn_blocking(move || store.seal_due()).await {
                 Ok(Ok(())) => {

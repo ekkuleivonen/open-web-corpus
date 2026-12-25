@@ -130,8 +130,16 @@ impl Membership {
     }
 
     pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
+        Self::open_store_with_clock(dir, std::time::SystemTime::now)
+    }
+
+    pub fn open_store_with_clock(
+        dir: &Path,
+        now: impl Fn() -> std::time::SystemTime + Send + 'static,
+    ) -> Result<(Self, SecretKey, Store), String> {
         let (saved, key) = Self::load(dir)?;
         let policy = ArchivePolicy {
+            now: Box::new(now),
             max_age: saved.network.protection.max_age(),
             ..Default::default()
         };

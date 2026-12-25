@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 import os
 import time
@@ -113,29 +114,40 @@ class OneWrongClock(BoardWorld):
         del settings["services"]["server"]["environment"]["LD_PRELOAD"]
         for peer in self.peers:
             env = settings["services"][peer]["environment"]
-            if peer != self.peers[0]:
-                del env["LD_PRELOAD"]
-            page = f"http://{self.server_address}:8090/"
-            env["OWC_TEST_CHECK_PAGES"] = f"{page},http://size.test:8090/"
+            self.set_clock(peer, 0)
+            env["FAKETIME_TIMESTAMP_FILE"] = f"/clock/{peer}"
+            page = f"http://{self.server_address}:8081/"
+            env["OWC_TEST_CHECK_PAGES"] = f"{page},http://size.test:8081/"
         return settings
+
+    def set_clock(self, peer, hours):
+        pending = self.clock / "next-offset"
+        pending.write_text(f"+{hours * 3600}\n")
+        pending.replace(self.clock / peer)
 
 
 class ClockCheck(WorldTest):
     world = OneWrongClock(peers=0, open_peers=3, auto_start=False)
 
+    problem = "This computer's clock is 26 hours ahead. Set it to the right time."
+
+    def start(self, peers):
+        world = self.world
+        a, *others = peers
+        world.owc(a, "network", "create", "--yes", "--no-start", "--report-stay-up-seconds", "86400",
+                  "--site-requests-per-second", "1")
+        world.owc(a, "peer", "start")
+        for peer in others:
+            world.join(peer, world.owc(a, "network", "invite").strip(), "--no-start")
+            world.owc(peer, "peer", "start")
+        return self.board(peers)
+
     def test_a_locked_peer_stays_on_the_board_and_keeps_the_saved_board(self):
         world = self.world
         a, b, c = world.peers
-        run("docker", "exec", "--detach", world.container("server"), "python3", "-m", "http.server",
-            "8090", "--directory", "/tmp")
-        world.owc(a, "network", "create", "--yes", "--no-start", "--report-stay-up-seconds", "86400")
-        world.owc(a, "peer", "start")
-        for peer in (b, c):
-            world.join(peer, world.owc(a, "network", "invite").strip(), "--no-start")
-            world.owc(peer, "peer", "start")
-        self.board(world.peers)
+        board = self.start(world.peers)
         identity = json.loads(world.owc(a, "status", "--json"))["peer"]["peerId"]
-        problem = "This computer's clock is 26 hours ahead. Set it to the right time."
+        problem = self.problem
 
         def locked(peer):
             deadline = time.monotonic() + 90
@@ -148,7 +160,7 @@ class ClockCheck(WorldTest):
                     return
                 self.assertLess(time.monotonic(), deadline, view)
 
-        world.advance(26 * 3600)
+        world.set_clock(a, 26)
         for peer in world.peers:
             locked(peer)
         for args in (["sql", "SELECT 1"], ["query", "terms"], ["crawl", "http://size.test/terms", "--limit", "1"]):
@@ -156,16 +168,44 @@ class ClockCheck(WorldTest):
             self.assertNotEqual(code, 0)
             self.assertIn(problem, message)
         self.assertIn("3 of 3 peers answered", world.owc(b, "sql", "SELECT count(*) FROM captures"))
+        ranks = self.ranking(a, board, [f"site-{i}.test" for i in range(40)])
+        site = next(site for site, peers in ranks.items() if peers[0] == identity)
+        world.owc(b, "crawl", f"http://{site}/", "--limit", "1")
+        chunks = run("docker", "exec", world.container(a), "find", "/root/.local/share/owc/peer/archive",
+                     "-name", "open-*.warc.gz", "-printf", "%f\n").splitlines()
+        self.assertTrue(chunks)
+        for chunk in chunks:
+            self.assertLess(abs(int(chunk[5:-8]) / 1e9 - time.time()), 300)
         world.owc(b, "peer", "stop")
         world.owc(c, "peer", "stop")
         world.owc(a, "peer", "stop")
+        path = "/root/.local/share/owc/peer/board.json"
+        saved = run("docker", "exec", world.container(a), "cat", path)
+        world.set_rules(a, "table ip owc_cut {\n chain offline { type filter hook output priority -10; "
+                           f"ip daddr {world.server_address} reject; }}\n}}\n")
+        world.owc(a, "peer", "start")
+        deadline = time.monotonic() + 45
+        while not json.loads(world.owc(a, "status", "--json"))["peer"]["browser"]["checkedAt"]:
+            self.assertLess(time.monotonic(), deadline)
+        self.assertEqual(len(json.loads(world.owc(a, "board", "--json"))["board"]), 3)
+        world.owc(a, "peer", "stop")
+        self.assertEqual(run("docker", "exec", world.container(a), "cat", path), saved)
+        world.set_rules(a, "")
         world.owc(a, "peer", "start")
         locked(a)
         counter = run("docker", "exec", world.container(a), "cat", "/root/.local/share/owc/peer/peer-report-counter.json")
         self.assertLess(abs(int(counter) / 1_000_000 - time.time()), 300)
         world.owc(b, "peer", "start")
         world.owc(c, "peer", "start")
-        world.advance(-26 * 3600)
+        world.set_clock(a, 0)
         self.board(world.peers)
         world.owc(a, "crawl", "http://size.test/terms", "--limit", "1")
-        self.wait_for_count(a, "SELECT count(*) FROM captures", 1, 30)
+        self.wait_for_count(a, "SELECT count(*) FROM captures", 2, 30)
+        self.check_dates(a, 2)
+
+    def check_dates(self, peer, minimum):
+        answer = self.world.owc(peer, "sql", "SELECT observed_at FROM captures")
+        dates = [datetime.fromisoformat(line).timestamp() for line in answer.splitlines()[1:-1]]
+        self.assertGreaterEqual(len(dates), minimum)
+        for date in dates:
+            self.assertLess(abs(date - time.time()), 300)

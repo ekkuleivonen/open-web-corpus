@@ -609,6 +609,9 @@ impl Replication {
 
     pub(super) fn no_answer(&self, id: EndpointId, counter: Option<u64>) {
         let Some(counter) = counter else { return };
+        if !self.time_confirmed() && self.browser.borrow().page.is_none() {
+            return;
+        }
         let at = self.report_time();
         let mut reports = self.current_reports(at);
         let own = self.endpoint.id();

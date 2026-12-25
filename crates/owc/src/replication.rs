@@ -122,9 +122,25 @@ impl fmt::Debug for Replication {
 }
 
 impl Replication {
+    pub(crate) fn archive_now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH + self.report_now()
+    }
+
     pub(crate) fn browser_check(&self) -> owc_control::BrowserCheck {
         drop(self.read_clock());
         self.browser.borrow().clone()
+    }
+
+    pub(crate) async fn first_report_time(&self) {
+        let resuming = self.own_peer_report().is_some();
+        let _ = self
+            .browser
+            .subscribe()
+            .wait_for(|check| {
+                check.page.is_some()
+                    || (!resuming && check.checked_at.is_some() && check.clock_problem.is_none())
+            })
+            .await;
     }
 
     pub(crate) async fn first_browser_check(&self) {
