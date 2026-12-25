@@ -190,6 +190,38 @@ async fn ranked_peers(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archiver_newly_assigned_its_own_tables_is_not_ready_for_index() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (peers, board) = ranked_peers(&network, &lookup, SITE).await?;
+    let peer = &peers[0];
+    let service = &peer.service;
+    let store = peer.attach()?;
+    let capture = prepare_capture(&store, TERMS, 1);
+    store.with_store(|s| {
+        s.archive_group(&[capture])?;
+        s.seal_site(SITE)
+    })?;
+    service.keep.refresh(board);
+    assert!(!service.keep.indexers(SITE).contains(&peer.id()));
+    let running = service.run();
+    tokio::pin!(running);
+    assert!(futures::poll!(&mut running).is_pending());
+    service.keep.refresh(offers(&[peer.id()]));
+    let check = async {
+        while !service.keep.copying()[1] {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(service.keep.copying(), [false, true]);
+        Ok(())
+    };
+    tokio::select! {
+        _ = running => unreachable!(),
+        result = timeout(Duration::from_secs(5), check) => result?,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();

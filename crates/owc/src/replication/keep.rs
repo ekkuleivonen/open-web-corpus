@@ -930,12 +930,13 @@ impl Keep {
         }
     }
 
-    async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
+    async fn reconcile(
+        &self,
+        peer: &Replication,
+        only: Option<EndpointId>,
+        previous: Option<View>,
+    ) {
         peer.reconcile_segments(only).await;
-        self.reconcile_files(peer, only).await;
-    }
-
-    async fn reconcile_files(&self, peer: &Replication, only: Option<EndpointId>) {
         let Ok(writer) = peer.archive_writer() else {
             return;
         };
@@ -944,6 +945,7 @@ impl Keep {
             s.segments()
         });
         drop(writer);
+        let previous = previous.as_ref();
         stream::iter(sites)
             .for_each_concurrent(8, |segment| async move {
                 let site = segment.site;
@@ -953,7 +955,8 @@ impl Keep {
                 let name = site.clone();
                 let view = self.view.subscribe();
                 let own = peer.endpoint.id();
-                let Ok(Ok(Some((holders, open, local)))) = blocking(move || {
+                let previous = previous.cloned();
+                let Ok(Ok(Some((holders, open, local, build)))) = blocking(move || {
                     let board = view.borrow();
                     let ranks = holders(&board, &name);
                     writer.with_store(|s| -> io::Result<_> {
@@ -970,13 +973,26 @@ impl Keep {
                                 s.seal_site(&name)?;
                             }
                         }
-                        Ok(Some((ranks, s.open_chunk(&name), !s.following(&name))))
+                        let build = previous.is_some_and(|old| {
+                            !s.indexed(&name)
+                                && board.indexes(&name).contains(&own)
+                                && !old.indexes(&name).contains(&own)
+                        });
+                        Ok(Some((
+                            ranks,
+                            s.open_chunk(&name),
+                            !s.following(&name),
+                            build,
+                        )))
                     })
                 })
                 .await
                 else {
                     return;
                 };
+                if build {
+                    peer.start_copying(&site, false, true);
+                }
                 self.announcements.split.push(&site);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
@@ -1032,17 +1048,21 @@ impl Keep {
         let mut view = self.view.subscribe();
         let mut connected = BTreeSet::new();
         let mut work = stream::FuturesUnordered::new();
-        work.push(self.reconcile(peer, None));
+        let mut previous = view.borrow().clone();
+        work.push(self.reconcile(peer, None, None));
         loop {
             tokio::select! {
                 Some(())=work.next()=>(),
                 _= &mut announce => return,
-                Ok(())=view.changed()=>work.push(self.reconcile(peer,None)),
+                Ok(()) = view.changed() => {
+                    let old = std::mem::replace(&mut previous, view.borrow_and_update().clone());
+                    work.push(self.reconcile(peer, None, Some(old)));
+                }
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().ids().collect();
                     for id in current.difference(&connected) {
                         self.dispatch_changed.notify_one();
-                        work.push(self.reconcile(peer,Some(*id)));
+                        work.push(self.reconcile(peer,Some(*id),None));
                     }
                     connected=current;
                 }
