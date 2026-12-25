@@ -406,10 +406,12 @@ impl Replication {
             if state.end.is_some() || matches!(activity, Activity::Collecting) {
                 return Some((state, activity));
             }
-            if newest
-                .as_ref()
-                .is_none_or(|(old, _)| state.priority(&ranks) > old.priority(&ranks))
-            {
+            if newest.as_ref().is_none_or(|(old, previous)| {
+                state.priority(&ranks) > old.priority(&ranks)
+                    || (state == *old
+                        && matches!(previous, Activity::Idle)
+                        && matches!(activity, Activity::Waiting(_)))
+            }) {
                 newest = Some((state, activity));
             }
         }

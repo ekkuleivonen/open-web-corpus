@@ -1213,3 +1213,37 @@ async fn a_late_indexer_reply_can_arrive_after_a_finished_crawl_leaves_the_list(
     assert!(service.crawls.saved_status("example.com/news").is_ok());
     Ok(())
 }
+
+#[tokio::test]
+async fn equal_copies_prefer_a_waiting_dispatcher_and_losing_contact_clears_its_reason()
+-> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    let state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(&b).await?, Some(state));
+    b.service.dispatch.activity.lock().unwrap().insert(
+        (SITE.into(), NAME.into()),
+        crate::replication::dispatch::Activity::Waiting(owc_crawl::Waiting::Memory {
+            needed: 1152 << 20,
+            available: 512 << 20,
+        }),
+    );
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.disconnected(key);
+    c.service.follow_crawl(key).await;
+    let status = c.service.crawls.saved_status(key)?;
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("waiting for memory (1152 MiB needed, 512 MiB available to fetch)")
+    );
+    c.service.keep.refresh(Vec::new());
+    c.service.follow_crawl(key).await;
+    let status = c.service.crawls.saved_status(key)?;
+    assert_eq!(status.reason.as_deref(), Some("waiting for a dispatcher"));
+    assert!(status.last_known && status.ready_last_known);
+    Ok(())
+}

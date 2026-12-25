@@ -442,6 +442,7 @@ impl Replication {
             return;
         };
         entry.last_known = entry.summary.ended.is_none();
+        entry.waiting = None;
         if let Some((state, activity)) = state {
             let tally = state.checkpoint.tally();
             entry.waiting = match activity {
