@@ -2572,7 +2572,14 @@ async fn a_start_posts_a_sketch_of_what_the_peer_holds_or_held_in_the_last_three
     let site = &sites[0];
     store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
     set_time(at + 100);
+    let file = dir.path().join(HELD);
+    std::fs::remove_file(&file)?;
+    std::fs::create_dir_all(file.join("blocked"))?;
     assert_eq!(service.archive_sketch(), sketch(&held));
+    assert_eq!(service.archive_sketch(), sketch(&held), "nothing was saved");
+    std::fs::remove_dir_all(&file)?;
+    assert_eq!(service.archive_sketch(), sketch(&held));
+    assert!(std::fs::read_to_string(&file)?.contains(site));
     set_time(at + 99 + FRESH);
     assert_eq!(service.archive_sketch(), sketch(&held));
     set_time(at + 100 + FRESH);

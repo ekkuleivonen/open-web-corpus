@@ -687,10 +687,13 @@ impl Replication {
             }
         }
         let path = self.dir.join(HELD);
-        let mut held = Held::default();
-        (held.now, held.let_go) = disk::read(&path).unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot read which segments this peer held");
-            Default::default()
+        let mut held = self.held.lock().unwrap();
+        let held = held.get_or_insert_with(|| {
+            let (now, let_go) = disk::read(&path).unwrap_or_else(|error| {
+                tracing::warn!(%error, "cannot read which segments this peer held");
+                Default::default()
+            });
+            Held { now, let_go }
         });
         let time = self.report_time();
         let forget_after = time.confirmed.then(|| self.stay_up());
