@@ -122,6 +122,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex, Antigravity or Pi) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
 
+**Reasoning level** — How much a model thinks before it answers, such as low or high. Each **AI harness** says which levels each of its models offers. More thinking is slower and uses more of your allowance with the AI provider.
+
 **Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 
 **Search** — Finding pages by the words and phrases in their current capture, best matches first. SQL calls it as `search('…')`. **Query** uses it for plain text. Distinct from `LIKE`, which compares characters in every capture.

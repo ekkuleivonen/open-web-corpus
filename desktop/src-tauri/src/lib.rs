@@ -653,6 +653,7 @@ pub fn run() {
             agent::agent_start_sql_fix,
             agent::agent_send_sql_fix,
             agent::agent_prompt,
+            agent::agent_models,
             agent::agent_respond_permission,
             agent::agent_cancel_turn,
             agent::agent_close_session,

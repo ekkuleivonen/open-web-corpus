@@ -14,6 +14,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::{PI_HARNESS_ID, format_harness_error};
+use crate::models::{ModelChoice, ModelInfo};
 use crate::policy::{HarnessCapabilities, SessionPolicy, ToolPolicy};
 use crate::session::{
     CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, cancel_all_pending,
@@ -28,6 +29,7 @@ const APPROVAL_TITLE: &str = "owc-tool-call";
 const SERVER_SUFFIX: &str = "_app";
 const STATE_REQUEST: &str = "owc-state";
 const PROMPT_REQUEST: &str = "owc-prompt";
+const MODELS_REQUEST: &str = "owc-models";
 
 pub(crate) struct PiDriverConfig {
     pub cli: PathBuf,
@@ -51,6 +53,64 @@ fn send_confirmed(stdin_tx: &mpsc::UnboundedSender<String>, id: &Value, confirme
         stdin_tx,
         &json!({ "type": "extension_ui_response", "id": id, "confirmed": confirmed }),
     );
+}
+
+fn model_id(model: &Value) -> Option<String> {
+    Some(format!(
+        "{}/{}",
+        model["provider"].as_str()?,
+        model["id"].as_str()?
+    ))
+}
+
+fn read_models(data: &Value) -> Vec<ModelInfo> {
+    data["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let id = model_id(model)?;
+            let levels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+                .into_iter()
+                .filter(|level| match model["thinkingLevelMap"].get(level) {
+                    Some(sent) => sent.is_string(),
+                    None => !matches!(*level, "xhigh" | "max"),
+                })
+                .filter(|_| model["reasoning"] == true)
+                .map(str::to_owned)
+                .collect();
+            Some(ModelInfo {
+                name: model["name"].as_str().unwrap_or(&id).to_owned(),
+                is_default: false,
+                id,
+                levels,
+            })
+        })
+        .collect()
+}
+
+fn send_choice(
+    stdin_tx: &mpsc::UnboundedSender<String>,
+    choice: &ModelChoice,
+    start: &ModelChoice,
+) {
+    if let Some((provider, model)) = choice
+        .model
+        .as_ref()
+        .or(start.model.as_ref())
+        .and_then(|id| id.split_once('/'))
+    {
+        send_json(
+            stdin_tx,
+            &json!({ "type": "set_model", "provider": provider, "modelId": model }),
+        );
+    }
+    if let Some(level) = choice.level.as_ref().or(start.level.as_ref()) {
+        send_json(
+            stdin_tx,
+            &json!({ "type": "set_thinking_level", "level": level }),
+        );
+    }
 }
 
 fn session_tool(policy: &SessionPolicy, name: &str) -> Option<String> {
@@ -164,15 +224,20 @@ async fn drive(cfg: PiDriverConfig, ctx: DriverContext) -> Result<(), String> {
     let (stdin_tx, writer_task) = spawn_stdin_writer(child_stdin);
     let mut lines = BufReader::new(child_stdout).lines();
 
-    send_json(
-        &stdin_tx,
-        &json!({ "id": STATE_REQUEST, "type": "get_state" }),
-    );
+    for (id, request) in [
+        (MODELS_REQUEST, "get_available_models"),
+        (STATE_REQUEST, "get_state"),
+    ] {
+        send_json(&stdin_tx, &json!({ "id": id, "type": request }));
+    }
     let startup_deadline = tokio::time::Instant::now() + cfg.startup_timeout;
     let cancelled = Arc::new(AtomicBool::new(false));
     let turn_active = Arc::new(AtomicBool::new(false));
     let mut ready = false;
     let mut turn_error: Option<String> = None;
+    let mut models: Vec<ModelInfo> = Vec::new();
+    let mut start = ModelChoice::default();
+    let mut applied = ModelChoice::default();
 
     let outcome = loop {
         let is_turn_active = turn_active.load(Ordering::SeqCst);
@@ -183,14 +248,27 @@ async fn drive(cfg: PiDriverConfig, ctx: DriverContext) -> Result<(), String> {
                 break Err("Pi timed out during startup".to_owned());
             }
             cmd = cmd_rx.recv(), if ready && !is_turn_active => {
-                let Some(SessionCommand::Prompt(text)) = cmd else {
-                    break Ok(());
+                let (text, mut choice) = match cmd {
+                    Some(SessionCommand::Prompt { text, choice }) => (text, choice),
+                    Some(SessionCommand::Models(reply)) => {
+                        let _ = reply.send(models.clone());
+                        continue;
+                    }
+                    None => break Ok(()),
                 };
                 if pending_cancel.swap(false, Ordering::SeqCst) {
                     let _ = events_tx.send(SessionEvent::TurnDone {
                         stop_reason: StopReason::Cancelled,
                     });
                     continue;
+                }
+                if !choice.is_offered(&models) {
+                    choice = ModelChoice::default();
+                    let _ = events_tx.send(SessionEvent::ChoiceUnavailable);
+                }
+                if choice != applied {
+                    send_choice(&stdin_tx, &choice, &start);
+                    applied = choice;
                 }
                 cancelled.store(false, Ordering::SeqCst);
                 turn_active.store(true, Ordering::SeqCst);
@@ -226,8 +304,16 @@ async fn drive(cfg: PiDriverConfig, ctx: DriverContext) -> Result<(), String> {
                 let failed = msg["success"] != true;
                 let error = text_at("/error").unwrap_or("Pi refused the request");
                 match text_at("/id") {
+                    Some(MODELS_REQUEST) => models = read_models(&msg["data"]),
                     Some(STATE_REQUEST) if failed => break Err(error.to_owned()),
                     Some(STATE_REQUEST) => {
+                        start = ModelChoice {
+                            model: model_id(&msg["data"]["model"]),
+                            level: text_at("/data/thinkingLevel").map(str::to_owned),
+                        };
+                        for model in &mut models {
+                            model.is_default = start.model.as_ref() == Some(&model.id);
+                        }
                         ready = true;
                         if let Ok(mut guard) = active.lock() {
                             *guard = Some(CancelHandle::Pi {

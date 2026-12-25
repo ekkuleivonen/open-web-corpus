@@ -38,7 +38,7 @@ function createDropdownMenuStub() {
       if (!open) return null;
       return createElement("div", { role: "menu" }, children);
     },
-    DropdownMenuItem: ({ children, onSelect, disabled }) => {
+    DropdownMenuItem: ({ children, onSelect, disabled, "aria-current": current }) => {
       const { setOpen } = useContext(MenuContext);
       return createElement(
         "button",
@@ -46,10 +46,12 @@ function createDropdownMenuStub() {
           type: "button",
           role: "menuitem",
           disabled: Boolean(disabled),
+          "aria-current": current,
           onClick: () => {
             if (disabled) return;
-            onSelect?.();
-            setOpen(false);
+            let keepOpen = false;
+            onSelect?.({ preventDefault: () => (keepOpen = true) });
+            if (!keepOpen) setOpen(false);
           },
         },
         children,
@@ -75,21 +77,30 @@ function createMockAgentBridge(initialHarnesses) {
   const calls = {
     harnesses: 0,
     harnessRefresh: [],
+    models: [],
     startSession: [],
     startSqlFix: [],
     sendSqlFix: [],
     prompt: [],
+    choices: [],
     respondPermission: [],
     cancelTurn: [],
     closeSession: [],
   };
 
   let nextPromptError = null;
+  const models = {};
   const bridge = {
     harnesses: async (refresh) => {
       calls.harnesses += 1;
       calls.harnessRefresh.push(Boolean(refresh));
       return harnesses;
+    },
+    models: async (harness) => {
+      calls.models.push(harness);
+      const listed = models[harness];
+      if (listed instanceof Error) throw listed;
+      return listed ?? [];
     },
     startSession: async (args) => {
       sessionSeq += 1;
@@ -106,8 +117,9 @@ function createMockAgentBridge(initialHarnesses) {
     sendSqlFix: async (sessionId, request) => {
       calls.sendSqlFix.push({ sessionId, ...request });
     },
-    prompt: async (sessionId, prompt, contexts) => {
+    prompt: async (sessionId, prompt, contexts, choice) => {
       calls.prompt.push({ sessionId, prompt, contexts: contexts ? [...contexts] : [] });
+      calls.choices.push(choice);
       if (nextPromptError) {
         const err = nextPromptError;
         nextPromptError = null;
@@ -134,6 +146,7 @@ function createMockAgentBridge(initialHarnesses) {
   return {
     bridge,
     calls,
+    models,
     setHarnesses(next) {
       harnesses = next;
     },
@@ -1973,7 +1986,7 @@ test("off-screen pending crawl approval shows Review crawl request pill that jum
   assert.equal(global.__lastScrolledId, observedIds[0]);
 });
 
-test("HarnessPicker renders locked label once session starts and LiveActivityRow suppresses duplicate running SQL row", async (t) => {
+test("HarnessPicker offers no other harness once session starts and LiveActivityRow suppresses duplicate running SQL row", async (t) => {
   const harnesses = [
     { id: "claude", displayName: "Claude Code", available: true, isClaude: true, detail: "Ready" },
     { id: "codex", displayName: "Codex", available: true, isClaude: false, detail: "Ready" },
@@ -1986,8 +1999,6 @@ test("HarnessPicker renders locked label once session starts and LiveActivityRow
   await flush();
 
   const agentTabId = ui.getResearch().active.id;
-  assert.ok(document.querySelector('button[aria-label="AI harness"]') !== null);
-  assert.ok(document.querySelector('[data-harness-locked="true"]') === null);
 
   const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
   await act(async () => {
@@ -1996,10 +2007,12 @@ test("HarnessPicker renders locked label once session starts and LiveActivityRow
   await ui.click("Send");
   const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
 
-  assert.ok(document.querySelector('button[aria-label="AI harness"]') === null);
-  const lockedLabel = document.querySelector('[data-harness-locked="true"]');
-  assert.ok(lockedLabel !== null);
-  assert.match(lockedLabel.textContent, /Claude Code/);
+  const picker = document.querySelector("[data-harness-picker]");
+  assert.match(picker.textContent, /Claude Code/);
+  await act(async () => picker.click());
+  await flush();
+  assert.ok(document.querySelector('[role="group"][aria-label="AI harness"]') === null);
+  await act(async () => picker.click());
 
   await act(async () => {
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "ready", displayName: "Claude Code" } });
@@ -2044,7 +2057,7 @@ test("HarnessPicker identifies and renders Claude, Codex, Antigravity, Pi and fa
   });
   await flush();
 
-  const trigger = document.querySelector('button[aria-label="AI harness"]');
+  const trigger = document.querySelector('[data-harness-picker]');
   assert.ok(trigger !== null);
   assert.ok(trigger.querySelector('[data-harness-icon="claude"]') !== null);
 
@@ -2444,7 +2457,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
     });
     await flush();
 
-    const pickerBtn = document.querySelector('button[aria-label="AI harness"]');
+    const pickerBtn = document.querySelector('[data-harness-picker]');
     assert.ok(pickerBtn !== null);
     assert.match(pickerBtn.textContent, /Claude Code/);
 
@@ -2519,7 +2532,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
     });
     await flush();
 
-    const restoredPicker = document.querySelector('button[aria-label="AI harness"]');
+    const restoredPicker = document.querySelector('[data-harness-picker]');
     assert.ok(restoredPicker !== null);
     assert.match(restoredPicker.textContent, /Codex/);
     const textarea2 = document.querySelector('textarea[aria-label="Ask Agent"]');
@@ -3121,4 +3134,84 @@ test("openAgent with send submits right away when a harness is available and kee
   assert.equal(ui.getResearch().active.view, "agent");
   assert.equal(ui.mockAgent.calls.startSession.length, 1);
   assert.equal(ui.getResearch().active.agent.draft, 'No pages matched "world".');
+});
+
+test("a chosen model and level apply from the next message, are remembered per harness and fall back when gone", async (t) => {
+  const storage = createMemoryStorage();
+  const harnesses = ["claude", "codex"].map((id) => ({ id, displayName: id, available: true, isClaude: id === "claude", detail: "Ready" }));
+  const models = [
+    { id: "opus", name: "Opus 5.6", isDefault: true, levels: ["low", "xhigh"] },
+    { id: "haiku", name: "Haiku 5.5", isDefault: false, levels: ["low"] },
+    { id: "plain", name: "Plain", isDefault: false, levels: [] },
+  ];
+  const mount = async (st) => {
+    const mockAgent = createMockAgentBridge(harnesses);
+    mockAgent.models.claude = models;
+    mockAgent.models.codex = new Error("Codex isn’t signed in");
+    const ui = await mountAgentWorkspace(st, { mockAgent, storage });
+    await act(async () => ui.getResearch().openAgent());
+    await flush();
+    const button = () => document.querySelector("[data-harness-picker]");
+    const column = (label) => document.querySelector(`[role="group"][aria-label="${label}"]`);
+    const pick = async (label, name) => {
+      const item = [...column(label).querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.startsWith(name));
+      await act(async () => item.click());
+      await flush();
+    };
+    const toggle = async () => {
+      await act(async () => button().click());
+      await flush();
+    };
+    const send = async (text) => {
+      await act(async () => ui.setInputValue(document.querySelector('textarea[aria-label="Ask Agent"]'), text));
+      await ui.click("Send");
+      return mockAgent.calls.choices.at(-1);
+    };
+    const emit = async (event) => {
+      const { sessionId, tabId } = mockAgent.calls.startSession[0];
+      await act(async () => mockAgent.emit({ sessionId, tabId, event }));
+      await flush();
+    };
+    return { mockAgent, button, column, pick, toggle, send, emit };
+  };
+
+  await t.test("switching in a chat", async (st) => {
+    const chat = await mount(st);
+    assert.deepEqual(chat.mockAgent.calls.models, []);
+    assert.deepEqual(await chat.send("first"), { model: null, level: null });
+    await chat.emit({ type: "turnDone", stopReason: "end_turn" });
+    await chat.toggle();
+    await chat.pick("Reasoning", "Extra high");
+    await chat.pick("claude models", "Haiku");
+    assert.match(chat.button().textContent, /^Haiku 5\.5$/);
+    await chat.pick("Reasoning", "Low");
+    assert.deepEqual(await chat.send("second"), { model: "haiku", level: "low" });
+    assert.equal(chat.mockAgent.calls.startSession.length, 1);
+    assert.deepEqual(chat.mockAgent.calls.models, ["claude"]);
+    await chat.pick("claude models", "Plain");
+    assert.equal(chat.column("Reasoning"), null);
+    await chat.pick("claude models", "Haiku");
+    await chat.pick("Reasoning", "Low");
+  });
+
+  await t.test("after a restart, and when the model is gone", async (st) => {
+    const chat = await mount(st);
+    assert.equal(chat.button().textContent, "Haiku 5.5Low");
+    await chat.toggle();
+    await chat.pick("AI harness", "codex");
+    assert.equal(chat.button().textContent, "codex");
+    assert.match(chat.column("Model").textContent, /Default.*Codex isn’t signed in.*Try again/);
+    await chat.pick("AI harness", "claude");
+    assert.deepEqual(await chat.send("third"), { model: "haiku", level: "low" });
+    await chat.emit({ type: "choiceUnavailable" });
+    assert.match(document.body.textContent, /Haiku 5\.5 isn’t available any more, so this chat uses the default\./);
+    await chat.emit({ type: "turnDone", stopReason: "end_turn" });
+    assert.deepEqual(await chat.send("fourth"), { model: null, level: null });
+    assert.doesNotMatch(document.body.textContent, /isn’t available any more/);
+  });
+
+  await t.test("the fallback is remembered too", async (st) => {
+    const chat = await mount(st);
+    assert.deepEqual(await chat.send("fifth"), { model: null, level: null });
+  });
 });

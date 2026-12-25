@@ -1,8 +1,10 @@
+mod acp_models;
 mod claude;
 mod codex;
 mod context;
 mod harness;
 mod instructions;
+mod models;
 mod pi;
 mod policy;
 mod session;
@@ -23,6 +25,7 @@ pub use instructions::{
     PromptPreferences, PromptSpec, SCHEMA_MD, SCHEMA_RESOURCE_URI, TaskProfile,
     compose_instructions, format_fleet_views_for_instructions, schema_tables,
 };
+pub use models::{ModelChoice, ModelInfo, list_models};
 pub use policy::{
     HarnessCapabilities, McpServerSpec, OWC_MCP_SERVER_NAME, SessionPolicy, ToolPolicy,
 };
