@@ -838,11 +838,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                         else {
                             return;
                         };
-                        let Some(mut reply) =
-                            unless_hung_up(&mut reader, leaving.request(action)).await
-                        else {
-                            return;
-                        };
+                        let mut reply = leaving.request_on(action, reader.read(&mut [0])).await;
                         if let Reply::Deleting(_, announced) = &mut reply {
                             *announced = leaving.announce().await;
                         }

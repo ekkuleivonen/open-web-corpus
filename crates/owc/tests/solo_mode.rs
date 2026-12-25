@@ -1246,7 +1246,9 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
     assert!(removed.status.success(), "{removed:?}");
     let result = String::from_utf8_lossy(&removed.stderr);
     assert!(
-        result.contains("Only one copy") && result.contains("1 site (example.com)"),
+        result.contains("Only one copy")
+            && result.contains("1 site (example.com)")
+            && result.contains("until its report expires"),
         "{result}"
     );
     assert!(!peer_dir(&data).exists());

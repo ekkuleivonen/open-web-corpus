@@ -57,7 +57,16 @@ impl Leaving {
         self.request(HandoverRequest::Progress).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn request(&mut self, request: HandoverRequest) -> Reply {
+        self.request_on(request, std::future::pending::<()>()).await
+    }
+
+    pub(crate) async fn request_on<T>(
+        &mut self,
+        request: HandoverRequest,
+        closed: impl Future<Output = T>,
+    ) -> Reply {
         if !self.owner.fleets.in_my_fleet(self.peer) {
             return Reply::Rejected;
         }
@@ -71,7 +80,12 @@ impl Leaving {
             } else {
                 protocol::TRANSFER
             };
-            return match timeout(limit, exchange).await {
+            let response = tokio::select! {
+                biased;
+                _ = closed => return Reply::Failed(LOST.into()),
+                result = timeout(limit, exchange) => result,
+            };
+            return match response {
                 Ok(Ok(Some(Reply::Details(details))))
                     if details.peer_id == self.peer.to_string() && details.profile.valid() =>
                 {
@@ -87,21 +101,27 @@ impl Leaving {
             };
         }
         if request == HandoverRequest::Progress {
-            return self
-                .owner
-                .local_details(self.peer, Operation::Inspect)
-                .await;
+            return tokio::select! {
+                biased;
+                _ = closed => Reply::Failed(LOST.into()),
+                reply = self.owner.local_details(self.peer, Operation::Inspect) => reply,
+            };
         }
         match self
             .owner
             .keep
-            .check_deletion(&self.owner, self.peer, request == HandoverRequest::Discard)
+            .check_deletion(
+                &self.owner,
+                self.peer,
+                request == HandoverRequest::Discard,
+                closed,
+            )
             .await
         {
             Ok(progress) if progress.without_copy > 0 => Reply::Unconfirmed(Box::new(progress)),
             Ok(progress) => {
                 self.deleting = true;
-                Reply::Deleting(Box::new(progress), true)
+                Reply::Deleting(Box::new(progress), false)
             }
             Err(e) => Reply::Failed(format!(
                 "Could not finish checking the pages. {e} Nothing was deleted."
@@ -111,7 +131,7 @@ impl Leaving {
 
     pub(crate) async fn announce(&self) -> bool {
         if !self.deleting {
-            return true;
+            return false;
         }
         let id = self.owner.endpoint.id();
         let alone = self
@@ -139,11 +159,7 @@ impl ProtocolHandler for Management {
             {
                 let mut byte = [0];
                 let reply = match &mut leaving {
-                    Ok(guard) => tokio::select! {
-                        biased;
-                        _ = rx.read(&mut byte) => break,
-                        reply = guard.request(request) => reply,
-                    },
+                    Ok(guard) => guard.request_on(request, rx.read(&mut byte)).await,
                     Err(reply) => reply.clone(),
                 };
                 let sent = timeout(DEADLINE, async {

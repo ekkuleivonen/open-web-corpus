@@ -2329,3 +2329,27 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     assert!(crate::network::deleting(a.dir.path(), &a.id().to_string()).unwrap());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_disconnect_during_the_final_check_prevents_the_marker() -> Result<()> {
+    use owc_control::fleet::HandoverRequest::Discard;
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (_source, _) = sealed_sites(&a, 1)?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    a.service.keep.refresh(offers(&[]));
+    let mut connected = true;
+    let closed = std::future::poll_fn(|_| {
+        if std::mem::take(&mut connected) {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    });
+    let reply = leaving.request_on(Discard, closed).await;
+    assert!(
+        matches!(reply, owc_control::fleet::Reply::Failed(reason) if reason.contains("connection was lost"))
+    );
+    assert!(!a.dir.path().join(crate::network::DELETING).exists());
+    Ok(())
+}

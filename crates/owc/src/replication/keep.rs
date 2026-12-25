@@ -1093,11 +1093,12 @@ impl Keep {
         })
     }
 
-    pub(super) async fn check_deletion(
+    pub(super) async fn check_deletion<T>(
         &self,
         peer: &Replication,
         requester: EndpointId,
         discard: bool,
+        closed: impl Future<Output = T>,
     ) -> Result<owc_control::fleet::Handover> {
         let writer = peer.archive_writer()?;
         let own = peer.endpoint.id();
@@ -1109,46 +1110,58 @@ impl Keep {
                 .iter()
                 .any(|offer| offer.id == id && offer.storage > 0)
         };
-        let before = timeout(HANDSHAKE, changes.wait_for(stopped))
-            .await
-            .context("This computer is still accepting pages.")??
-            .clone();
-        let mut confirmed = BTreeMap::new();
-        if !discard {
-            let source = writer.clone();
-            let sites = blocking(move || source.with_store(|store| store.segments())).await?;
-            confirmed = stream::iter(sites)
-                .map(|part| {
-                    let site = part.site;
-                    let board = &before;
-                    let writer = writer.clone();
-                    async move {
-                        let key = site.clone();
-                        let hashes = blocking(move || {
-                            writer.with_store(|store| {
-                                Ok::<Vec<_>, io::Error>(
-                                    store
-                                        .sealed_chunks(&key)?
-                                        .into_iter()
-                                        .map(|f| chunk(f).hash)
-                                        .collect(),
-                                )
+        let check = async {
+            let before = timeout(HANDSHAKE, changes.wait_for(stopped))
+                .await
+                .context("This computer is still accepting pages.")??
+                .clone();
+            let mut confirmed = BTreeMap::new();
+            if !discard {
+                let source = writer.clone();
+                let sites = blocking(move || source.with_store(|store| store.segments())).await?;
+                confirmed = stream::iter(sites)
+                    .map(|part| {
+                        let site = part.site;
+                        let board = &before;
+                        let writer = writer.clone();
+                        async move {
+                            let key = site.clone();
+                            let hashes = blocking(move || {
+                                writer.with_store(|store| {
+                                    Ok::<Vec<_>, io::Error>(
+                                        store
+                                            .sealed_chunks(&key)?
+                                            .into_iter()
+                                            .map(|f| chunk(f).hash)
+                                            .collect(),
+                                    )
+                                })
                             })
-                        })
-                        .await??;
-                        let mut copies = BTreeMap::new();
-                        for id in board.try_now(Job::Archive, &site, Purpose::Handover).0 {
-                            if id != own && !hashes.is_empty() {
-                                copies.insert(id, peer.confirmed_hashes(id, &site, &hashes).await);
+                            .await??;
+                            let mut copies = BTreeMap::new();
+                            for id in board.try_now(Job::Archive, &site, Purpose::Handover).0 {
+                                if id != own && !hashes.is_empty() {
+                                    copies.insert(
+                                        id,
+                                        peer.confirmed_hashes(id, &site, &hashes).await,
+                                    );
+                                }
                             }
+                            Ok::<_, anyhow::Error>((site, copies))
                         }
-                        Ok::<_, anyhow::Error>((site, copies))
-                    }
-                })
-                .buffer_unordered(8)
-                .try_collect()
-                .await?;
-        }
+                    })
+                    .buffer_unordered(8)
+                    .try_collect()
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>((before, confirmed))
+        };
+        let mut closed = std::pin::pin!(closed);
+        let (before, confirmed) = tokio::select! {
+            biased;
+            _ = &mut closed => anyhow::bail!("The connection was lost."),
+            result = check => result?,
+        };
         let board = self.view.borrow();
         ensure!(stopped(&board), "This computer is still accepting pages.");
         writer.with_store(|store| {
@@ -1170,6 +1183,9 @@ impl Keep {
                     .while_member(requester, || {
                         let marker = crate::network::deletion_marker(&peer.dir, &id)
                             .map_err(|e| e.to_string())?;
+                        if closed.now_or_never().is_some() {
+                            return Err("The connection was lost.".into());
+                        }
                         owc_keys::replace_private(
                             &peer.dir.join(crate::network::DELETING),
                             marker.as_bytes(),
