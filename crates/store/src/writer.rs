@@ -175,6 +175,9 @@ pub(crate) fn resolve(
     damage: Option<(&crate::readers::Damage, &str)>,
 ) -> io::Result<(PathBuf, File)> {
     let failed = |path: &Path, error: io::Error| {
+        if !crate::store::damaged_file(&error) {
+            return crate::store::at_path(path, error);
+        }
         if let Some((damage, site)) = damage {
             damage.record_file(site, path, crate::Stamp::read(path).ok());
         }
@@ -361,7 +364,7 @@ impl Writer {
         let dir = root.join("archive");
         let mut writers = BTreeMap::new();
         if dir.try_exists()? {
-            for entry in fs::read_dir(&dir)? {
+            for entry in fs::read_dir(&dir).map_err(|e| crate::store::at_path(&dir, e))? {
                 let entry = entry?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
@@ -373,14 +376,19 @@ impl Writer {
                     .and_then(|s| s.strip_suffix(".warc.gz"))
                     .and_then(|s| s.parse::<u64>().ok())
                     .filter(|n| *n <= i64::MAX as u64 && opened(root, *n) == entry.path())
-                    .ok_or_else(|| corrupt("invalid open WARC name".into()))?;
+                    .ok_or_else(|| {
+                        corrupt(format!(
+                            "{}: invalid open WARC name",
+                            entry.path().display()
+                        ))
+                    })?;
                 let active = match Active::load(root, id) {
                     Ok(active) => active,
                     Err(error) => {
-                        let Some((_, segment)) = commits.get(&id) else {
-                            return Err(error);
-                        };
                         let path = dir.join(format!("writer-{id}"));
+                        let Some((_, segment)) = commits.get(&id) else {
+                            return Err(crate::store::at_path(&path, error));
+                        };
                         paused.insert(
                             segment.clone(),
                             Some(format!("{}: {error}", path.display())),

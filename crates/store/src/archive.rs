@@ -586,14 +586,17 @@ impl Records {
         bodies: Bodies,
         wanted: Option<HashSet<[u8; 32]>>,
     ) -> io::Result<Self> {
-        let file = archive.file()?;
+        let file = archive
+            .file()
+            .map_err(|e| Self::offset_error(segment, archive, e))?;
         let size = file.metadata()?.len();
         let end = archive.length.unwrap_or(size);
         if size < end {
-            return Err(corrupt(format!(
-                "{} is shorter than its checkpoint",
-                archive.path.display()
-            )));
+            return Err(Self::offset_error(
+                segment,
+                archive,
+                corrupt("shorter than its checkpoint".into()),
+            ));
         }
         Ok(Self {
             segment: segment.clone(),
@@ -628,11 +631,14 @@ impl Records {
         self.read_capture()
             .map(|row| row.map(|(stored, _)| stored))
             .map_err(|error| {
-                corrupt(format!(
-                    "{} at byte {}: {error}",
-                    self.archive.path.display(),
-                    self.cursor.offset
-                ))
+                io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{} at byte {}: {error}",
+                        self.archive.path.display(),
+                        self.cursor.offset
+                    ),
+                )
             })
     }
 
@@ -640,8 +646,10 @@ impl Records {
         if self.cursor.offset != self.end
             || self.cursor.hash.clone().finalize().as_slice() != self.archive.name.id
         {
-            return Err(corrupt(
-                "archive does not hold the captures it promises".into(),
+            return Err(Self::offset_error(
+                &self.segment,
+                &self.archive,
+                corrupt("archive does not hold the captures it promises".into()),
             ));
         }
         Ok(())
@@ -663,17 +671,23 @@ impl Records {
         Ok(Some((stored, input)))
     }
 
+    fn offset_error(segment: &Segment, archive: &IndexChunk, error: io::Error) -> io::Error {
+        if !crate::store::damaged_file(&error) {
+            return crate::store::at_path(&archive.path, error);
+        }
+        if let Some(damage) = &archive.damage {
+            damage.record_file(
+                &segment.site,
+                &archive.path,
+                crate::Stamp::read(&archive.path).ok(),
+            );
+        }
+        corrupt(format!("{}: {error}", archive.path.display()))
+    }
+
     fn location(&mut self) -> io::Result<Input> {
-        Location::read(&mut self.reader).map_err(|error| {
-            if let Some(damage) = &self.archive.damage {
-                damage.record_file(
-                    &self.segment.site,
-                    &self.archive.path,
-                    crate::Stamp::read(&self.archive.path).ok(),
-                );
-            }
-            corrupt(format!("{}: {error}", self.archive.path.display()))
-        })
+        Location::read(&mut self.reader)
+            .map_err(|error| Self::offset_error(&self.segment, &self.archive, error))
     }
 
     fn read_input(&mut self, input: Input) -> io::Result<Stored> {
@@ -828,6 +842,15 @@ impl Records {
             })
         })()
         .map_err(|error: io::Error| {
+            if !crate::store::damaged_file(&error)
+                && (error.raw_os_error().is_some()
+                    || !matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidInput | io::ErrorKind::Other
+                    ))
+            {
+                return crate::store::at_path(path, error);
+            }
             let mut failed = path.as_path();
             let mut offset = position.start;
             if let Some(damage) = &self.archive.damage {

@@ -262,6 +262,17 @@ pub(crate) fn corrupt(what: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what)
 }
 
+pub(crate) fn at_path(path: &Path, error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+pub(crate) fn damaged_file(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData
+    )
+}
+
 const RECEIVED: &str = "received";
 
 pub(crate) fn received(site: &str) -> Segment {
@@ -302,16 +313,20 @@ pub(crate) fn segments_to_build(
     dir: &Path,
     readers: &crate::Readers,
     report: &mut dyn FnMut(io::Error),
-) -> io::Result<Vec<Segment>> {
+) -> io::Result<(Vec<Segment>, bool)> {
+    let mut complete = true;
     let mut segments = scan(dir, |segment, path, error| {
-        readers
-            .damage
-            .record_file(&segment.site, path, crate::Stamp::read(path).ok());
+        complete = false;
+        if damaged_file(&error) {
+            readers
+                .damage
+                .record_file(&segment.site, path, crate::Stamp::read(path).ok());
+        }
         report(error);
         Ok(())
     })?;
     segments.retain(parsed);
-    Ok(segments)
+    Ok((segments, complete))
 }
 
 fn scan(
@@ -327,6 +342,9 @@ fn scan(
         .filter(|segment| parsed(segment) && !present.contains(segment))
     {
         let path = root.join(missing.dir());
+        if !matches!(path.try_exists(), Ok(false)) {
+            continue;
+        }
         report(
             missing,
             &path,
@@ -344,19 +362,21 @@ fn segments_in(
     if !root.try_exists()? {
         return Ok(segments);
     }
-    for site in fs::read_dir(root)? {
-        let site = site?.path();
-        if !site.is_dir() {
+    for site in fs::read_dir(root).map_err(|e| at_path(root, e))? {
+        let site = site.map_err(|e| at_path(root, e))?;
+        if !site.file_type()?.is_dir() {
             continue;
         }
+        let site = site.path();
         let name = site.file_name().unwrap().to_string_lossy();
         let start = segments.len();
         let mut visit = || -> io::Result<()> {
             for prefix in fs::read_dir(&site)? {
-                let prefix = prefix?.path();
-                if !prefix.is_dir() {
+                let prefix = prefix?;
+                if !prefix.file_type()?.is_dir() {
                     continue;
                 }
+                let prefix = prefix.path();
                 let segment = prefix
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -372,7 +392,7 @@ fn segments_in(
             report(
                 &Segment::from_key(&segment.site),
                 &site,
-                corrupt(format!("{}: {error}", site.display())),
+                at_path(&site, error),
             )?;
         }
     }
@@ -498,10 +518,10 @@ impl Store {
                 "another program is using this store",
             )
         })?;
-        finish_retirement(dir)?;
-        index::finish(dir)?;
-        takeover::finish(dir)?;
-        split::finish(dir)?;
+        finish_retirement(dir).map_err(|e| at_path(&dir.join("retiring"), e))?;
+        index::finish(dir).map_err(|e| at_path(&dir.join("dropping-input"), e))?;
+        takeover::finish(dir).map_err(|e| at_path(&dir.join("takeover"), e))?;
+        split::finish(dir).map_err(|e| at_path(&dir.join("compacting"), e))?;
         remove_dir(&dir.join("split-inputs.tmp"))?;
         let mut broken_rows = BTreeMap::new();
         let segments = scan(dir, |segment, _, error| {
@@ -567,7 +587,10 @@ impl Store {
                 .insert(writer.segment_key().to_owned(), id)
                 .is_some()
             {
-                return Err(corrupt("multiple open WARCs for one segment".into()));
+                return Err(corrupt(format!(
+                    "{}: multiple open WARCs for one segment",
+                    crate::writer::opened(dir, id).display()
+                )));
             }
         }
         store.seal_due()?;
@@ -1052,7 +1075,28 @@ impl Store {
                 self.try_finish_index(segment)?;
             }
         }
-        let kept = self.append(segment, signed, write, group, last);
+        let key = url::Url::parse(&signed.record.url)
+            .ok()
+            .and_then(|url| url.host_str().and_then(owc_address::site));
+        if !matches!(write, Write::Rows(_)) && group.warc.is_none() {
+            let site = if segment.site.contains('/') {
+                Some(&segment.site)
+            } else {
+                key.as_ref()
+            };
+            if let Some(id) = site.and_then(|site| self.open_writers.get(site)) {
+                let path = crate::writer::opened(&self.dir, *id);
+                group.warc = Some(OpenOptions::new().append(true).open(&path).map_err(
+                    |error| {
+                        if damaged_file(&error) {
+                            self.damage.record_file(&segment.site, &path, None);
+                        }
+                        at_path(&path, error)
+                    },
+                )?);
+            }
+        }
+        let kept = self.append(segment, signed, write, group, last, key);
         if kept.is_err() && self.paused(&segment.site).is_none() {
             if matches!(write, Write::Rows(_)) && parsed(segment) {
                 self.broken_rows.insert(segment.clone(), None);
@@ -1136,11 +1180,9 @@ impl Store {
         write: Write<'_>,
         group: &mut Group,
         last: bool,
+        key: Option<String>,
     ) -> io::Result<Kept> {
         let (dir, mut file) = self.offset_file(segment, group)?;
-        let key = url::Url::parse(&signed.record.url)
-            .ok()
-            .and_then(|url| url.host_str().and_then(owc_address::site));
 
         let state = self.segments.get_mut(segment).unwrap();
         let mut meta = signed.meta.clone();

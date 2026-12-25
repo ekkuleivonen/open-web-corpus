@@ -754,7 +754,8 @@ impl Builder {
         self.deadline = None;
         let mut worked = false;
         let guard = self.readers.enter();
-        for segment in segments_to_build(&self.dir, &self.readers, report)? {
+        let (segments, _) = segments_to_build(&self.dir, &self.readers, report)?;
+        for segment in segments {
             if !(self.policy.index_site)(&segment.site) {
                 continue;
             }
@@ -774,12 +775,14 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.checked.remove(&root);
-                    self.readers.damage.record_file(
-                        &segment.site,
-                        &root,
-                        crate::Stamp::read(&root).ok(),
-                    );
-                    self.failed.insert(root);
+                    if crate::store::damaged_file(&error) {
+                        self.readers.damage.record_file(
+                            &segment.site,
+                            &root,
+                            crate::Stamp::read(&root).ok(),
+                        );
+                        self.failed.insert(root);
+                    }
                     self.readers
                         .set_build_error(Some(BuildError::Segment(error.to_string())));
                     report(error);
@@ -858,6 +861,9 @@ impl Builder {
                     return Err(error);
                 }
                 self.checked.remove(root);
+                if !crate::store::damaged_file(&error) {
+                    return Err(error);
+                }
                 self.failed.insert(archive.path.clone());
                 if !self.readers.damage.at(&segment.site)
                     && let Ok(stamp) = crate::Stamp::read(&archive.path)

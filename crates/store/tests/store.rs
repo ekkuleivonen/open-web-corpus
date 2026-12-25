@@ -1577,3 +1577,55 @@ fn a_broken_site_folder_cannot_stop_another_sites_overdue_warc_from_sealing() {
         assert_eq!(fs::read(path).unwrap(), b"broken");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn failure_to_open_an_existing_warc_only_affects_its_site() {
+    use std::os::unix::fs::PermissionsExt;
+    for missing in [true, false] {
+        let dir = test_peer::folder().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        record_pages(&mut store, &[("/a", 1)]);
+        let path = open_warc(dir.path()).unwrap();
+        if missing {
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        }
+        let record = CaptureRecord::new("https://example.com/b", 2, "r1");
+        assert!(
+            store
+                .record_response(&segment(), record, None, None)
+                .is_err()
+        );
+        assert!(!store.is_broken());
+        assert_eq!(store.paused("example.com").is_some(), missing);
+        let record = CaptureRecord::new("https://other.test/c", 3, "r1");
+        store
+            .record_response(&Segment::from_key("other.test"), record, None, None)
+            .unwrap();
+        if !missing {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            record_pages(&mut store, &[("/d", 1)]);
+            assert_eq!(urls(&store).len(), 2);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn temporary_read_errors_leave_no_damage_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    let id = store.open_chunk("example.com").unwrap().id;
+    let warc = store.seal().unwrap().unwrap();
+    for file in [dir.path().join("locations").join(id.to_string()), warc] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        assert!(store.captures(&segment()).is_err());
+        assert!(!store.damaged("example.com"));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(urls(&store).len(), 1);
+    }
+}

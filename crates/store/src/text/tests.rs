@@ -395,3 +395,22 @@ fn new_pages_of_a_damaged_site_get_rows_and_search_results_without_repeated_work
         assert_eq!(fs::read(&file).unwrap(), bytes);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn an_incomplete_site_listing_cannot_delete_search_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    capture(&mut store, "saved", 1, |_| ());
+    drop(store);
+    build(dir.path());
+    let folder = dir.path().join("parts/-example.com");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0)).unwrap();
+    let readers = Readers::new();
+    let result = build_missing_text(dir.path(), &readers, &running());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert_eq!(pages(dir.path(), "words"), urls(&["saved"]));
+    assert!(!readers.damage.at(SITE));
+}

@@ -318,8 +318,10 @@ impl Replication {
         let file = path.clone();
         let checked = protocol::blocking(move || chunk.check(&file, network_id))
             .await?
-            .inspect_err(|_| {
-                if let Ok(writer) = self.archive_writer() {
+            .inspect_err(|error| {
+                if disk::damaged_content(error)
+                    && let Ok(writer) = self.archive_writer()
+                {
                     writer.with_store(|store| store.report_damage(&path, stamp.clone()));
                 }
             })?;

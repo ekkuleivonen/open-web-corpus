@@ -248,6 +248,16 @@ fn existing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 
 pub(super) use owc_store::Stamp;
 
+pub(super) fn damaged_content(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<io::Error>().is_none_or(|e| {
+        matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+        ) || e.raw_os_error().is_none()
+            && matches!(e.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Other)
+    })
+}
+
 impl SealedChunk {
     pub(super) fn parse(path: &Path) -> Option<Self> {
         let day = path.parent()?.file_name()?.to_str()?.parse().ok()?;

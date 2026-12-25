@@ -291,13 +291,13 @@ impl Builder {
     }
 
     fn pass(&mut self, stop: &AtomicBool, report: &mut dyn FnMut(io::Error)) -> io::Result<bool> {
-        let segments = segments_to_build(&self.dir, &self.readers, report)?;
+        let (segments, complete) = segments_to_build(&self.dir, &self.readers, report)?;
         let present: HashSet<&Segment> = segments.iter().collect();
         let mut batch = Batch {
             stale: self
                 .progress
                 .keys()
-                .filter(|segment| !present.contains(segment))
+                .filter(|segment| complete && !present.contains(segment))
                 .cloned()
                 .collect(),
             ..Batch::default()
@@ -312,7 +312,8 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.cursors.remove(segment);
-                    if !self.readers.damage.at(&segment.site) {
+                    if crate::store::damaged_file(&error) && !self.readers.damage.at(&segment.site)
+                    {
                         let path = self.dir.join("parts").join(segment.dir());
                         self.readers.damage.record_file(
                             &segment.site,
@@ -407,7 +408,8 @@ impl Builder {
                     if stop.load(Ordering::Relaxed) {
                         return Err(error);
                     }
-                    if !self.readers.damage.at(&segment.site) {
+                    if crate::store::damaged_file(&error) && !self.readers.damage.at(&segment.site)
+                    {
                         self.readers.damage.record_file(
                             &segment.site,
                             &chunk.path,

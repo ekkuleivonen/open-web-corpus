@@ -1672,7 +1672,23 @@ async fn missing_originals_and_short_locations_keep_the_other_sites_text() -> Re
     let location = peer.dir.path().join("locations").join(id.to_string());
     wikipedia(&store, 2, 1)?;
     build(&peer, &store, RowsPolicy::default()).await?;
-    for (file, shorten) in [(&location, false), (&location, true), (&warc, false)] {
+    let offsets = fs::read_dir(
+        peer.dir
+            .path()
+            .join("parts")
+            .join(Segment::from_key(SITE).dir()),
+    )?
+    .flatten()
+    .map(|e| e.path())
+    .find(|p| p.extension().is_some_and(|e| e == "offsets"))
+    .unwrap();
+    for (file, shorten) in [
+        (&location, false),
+        (&location, true),
+        (&warc, false),
+        (&offsets, true),
+        (&offsets, false),
+    ] {
         let bytes = fs::read(file)?;
         if shorten {
             fs::write(file, &bytes[..1])?;

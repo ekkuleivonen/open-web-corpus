@@ -58,6 +58,7 @@ impl Replication {
             let intact = match chunk.check(&path, self.fleets.own.binding.network_id) {
                 Ok(_) => true,
                 Err(_) if !disk::inventory(&self.dir)?.contains(&chunk) => continue,
+                Err(error) if !disk::damaged_content(&error) => return Err(error),
                 Err(error) => {
                     if let (Ok(stamp), Ok(writer)) = (before, self.archive_writer()) {
                         writer.with_store(|store| store.report_damage(&path, stamp));
