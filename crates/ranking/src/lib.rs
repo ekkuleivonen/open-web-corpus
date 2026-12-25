@@ -261,19 +261,13 @@ fn for_work<I>(order: Vec<&Offer<I>>, job: Job) -> Vec<&Offer<I>> {
     ready_first(ask_first(order), |_| job)
 }
 
-pub fn fetch_order<'a, I: AsRef<[u8]> + PartialEq>(
+pub fn fetchers<'a, I: AsRef<[u8]> + PartialEq>(
     board: &'a [Offer<I>],
     page: &[u8],
-) -> Vec<&'a Offer<I>> {
+) -> TryNow<'a, I> {
     let mut order = job_order(board, Job::Fetch, page);
-    order.sort_by_key(|offer| {
-        (
-            offer.no_answer,
-            offer.not_ready.contains(&Job::Fetch),
-            offer.data_centre,
-        )
-    });
-    order
+    order.sort_by_key(|offer| (offer.not_ready.contains(&Job::Fetch), offer.data_centre));
+    try_now(order, Purpose::Read)
 }
 
 pub fn ask_first<I>(mut order: Vec<&Offer<I>>) -> Vec<&Offer<I>> {
@@ -697,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn fetch_goes_by_notes_then_readiness_then_data_centres_then_the_draw() {
+    fn fetch_names_who_to_try_now_by_readiness_then_data_centre_then_the_draw() {
         type Facts = (&'static str, bool, bool, bool);
         type Groups = &'static [&'static [&'static str]];
         let ids =
@@ -712,7 +706,7 @@ mod tests {
             })
         };
         let (yes, no) = (true, false);
-        let cases: [(&str, [Facts; 4], Groups); 7] = [
+        let cases: [(&str, [Facts; 4], Groups, Groups); 7] = [
             (
                 "all on",
                 [
@@ -722,6 +716,7 @@ mod tests {
                     ("d", no, no, yes),
                 ],
                 &[&["a", "b"], &["c", "d"]],
+                &[],
             ),
             (
                 "one off",
@@ -731,7 +726,8 @@ mod tests {
                     ("c", no, no, yes),
                     ("d", no, no, yes),
                 ],
-                &[&["b"], &["c", "d"], &["a"]],
+                &[&["b"], &["c", "d"]],
+                &[&["a"]],
             ),
             (
                 "one not ready",
@@ -742,6 +738,7 @@ mod tests {
                     ("d", no, no, yes),
                 ],
                 &[&["b"], &["c", "d"], &["a"]],
+                &[],
             ),
             (
                 "one off and one not ready",
@@ -751,7 +748,8 @@ mod tests {
                     ("c", no, no, yes),
                     ("d", no, yes, yes),
                 ],
-                &[&["c"], &["b"], &["d"], &["a"]],
+                &[&["c"], &["b"], &["d"]],
+                &[&["a"]],
             ),
             (
                 "the whole first group off",
@@ -761,7 +759,8 @@ mod tests {
                     ("c", no, no, yes),
                     ("d", no, no, yes),
                 ],
-                &[&["c", "d"], &["a", "b"]],
+                &[&["c", "d"]],
+                &[&["a", "b"]],
             ),
             (
                 "everyone noted",
@@ -772,6 +771,7 @@ mod tests {
                     ("d", yes, no, yes),
                 ],
                 &[&["a"], &["c", "d"], &["b"]],
+                &[],
             ),
             (
                 "all in a data centre",
@@ -782,20 +782,27 @@ mod tests {
                     ("d", no, no, yes),
                 ],
                 &[&["a", "b", "c", "d"]],
+                &[],
             ),
         ];
         for page in keys(50) {
             let key = page.as_bytes();
             let draw = ids(job_order(&before, Job::Fetch, key));
-            assert_eq!(ids(fetch_order(&before, key)), draw);
-            for (name, facts, groups) in &cases {
+            for (name, facts, ask, unanswered) in &cases {
                 let board = with(*facts);
-                let expected: Vec<_> = groups
-                    .iter()
-                    .flat_map(|group| draw.iter().filter(|id| group.contains(id)).copied())
-                    .collect();
-                assert_eq!(ids(fetch_order(&board, key)), expected, "{name}");
+                let expected = |groups: Groups| {
+                    let mut order = Vec::new();
+                    for group in groups {
+                        order.extend(draw.iter().copied().filter(|id| group.contains(id)));
+                    }
+                    order
+                };
+                let now = fetchers(&board, key);
+                assert_eq!(ids(now.ask), expected(ask), "{name}");
+                assert_eq!(ids(now.unanswered), expected(unanswered), "{name}");
             }
+            let alone = with([("a", yes, yes, yes); 4]);
+            assert_eq!(ids(fetchers(&alone[..1], key).ask), ["a"]);
         }
     }
 

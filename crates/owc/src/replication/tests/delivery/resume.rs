@@ -278,68 +278,113 @@ async fn starting_a_crawl_does_not_wait_for_a_sleeping_dispatcher() -> Result<()
     Ok(())
 }
 
-#[tokio::test]
-async fn a_page_goes_through_the_whole_fetch_order_before_it_returns_to_a_full_fetcher()
--> Result<()> {
+async fn two_fetchers(
+    limits: owc_fetcher::Limits,
+    own_cores: u64,
+    own_noted: bool,
+    check: impl AsyncFnOnce(&Peer, &Peer, &TestServer) -> Result<()>,
+) -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let own = Peer::new(&net, &lookup).await;
     let noted = Peer::new(&net, &lookup).await;
     let mut board = offers(&[own.id(), noted.id()]);
+    board[0].no_answer = own_noted;
     board[1].no_answer = true;
-    for peer in [&own, &noted] {
+    let mut stores = Vec::new();
+    for (peer, cores) in [(&own, own_cores), (&noted, 2)] {
         peer.service.keep.refresh(board.clone());
-    }
-    let (_own, _own_rows) = enable(&own, &server)?;
-    let (_noted, _noted_rows) = enable(&noted, &server)?;
-    for peer in [&own, &noted] {
-        let capacity = crate::contribution::Capacity::controlled(4000, 8 << 30);
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher_with(limits)));
+        stores.push(writer(&peer.service, None)?);
+        let capacity = crate::contribution::Capacity::controlled(cores * 2000, 8 << 30);
         assert!(peer.service.capacity.set(capacity).is_ok());
     }
-    let limit = crawl::fetch_concurrency(&own.service.capacity()?);
-    let fill = |peer: &'static str| {
-        let slots = if peer == "own" { &own } else { &noted };
-        (0..limit)
-            .map(|_| slots.service.fetching.try_acquire(limit).unwrap())
-            .collect::<Vec<_>>()
-    };
-    let loans = || {
-        let keep = &noted.service.keep;
-        keep.loans.load(std::sync::atomic::Ordering::Relaxed)
-    };
-    let fetch = async |page: &str| {
-        let address = server.url(&format!("{SITE}/{page}"));
-        let job = owc_crawl::work::Job {
-            address: address.clone(),
-            linked: address,
-            crawl: String::new(),
-            follows: None,
-            attempt: 1,
-            render_hint: None,
-        };
-        own.service.visit(job, true, &Default::default()).await
-    };
-    let work = async {
-        let full = fill("own");
-        timeout(protocol::HANDSHAKE / 2, fetch("first")).await??;
-        assert_eq!(loans(), 1);
-        let _noted_full = fill("noted");
-        let release = async {
-            while loans() == 1 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            drop(full);
-        };
-        let both = async { tokio::join!(fetch("second"), release) };
-        timeout(protocol::HANDSHAKE / 2, both).await?.0?;
-        anyhow::Ok(())
-    };
     tokio::select! {
         _ = own.service.run() => unreachable!(),
         _ = noted.service.run() => unreachable!(),
-        result = timeout(Duration::from_secs(30), work) => result?,
+        result = timeout(Duration::from_secs(30), check(&own, &noted, &server)) => result?,
     }
+}
+
+async fn fetch_page(own: &Peer, server: &TestServer, page: &str) -> Result<()> {
+    let address = server.url(&format!("{SITE}/{page}"));
+    let job = owc_crawl::work::Job {
+        address: address.clone(),
+        linked: address,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+        render_hint: None,
+    };
+    own.service.visit(job, true, &Default::default()).await?;
+    Ok(())
+}
+
+fn fill(peer: &Peer) -> Vec<crawl::FetchPermit<'_>> {
+    let limit = crawl::fetch_concurrency(&peer.service.capacity().unwrap());
+    (0..limit)
+        .map(|_| peer.service.fetching.try_acquire(limit).unwrap())
+        .collect()
+}
+
+fn loans(peer: &Peer) -> usize {
+    let loans = &peer.service.keep.loans;
+    loans.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[tokio::test]
+async fn a_page_waits_for_a_full_fetcher_and_never_goes_to_one_with_a_note() -> Result<()> {
+    two_fetchers(Default::default(), 2, false, async |own, noted, server| {
+        let full = fill(own);
+        let release = async {
+            tokio::time::sleep(protocol::HANDSHAKE + Duration::from_secs(1)).await;
+            drop(full);
+        };
+        tokio::join!(fetch_page(own, server, "waits"), release).0?;
+        assert_eq!(loans(noted), 0);
+        let _full = fill(own);
+        let back = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            own.service.keep.refresh(offers(&[own.id(), noted.id()]));
+        };
+        tokio::join!(fetch_page(own, server, "comes-back"), back).0?;
+        assert_eq!(loans(noted), 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_page_goes_to_a_fetcher_with_a_note_when_no_other_can_fetch() -> Result<()> {
+    for (own_cores, own_noted) in [(0, false), (0, true)] {
+        let limits = owc_fetcher::Limits::default();
+        two_fetchers(limits, own_cores, own_noted, async |own, noted, server| {
+            fetch_page(own, server, "only-one").await?;
+            assert_eq!(loans(noted), 1);
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_page_stops_waiting_for_a_fetcher_that_stays_full() -> Result<()> {
+    let limits = owc_fetcher::Limits {
+        connect: Duration::from_millis(150),
+        response: Duration::from_millis(200),
+        ..Default::default()
+    };
+    two_fetchers(limits, 2, false, async |own, noted, server| {
+        let _full = fill(own);
+        let error = fetch_page(own, server, "stays-full").await.unwrap_err();
+        assert!(error.is::<owc_crawl::Waiting>());
+        assert_eq!(loans(noted), 0);
+        Ok(())
+    })
+    .await
 }
 
 async fn dispatchers() -> Result<[Peer; 3]> {

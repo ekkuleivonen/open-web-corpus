@@ -991,12 +991,16 @@ impl Replication {
             tokio::pin!(slot_freed);
             slot_freed.as_mut().enable();
             dispatching()?;
-            let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
+            let (ask, unanswered) = self.keep.fetchers(job.address.as_str().as_bytes());
             let mut busy = false;
             let mut short = 0;
             let mut available = 0;
-            let count = ranking.len();
-            for id in ranking {
+            let to_try_now = ask.len();
+            let count = to_try_now + unanswered.len();
+            for (place, id) in ask.into_iter().chain(unanswered).enumerate() {
+                if place == to_try_now && busy {
+                    break;
+                }
                 if failed_peers.contains(&id) || refused_peers.contains(&id) {
                     continue;
                 }

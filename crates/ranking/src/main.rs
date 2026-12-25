@@ -1,7 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-use owc_ranking::{Job, Offer, Peer, choose, fetch_order, ranking, ranking_for};
+use owc_ranking::{Job, Offer, Peer, choose, fetchers, ranking, ranking_for};
 
 fn main() -> io::Result<()> {
     let mut board = Vec::new();
@@ -65,10 +65,11 @@ fn main() -> io::Result<()> {
         .iter()
         .map(|key| {
             let order = match job {
-                Some(Job::Fetch) => fetch_order(&offers, key.as_bytes())
-                    .into_iter()
-                    .map(|offer| offer.id.clone())
-                    .collect(),
+                Some(Job::Fetch) => {
+                    let now = fetchers(&offers, key.as_bytes());
+                    let order = now.ask.into_iter().chain(now.unanswered);
+                    order.map(|offer| offer.id.clone()).collect()
+                }
                 Some(job) => ranking_for(&offers, job, key.as_bytes()),
                 None => ranking(&board, key.as_bytes()),
             };
