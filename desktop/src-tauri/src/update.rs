@@ -25,7 +25,9 @@ pub enum UpdatePhase {
     Staging,
     ReadyToRestart,
     Applying,
-    Error,
+    CheckFailed,
+    UpdateFailed,
+    ReopenNeeded,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -130,7 +132,10 @@ pub async fn check_app_update(
     let current = state.snapshot();
     if matches!(
         current.state,
-        UpdatePhase::Staging | UpdatePhase::ReadyToRestart | UpdatePhase::Applying
+        UpdatePhase::Staging
+            | UpdatePhase::ReadyToRestart
+            | UpdatePhase::Applying
+            | UpdatePhase::ReopenNeeded
     ) {
         return Ok(current);
     }
@@ -183,7 +188,7 @@ pub async fn check_app_update(
             s.error = None;
         })),
         Err(error) => Ok(state.set_status(&app, |s| {
-            s.state = UpdatePhase::Error;
+            s.state = UpdatePhase::CheckFailed;
             s.error = Some(format!("Could not check for updates: {error:#}"));
         })),
     }
@@ -202,7 +207,10 @@ pub async fn stage_fleet_update(
     if !is_newer(&snapshot.current_version, &target_version).unwrap_or(false) {
         return Ok(snapshot);
     }
-    if matches!(snapshot.state, UpdatePhase::Staging | UpdatePhase::Applying) {
+    if matches!(
+        snapshot.state,
+        UpdatePhase::Staging | UpdatePhase::Applying | UpdatePhase::ReopenNeeded
+    ) {
         return Ok(snapshot);
     }
     if snapshot.state == UpdatePhase::ReadyToRestart
@@ -272,7 +280,7 @@ pub async fn stage_fleet_update(
             }))
         }
         Err(error) => Ok(state.set_status(&app, |s| {
-            s.state = UpdatePhase::Error;
+            s.state = UpdatePhase::UpdateFailed;
             s.error = Some(format!(
                 "Could not prepare update {target_version}: {error:#}"
             ));
@@ -320,7 +328,7 @@ pub async fn apply_app_update(
             Err(error) => {
                 let message = format!("{error:#}");
                 state.set_status(&app, |s| {
-                    s.state = UpdatePhase::Error;
+                    s.state = UpdatePhase::UpdateFailed;
                     s.error = Some(message.clone());
                 });
                 return Err(message);
@@ -346,7 +354,7 @@ pub async fn apply_app_update(
                 let message =
                     format!("Could not stop the local peer, so nothing was replaced: {error}");
                 state.set_status(&app, |s| {
-                    s.state = UpdatePhase::Error;
+                    s.state = UpdatePhase::UpdateFailed;
                     s.error = Some(message.clone());
                 });
                 return Err(message);
@@ -358,7 +366,7 @@ pub async fn apply_app_update(
             let message =
                 format!("Could not check the local peer, so nothing was replaced: {error}");
             state.set_status(&app, |s| {
-                s.state = UpdatePhase::Error;
+                s.state = UpdatePhase::UpdateFailed;
                 s.error = Some(message.clone());
             });
             return Err(message);
@@ -373,7 +381,7 @@ pub async fn apply_app_update(
             }
             let message = format!("{error:#}");
             state.set_status(&app, |s| {
-                s.state = UpdatePhase::Error;
+                s.state = UpdatePhase::UpdateFailed;
                 s.error = Some(message.clone());
             });
             return Err(message);
@@ -404,7 +412,7 @@ pub async fn apply_app_update(
             "Updated to {target_version}, but could not reopen the app automatically: {error}. Quit and open it again."
         );
         state.set_status(&app, |s| {
-            s.state = UpdatePhase::Error;
+            s.state = UpdatePhase::ReopenNeeded;
             s.error = Some(message.clone());
         });
         return Err(message);

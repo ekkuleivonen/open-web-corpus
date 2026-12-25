@@ -1,6 +1,5 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const loader = require("./loader.cjs");
 
@@ -35,62 +34,74 @@ test("newerFleetVersion only follows active peers in the same fleet with a stric
   );
 });
 
-test("UpdatePillView displays version, peer mismatch, one-click update, fleet restart prompt and errors", () => {
+test("the update slot shows one thing at a time and acts on what it shows", () => {
   const load = loader({
     "@/lib/control": { control: {} },
     "@tauri-apps/api/event": { listen: async () => () => {} },
   });
   const { UpdatePillView } = load("@/features/update/update-pill");
-
-  const base = {
-    currentVersion: "0.1.20",
-    latestVersion: "0.2.0",
-    releaseUrl: "https://github.com/ekkuleivonen/open-web-corpus/releases/tag/v0.2.0",
-    state: "available",
-    canSelfUpdate: true,
-    blockReason: null,
-    error: null,
-    triggeredByFleet: false,
+  const show = (update, props) => {
+    const calls = [];
+    const shown = UpdatePillView({
+      update: {
+        currentVersion: "0.1.20",
+        latestVersion: "0.2.0",
+        releaseUrl: null,
+        state: "available",
+        canSelfUpdate: true,
+        blockReason: null,
+        error: null,
+        triggeredByFleet: false,
+        ...update,
+      },
+      onCheck: () => calls.push("check"),
+      onApply: () => calls.push("apply"),
+      ...props,
+    });
+    if (shown.type === "button" && !shown.props.disabled) shown.props.onClick();
+    const html = renderToStaticMarkup(shown);
+    return {
+      calls,
+      title: shown.props.title,
+      text: html.replace(/<[^>]*>/g, ""),
+      spinners: html.match(/animate-spin/g)?.length ?? 0,
+    };
   };
 
-  const available = renderToStaticMarkup(
-    createElement(UpdatePillView, {
-      update: base,
-      peerVersion: "0.1.19",
-      onCheck: () => {},
-      onApply: () => {},
-    }),
-  );
-  assert.match(available, /v0\.1\.20/);
-  assert.match(available, /peer v0\.1\.19/);
-  assert.match(available, /Update to 0\.2\.0/);
+  for (const state of ["idle", "upToDate"]) {
+    const current = show({ state }, { peerVersion: "0.1.19" });
+    assert.deepEqual(current.calls, ["check"]);
+    assert.match(current.text, /0\.1\.20.*0\.1\.19/);
+  }
+  const checking = show({ state: "checking" });
+  assert.deepEqual(checking.calls, []);
+  assert.equal(checking.text, show({ state: "idle" }).text);
 
-  const ready = renderToStaticMarkup(
-    createElement(UpdatePillView, {
-      update: { ...base, state: "readyToRestart", triggeredByFleet: true },
-      onCheck: () => {},
-      onApply: () => {},
-    }),
-  );
-  assert.match(ready, /Restart to update to 0\.2\.0/);
+  for (const state of ["available", "readyToRestart"]) {
+    const offered = show({ state });
+    assert.deepEqual(offered.calls, ["apply"]);
+    assert.doesNotMatch(offered.text, /0\.1\.20/);
+    assert.match(offered.title, /0\.1\.20.*0\.2\.0/);
+  }
 
-  const blocked = renderToStaticMarkup(
-    createElement(UpdatePillView, {
-      update: { ...base, canSelfUpdate: false, blockReason: "development build" },
-      onCheck: () => {},
-      onApply: () => {},
-    }),
+  const updating = ["available", "staging", "applying", "readyToRestart"].map((state) =>
+    show({ state }, { isApplying: true }),
   );
-  assert.match(blocked, /v0\.2\.0 available/);
-  assert.doesNotMatch(blocked, /Update to 0\.2\.0/);
+  for (const update of updating) {
+    assert.deepEqual(update.calls, []);
+    assert.equal(update.spinners, 1);
+    assert.equal(update.text, updating[0].text);
+  }
+  assert.equal(show({ state: "staging" }).spinners, 1);
 
-  const failed = renderToStaticMarkup(
-    createElement(UpdatePillView, {
-      update: { ...base, state: "error", error: "offline" },
-      onCheck: () => {},
-      onApply: () => {},
-    }),
-  );
-  assert.match(failed, /Update check failed/);
-  assert.doesNotMatch(failed, /up to date/);
+  const blocked = show({ canSelfUpdate: false, blockReason: "development build" });
+  assert.deepEqual(blocked.calls, []);
+  assert.match(blocked.title, /development build/);
+
+  const failed = show({ state: "updateFailed", error: "disk full" });
+  assert.deepEqual(failed.calls, ["apply"]);
+  assert.equal(failed.title, "disk full");
+  assert.deepEqual(show({}, { applyError: "disk full" }).calls, ["apply"]);
+  assert.deepEqual(show({ state: "checkFailed", error: "offline" }).calls, ["check"]);
+  assert.deepEqual(show({ state: "reopenNeeded" }, { applyError: "closed" }).calls, []);
 });
