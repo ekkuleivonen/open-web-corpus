@@ -1,5 +1,9 @@
 use super::*;
-use std::{sync::atomic::AtomicBool, time::Instant};
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, atomic::AtomicBool},
+    time::Instant,
+};
 
 const SITES: usize = 12;
 const PER_SITE: &str = "SELECT site, count(*) FROM captures GROUP BY site ORDER BY site";
@@ -7,21 +11,21 @@ const PER_SITE: &str = "SELECT site, count(*) FROM captures GROUP BY site ORDER 
 struct Change {
     nodes: Vec<Node>,
     after: Vec<Offer<String>>,
-    paused: Arc<AtomicBool>,
+    building: Arc<Mutex<BTreeSet<(usize, String)>>>,
     sites: Vec<String>,
 }
 
 impl Change {
     async fn prepare() -> Result<Self> {
-        Self::replacing(3, Network::new(None).unwrap()).await
+        Self::prepare_in(Network::new(None).unwrap()).await
     }
 
-    async fn replacing(count: usize, network: Network) -> Result<Self> {
+    async fn prepare_in(network: Network) -> Result<Self> {
         let (peers, before) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
-        let paused = Arc::new(AtomicBool::new(true));
+        let building: Arc<Mutex<BTreeSet<(usize, String)>>> = Arc::default();
         let ids: Vec<_> = peers.iter().map(|p| p.id().to_string()).collect();
         let mut after = before.clone();
-        for (old, new) in ids[3..3 + count].iter().zip(&ids[6..]) {
+        for (old, new) in ids[3..6].iter().zip(&ids[6..]) {
             let at = |id: &String| before.iter().position(|p| p.id == *id).unwrap();
             for (to, from) in [(at(old), at(new)), (at(new), at(old))] {
                 after[to] = Offer {
@@ -39,14 +43,13 @@ impl Change {
         });
         let only =
             |ids: Vec<_>, from: usize| ids.iter().all(|id| order[from..from + 3].contains(id));
-        let left: Vec<_> = order[3 + count..6 + count].to_vec();
         let mut sites: Vec<_> = (0..)
             .map(|i| format!("site-{i}.test"))
             .filter(|site| {
                 only(then.archivers(site), 0)
                     && only(now.archivers(site), 0)
                     && only(then.indexers(site), 3)
-                    && now.indexers(site).iter().all(|id| left.contains(id))
+                    && only(now.indexers(site), 6)
             })
             .take(SITES)
             .collect();
@@ -56,7 +59,12 @@ impl Change {
             .enumerate()
             .map(|(n, peer)| {
                 let mut policy = peer.service.rows_policy();
-                policy.pause_indexing = (n >= 6).then(|| paused.clone());
+                let building = building.clone();
+                let index_site = policy.index_site;
+                policy.index_site = Box::new(move |site| {
+                    let allowed = || building.lock().unwrap().contains(&(n, site.to_owned()));
+                    index_site(site) && (n < 6 || allowed())
+                });
                 Node::with_rows(peer, &before, policy)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -74,11 +82,19 @@ impl Change {
         let change = Self {
             nodes,
             after,
-            paused,
+            building,
             sites,
         };
         change.wait(3..6, true).await?;
         Ok(change)
+    }
+
+    fn build(&self, nodes: std::ops::Range<usize>, sites: &[String]) {
+        for n in nodes {
+            let sites = sites.iter().map(|site| (n, site.clone()));
+            self.building.lock().unwrap().extend(sites);
+            self.nodes[n].store.with_store(|s| s.wake_rows());
+        }
     }
 
     fn named(&self) -> String {
@@ -166,7 +182,7 @@ async fn answers_stay_complete_while_all_three_indexers_are_replaced() -> Result
         change.ask().await?;
         change.ask_named(3).await?;
     }
-    change.paused.store(false, Ordering::Relaxed);
+    change.build(6..9, &change.sites);
     let gone = change.wait(3..6, false);
     tokio::pin!(gone);
     loop {
@@ -219,72 +235,75 @@ async fn another_displaced_indexer_answers_when_one_stops_halfway() -> Result<()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_peer_first_drops_the_tables_that_others_can_answer_for() -> Result<()> {
-    let change = Change::replacing(1, Network::new(None).unwrap()).await?;
+    let change = Change::prepare().await?;
     let full = &change.nodes[3];
     let service = &full.peer.service;
-    let held = |node: &Node| {
-        let held = change.sites.iter();
-        held.filter(|site| node.store.with_store(|s| s.has_tables(site)))
-            .count()
-    };
+    let (early, late) = change.sites.split_at(SITES / 2);
     change.apply();
-    let known = async {
+    change.build(6..7, late);
+    timeout(Duration::from_secs(10), async {
         while !matches!(
             service.can_answer(vec![]),
-            Reply::Displaced(groups) if groups.len() == 1 && groups[0].0.len() == 3
+            Reply::Displaced(groups) if groups.iter().any(|(ready, sites)| ready.len() == 2 && sites == late)
         ) {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    };
-    timeout(Duration::from_secs(10), known).await?;
-    let limit = |spare| {
-        Limits {
-            disk_bytes: Some(service.used() + spare),
-            ..Default::default()
-        }
-        .save(full.peer.dir.path())
+    })
+    .await?;
+    let held = |node: &Node, sites: &[String]| {
+        node.store
+            .with_store(|s| sites.iter().filter(|site| s.has_tables(site)).count())
     };
     service.measure_index().await?;
-    limit(1)?;
+    Limits {
+        disk_bytes: Some(service.used() + 1),
+        ..Default::default()
+    }
+    .save(full.peer.dir.path())?;
     assert!(!service.admits(2));
     timeout(Duration::from_secs(10), async {
-        while held(full) == SITES || !service.admits(2) {
+        while held(full, late) == late.len() || !service.admits(2) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await?;
-    let left = held(full);
-    assert!((SITES - 2..SITES).contains(&left), "{left} tables kept");
+    assert_eq!(held(full, early), early.len());
+    assert!(held(full, late) >= late.len() - 2);
     change.ask().await?;
 
-    change.stop(4..6).await?;
-    for node in [&change.nodes[0], full] {
-        let after = change.after.iter();
-        let gone: Vec<_> = change.nodes[4..6]
-            .iter()
-            .map(|n| n.id().to_string())
-            .collect();
-        let board = after.filter(|p| !gone.contains(&p.id)).cloned().collect();
-        node.peer.service.keep.refresh(board);
+    for node in &change.nodes[3..6] {
+        assert!(!node.peer.service.admits(1 << 50));
     }
-    assert!(!service.admits(1 << 40));
     timeout(Duration::from_secs(10), async {
-        while held(full) > 0 {
+        while change.nodes[3..6]
+            .iter()
+            .any(|node| held(node, &change.sites) > 0)
+        {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await?;
     let run = start(&change.nodes[0].peer, PER_SITE).await?;
-    let status = run.status.to_string();
-    assert!(!run.status.is_complete(), "{status}");
-    assert!(status.contains("Missing sites: "), "{status}");
+    let status = run.status.clone();
+    assert_eq!(
+        collect(run).await?.0,
+        change.expected()[early.len()..],
+        "{status}"
+    );
+    assert!(
+        matches!(&status, owc_control::QueryStatus::Holders { missing, .. } if missing == early),
+        "{status}"
+    );
+    assert!(!status.is_complete());
     for node in &change.nodes[..3] {
         assert!(change.sites.iter().all(|site| {
             node.store
                 .with_store(|s| s.sealed_chunks(site).unwrap().len() == 1)
         }));
     }
-    Ok(())
+    change.build(6..9, &change.sites);
+    change.wait(6..9, true).await?;
+    change.ask().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -351,7 +370,7 @@ async fn tables_from_before_a_split_are_dropped_and_never_counted_twice() -> Res
     let mut network = Network::new(None).unwrap();
     network.test_settings.segment_archive_bytes = (bytes.max().unwrap() * 3 / 2).try_into()?;
     drop(probe);
-    let change = Change::replacing(3, network).await?;
+    let change = Change::prepare_in(network).await?;
     change.apply();
     let site = &change.sites[0];
     let first = change.nodes[0].peer.service.keep.archivers(site)[0];
@@ -442,8 +461,7 @@ async fn every_segment_counts_once_under_random_boards() -> Result<()> {
         let run = start(&peers[next(7)], PER_SITE).await?;
         let status = run.status.clone();
         let rows = collect(run).await?.0;
-        let counted: std::collections::BTreeSet<_> =
-            rows.iter().map(|row| format!("{:?}", row[0])).collect();
+        let counted: BTreeSet<_> = rows.iter().map(|row| format!("{:?}", row[0])).collect();
         assert_eq!(counted.len(), rows.len());
         assert!(
             rows.iter().all(|row| row[1] == Value::Integer(1)),
