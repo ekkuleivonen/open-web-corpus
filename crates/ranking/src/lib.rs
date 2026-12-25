@@ -79,12 +79,35 @@ pub struct Offer<I> {
     pub cpu_millicores: u64,
     pub memory_bytes: u64,
     pub renders_pages: bool,
+    pub holds_index: Option<bool>,
+    pub holds_archive: Option<bool>,
     pub no_answer: bool,
 }
 
 impl<I> Offer<I> {
     pub fn takes(&self, job: Job) -> bool {
         self.storage > 0 && (self.renders_pages || matches!(job, Job::Archive | Job::Index))
+    }
+
+    pub fn same_for_keeping(&self, other: &Self) -> bool
+    where
+        I: PartialEq,
+    {
+        self.id == other.id
+            && self.fleet == other.fleet
+            && self.storage == other.storage
+            && self.cpu_millicores == other.cpu_millicores
+            && self.memory_bytes == other.memory_bytes
+            && self.renders_pages == other.renders_pages
+            && self.no_answer == other.no_answer
+    }
+
+    fn holds(&self, job: Job) -> Option<bool> {
+        match job {
+            Job::Index => self.holds_index,
+            Job::Archive => self.holds_archive,
+            Job::Dispatch | Job::Fetch => None,
+        }
     }
 
     pub fn weight(&self, job: Job) -> u64 {
@@ -264,11 +287,31 @@ pub struct Peer<I> {
     pub weight: u64,
 }
 
+fn for_question<I>(board: &[Offer<I>], job: Job, peers: &mut Vec<&Offer<I>>) {
+    if board
+        .iter()
+        .any(|p| p.holds(job) == Some(true) && p.takes(job) && p.weight(job) > 0)
+    {
+        peers.retain(|p| p.holds(job) != Some(false));
+    }
+}
+
+pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a [Offer<I>],
+    job: Job,
+    key: &[u8],
+) -> Vec<&'a Offer<I>> {
+    let mut holders = job_order(board, job, key);
+    for_question(board, job, &mut holders);
+    ask_first(holders)
+}
+
 pub fn peers_for_everything<I: Ord>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
     let mut peers: Vec<_> = board
         .iter()
         .filter(|peer| peer.takes(job) && peer.weight(job) > 0)
         .collect();
+    for_question(board, job, &mut peers);
     peers.sort_unstable_by_key(|peer| &peer.id);
     peers
 }
@@ -432,6 +475,8 @@ mod tests {
             cpu_millicores: cores * 1000,
             memory_bytes: ram_gib * GIB,
             renders_pages: true,
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
         }
     }
@@ -507,6 +552,94 @@ mod tests {
     }
 
     #[test]
+    fn questions_use_the_data_reported_for_the_job_and_keep_unknown_peers() {
+        let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        for peer in &mut board[..3] {
+            peer.holds_archive = Some(false);
+            peer.holds_index = Some(false);
+        }
+        for job in JOBS {
+            assert_eq!(ids(peers_for_everything(&board, job)), ["a", "b", "c", "d"]);
+            assert_eq!(ids(peers_for_everything(&board[..1], job)), ["a"]);
+        }
+        board[0].holds_index = Some(true);
+        board[1].holds_archive = Some(true);
+        board[0].no_answer = true;
+        assert_eq!(ids(peers_for_everything(&board, Job::Archive)), ["b", "d"]);
+        assert_eq!(ids(peers_for_everything(&board, Job::Index)), ["a", "d"]);
+        let now = try_now(peers_for_everything(&board, Job::Index), Purpose::Read);
+        assert_eq!(ids(now.ask), ["d"]);
+        assert_eq!(ids(now.unanswered), ["a"]);
+        for job in [Job::Dispatch, Job::Fetch] {
+            assert_eq!(ids(peers_for_everything(&board, job)), ["a", "b", "c", "d"]);
+        }
+    }
+
+    #[test]
+    fn reading_a_segment_only_asks_its_holders_with_the_right_data() {
+        let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        for job in [Job::Archive, Job::Index] {
+            let order = ranking_for(&board, job, key);
+            for peer in &mut board {
+                let holds = Some(peer.id != order[0]);
+                peer.holds_archive = if job == Job::Archive {
+                    holds
+                } else {
+                    Some(true)
+                };
+                peer.holds_index = if job == Job::Index { holds } else { Some(true) };
+                peer.no_answer = peer.id == order[1];
+            }
+            let read: Vec<_> = read_order(&board, job, key)
+                .into_iter()
+                .map(|p| p.id)
+                .collect();
+            assert_eq!(read, [order[2], order[1]]);
+            let all = try_now(job_order(&board, job, key), Purpose::Read);
+            assert_eq!(all.ask[0].id, order[0]);
+            assert_eq!(all.unanswered[0].id, order[1]);
+        }
+    }
+
+    #[test]
+    fn holding_data_never_changes_placement_handover_repair_or_segment_counts() {
+        let before = ["a", "b", "c", "d", "e", "f"].map(|id| offer(id, 64, 1, 2));
+        let mut after = before.clone();
+        for peer in &mut after {
+            peer.holds_archive = Some(peer.id == "a");
+            peer.holds_index = Some(peer.id == "b");
+        }
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        for site in keys(20) {
+            let key = site.as_bytes();
+            let orders = |board: &[Offer<&'static str>]| {
+                let jobs = JOBS.map(|job| {
+                    let holders = job_order(board, job, key);
+                    let handover = try_now(holders.clone(), Purpose::Handover);
+                    let repair = repair_order(holders.clone(), &"a");
+                    (
+                        ranking_for(board, job, key),
+                        ids(holders),
+                        ids(handover.ask),
+                        repair.map(ids),
+                    )
+                });
+                let roots = root_archivers(board, key).map(|now| ids(now.ask));
+                let sources = board
+                    .iter()
+                    .map(|p| ids(index_sources(board, key, &p.id)))
+                    .collect::<Vec<_>>();
+                (jobs, roots, sources)
+            };
+            assert_eq!(orders(&before), orders(&after));
+        }
+    }
+
+    #[test]
     fn disk_beyond_table_capacity_counts_for_the_archive() {
         let disk = offer("disk", 8192, 1, 8);
         let laptop = offer("laptop", 128, 16, 32);
@@ -529,6 +662,8 @@ mod tests {
             cpu_millicores: 1,
             memory_bytes: 1,
             renders_pages: true,
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
         }];
         let empty = offer("empty", 0, 0, 0);

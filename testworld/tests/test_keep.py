@@ -286,10 +286,14 @@ class FourPeers(RankedWorld):
         indexes = self.ranking(others[0], board, ['big.test'], 'index')
         self.assertNotIn(ids[asker], indexes['big.test'])
         self.assertNotIn(ids[asker], self.ranking(others[0], board, ['big.test'])['big.test'])
+        deadline = time.monotonic() + 30
+        while {row['peerId'] for row in board if row['holdsIndex']} != set(indexes['big.test']):
+            self.assertLess(time.monotonic(), deadline, board)
+            board = self.board(ids)
         for peer in others:
             self.wait_for_count(peer, query, 1)
             answer = self.world.owc(peer, 'sql', 'SELECT count(*) FROM captures')
-            self.assertIn('3 of 4 peers answered', answer)
+            self.assertIn('3 of 3 peers answered', answer)
             self.assertEqual(int(answer.splitlines()[1]), 1)
         self.world.owc(others[0], 'crawl', 'http://big.test/*', '--limit', '4')
         clients = {r['client'].rsplit(':', 1)[0] for r in self.world.requests()[1:]}

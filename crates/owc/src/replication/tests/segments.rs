@@ -640,6 +640,10 @@ async fn a_new_root_archiver_needs_the_displaced_archivers_to_confirm_one_segmen
     page(&stores[0], SITE)?;
     page(&stores[1], SITE)?;
     let mut board = offers(&peers.each_ref().map(Peer::id));
+    for (i, peer) in board.iter_mut().enumerate() {
+        peer.holds_archive = Some(i < 2);
+    }
+    first.service.keep.refresh(board.clone());
     let check = async |expected| {
         let view = first.service.keep.board();
         let (record, confirmed) = first.service.read_segments(SITE, &view).await?;

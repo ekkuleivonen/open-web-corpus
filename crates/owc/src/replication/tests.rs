@@ -54,6 +54,8 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
     board
         .iter()
         .map(|id| owc_ranking::Offer {
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
@@ -67,6 +69,25 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
             },
         })
         .collect()
+}
+
+#[test]
+fn a_change_to_who_answers_does_not_restart_copying_or_dispatch() {
+    let keep = keep::Keep::new();
+    let mut board = offers(&[1, 2].map(|n| iroh::SecretKey::from_bytes(&[n; 32]).public()));
+    board[0].holds_index = Some(true);
+    board[1].holds_index = Some(false);
+    keep.refresh(board.clone());
+    let changes = keep.board_view();
+    assert_eq!(changes.borrow().peers_for_everything().1, 1);
+    board[1].holds_index = Some(true);
+    board[1].holds_archive = Some(true);
+    keep.refresh(board.clone());
+    assert_eq!(changes.borrow().peers_for_everything().1, 2);
+    assert!(!changes.has_changed().unwrap());
+    board[0].storage += 1;
+    keep.refresh(board);
+    assert!(changes.has_changed().unwrap());
 }
 
 impl Peer {

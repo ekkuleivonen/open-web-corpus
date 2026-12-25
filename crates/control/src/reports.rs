@@ -74,6 +74,10 @@ pub struct PeerReport {
     pub renders_pages: bool,
     #[n(7)]
     pub connection: Option<Connection>,
+    #[n(8)]
+    pub holds_archive: Option<bool>,
+    #[n(9)]
+    pub holds_index: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]

@@ -113,6 +113,8 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     };
     let mut forwarded = batch.pop().unwrap();
     forwarded.verify(network, at, FRESH)?;
+    assert_eq!(forwarded.holds(HOLDS_ARCHIVE), None);
+    assert_eq!(forwarded.holds(HOLDS_INDEX), None);
     assert_eq!(forwarded.fields["future"], "kept");
     forwarded.fields.insert("future".into(), "changed".into());
     assert!(forwarded.verify(network, at, FRESH).is_err());
@@ -1652,6 +1654,8 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         service.fleets.admit(id, binding)?;
         service.neighbours.lock().unwrap().connected(id);
         let offer = Offer {
+            holds_archive: None,
+            holds_index: None,
             no_answer: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
@@ -1910,6 +1914,8 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     let key = SecretKey::from_bytes(&[4; 32]);
     let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
     let mut fields = fields(true, Some(Connection::Relayed));
+    fields.insert(HOLDS_INDEX.into(), "yes".into());
+    fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());
     let notes = (1..=40)
         .map(|n| {
@@ -2181,4 +2187,68 @@ async fn board_saves_are_grouped_and_a_failed_save_is_retried() -> Result<()> {
             .any(|r| r.author.peer == id && r.counter == at)
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn the_first_and_last_archive_and_tables_change_the_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let reporting = local.reporting();
+    let holds = |archive: &str, index: &str| {
+        let reports = service.peer_reports.lock().unwrap();
+        let fields = &reports.latest[&service.endpoint.id()].fields;
+        fields.get("holds_archive").map(String::as_str) == Some(archive)
+            && fields.get("holds_index").map(String::as_str) == Some(index)
+    };
+    assert!(holds("no", "no"));
+    let changes = async {
+        let site = "example.com";
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new("https://example.com/", 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])?;
+            s.seal()
+        })?;
+        wait(|| holds("yes", "no")).await;
+        service.save_board(false);
+        let board: Vec<Signed> = disk::read(&dir.path().join(BOARD))?;
+        assert_eq!(board[0].holds(HOLDS_ARCHIVE), Some(true));
+        let last = service.own_peer_report();
+        store.with_store(|s| {
+            for n in 2..12 {
+                let record = owc_store::CaptureRecord::new("https://example.com/", n, "terms");
+                let capture = s.prepare(record, None, None)?;
+                s.archive_group(&[capture])?;
+            }
+            s.seal()
+        })?;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(last, service.own_peer_report());
+        let _builder = owc_store::RowsBuilder::start_with(
+            dir.path().into(),
+            store.readers().clone(),
+            Default::default(),
+            |error| panic!("{error}"),
+        );
+        wait(|| holds("yes", "yes")).await;
+        let posted = Instant::now();
+        store.with_store(|s| s.retain_index(site, &s.sealed_chunks(site)?))?;
+        service.report_changed.notify_one();
+        wait(|| holds("no", "yes")).await;
+        assert!(posted.elapsed() >= Duration::from_millis(500));
+        store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
+        wait(|| holds("no", "no")).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(9), changes) => result?,
+    }
 }

@@ -1662,6 +1662,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn holds_archive(&self) -> bool {
+        self.archive_sites
+            .iter()
+            .any(|site| self.has_site(site) && !self.transient(site))
+    }
+
+    pub fn holds_index(&self) -> bool {
+        self.segments
+            .keys()
+            .chain(self.broken_rows.keys())
+            .any(|segment| self.indexed(&segment.site))
+    }
+
     pub fn sites_held(&self) -> usize {
         self.archive_sites
             .iter()
