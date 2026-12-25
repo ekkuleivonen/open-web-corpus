@@ -313,6 +313,19 @@ A peer needs ten checks before it can say. That takes about ten minutes with one
 
 This describes how a peer reaches its own neighbours, not how it reaches you. It doesn’t say why a peer is relayed, and it doesn’t affect the ranking.
 
+### See how much of the time a peer is on
+
+`owc status` shows this peer’s [uptime](glossary.md) on one line, for example `Uptime: 98% over 7 days, 91% over 30 days, recorded since 2026-12-25`. The date is in UTC. If the record is shorter than 7 or 30 days, the share covers the time since it began.
+
+- The peer is on while it runs and has internet. Asleep, switched off or without internet is off.
+- A restart for an update counts as on if it takes up to two minutes. So does the time a peer is locked for a wrong clock or a missing browser.
+- To tell whether it has internet, the peer looks for a connection to its relay or to a neighbour. With `OWC_DIRECT_ONLY=1` it can only look for a neighbour, so a peer alone there counts as off.
+- **Not known yet** means the peer has not checked the time since it joined. It is recording already. After a restart, new time is added once the clock has been checked.
+
+In `owc status --json`, `peer.uptime` gives `last7Days` and `last30Days`, each with `share`, `onSeconds` and `offSeconds`. `sinceSeconds` is when the record began, and `waitingSeconds` is time not added yet.
+
+The peer keeps the record in `peer/uptime.json` and saves it every five minutes and when it stops cleanly. After a crash, the time since the last save counts as off. Nobody else sees it: the record is not in the peer report. It begins when the peer joins its network, or when you first upgrade to a version that has it. Moving to another network starts a new one. Solo mode keeps none.
+
 ### What others learn
 
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
@@ -603,7 +616,7 @@ After a crash, an error message or restoring a backup, start the peer and run `o
 
 If the damaged file is a crawl checkpoint, the peer can take a good copy from another dispatcher. It keeps the old file with a name ending in `.damaged` and logs that name. The warning clears when the good copy is in place.
 
-If the peer finds a damaged crawl list or list of saved views, it sets the file aside and starts with an empty list. The log, `owc status` and `owc doctor` tell you where the file is. Crawls already running carry on. Saved views can come back from other computers in your fleet. On a computer working alone, the saved views are in the file set aside. Keep that file and check your backup.
+If the peer finds a damaged crawl list or list of saved views, it sets the file aside and starts with an empty list. The same goes for a damaged [uptime record](#see-how-much-of-the-time-a-peer-is-on), which starts again from then. The log, `owc status` and `owc doctor` tell you where the file is. Crawls already running carry on. Saved views can come back from other computers in your fleet. On a computer working alone, the saved views are in the file set aside. Keep that file and check your backup.
 
 Starting the peer does not check every sealed chunk. After a restart a damaged file may only show up when the peer next reads it, even if it appeared in the previous status report. Run `owc doctor` to check the files now.
 

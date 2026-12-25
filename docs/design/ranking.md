@@ -95,7 +95,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 |---|---|---|---|---|
 | R1 | Running since | Peers that have run for long tend to keep running | On start | Partly: others can note when they first reached it |
 | R2 | First seen in this network | Don’t lean on a newcomer yet | Never | Yes: others saw its fleet binding arrive |
-| R3 | Share of time running over 24 hours, 7 days and 30 days | How many copies its files need | Daily | Partly, by contacting it now and then |
+| R3 | Share of time on over 24 hours, 7 days and 30 days | How many copies its files need | Daily | Partly, by contacting it now and then |
 | R4 | Hours of the day it usually runs | Choose holders whose hours cover each other | Weekly | Partly, as for R3 |
 | R5 | Restarts and crashes in the last week | A flaky computer | Daily | No |
 | R6 | Laptop or always-on; battery or mains | How likely it is to stop soon | On change | No |
@@ -109,6 +109,20 @@ These are candidates for the peer report, not a proposal to collect everything.
 | R14 | Clock offset | How far to trust its timestamps | Daily | Yes, by comparing clocks |
 | R15 | Software version | Which behaviour to expect | On upgrade | No |
 | R16 | Parser version | Who can build or answer for which parsed index | On upgrade | Yes: it refuses a capture for another version |
+
+#### The uptime record
+
+Each peer keeps its own [uptime record](../glossary.md) for R3. For now only its owner sees it. It is not in the peer report, on the board or in any ranking.
+
+- **It starts when the peer joins the network.** Earlier time counts as neither on nor off. An existing peer starts its record when it upgrades. A peer that joins another network gets a new folder and so a new record. A peer in solo mode keeps none.
+- **Once a minute the peer checks whether it is on.** It is on if its home relay is connected or a neighbour has an active connection. Iroh drops a connection that has been silent for about 30 seconds. The check sends no traffic of its own.
+- **With `OWC_DIRECT_ONLY=1` only a neighbour counts.** A peer alone there counts as off, even if it has internet. We accept that.
+- **Sleep counts as off.** The peer uses a clock that ignores corrections and keeps running during sleep. More than two minutes between two checks is off. A sleep shorter than that can count as on.
+- **The clock check gives the hours their place in time.** Until it has confirmed the time, new hours wait in the file and are left out of the shares. Then the peer works out how long it was off from the last confirmed time before it stopped. If it stopped several times before the time was confirmed, the total is right, but all the time off is placed before the waiting hours.
+- **A restart for an update counts as on for up to two minutes.** The peer recognises one by its new version. A longer one is off in full, and so is any other restart.
+- **It is saved every five minutes and on a clean stop**, which includes stopping for an update. After a crash, the time since the last save counts as off.
+
+`uptime.json` holds the seconds on for each hour since joining, for the last 720 hours, with the total recorded time, the last confirmed time, the hours still waiting and the version that wrote it. It is about 4 KiB when full.
 
 ### What it holds now
 Use `owc status` to check the local peer. Not everything it shows is posted on the board.
