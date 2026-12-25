@@ -156,6 +156,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 
 - At startup, without waiting for the browser. The peer posts, renews and compares boards even if no check page is reachable. Its report says it cannot render pages until the check passes.
 - When its contribution or IP country changes, or it becomes complete or stops being complete.
+- When its public addresses become known to belong to a data centre. It takes that back only after ten minutes without such an answer, so an address that comes and goes causes no reports. Ten minutes is a first guess. The saved report carries the answer over a restart.
 - Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no holder.
 - When another peer gives it no answer, and when it finds a no-answer note about its own current renewal. [No-answer notes](#no-answer-notes) sets this out.
 - When it first holds archive data or index data, or stops holding either. The peer checks both once a second. More captures or tables alone cause no report.
@@ -298,6 +299,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | CPU and memory usage | CPU time and resident memory over measured periods | How much of its contribution the peer uses |
 | Fleet ID | The peer’s fleet | Peers in one fleet tend to fail together |
 | IP country | As in the glossary | Where a fetch comes from, and where copies sit |
+| Data centre | Whether all the peer’s public addresses are known to belong to a data centre. Missing means not known. That covers older reports, a peer with no public address or reached only through a relay, and IPv4 and IPv6 that disagree. The report never says that an address is a home. Added 25 December 2026 | Some sites block data centres. Only the Fetch ranking uses it |
 | Software version | The one version of the program | It tells others how this peer behaves. See section 4 |
 | CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can dispatch and fetch at once. Rendering pages in a browser needs both |
 | Connection | Whether the peer mostly reaches its neighbours directly or through a relay. Added 24 December 2026 | It shows how much a network depends on relays. No ranking uses it |
@@ -351,6 +353,7 @@ choose(ranking, enough, fits = any) -> [peer ID]
 - **Archive and Index.** A holder receiving an existing segment it lacks records the jobs it needs to catch up on before it saves the first copy. It recognises a missing sealed chunk on the first exchange. The feed says when it offers an existing open chunk after a change of holders. An archiver that becomes an indexer can already have the originals. It checks whether it needs to build the tables when the ranking changes. New captures on the live feed and updates to a segment already held do not count.
 - Offers can come a few at a time. The peer waits for transfers to finish, then allows ten seconds for another offer of a missing segment. This also lets it finish if the sender stops. For Index it waits for the tables as well. It saves the two answers in `copying.json` and on restart checks its tables again. It cannot know about a later offer after a quiet spell.
 - An indexer looking for inputs tries ready sources first. Deliveries, handover, repair, segment counts and checks for empty segments follow their usual order. None can take a report of readiness as confirmation.
+- **Fetch puts peers in a data centre last.** For each page, the peers not known to be in a data centre come first; within each of the two groups, peers ready for Fetch come first, then peers without a no-answer note, and the draw weighted by CPU and memory decides the rest. If every peer is in a data centre, or none is, the order is the same as without the fact. No other ranking looks at it, and a change to it moves no data.
 - **Fetch and Dispatch.** A peer offering too little memory for one page reports that it is not ready for Fetch. A busy fetcher still refuses one address at a time. A missing checkpoint concerns one crawl, so the dispatcher checks the other copies as usual. It makes no report about Dispatch. A peer that cannot render pages stays outside both rankings.
 - With one peer on the board, the answer is that peer.
 - A peer joining or leaving moves a few positions, not the whole order.
@@ -500,7 +503,7 @@ A fetcher learns only the addresses it was given.
 - **Each peer follows its own board.** A split can leave two dispatchers collecting the same site. Each keeps the pace and counts towards the limit by itself. When the groups meet again, the holders exchange missing files and return to one dispatcher.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **A fetcher keeps nothing.** It signs the capture, sends it straight to the first available archiver in the order to ask and waits for `Saved`. It then returns the address, status, links and confirmed copy count to the dispatcher. One copy is enough to continue collecting. A lost reply need not mean a lost capture.
-- **One place sets the pace: the site’s dispatcher.** It lends addresses in fetch ranking order and slows down when the site slows down or refuses. Fetchers are weighed by CPU and memory offered. Being a holder gives no head start.
+- **One place sets the pace: the site’s dispatcher.** It lends addresses in fetch ranking order and slows down when the site slows down or refuses. Fetchers are weighed by CPU and memory offered. Being a holder gives no head start. Peers known to be in a data centre come after all the others, because some sites block data centres. They take a page when the others are full, refuse it or do not answer.
 - **Choosing fetchers by IP country is not built.** The proposal would restrict only fetchers, not holders.
 - **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. The starting peer shows **finished** or **limit reached** and keeps checking readiness as described in section 6. After a split, only the captures on the surviving list are counted. Others stay in the archive.
 - **Overlapping crawls share a queue** for each site (section 16).
@@ -885,7 +888,7 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 
 | Job | Weighed by | Keeps |
 |---|---|---|
-| Fetch / Fetcher | CPU and memory offered, among complete peers | Nothing |
+| Fetch / Fetcher | CPU and memory offered, among complete peers. Peers known to be in a data centre come last | Nothing |
 | Dispatch / Dispatcher | CPU and memory offered, among complete peers | Crawls, checkpoints and end notes |
 | Archive / Archiver | Storage left after counting tables, with a minimum weight of one for positive offers | Captures in chunks |
 | Index / Indexer | Up to four fifths of the storage offered, capped by what the CPU and memory offered can serve | All tables, including `dom` |
