@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   ArrowDown,
@@ -56,6 +56,7 @@ import {
   collectOutputs,
   hasPendingApproval,
   chooseHarness,
+  loadModel,
 } from "@/features/agent/state";
 import { useTimelineFollow } from "@/features/agent/use-timeline-follow";
 import { ViewApprovalCard } from "@/features/agent/view-approval-card";
@@ -371,6 +372,7 @@ export function AgentScreen({
     setResearchView,
     setAgentDraft,
     setAgentHarness,
+    setAgentModel,
     addAgentContext,
     removeAgentContext,
     sendAgentPrompt,
@@ -397,6 +399,7 @@ export function AgentScreen({
   const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
   const [mentionActiveIndex, setMentionActiveIndex] = useState<number>(0);
 
+  const queryClient = useQueryClient();
   const refreshHarnessesRef = useRef(false);
   const harnessesQuery = useQuery({
     queryKey: ["agent", "harnesses"],
@@ -412,8 +415,9 @@ export function AgentScreen({
 
   const rescanHarnesses = useCallback(() => {
     refreshHarnessesRef.current = true;
+    queryClient.removeQueries({ queryKey: ["agent", "models"] });
     void harnessesQuery.refetch();
-  }, [harnessesQuery]);
+  }, [harnessesQuery, queryClient]);
 
   const harnesses = harnessesQuery.data ?? [];
   const availableHarnesses = useMemo(() => harnesses.filter((item) => item.available), [harnesses]);
@@ -1082,6 +1086,12 @@ export function AgentScreen({
               </div>
             )}
 
+            {tab.modelNotice && (
+              <p role="status" className="mx-auto mb-2 w-full max-w-3xl px-3 text-xs text-muted-foreground">
+                {tab.modelNotice}
+              </p>
+            )}
+
             {tab.queuedPrompts.length > 0 && (
               <div className="mx-auto mb-2 flex w-full max-w-3xl flex-col gap-1">
                 {tab.queuedPrompts.map((queued) => (
@@ -1256,12 +1266,10 @@ export function AgentScreen({
                     <HarnessPicker
                       harnesses={availableHarnesses}
                       selected={selectedHarness}
-                      size="sm"
-                      locked={tab.sessionId !== null}
-                      disabled={busy}
-                      menuSide="top"
-                      align="end"
-                      onSelect={(id) => setAgentHarness(currentId, id)}
+                      model={tab.model ?? loadModel(selectedHarness.id)}
+                      locked={tab.sessionId !== null || busy}
+                      onSelectHarness={(id) => setAgentHarness(currentId, id)}
+                      onSelectModel={(model) => setAgentModel(currentId, selectedHarness.id, model)}
                     />
                   ) : (
                     <Button

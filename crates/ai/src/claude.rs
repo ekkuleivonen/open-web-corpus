@@ -15,6 +15,7 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::{CLAUDE_HARNESS_ID, format_harness_error};
+use crate::models::{ModelChoice, ModelInfo};
 use crate::policy::{McpServerSpec, SessionPolicy, ToolPolicy};
 use crate::session::{
     CancelHandle, DriverContext, PermissionReply, SessionCommand, SessionEvent, cancel_all_pending,
@@ -99,6 +100,68 @@ fn send_control_error(stdin_tx: &mpsc::UnboundedSender<String>, request_id: &str
     });
     if let Ok(line) = serde_json::to_string(&msg) {
         let _ = stdin_tx.send(line);
+    }
+}
+
+fn read_models(init: &Value) -> Vec<ModelInfo> {
+    let listed = init
+        .pointer("/response/models")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let default = listed.iter().find(|model| model["value"] == "default");
+    listed
+        .iter()
+        .filter_map(|model| {
+            let id = model["value"].as_str().filter(|id| *id != "default")?;
+            let name = model["description"]
+                .as_str()
+                .and_then(|text| text.split_once(" · "))
+                .map(|(name, _)| name)
+                .or_else(|| model["displayName"].as_str())
+                .unwrap_or(id);
+            Some(ModelInfo {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                is_default: default.is_some_and(|default| {
+                    !model["resolvedModel"].is_null()
+                        && default["resolvedModel"] == model["resolvedModel"]
+                }),
+                levels: read_strings(&model["supportedEffortLevels"]),
+            })
+        })
+        .collect()
+}
+
+fn read_strings(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn send_choice(
+    stdin_tx: &mpsc::UnboundedSender<String>,
+    next_ctrl_id: &AtomicU64,
+    choice: &ModelChoice,
+) {
+    let model = choice.model.as_deref().unwrap_or("default");
+    for request in [
+        json!({ "subtype": "set_model", "model": model }),
+        json!({ "subtype": "apply_flag_settings", "settings": { "effortLevel": choice.level } }),
+    ] {
+        let id = next_ctrl_id.fetch_add(1, Ordering::Relaxed);
+        let _ = stdin_tx.send(
+            json!({
+                "type": "control_request",
+                "request_id": format!("owc-choice-{id}"),
+                "request": request,
+            })
+            .to_string(),
+        );
     }
 }
 
@@ -224,6 +287,7 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
 
     let startup_deadline = tokio::time::Instant::now() + cfg.startup_timeout;
     let mut initialized = false;
+    let mut models = Vec::new();
     loop {
         let remaining = startup_deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -269,6 +333,7 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
                         });
                         break;
                     }
+                    models = read_models(resp);
                     initialized = true;
                     break;
                 }
@@ -320,6 +385,7 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
     let mut emitted_tools: HashSet<String> = HashSet::new();
     let mut streamed_text = String::new();
     let mut last_assistant_error: Option<String> = None;
+    let mut applied = ModelChoice::default();
 
     loop {
         let is_turn_active = turn_active.load(Ordering::SeqCst);
@@ -331,12 +397,23 @@ pub(crate) async fn run_claude_driver(cfg: ClaudeDriverConfig, ctx: DriverContex
                     break;
                 };
                 match cmd {
-                    SessionCommand::Prompt(prompt_text) => {
+                    SessionCommand::Models(reply) => {
+                        let _ = reply.send(models.clone());
+                    }
+                    SessionCommand::Prompt { text: prompt_text, mut choice } => {
                         if pending_cancel.swap(false, Ordering::SeqCst) {
                             let _ = events_tx.send(SessionEvent::TurnDone {
                                 stop_reason: StopReason::Cancelled,
                             });
                             continue;
+                        }
+                        if !choice.is_offered(&models) {
+                            choice = ModelChoice::default();
+                            let _ = events_tx.send(SessionEvent::ChoiceUnavailable);
+                        }
+                        if choice != applied {
+                            send_choice(&stdin_tx, &next_ctrl_id, &choice);
+                            applied = choice;
                         }
                         cancelled.store(false, Ordering::SeqCst);
                         streamed_text.clear();

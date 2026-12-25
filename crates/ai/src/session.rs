@@ -20,6 +20,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
+use crate::acp_models::AcpModels;
 use crate::claude::{
     ClaudeDriverConfig, DEFAULT_STARTUP_TIMEOUT as CLAUDE_STARTUP_TIMEOUT, run_claude_driver,
 };
@@ -28,6 +29,7 @@ use crate::codex::{
 };
 use crate::context::PromptTurn;
 use crate::harness::{LaunchPlan, format_acp_error, plan_agent};
+use crate::models::{ModelChoice, ModelInfo};
 use crate::pi::{
     DEFAULT_STARTUP_TIMEOUT as PI_STARTUP_TIMEOUT, PiDriverConfig, run_pi_driver, send_abort,
 };
@@ -55,6 +57,7 @@ pub enum SessionEvent {
     StatusMessage {
         text: String,
     },
+    ChoiceUnavailable,
     TextDelta {
         text: String,
     },
@@ -86,7 +89,8 @@ pub enum SessionEvent {
 }
 
 pub(crate) enum SessionCommand {
-    Prompt(String),
+    Prompt { text: String, choice: ModelChoice },
+    Models(oneshot::Sender<Vec<ModelInfo>>),
 }
 
 pub(crate) enum PermissionReply {
@@ -674,6 +678,11 @@ impl AgentSession {
                             }
 
                             let session_id = session.session_id;
+                            let mut models = AcpModels::new(
+                                connection.clone(),
+                                session_id.clone(),
+                                session.config_options.unwrap_or_default(),
+                            );
                             if let Ok(mut guard) = active_conn.lock() {
                                 *guard = Some(CancelHandle::Acp {
                                     connection: connection.clone(),
@@ -695,12 +704,29 @@ impl AgentSession {
                                     break;
                                 };
                                 match cmd {
-                                    SessionCommand::Prompt(prompt_text) => {
+                                    SessionCommand::Models(reply) => {
+                                        tokio::select! {
+                                            biased;
+                                            _ = &mut shutdown_rx => break,
+                                            listed = models.list() => {
+                                                let _ = reply.send(listed);
+                                            }
+                                        }
+                                    }
+                                    SessionCommand::Prompt { text: prompt_text, choice } => {
                                         if pending_cancel_driver.swap(false, Ordering::SeqCst) {
                                             let _ = events_tx_conn.send(SessionEvent::TurnDone {
                                                 stop_reason: StopReason::Cancelled,
                                             });
                                             continue;
+                                        }
+                                        tokio::select! {
+                                            biased;
+                                            _ = &mut shutdown_rx => break,
+                                            applied = models.apply(choice) => if !applied {
+                                                let _ = events_tx_conn
+                                                    .send(SessionEvent::ChoiceUnavailable);
+                                            },
                                         }
                                         let text = if first_turn {
                                             first_turn = false;
@@ -792,8 +818,22 @@ impl AgentSession {
         let Some(tx) = &self.cmd_tx else {
             return Err("AI session is closed".into());
         };
-        tx.send(SessionCommand::Prompt(rendered))
-            .map_err(|_| "AI session is closed".to_owned())
+        tx.send(SessionCommand::Prompt {
+            text: rendered,
+            choice: turn.choice,
+        })
+        .map_err(|_| "AI session is closed".to_owned())
+    }
+
+    pub async fn models(&self) -> Result<Vec<ModelInfo>, String> {
+        let closed = || "AI session is closed".to_owned();
+        let (reply, models) = oneshot::channel();
+        self.cmd_tx
+            .as_ref()
+            .ok_or_else(closed)?
+            .send(SessionCommand::Models(reply))
+            .map_err(|_| closed())?;
+        models.await.map_err(|_| closed())
     }
 
     pub fn respond_permission(&self, request_id: &str, allow: bool) -> Result<(), String> {

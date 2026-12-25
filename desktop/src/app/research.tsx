@@ -24,10 +24,14 @@ import {
 import {
   type AgentContextChip,
   type AgentCrawlStatusItem,
+  DEFAULT_MODEL,
+  type SelectedModel,
   type VisualResolvedSummary,
   chooseHarness,
   isViewMutationTool,
+  loadModel,
   saveLastHarnessId,
+  saveModel,
   toPromptContexts,
 } from "@/features/agent/state";
 import {
@@ -109,6 +113,7 @@ export type ResearchContextValue = {
   cancelSql: (researchId: string) => void;
   setAgentDraft: (researchId: string, draft: string) => void;
   setAgentHarness: (researchId: string, harnessId: string | null) => void;
+  setAgentModel: (researchId: string, harnessId: string, model: SelectedModel) => void;
   addAgentContext: (researchId: string, context: AgentContextChip) => void;
   removeAgentContext: (researchId: string, contextId: string) => void;
   sendAgentPrompt: (researchId: string, promptText?: string, harnessOverride?: string | null) => Promise<void>;
@@ -324,6 +329,10 @@ export function ResearchProvider({
           if (agentSessionsRef.current.get(envelope.tabId) === envelope.sessionId) {
             agentSessionsRef.current.delete(envelope.tabId);
           }
+        }
+        if (envelope.event.type === "choiceUnavailable") {
+          const harnessId = stateRef.current.researches.find((entry) => entry.id === envelope.tabId)?.agent.harnessId;
+          if (harnessId) saveModel(harnessId, DEFAULT_MODEL);
         }
         if (envelope.event.type === "toolCallUpdate") {
           const event = envelope.event;
@@ -819,6 +828,11 @@ export function ResearchProvider({
     dispatch({ type: "agent-set-harness", id: researchId, harnessId });
   }
 
+  function setAgentModel(researchId: string, harnessId: string, model: SelectedModel) {
+    saveModel(harnessId, model);
+    dispatch({ type: "agent-set-model", id: researchId, harnessId, model });
+  }
+
   function addAgentContext(researchId: string, context: AgentContextChip) {
     dispatch({ type: "agent-add-context", id: researchId, context });
   }
@@ -867,6 +881,12 @@ export function ResearchProvider({
       scopeEpochRef.current !== capturedScopeEpoch ||
       agentStartEpochRef.current.get(researchId) !== startEpoch;
 
+    const agent = stateRef.current.researches.find((item) => item.id === researchId)?.agent;
+    const selected = agent?.model ?? loadModel(harnessOverride);
+    if (agent && !agent.model) {
+      dispatch({ type: "agent-set-model", id: researchId, harnessId: harnessOverride, model: selected });
+    }
+
     let sessionId = existingSessionId;
     if (!sessionId) {
       try {
@@ -896,7 +916,7 @@ export function ResearchProvider({
 
     if (isStale()) return;
     try {
-      await agentBridge.prompt(sessionId, text, contexts);
+      await agentBridge.prompt(sessionId, text, contexts, { model: selected.model, level: selected.level });
     } catch (error: unknown) {
       if (isStale()) return;
       dispatch({
@@ -1318,6 +1338,7 @@ export function ResearchProvider({
     cancelSql,
     setAgentDraft,
     setAgentHarness,
+    setAgentModel,
     addAgentContext,
     removeAgentContext,
     sendAgentPrompt,

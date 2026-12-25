@@ -11,9 +11,22 @@ export type HarnessInfo = {
   detail: string;
 };
 
+export type ModelInfo = {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  levels: string[];
+};
+
+export type ModelChoice = {
+  model: string | null;
+  level: string | null;
+};
+
 export type AgentEvent =
   | { type: "ready"; displayName: string }
   | { type: "statusMessage"; text: string }
+  | { type: "choiceUnavailable" }
   | { type: "textDelta"; text: string }
   | { type: "toolCall"; id: string; name?: string | null; rawInput?: unknown }
   | {
@@ -89,10 +102,16 @@ export type SqlFixRequest = {
 
 export type AgentBridge = {
   harnesses: (refresh?: boolean) => Promise<HarnessInfo[]>;
+  models: (harness: string) => Promise<ModelInfo[]>;
   startSession: (args: StartSessionArgs) => Promise<string>;
   startSqlFix: (args: StartSessionArgs) => Promise<string>;
   sendSqlFix: (sessionId: string, request: SqlFixRequest) => Promise<void>;
-  prompt: (sessionId: string, prompt: string, contexts?: readonly AgentPromptContext[]) => Promise<void>;
+  prompt: (
+    sessionId: string,
+    prompt: string,
+    contexts?: readonly AgentPromptContext[],
+    choice?: ModelChoice,
+  ) => Promise<void>;
   respondPermission: (sessionId: string, requestId: string, allow: boolean) => Promise<void>;
   cancelTurn: (sessionId: string) => Promise<void>;
   closeSession: (sessionId: string) => Promise<void>;
@@ -101,6 +120,7 @@ export type AgentBridge = {
 
 const defaultBridge: AgentBridge = {
   harnesses: (refresh) => invoke<HarnessInfo[]>("agent_harnesses", { refresh: Boolean(refresh) }),
+  models: (harness) => invoke<ModelInfo[]>("agent_models", { harness }),
   startSession: (args) =>
     invoke<string>("agent_start_session", {
       tabId: args.tabId,
@@ -116,11 +136,12 @@ const defaultBridge: AgentBridge = {
       harnessOverride: args.harnessOverride,
     }),
   sendSqlFix: (sessionId, request) => invoke<void>("agent_send_sql_fix", { sessionId, request }),
-  prompt: (sessionId, prompt, contexts) =>
+  prompt: (sessionId, prompt, contexts, choice) =>
     invoke<void>("agent_prompt", {
       sessionId,
       prompt,
       contexts: contexts && contexts.length > 0 ? [...contexts] : undefined,
+      choice,
     }),
   respondPermission: (sessionId, requestId, allow) =>
     invoke<void>("agent_respond_permission", { sessionId, requestId, allow }),
@@ -143,10 +164,12 @@ export function setAgentBridgeOverride(bridge: AgentBridge | null) {
 
 export const agentBridge: AgentBridge = {
   harnesses: (refresh) => (overrideBridge ?? defaultBridge).harnesses(refresh),
+  models: (harness) => (overrideBridge ?? defaultBridge).models(harness),
   startSession: (args) => (overrideBridge ?? defaultBridge).startSession(args),
   startSqlFix: (args) => (overrideBridge ?? defaultBridge).startSqlFix(args),
   sendSqlFix: (sessionId, request) => (overrideBridge ?? defaultBridge).sendSqlFix(sessionId, request),
-  prompt: (sessionId, prompt, contexts) => (overrideBridge ?? defaultBridge).prompt(sessionId, prompt, contexts),
+  prompt: (sessionId, prompt, contexts, choice) =>
+    (overrideBridge ?? defaultBridge).prompt(sessionId, prompt, contexts, choice),
   respondPermission: (sessionId, requestId, allow) =>
     (overrideBridge ?? defaultBridge).respondPermission(sessionId, requestId, allow),
   cancelTurn: (sessionId) => (overrideBridge ?? defaultBridge).cancelTurn(sessionId),

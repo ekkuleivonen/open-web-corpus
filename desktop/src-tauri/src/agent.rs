@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use owc_ai::{
-    AgentSession, ContextItem, HarnessInfo, PromptSpec, PromptTurn, SessionConfig, SessionEvent,
-    SessionPolicy, SqlFixRequest, ToolPolicy, compose_instructions, detect_harnesses,
+    AgentSession, ContextItem, HarnessInfo, ModelChoice, ModelInfo, PromptSpec, PromptTurn,
+    SessionConfig, SessionEvent, SessionPolicy, SqlFixRequest, ToolPolicy, compose_instructions,
+    detect_harnesses,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -441,11 +442,21 @@ pub fn agent_prompt(
     session_id: String,
     prompt: String,
     contexts: Option<Vec<ContextItem>>,
+    choice: Option<ModelChoice>,
 ) -> Result<(), String> {
     agents.prompt(
         &session_id,
-        PromptTurn::new(prompt, contexts.unwrap_or_default()),
+        PromptTurn::new(prompt, contexts.unwrap_or_default())
+            .with_choice(choice.unwrap_or_default()),
     )
+}
+
+#[tauri::command]
+pub async fn agent_models(
+    connections: State<'_, Connections>,
+    harness: String,
+) -> Result<Vec<ModelInfo>, String> {
+    owc_ai::list_models(connections.local_data_dir(), Some(harness)).await
 }
 
 #[tauri::command]

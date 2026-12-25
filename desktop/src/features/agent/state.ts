@@ -198,6 +198,14 @@ export type AgentTurnOutcome = "completed" | "cancelled" | "error";
 
 export type AgentSessionStatus = "idle" | "starting" | "ready" | "streaming" | "closed" | "error";
 
+export type SelectedModel = {
+  model: string | null;
+  modelName: string | null;
+  level: string | null;
+};
+
+export const DEFAULT_MODEL: SelectedModel = { model: null, modelName: null, level: null };
+
 export type AgentTab = {
   id: string;
   kind: "agent";
@@ -206,6 +214,8 @@ export type AgentTab = {
   contexts: AgentContextChip[];
   harnessId: string | null;
   harnessDisplayName: string | null;
+  model: SelectedModel | null;
+  modelNotice: string | null;
   sessionId: string | null;
   sessionStatus: AgentSessionStatus;
   statusMessage: string | null;
@@ -286,6 +296,34 @@ export function saveLastHarnessId(harnessId: string | null): void {
   if (!harnessId || harnessId.trim().length === 0) return;
   try {
     storageArea()?.setItem(LAST_HARNESS_STORAGE_KEY, harnessId.trim());
+  } catch {
+  }
+}
+
+const LAST_MODELS_STORAGE_KEY = "owc:agent:last-models";
+
+function loadModels(): Record<string, SelectedModel> {
+  try {
+    const stored: unknown = JSON.parse(storageArea()?.getItem(LAST_MODELS_STORAGE_KEY) ?? "{}");
+    return stored && typeof stored === "object" ? (stored as Record<string, SelectedModel>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadModel(harnessId: string | null): SelectedModel {
+  const stored = harnessId ? loadModels()[harnessId] : null;
+  const text = (value: unknown) => (typeof value === "string" && value ? value : null);
+  return {
+    model: text(stored?.model),
+    modelName: text(stored?.modelName),
+    level: text(stored?.level),
+  };
+}
+
+export function saveModel(harnessId: string, selected: SelectedModel): void {
+  try {
+    storageArea()?.setItem(LAST_MODELS_STORAGE_KEY, JSON.stringify({ ...loadModels(), [harnessId]: selected }));
   } catch {
   }
 }
@@ -452,6 +490,8 @@ export function createAgentTab(
     contexts: options?.contexts ? [...options.contexts] : [],
     harnessId: null,
     harnessDisplayName: null,
+    model: null,
+    modelNotice: null,
     sessionId: null,
     sessionStatus: "idle",
     statusMessage: null,
@@ -653,6 +693,7 @@ export function startAgentTurn(
     items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), userItem],
     lastSubmittedDraft: { text, contexts: [...contexts] },
     bannerError: null,
+    modelNotice: null,
     activeTurnStartedAt: now,
     turnHadOutput: false,
     lastTurnOutcome: null,
@@ -1155,6 +1196,14 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
       return {
         ...tab,
         statusMessage: event.text,
+      };
+    }
+    case "choiceUnavailable": {
+      const wanted = tab.model?.modelName ?? "That reasoning level";
+      return {
+        ...tab,
+        model: DEFAULT_MODEL,
+        modelNotice: `${wanted} isn’t available any more, so this chat uses the default.`,
       };
     }
     case "textDelta": {

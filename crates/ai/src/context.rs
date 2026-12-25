@@ -3,6 +3,8 @@ use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
 
+use crate::models::ModelChoice;
+
 pub const MAX_CONTEXT_ENVELOPE_BYTES: usize = 16 * 1024;
 const MAX_URL_BYTES: usize = 1024;
 const MAX_IDENTIFIER_BYTES: usize = 256;
@@ -89,6 +91,8 @@ pub struct PromptTurn {
     pub text: String,
     #[serde(default)]
     pub contexts: Vec<ContextItem>,
+    #[serde(default)]
+    pub choice: ModelChoice,
 }
 
 impl PromptTurn {
@@ -96,6 +100,7 @@ impl PromptTurn {
         Self {
             text: text.into(),
             contexts: Vec::new(),
+            choice: ModelChoice::default(),
         }
     }
 
@@ -103,7 +108,13 @@ impl PromptTurn {
         Self {
             text: text.into(),
             contexts,
+            choice: ModelChoice::default(),
         }
+    }
+
+    pub fn with_choice(mut self, choice: ModelChoice) -> Self {
+        self.choice = choice;
+        self
     }
 
     pub fn render(&self) -> Result<String, String> {
