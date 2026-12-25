@@ -10,7 +10,7 @@ use super::{
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
-use futures::{StreamExt, stream};
+use futures::{FutureExt, StreamExt, stream};
 use iroh::{
     EndpointId,
     endpoint::{Connection, SendStream},
@@ -22,13 +22,13 @@ use owc_ranking::{
 use owc_store::{ArchiveChunk, SignedCapture};
 pub(super) use split::Delivery;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     io,
     sync::{Arc, Mutex, Weak, atomic::AtomicU64},
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{OwnedSemaphorePermit, mpsc, oneshot, watch},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -279,6 +279,7 @@ pub(super) struct Keep {
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
     unconfirmed: Mutex<BTreeSet<(EndpointId, String)>>,
+    waiting: Queue<BTreeMap<Option<EndpointId>, BTreeSet<String>>>,
     warned: Mutex<BTreeSet<(EndpointId, String)>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
@@ -380,6 +381,7 @@ impl Keep {
             submissions: Mutex::new(Some(submissions)),
             announcements: Arc::default(),
             unconfirmed: Mutex::default(),
+            waiting: Queue::default(),
             warned: Mutex::default(),
             send,
             receive: Mutex::new(Some(receive)),
@@ -526,11 +528,15 @@ impl Keep {
                 return;
             }
             if failed.is_none() {
+                let mut unconfirmed = self.unconfirmed.lock().unwrap();
+                let mut waiting = self.waiting.pending.lock().unwrap();
                 for id in ranks {
                     if only.is_none_or(|other| other == id) {
-                        let _ = self.offer_sealed(peer, id, site).await;
+                        unconfirmed.insert((id, site.to_owned()));
+                        waiting.entry(Some(id)).or_default().insert(site.to_owned());
                     }
                 }
+                self.waiting.ready.notify_one();
             }
             return;
         };
@@ -559,6 +565,7 @@ impl Keep {
             } else {
                 FrontierRequest::ArchiveOffer(site.to_owned())
             },
+            None,
         )
         .await
     }
@@ -569,27 +576,28 @@ impl Keep {
         id: EndpointId,
         site: &str,
         request: FrontierRequest,
+        turn: Option<OwnedSemaphorePermit>,
     ) -> Result<()> {
         let displaced = !self.archivers(site).contains(&peer.endpoint.id());
         let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
         let _place = peer.requests.place(id, Place::Offer).await;
         let reply = async {
-            let _turn = if handover {
-                Some(peer.requests.place(id, Place::Handover).await)
-            } else {
-                None
+            let turn = match turn {
+                None if handover => Some(peer.requests.place(id, Place::Handover).await),
+                other => other,
             };
             if handover {
                 let (ask, _) = self.try_now(Job::Archive, site, Purpose::Handover);
                 ensure!(ask.contains(&id), "holder has not answered");
             }
-            let (_conn, mut rx) = peer
-                .frontier_request(peer.address(id).await, request)
-                .await?;
+            let (conn, tx, mut rx) = peer.send_frontier(peer.address(id).await, request).await?;
             let mut answer = [0];
-            peer.wait_for_answer(id, HANDSHAKE, rx.read_exact(&mut answer))
+            peer.wait_for_answer(&conn, &tx, HANDSHAKE, rx.read_exact(&mut answer))
                 .await??;
-            drop(_turn);
+            if let Some(turn) = turn {
+                drop(turn);
+                self.waiting.ready.notify_one();
+            }
             ensure!(answer[0] != 0, "holder refused offer");
             timeout(TRANSFER, rx.read_to_end(0)).await??;
             Ok::<_, anyhow::Error>(())
@@ -616,7 +624,13 @@ impl Keep {
         reply
     }
 
-    async fn repeat_offer(&self, peer: &Replication, id: Option<EndpointId>, site: &str) {
+    async fn repeat_offer(
+        &self,
+        peer: &Replication,
+        id: Option<EndpointId>,
+        site: &str,
+        turn: Option<OwnedSemaphorePermit>,
+    ) {
         let Some(id) = id else {
             let waiting = self
                 .announcements
@@ -644,39 +658,49 @@ impl Keep {
             return;
         }
         let request = FrontierRequest::ArchiveOffer(site.to_owned());
-        let _ = self.offer_files(peer, id, site, request).await;
+        let _ = self.offer_files(peer, id, site, request, turn).await;
     }
 
     async fn repeat_offers(&self, peer: &Replication) {
         let mut retry = tokio::time::interval(Duration::from_secs(10));
         let mut active = stream::FuturesUnordered::new();
-        let mut waiting = VecDeque::new();
-        let mut repeating = BTreeSet::new();
+        let mut repeating = BTreeSet::<(Option<EndpointId>, String)>::new();
         loop {
             tokio::select! {
                 Some(offer) = active.next() => { repeating.remove(&offer); }
+                _ = self.waiting.ready.notified() => {}
                 _ = retry.tick() => {
-                    let unconfirmed = self.unconfirmed.lock().unwrap().clone();
-                    let unforwarded = self.announcements.unforwarded.lock().unwrap().clone();
-                    let offers = unconfirmed
-                        .into_iter()
-                        .map(|(id, site)| (Some(id), site))
-                        .chain(unforwarded.into_iter().map(|site| (None, site)));
-                    for offer in offers {
-                        if repeating.insert(offer.clone()) {
-                            waiting.push_back(offer);
-                        }
+                    let unconfirmed = self.unconfirmed.lock().unwrap();
+                    let unforwarded = self.announcements.unforwarded.lock().unwrap();
+                    let mut waiting = self.waiting.pending.lock().unwrap();
+                    for (id, site) in unconfirmed.iter() {
+                        waiting.entry(Some(*id)).or_default().insert(site.clone());
                     }
+                    waiting.entry(None).or_default().extend(unforwarded.iter().cloned());
                 }
             }
-            while active.len() < super::routes::MAX_ROOTS
-                && let Some(offer) = waiting.pop_front()
-            {
+            let mut waiting = self.waiting.pending.lock().unwrap();
+            while active.len() < super::routes::MAX_ROOTS {
+                let next = waiting.iter_mut().find_map(|(&id, sites)| {
+                    let turn = match id {
+                        Some(id) => Some(peer.requests.place(id, Place::Handover).now_or_never()?),
+                        None => None,
+                    };
+                    while let Some(site) = sites.pop_first() {
+                        let offer = (id, site);
+                        if repeating.insert(offer.clone()) {
+                            return Some((offer, turn));
+                        }
+                    }
+                    None
+                });
+                let Some((offer, turn)) = next else { break };
                 active.push(async move {
-                    self.repeat_offer(peer, offer.0, &offer.1).await;
+                    self.repeat_offer(peer, offer.0, &offer.1, turn).await;
                     offer
                 });
             }
+            waiting.retain(|_, sites| !sites.is_empty());
         }
     }
 
@@ -1034,6 +1058,15 @@ impl Keep {
             self.repair_segment_counts(peer),
             self.cleanup_indexes(peer),
         );
+    }
+
+    #[cfg(test)]
+    pub(super) fn confirmed_by(&self, site: &str, holder: EndpointId) -> bool {
+        self.segments
+            .lock()
+            .unwrap()
+            .get(site)
+            .is_some_and(|s| s.confirmed.contains_key(&holder))
     }
 
     pub(super) async fn confirm(

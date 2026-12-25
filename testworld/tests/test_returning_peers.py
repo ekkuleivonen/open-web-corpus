@@ -27,6 +27,9 @@ class ReturningPeers(RankedWorld):
         for peer in (a, b):
             self.world.kill_peer(peer)
         self.assertIn('1 of 3 peers answered', ask())
+        repeated = time.monotonic()
+        self.assertIn('1 of 3 peers answered', ask())
+        self.assertLess(time.monotonic() - repeated, 5)
         for peer in (a, b):
             self.world.owc(peer, 'peer', 'start')
         started = time.monotonic()

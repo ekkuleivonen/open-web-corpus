@@ -226,7 +226,13 @@ impl Keep {
                     break;
                 }
                 if self
-                    .offer_files(peer, id, site, FrontierRequest::IndexOffer(site.into()))
+                    .offer_files(
+                        peer,
+                        id,
+                        site,
+                        FrontierRequest::IndexOffer(site.into()),
+                        None,
+                    )
                     .await
                     .is_ok()
                 {

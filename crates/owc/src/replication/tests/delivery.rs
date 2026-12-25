@@ -924,32 +924,128 @@ async fn an_unreachable_holder_delays_handing_over_many_sites_only_once() -> Res
     a.service.post_with_storage(Some(0));
     post_to(&b, &a)?;
     b.router.shutdown().await?;
-    many_unanswered_offers(a).await
+    many_unanswered_offers(&a).await
 }
 
-#[tokio::test]
-async fn a_connected_but_silent_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
+#[test]
+fn a_connected_but_silent_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
-    let b = Peer::new(&net, &lookup).await;
-    let a = Peer::new(&net, &lookup).await;
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+    };
+    let remote = runtime()?;
+    let b = remote.block_on(Peer::new(&net, &lookup));
+    let local = runtime()?;
+    let a = local.block_on(Peer::new(&net, &lookup));
     a.service.post_with_storage(Some(0));
     post_to(&b, &a)?;
-    let _conn = a.service.requests.pool.get_or_connect(b.id()).await?;
-    let slots = &b.service.requests.streams;
-    let _held = slots.acquire_many(slots.available_permits() as u32).await?;
-    many_unanswered_offers(a).await
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let conn = std::thread::scope(|scope| {
+        scope.spawn(|| remote.block_on(stopped));
+        let conn = local.block_on(a.service.requests.pool.get_or_connect(b.id()));
+        drop(stop);
+        conn
+    })?;
+    local.block_on(async {
+        let before = a.service.own_peer_report().unwrap();
+        many_unanswered_offers(&a).await?;
+        assert!(conn.close_reason().is_some());
+        assert!(a.service.own_peer_report().unwrap() != before);
+        Ok(())
+    })
 }
 
-async fn many_unanswered_offers(a: Peer) -> Result<()> {
-    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(a.dir.path())?);
+fn sealed_sites(a: &Peer, count: usize) -> Result<(Arc<CrawlStore>, Vec<String>)> {
     let store = a.attach()?;
-    let sites: Vec<_> = (0..40).map(|i| format!("site-{i}.test")).collect();
+    let sites: Vec<_> = (0..count).map(|i| format!("site-{i}.test")).collect();
     for site in &sites {
         let capture = prepare_capture(&store, &format!("http://{site}/"), 1);
         store.with_store(|s| s.archive_group(&[capture]))?;
     }
     store.with_store(|s| s.seal())?;
+    Ok((store, sites))
+}
+
+#[tokio::test]
+async fn a_busy_first_holder_does_not_delay_handing_over_many_sites_to_the_second() -> Result<()> {
+    hand_over_sites(true, routes::MAX_ROOTS + 1).await
+}
+
+#[tokio::test]
+async fn a_restarted_source_hands_forty_sites_to_both_holders() -> Result<()> {
+    hand_over_sites(false, 40).await
+}
+
+async fn hand_over_sites(blocked: bool, count: usize) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let busy = Peer::new(&net, &lookup).await;
+    let healthy = Peer::new(&net, &lookup).await;
+    let (busy, healthy) = if busy.id() < healthy.id() {
+        (busy, healthy)
+    } else {
+        (healthy, busy)
+    };
+    let (source, sites) = sealed_sites(&a, count)?;
+    drop(source);
+    let a = a.restart(&net, &lookup).await;
+    let source = a.attach()?;
+    let first_store = busy.attach()?;
+    let board = offers(&[busy.id(), healthy.id()]);
+    for p in [&a, &busy, &healthy] {
+        p.service.keep.refresh(board.clone());
+    }
+    let replacement = healthy.attach()?;
+    for site in &sites {
+        assert_eq!(a.service.keep.archivers(site), [busy.id(), healthy.id()]);
+    }
+    let _conn = a.service.requests.pool.get_or_connect(busy.id()).await?;
+    let slots = &busy.service.requests.streams;
+    let _held = if blocked {
+        Some(slots.acquire_many(slots.available_permits() as u32).await?)
+    } else {
+        None
+    };
+    let started = std::time::Instant::now();
+    let work = async {
+        while if blocked {
+            !sites
+                .iter()
+                .all(|site| a.service.keep.confirmed_by(site, healthy.id()))
+        } else {
+            !source.with_store(|s| s.segments()).is_empty()
+        } {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        result = timeout(protocol::HANDSHAKE * 6, work) => result?,
+    }
+    println!(
+        "{count} sites, busy first holder {blocked}, {:?}",
+        started.elapsed()
+    );
+    let count = count as u64;
+    assert_eq!(
+        source.with_store(|s| s.verify())?,
+        if blocked { count } else { 0 }
+    );
+    assert_eq!(
+        first_store.with_store(|s| s.verify())?,
+        if blocked { 0 } else { count }
+    );
+    assert_eq!(replacement.with_store(|s| s.verify())?, count);
+    Ok(())
+}
+
+async fn many_unanswered_offers(a: &Peer) -> Result<()> {
+    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(a.dir.path())?);
+    let (store, sites) = sealed_sites(a, 40)?;
     let work = async {
         loop {
             let entries = owc_logs::recent(a.dir.path(), 250, tracing::Level::TRACE)?;

@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     address_lookup::MemoryLookup,
@@ -476,7 +476,7 @@ impl Replication {
         }
         let deadline = Instant::now() + HANDSHAKE;
         let conn = self.request_connection(peer, deadline).await?;
-        let mut rx = timeout_at(deadline, async {
+        let (tx, mut rx) = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
             if matches!(
@@ -486,13 +486,17 @@ impl Replication {
                 ensure!(self.report_neighbour(id));
             }
             self.requests.send_request(&mut tx, &request).await?;
-            Ok::<_, anyhow::Error>(rx)
+            Ok::<_, anyhow::Error>((tx, rx))
         })
         .await??;
         let bytes = self
-            .wait_for_answer(id, request.reply_timeout(), read_reply(&mut rx, remaining))
-            .await
-            .inspect_err(|_| conn.close(0u8.into(), b"no answer"))??;
+            .wait_for_answer(
+                &conn,
+                &tx,
+                request.reply_timeout(),
+                read_reply(&mut rx, remaining),
+            )
+            .await??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
@@ -517,14 +521,19 @@ impl Replication {
 
     pub(super) async fn wait_for_answer<T>(
         &self,
-        id: EndpointId,
+        conn: &Connection,
+        tx: &SendStream,
         limit: Duration,
         answer: impl Future<Output = T>,
     ) -> Result<T, tokio::time::error::Elapsed> {
+        let id = conn.remote_id();
         let counter = self.renewal_number(id);
-        timeout(limit, answer)
-            .await
-            .inspect_err(|_| self.no_answer(id, counter))
+        timeout(limit, answer).await.inspect_err(|_| {
+            if tx.stopped().now_or_never().is_none() {
+                self.no_answer(id, counter);
+                conn.close(0u8.into(), b"no answer");
+            }
+        })
     }
 
     pub(super) async fn frontier_stream(
@@ -581,23 +590,31 @@ impl Replication {
         }
     }
 
-    pub(super) async fn frontier_request(
+    pub(super) async fn send_frontier(
         &self,
         peer: EndpointAddr,
         request: FrontierRequest,
-    ) -> Result<(ConnectionRef, RecvStream)> {
-        let id = peer.id;
-        let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
-        let crawl = matches!(request, FrontierRequest::Crawl(_));
+    ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
+        let (conn, mut tx, rx) = self.frontier_stream(peer).await?;
         timeout(
             HANDSHAKE,
             self.requests
                 .send_request(&mut tx, &Request::Frontier(Box::new(request))),
         )
         .await??;
+        Ok((conn, tx, rx))
+    }
+
+    pub(super) async fn frontier_request(
+        &self,
+        peer: EndpointAddr,
+        request: FrontierRequest,
+    ) -> Result<(ConnectionRef, RecvStream)> {
+        let crawl = matches!(request, FrontierRequest::Crawl(_));
+        let (conn, tx, mut rx) = self.send_frontier(peer, request).await?;
         if crawl {
             let mut ready = [0];
-            self.wait_for_answer(id, HANDSHAKE, rx.read_exact(&mut ready))
+            self.wait_for_answer(&conn, &tx, HANDSHAKE, rx.read_exact(&mut ready))
                 .await??;
             ensure!(ready == [1], "dispatcher refused crawl");
         }
@@ -626,10 +643,12 @@ impl Replication {
         } else {
             None
         };
-        self.wait_for_answer(peer.id, HANDSHAKE, async {
-            ensure!(!self.fleets.removed(peer.id), "removed peer ID");
-            let id = peer.id;
-            let conn = match self.endpoint.connect(peer, ALPN).await {
+        let id = peer.id;
+        let counter = self.renewal_number(id);
+        let deadline = Instant::now() + HANDSHAKE;
+        ensure!(!self.fleets.removed(id), "removed peer ID");
+        let conn = timeout_at(deadline, async {
+            match self.endpoint.connect(peer, ALPN).await {
                 Err(
                     error @ ConnectError::Connect {
                         source: ConnectWithOptsError::NoAddress { .. },
@@ -641,21 +660,32 @@ impl Replication {
                 ) =>
                 {
                     let addr = self.holder_address(id).await.ok_or(error)?;
-                    self.endpoint.connect(addr, ALPN).await?
+                    Ok::<_, anyhow::Error>(self.endpoint.connect(addr, ALPN).await?)
                 }
-                result => result?,
-            };
-            let (tx, rx) = start(
+                result => Ok(result?),
+            }
+        })
+        .await
+        .inspect_err(|_| self.no_answer(id, counter))??;
+        let received = conn.stats().udp_rx.datagrams;
+        let (tx, rx) = timeout_at(
+            deadline,
+            start(
                 &conn,
                 &self.fleets,
                 &self.secret,
                 request,
                 self.requests.version(),
-            )
-            .await?;
-            Ok((conn, tx, rx))
-        })
-        .await?
+            ),
+        )
+        .await
+        .inspect_err(|_| {
+            if conn.stats().udp_rx.datagrams == received && conn.close_reason().is_none() {
+                self.no_answer(id, counter);
+                conn.close(0u8.into(), b"no answer");
+            }
+        })??;
+        Ok((conn, tx, rx))
     }
 
     async fn serve_requests(&self, conn: Connection, mut tx: SendStream) -> Result<()> {
