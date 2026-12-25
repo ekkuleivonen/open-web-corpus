@@ -2062,12 +2062,21 @@ async fn board_saves_are_grouped_and_a_failed_save_is_retried() -> Result<()> {
     let service = &discovery.replication;
     let path = dir.path().join(BOARD);
     let saved = || disk::read::<Vec<Signed>>(&path);
+    tokio::time::pause();
+    let mut comparing = Box::pin(service.compare_boards());
+    let mut compare = async || {
+        tokio::select! {
+            biased;
+            _ = &mut comparing => unreachable!(),
+            _ = tokio::time::sleep(COMPARISON + Duration::from_millis(1)) => (),
+        }
+    };
     service.post_for_test();
     assert!(!path.exists());
     std::fs::create_dir(&path)?;
-    service.save_board(false);
+    compare().await;
     std::fs::remove_dir(&path)?;
-    service.save_board(false);
+    compare().await;
     assert_eq!(saved()?.len(), 1);
 
     let key = SecretKey::generate();
@@ -2092,23 +2101,25 @@ async fn board_saves_are_grouped_and_a_failed_save_is_retried() -> Result<()> {
     };
     receive(at - 4, 10)?;
     assert_eq!(saved()?.len(), 1);
-    service.save_board(false);
+    compare().await;
     assert_eq!(saved()?.len(), 2);
     let previous = std::fs::read(&path)?;
     receive(at - 3, 20)?;
     service.no_answer(id, service.renewal_number(id));
-    service.save_board(false);
+    compare().await;
     assert_eq!(std::fs::read(&path)?, previous);
     service.post_for_test();
-    service.save_board(false);
+    compare().await;
     assert_ne!(std::fs::read(&path)?, previous);
     receive(at - 2, 0)?;
-    service.save_board(false);
+    compare().await;
     assert!(saved()?.iter().any(Signed::leaving));
     receive(at - 1, 10)?;
-    service.save_board(false);
+    compare().await;
     assert!(!saved()?.iter().any(Signed::leaving));
     receive(at, 30)?;
+    drop(comparing);
+    tokio::time::resume();
     discovery.shutdown().await;
     assert!(
         saved()?
