@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { agentBridge, type AgentPromptContext } from "@/features/agent/bridge";
+import { agentBridge, type AgentPromptContext, type HarnessInfo } from "@/features/agent/bridge";
 import {
   CRAWL_POLL_INTERVAL_MS,
   type CrawlWatchOptions,
@@ -25,6 +25,7 @@ import {
   type AgentContextChip,
   type AgentCrawlStatusItem,
   type VisualResolvedSummary,
+  chooseHarness,
   isViewMutationTool,
   saveLastHarnessId,
   toPromptContexts,
@@ -90,6 +91,7 @@ export type ResearchContextValue = {
     contexts?: AgentContextChip[];
     draft?: string;
     newResearch?: boolean;
+    send?: boolean;
   }) => string;
   setBrowseDraft: (researchId: string, draft: string) => void;
   submitBrowse: (researchId: string, input: string) => void;
@@ -246,6 +248,7 @@ export function ResearchProvider({
   const agentStartEpochRef = useRef<Map<string, number>>(new Map());
   const scopeEpochRef = useRef(0);
   const closedResearchesRef = useRef<Set<string>>(new Set());
+  const pendingAgentSendsRef = useRef<{ id: string; text: string; scopeEpoch: number }[]>([]);
   const browseInputsRef = useRef<Map<string, HTMLInputElement>>(new Map());
   const pendingFocusOmniboxRef = useRef<string | null>(null);
 
@@ -649,18 +652,33 @@ export function ResearchProvider({
     contexts?: AgentContextChip[];
     draft?: string;
     newResearch?: boolean;
+    send?: boolean;
   }): string {
-    if (options?.newResearch) {
-      return newResearch({ view: "agent", contexts: options.contexts, draft: options.draft });
+    const promptText = options?.draft?.trim() ?? "";
+    const shouldSend = Boolean(options?.send && promptText);
+    const id = options?.newResearch
+      ? newResearch({
+          view: "agent",
+          contexts: options.contexts,
+          draft: shouldSend ? undefined : options.draft,
+        })
+      : activeResearch(stateRef.current).id;
+    if (!options?.newResearch) {
+      dispatch({
+        type: "open-agent-in-research",
+        id,
+        contexts: options?.contexts,
+        draft: shouldSend ? undefined : options?.draft,
+      });
     }
-    const target = activeResearch(stateRef.current);
-    dispatch({
-      type: "open-agent-in-research",
-      id: target.id,
-      contexts: options?.contexts,
-      draft: options?.draft,
-    });
-    return target.id;
+    if (shouldSend) {
+      pendingAgentSendsRef.current.push({
+        id,
+        text: promptText,
+        scopeEpoch: scopeEpochRef.current,
+      });
+    }
+    return id;
   }
 
   function setBrowseDraft(researchId: string, draft: string) {
@@ -937,7 +955,62 @@ export function ResearchProvider({
     void deliverAgentPrompt(researchId, next.text, nextContexts, existingSessionId, found.agent.harnessId ?? null);
   });
 
+  const dispatchPendingAgentSend = useEffectEvent(
+    (entry: { id: string; text: string; scopeEpoch: number }) => {
+      const trySend = (harnesses: HarnessInfo[]) => {
+        if (closedResearchesRef.current.has(entry.id) || scopeEpochRef.current !== entry.scopeEpoch) return;
+        const found = stateRef.current.researches.find((item) => item.id === entry.id);
+        if (!found) return;
+        if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
+          enqueueAgentPrompt(entry.id, entry.text);
+          return;
+        }
+        const chosen = chooseHarness(harnesses, found.agent.harnessId);
+        if (!chosen) {
+          if (!found.agent.draft.trim()) {
+            dispatch({ type: "agent-set-draft", id: entry.id, draft: entry.text });
+          }
+          return;
+        }
+        void sendAgentPrompt(entry.id, entry.text, chosen.id);
+      };
+
+      const found = stateRef.current.researches.find((item) => item.id === entry.id);
+      if (!found) return;
+      if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
+        enqueueAgentPrompt(entry.id, entry.text);
+        return;
+      }
+
+      const cached = queryClient.getQueryData<HarnessInfo[]>(["agent", "harnesses"]);
+      if (cached) {
+        trySend(cached);
+        return;
+      }
+
+      void queryClient
+        .fetchQuery({
+          queryKey: ["agent", "harnesses"],
+          queryFn: () => agentBridge.harnesses(false),
+          staleTime: 30_000,
+        })
+        .then(trySend, () => {
+          if (closedResearchesRef.current.has(entry.id) || scopeEpochRef.current !== entry.scopeEpoch) return;
+          const latest = stateRef.current.researches.find((item) => item.id === entry.id);
+          if (latest && !latest.agent.draft.trim()) {
+            dispatch({ type: "agent-set-draft", id: entry.id, draft: entry.text });
+          }
+        });
+    },
+  );
+
   useEffect(() => {
+    if (pendingAgentSendsRef.current.length > 0) {
+      const pending = pendingAgentSendsRef.current.splice(0);
+      for (const entry of pending) {
+        dispatchPendingAgentSend(entry);
+      }
+    }
     for (const item of state.researches) {
       if (
         item.agent.sessionStatus === "ready" &&

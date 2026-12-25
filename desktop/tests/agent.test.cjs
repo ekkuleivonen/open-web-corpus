@@ -3096,3 +3096,27 @@ test("a SQL fix counts as checked only for that exact SQL, and only the closing 
   assert.equal(ui.findButton("Apply"), null);
   assert.match(ui.text(), /only an example/);
 });
+
+test("openAgent with send submits right away when a harness is available and keeps the draft when none is", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+  await act(async () => {
+    ui.getResearch().openAgent({ draft: 'No pages matched "hello".', send: true });
+  });
+  await flush();
+
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.equal(ui.mockAgent.calls.startSession.length, 1);
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.equal(ui.mockAgent.calls.prompt[0].prompt, 'No pages matched "hello".');
+
+  ui.mockAgent.setHarnesses([]);
+  ui.queryClient.clear();
+  await act(async () => {
+    ui.getResearch().openAgent({ draft: 'No pages matched "world".', send: true, newResearch: true });
+  });
+  await flush();
+
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.equal(ui.mockAgent.calls.startSession.length, 1);
+  assert.equal(ui.getResearch().active.agent.draft, 'No pages matched "world".');
+});

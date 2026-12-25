@@ -117,15 +117,43 @@ export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
             <div className="space-y-1.5">
               <div className="flex h-4 items-center justify-between">
                 <Label htmlFor="crawl-pattern" className="text-xs">Pattern</Label>
-                {editing && <Button type="button" variant="link" size="xs" onClick={() => { edit(null); choose("page"); }}>Use choices</Button>}
+                {editing ? (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    className="h-auto px-0 text-[11px] font-normal text-muted-foreground hover:text-foreground"
+                    onClick={() => { edit(null); choose("page"); }}
+                  >
+                    Use choices
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="xs"
+                    className="h-auto px-0 text-[11px] font-normal text-muted-foreground hover:text-foreground"
+                    onClick={() => edit(pattern)}
+                  >
+                    Edit
+                  </Button>
+                )}
               </div>
               {editing ? (
                 <Input id="crawl-pattern" autoFocus required value={edited ?? initial.pattern} onChange={(event) => edit(event.target.value)}
                   aria-invalid={!!problem} aria-describedby={problem ? "pattern-error" : undefined} className="font-mono text-xs" />
               ) : (
-                <div className="flex h-8 items-center gap-2 rounded-[var(--control-radius)] border border-dashed bg-muted px-2">
-                  <output id="crawl-pattern" title={pattern} className="flex-1 truncate font-mono text-xs select-text">{pattern}</output>
-                  <Button type="button" variant="link" size="xs" onClick={() => edit(pattern)}>Edit</Button>
+                <div className="flex h-8 items-center rounded-[var(--control-radius)] border border-border/80 bg-muted/60 px-2.5">
+                  <output
+                    id="crawl-pattern"
+                    title={pattern || undefined}
+                    className={pattern ? "flex-1 truncate font-mono text-xs select-text" : "sr-only"}
+                  >
+                    {pattern}
+                  </output>
+                  {!pattern && (
+                    <span className="truncate text-xs text-muted-foreground/65">Set from starting address</span>
+                  )}
                 </div>
               )}
             </div>
