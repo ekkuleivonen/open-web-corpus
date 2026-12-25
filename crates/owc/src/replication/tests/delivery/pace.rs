@@ -806,3 +806,91 @@ async fn a_page_saved_by_an_archiver_the_dispatcher_does_not_know_yet_is_not_fet
     assert_eq!(saved[0].capture_id, page.capture.id.unwrap());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_lost_loan_goes_to_the_next_fetcher_but_a_slow_page_is_waited_for() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let server = TestServer::start().await;
+    let (own_lookup, lookup) = (MemoryLookup::new(), MemoryLookup::new());
+    let own = Peer::new(&net, &own_lookup).await;
+    let fetcher = Peer::new(&net, &lookup).await;
+    lookup.set_endpoint_info(own.service.endpoint.addr());
+    post_to(&own, &fetcher)?;
+    post_to(&fetcher, &own)?;
+    let board = offers(&[own.id(), fetcher.id()]);
+    for peer in [&own, &fetcher] {
+        peer.service.keep.refresh(board.clone());
+        let capacity = Capacity::controlled(4000, 6 << 30);
+        assert!(peer.service.capacity.set(capacity).is_ok());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
+    }
+    let (store, _rows) = writer(&own.service, None)?;
+    let _fetcher_store = fetcher.attach()?;
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let through = EndpointAddr::new(fetcher.id()).with_ip_addr(socket.local_addr()?);
+    own_lookup.set_endpoint_info(through);
+    let blocked = AtomicBool::new(false);
+    let forward = async {
+        let client = own.service.endpoint.bound_sockets()[0];
+        let target = fetcher.service.endpoint.bound_sockets()[0];
+        let mut packet = vec![0; 65535];
+        loop {
+            let (len, from) = socket.recv_from(&mut packet).await.unwrap();
+            if blocked.load(Ordering::Relaxed) {
+                continue;
+            }
+            let to = if from == target { client } else { target };
+            socket.send_to(&packet[..len], to).await.unwrap();
+        }
+    };
+    let visit = async |name: &str| {
+        let address = (0..)
+            .map(|i| server.url(&format!("other.test/{name}-{i}")))
+            .find(|url| own.service.keep.fetch_ranking(url.as_str().as_bytes())[0] == fetcher.id())
+            .unwrap();
+        let job = owc_crawl::work::Job {
+            address: address.clone(),
+            linked: address,
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+        let started = Instant::now();
+        let (page, _) = own.service.visit(job, true, &Default::default()).await?;
+        let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
+        let saved = captures
+            .iter()
+            .find(|c| c.capture_id == page.capture.id.unwrap())
+            .unwrap();
+        anyhow::Ok((saved.record.peer, started.elapsed()))
+    };
+    let renewal = own.service.renewal_number(fetcher.id());
+    let work = async {
+        let gate = fetcher.service.reply_gate.lock().await;
+        let release = async {
+            tokio::time::sleep(protocol::HANDSHAKE + Duration::from_secs(1)).await;
+            drop(gate);
+        };
+        let before = own.service.own_peer_report().unwrap();
+        let (slow, ()) = tokio::join!(visit("slow"), release);
+        let (peer, took) = slow?;
+        assert_eq!(*peer, *fetcher.id().as_bytes());
+        assert!(took > protocol::HANDSHAKE);
+        assert_eq!(server.log().await.len(), 1);
+        assert!(own.service.own_peer_report().unwrap() == before);
+        blocked.store(true, Ordering::Relaxed);
+        let (peer, took) = visit("lost").await?;
+        assert_eq!(*peer, *own.id().as_bytes());
+        assert!(took < protocol::HANDSHAKE * 2, "{took:?}");
+        assert!(own.service.own_peer_report().unwrap() != before);
+        assert_eq!(own.service.renewal_number(fetcher.id()), renewal);
+        Ok(())
+    };
+    tokio::select! {
+        _ = forward => unreachable!(),
+        _ = own.service.run() => unreachable!(),
+        _ = fetcher.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(50), work) => result?,
+    }
+}

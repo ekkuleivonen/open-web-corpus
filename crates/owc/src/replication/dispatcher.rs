@@ -1,7 +1,7 @@
 use super::{
     Replication, Request,
     dispatch::{Activity, Crawl as DispatchState, Pending, RankingChanged},
-    protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
+    protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, NoAnswer, Place},
 };
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -1058,7 +1058,7 @@ impl Replication {
                         self.fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
                             .await
                     }
-                    Fetcher::Peer(_place, _conn, mut tx, mut rx) => {
+                    Fetcher::Peer(_place, conn, mut tx, mut rx) => {
                         let until = Instant::now() + helper.fetch_timeout();
                         slot.lent(until);
                         let lent = clock.date(self.dispatcher_date()?, &[]);
@@ -1071,7 +1071,15 @@ impl Replication {
                         let loan = async {
                             timeout(HANDSHAKE, self.requests.send_request(&mut tx, &request))
                                 .await??;
-                            let reply = Self::loan_reply(&mut rx, lent, started).await?;
+                            let mut reply =
+                                std::pin::pin!(Self::loan_reply(&mut rx, lent, started));
+                            let answer =
+                                self.wait_for_answer(&conn, &tx, HANDSHAKE, reply.as_mut());
+                            let reply = match answer.await {
+                                Ok(reply) => reply?,
+                                Err(error) if error.is::<NoAnswer>() => return Err(error),
+                                Err(_) => reply.await?,
+                            };
                             if let LoanReply::Done(page, _) = &reply {
                                 ensure!(
                                     page.capture.address == job.address
