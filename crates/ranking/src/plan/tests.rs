@@ -181,13 +181,13 @@ fn a_connection_changes_neither_the_most_a_peer_gets_nor_the_order_of_the_steps(
 }
 
 #[test]
-fn a_slow_disk_gets_at_most_an_eighth_of_the_tables_and_more_of_the_archive() {
+fn a_slow_disk_gets_far_fewer_tables_and_more_of_the_archive() {
     let mut offers = equal(3);
     offers[0].slow_disk = true;
     let plan = planned(&offers, 262);
     let [(slow, few), (fast, many)] = [plan[0][1], plan[1][1]];
     assert_eq!((slow, fast), (PART, PART));
-    assert!(0 < few && 8 * few <= many, "{plan:?}");
+    assert_eq!(many / few, 8 * 8, "an eighth of the room and of the pull");
     assert!(plan[0][0] > plan[1][0], "{plan:?}");
     let all_slow = equal(3).map(|offer| Offer {
         slow_disk: true,
