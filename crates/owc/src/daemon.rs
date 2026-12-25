@@ -605,6 +605,7 @@ async fn run_crawl_worker(
         &crawl_store,
         &submission.request,
         signal.subscribe(),
+        progress.closed(),
         |capture| {
             let response = match capture {
                 owc_crawl::Update::CatchUp | owc_crawl::Update::Waiting(_) => return,
@@ -1059,6 +1060,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                         listening = false;
                         if matches!(byte, Ok(owc_control::protocol::CANCEL_CRAWLS)) {
                             signal.send_replace(owc_crawl::Signal::Cancel);
+                        } else {
+                            return;
                         }
                         continue;
                     }

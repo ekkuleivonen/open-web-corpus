@@ -1492,3 +1492,72 @@ async fn the_starter_catches_up_after_the_observer_fills_without_delaying_collec
     let work = dispatcher::collect_with_full_observer(&dispatcher.service, &starter.service, crawl);
     tokio::select! {_=dispatcher.service.run()=>unreachable!(),r=timeout(Duration::from_secs(15),work)=>r?}
 }
+
+#[tokio::test]
+async fn handover_stops_checking_when_the_command_leaves() -> Result<()> {
+    handover_wait(false).await
+}
+
+#[tokio::test]
+async fn handover_checks_every_few_seconds_and_passes_on_a_fetch_wait() -> Result<()> {
+    handover_wait(true).await
+}
+
+async fn handover_wait(listening: bool) -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let old = Peer::new(&net, &lookup).await;
+    let next = Peer::new(&net, &lookup).await;
+    let starter = Peer::new(&net, &lookup).await;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&old, &server)?;
+    old.service.keep.refresh(offers(&[old.id()]));
+    starter.service.keep.refresh(offers(&[old.id()]));
+    next.service.keep.refresh(offers(&[next.id()]));
+    let request = request(&server)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let mut run = Box::pin(starter.service.register(&request, tx));
+        let name =
+            tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=saved_name(&mut rx,SITE)=>r?};
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),r=wait(&old,SITE,&name,1,false)=>r?}
+        if !listening {
+            rx.close();
+        }
+        starter.service.keep.refresh(offers(&[next.id()]));
+        old.service.keep.refresh(offers(&[next.id()]));
+        tokio::select! {
+            r=&mut run=>panic!("early end {r:?}"),
+            _=next.service.reached_gate.notified()=>{}
+        }
+        if !listening {
+            assert!(timeout(Duration::from_secs(2), run).await?.is_err());
+            wait(&next, SITE, &name, 1, false).await?;
+            assert!(
+                timeout(
+                    Duration::from_millis(2600),
+                    next.service.reached_gate.notified()
+                )
+                .await
+                .is_err()
+            );
+            return Ok(());
+        }
+        next.service.dispatch.activity.lock().unwrap().insert(
+            (SITE.into(), name.clone()),
+            crate::replication::dispatch::Activity::Waiting(owc_crawl::Waiting::Fetcher),
+        );
+        let start = tokio::time::Instant::now();
+        tokio::select! {r=&mut run=>panic!("early end {r:?}"),_=next.service.reached_gate.notified()=>{}}
+        assert!(start.elapsed() >= Duration::from_millis(1500));
+        assert_eq!(run.await.unwrap_err().to_string(), "waiting for a fetcher");
+        let status = starter
+            .service
+            .crawls
+            .saved_status(&format!("{SITE}/{name}"))?;
+        assert_eq!(status.reason.as_deref(), Some("waiting for a fetcher"));
+        Ok(())
+    };
+    tokio::select! {_=old.service.keep.run(&old.service)=>unreachable!(),result=timeout(Duration::from_secs(12),work)=>result?}
+}

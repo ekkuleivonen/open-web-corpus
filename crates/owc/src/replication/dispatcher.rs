@@ -125,7 +125,7 @@ impl Crawl {
 enum Event {
     Update(Update),
     Waiting(Waiting),
-    End(Result<Report, String>),
+    End(Result<Option<Report>, String>),
 }
 
 struct Starter<'a> {
@@ -211,7 +211,7 @@ impl Progress<'_> {
 pub(super) struct Submission {
     crawl: SavedCrawl,
     updates: mpsc::Sender<Update>,
-    done: tokio::sync::oneshot::Sender<Result<Report>>,
+    done: tokio::sync::oneshot::Sender<Result<Option<Report>>>,
 }
 
 fn requested(crawl: &SavedCrawl) -> Result<CrawlRequest> {
@@ -267,14 +267,25 @@ impl Replication {
             peer: self,
             key: key.clone(),
             crawl: crawl.clone(),
-            updates: progress,
+            updates: progress.clone(),
         });
-        let report = self.route_crawl(&Crawl::Start(crawl), &mut here).await?;
+        let Some(report) = self.route_crawl(&Crawl::Start(crawl), &mut here).await? else {
+            self.crawls.disconnected(&key);
+            return tokio::select! {
+                biased;
+                _ = progress.closed() => anyhow::bail!("stopped watching after handover"),
+                report = self.wait_for_report(&key, &mut here) => report,
+            };
+        };
         self.crawls.finish(&key, &report);
         Ok(report)
     }
 
-    async fn route_crawl(&self, crawl: &Crawl, progress: &mut Progress<'_>) -> Result<Report> {
+    async fn route_crawl(
+        &self,
+        crawl: &Crawl,
+        progress: &mut Progress<'_>,
+    ) -> Result<Option<Report>> {
         let name = crawl.site()?;
         let mut last = anyhow::anyhow!("no dispatcher for {name}");
         for dispatcher in self.keep.dispatchers(&name) {
@@ -303,7 +314,7 @@ impl Replication {
         crawl: &Crawl,
         progress: &mut Progress<'_>,
         accepted: &mut bool,
-    ) -> Result<Report> {
+    ) -> Result<Option<Report>> {
         let is_start = matches!(crawl, Crawl::Start(_));
         let place = if is_start { Place::Crawl } else { Place::Link };
         let limit = crawl.limit();
@@ -357,13 +368,16 @@ impl Replication {
                 }
                 Event::Waiting(reason) => return Err(reason.into()),
                 Event::End(result) => {
-                    let report = result.map_err(anyhow::Error::msg)?;
+                    let Some(report) = result.map_err(anyhow::Error::msg)? else {
+                        ensure!(is_start && *accepted);
+                        return Ok(None);
+                    };
                     ensure!(
                         count <= report.captured
                             && report.captured <= most
                             && report.captured.saturating_sub(report.redirects) <= limit
                     );
-                    return Ok(report);
+                    return Ok(Some(report));
                 }
             }
         }
@@ -394,7 +408,7 @@ impl Replication {
         crawl: &Crawl,
         progress: &mut Progress<'_>,
         accepted: &mut bool,
-    ) -> Result<Report> {
+    ) -> Result<Option<Report>> {
         ensure!(self.helper.get().is_some(), "dispatcher unavailable");
         let saved = match crawl {
             Crawl::Start(saved) => saved,
@@ -413,13 +427,15 @@ impl Replication {
                 let redirects = u64::from(capture.redirect.is_some());
                 let flagged = u64::from(redirects == 0 && capture.flag.is_some());
                 progress.update(Update::Page(Box::new(capture))).await?;
-                return Ok(Tally {
-                    captured: 1,
-                    redirects,
-                    flagged,
-                    ..Default::default()
-                }
-                .into());
+                return Ok(Some(
+                    Tally {
+                        captured: 1,
+                        redirects,
+                        flagged,
+                        ..Default::default()
+                    }
+                    .into(),
+                ));
             }
         };
         let (updates, mut rx) = mpsc::channel(32);
@@ -449,7 +465,8 @@ impl Replication {
         let crawl = saved.name.clone();
         let result = self.save_and_collect(saved, updates).await;
         match &result {
-            Ok(report) => tracing::info!(
+            Ok(None) => tracing::info!(%crawl, "crawl handed over"),
+            Ok(Some(report)) => tracing::info!(
                 %crawl,
                 captured = report.captured,
                 redirects = report.redirects,
@@ -466,7 +483,7 @@ impl Replication {
         &self,
         saved: SavedCrawl,
         updates: mpsc::Sender<Update>,
-    ) -> Result<Report> {
+    ) -> Result<Option<Report>> {
         let request = requested(&saved)?;
         let site = saved.site()?;
         let name = saved.name.clone();
@@ -500,32 +517,35 @@ impl Replication {
             .unwrap()
             .insert(running.1.clone(), updates.clone().try_reserve_owned().ok());
         let mut progress = Progress::Observer(Some(updates));
-        let result = self.collect_crawl(&request, &mut progress, state).await;
-        drop(running);
-        if let Some(report) = result? {
-            return Ok(report);
-        }
-        progress.update(Update::CatchUp).await?;
-        drop(progress);
+        self.collect_crawl(&request, &mut progress, state).await
+    }
+
+    async fn wait_for_report(&self, key: &str, progress: &mut Progress<'_>) -> Result<Report> {
+        let (site, name) = key.split_once('/').unwrap();
         loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let state = self.first_dispatch(&site, &name, |_| true).await;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let state = self.first_dispatch(site, name, |_| true).await;
             #[cfg(test)]
             if state.is_none() {
                 self.reached_gate.notify_one();
             }
             ensure!(
-                state.is_some() || !self.keep.dispatchers(&site).is_empty(),
+                state.is_some() || !self.keep.dispatchers(site).is_empty(),
                 "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
             );
-            if let Some((state, _)) = state
-                && let Some(note) = state.end
-            {
+            let Some((state, activity)) = state else {
+                continue;
+            };
+            if let Some(note) = state.end {
                 return Ok(Tally {
                     capped: note.capped,
                     ..state.checkpoint.tally()
                 }
                 .into());
+            }
+            if let Activity::Waiting(reason) = activity {
+                progress.update(Update::Waiting(reason)).await?;
+                return Err(reason.into());
             }
         }
     }
@@ -1174,7 +1194,10 @@ pub(super) async fn collect_with_full_observer(
 ) -> Result<()> {
     let key = format!("{}/{}", crawl.site()?, crawl.name);
     let (tx, mut rx) = mpsc::channel(3);
-    let report = dispatcher.save_and_collect(crawl.clone(), tx).await?;
+    let report = dispatcher
+        .save_and_collect(crawl.clone(), tx)
+        .await?
+        .unwrap();
     assert_eq!(report.captured, 2);
     let mut here = Progress::Here(Starter {
         peer: starter,

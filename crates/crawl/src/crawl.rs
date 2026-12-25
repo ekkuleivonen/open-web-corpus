@@ -461,6 +461,7 @@ pub async fn crawl_shared(
     store: &CrawlStore,
     request: &CrawlRequest,
     cancel: watch::Receiver<Signal>,
+    disconnected: impl Future<Output = ()>,
     log: impl FnMut(&Update),
 ) -> io::Result<CrawlOutcome> {
     let network = store
@@ -471,6 +472,7 @@ pub async fn crawl_shared(
     let mut log = log;
     let mut cancel = Some(cancel);
     let mut result = network.register(request, tx);
+    tokio::pin!(disconnected);
     loop {
         tokio::select! {
             report=&mut result=>{
@@ -478,6 +480,7 @@ pub async fn crawl_shared(
                 return report.map(CrawlOutcome::Finished).map_err(io::Error::other);
             }
             Some(page)=rx.recv()=>log(&page),
+            _=&mut disconnected, if !rx.is_closed()=>rx.close(),
             _=wait_cancelled(&mut cancel)=>return Ok(CrawlOutcome::Cancelled),
         }
     }
