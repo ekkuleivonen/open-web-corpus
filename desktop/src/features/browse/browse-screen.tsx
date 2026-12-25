@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Globe, Search, UserPlus, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Globe, Search, X } from "lucide-react";
 import { type RefObject, useEffect, useRef } from "react";
 import { ResearchProvider, useOptionalResearch, useResearch } from "@/app/research";
 import {
@@ -386,28 +386,27 @@ function BrowseContent({
                       Press <Kbd>{shortcut("L")}</Kbd> to search saved pages
                     </p>
                     {isSinglePeerNetwork && (
-                      <div className="mt-1 flex flex-wrap items-center justify-center gap-2 rounded-full border border-border/70 bg-panel/70 px-3.5 py-1.5 text-xs text-muted-foreground">
-                        <UserPlus className="size-3.5 text-info-foreground" />
-                        <span>Running on one computer only.</span>
+                      <p className="text-xs text-muted-foreground">
+                        You’re running a single instance of OWC.{" "}
                         <button
                           type="button"
                           onClick={() => openDialog.set({ add: null })}
                           className="font-medium text-info-foreground hover:underline"
                         >
-                          Add another for backups & faster crawls
-                        </button>
-                        <span aria-hidden className="text-border">·</span>
+                          Add another computer
+                        </button>{" "}
+                        or{" "}
                         <button
                           type="button"
                           onClick={() => {
                             joiningIn.set(scope.generation);
                             openOperational("network");
                           }}
-                          className="hover:text-foreground hover:underline"
+                          className="font-medium text-info-foreground hover:underline"
                         >
-                          Have an invitation?
+                          join a network
                         </button>
-                      </div>
+                      </p>
                     )}
                   </div>
                 </div>

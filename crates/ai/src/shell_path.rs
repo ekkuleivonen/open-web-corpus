@@ -261,6 +261,25 @@ fn cached_login_path(force_refresh: bool) -> Option<OsString> {
     probed
 }
 
+fn t3_code_antigravity_dir(home: &Path) -> Option<PathBuf> {
+    let os = if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let arch = if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    };
+    let managed = home.join(format!(".t3/tools/antigravity-acp/{os}-{arch}"));
+    let active = fs::read(managed.join("active.json")).ok()?;
+    let active: serde_json::Value = serde_json::from_slice(&active).ok()?;
+    let release = active.get("releaseId")?.as_str()?;
+    let plain = !release.is_empty() && release.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    plain.then(|| managed.join("versions").join(release))
+}
+
 fn standard_cli_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if cfg!(target_os = "macos") {
@@ -280,6 +299,7 @@ fn standard_cli_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         ] {
             dirs.push(home.join(rel));
         }
+        dirs.extend(t3_code_antigravity_dir(home));
     }
     dirs.into_iter().filter(|dir| dir.is_dir()).collect()
 }
@@ -390,6 +410,45 @@ mod tests {
                 PathBuf::from("/usr/local/bin"),
             ]
         );
+    }
+
+    #[test]
+    fn t3_code_antigravity_is_searched_last_and_follows_its_active_release() {
+        let home = tempfile::tempdir().unwrap();
+        let os = if cfg!(target_os = "macos") {
+            "darwin"
+        } else {
+            "linux"
+        };
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        let managed = home
+            .path()
+            .join(format!(".t3/tools/antigravity-acp/{os}-{arch}"));
+        let own = home.path().join(".local/bin");
+        fs::create_dir_all(&own).unwrap();
+        for release in ["abc1", "def2"] {
+            fs::create_dir_all(managed.join("versions").join(release)).unwrap();
+        }
+        let searched = |active: &str| {
+            fs::write(managed.join("active.json"), active).unwrap();
+            standard_cli_dirs(Some(home.path()))
+                .into_iter()
+                .filter(|dir| dir.starts_with(home.path()))
+                .collect::<Vec<_>>()
+        };
+        for release in ["abc1", "def2"] {
+            assert_eq!(
+                searched(&format!(r#"{{"releaseId":"{release}"}}"#)),
+                [own.clone(), managed.join("versions").join(release)]
+            );
+        }
+        for unusable in [r#"{"releaseId":"../versions"}"#, r#"{"releaseId":""}"#, "{"] {
+            assert_eq!(searched(unusable), std::slice::from_ref(&own));
+        }
     }
 
     #[test]
