@@ -283,27 +283,63 @@ fn parsed(segment: &Segment) -> bool {
 }
 
 pub fn discovery_segments(dir: &Path) -> io::Result<BTreeSet<Segment>> {
-    let mut segments: BTreeSet<_> = segments_in(&dir.join("parts"))?.into_iter().collect();
-    segments.extend(segments_in(&dir.join("index/parsed"))?);
+    let mut fail = |_: &Segment, _: &Path, error| Err(error);
+    let mut segments: BTreeSet<_> = segments_in(&dir.join("parts"), &mut fail)?
+        .into_iter()
+        .collect();
+    segments.extend(segments_in(&dir.join("index/parsed"), &mut fail)?);
     segments.retain(parsed);
     Ok(segments)
 }
 
 pub(crate) fn segments_on_disk(dir: &Path) -> io::Result<Vec<Segment>> {
-    let indexed = segments_in(&dir.join("index/parsed"))?;
-    let mut segments = segments_in(&dir.join("parts"))?;
+    let mut segments = scan(dir, |_, _, error| Err(error))?;
     segments.retain(parsed);
+    Ok(segments)
+}
+
+pub(crate) fn segments_to_build(
+    dir: &Path,
+    readers: &crate::Readers,
+    report: &mut dyn FnMut(io::Error),
+) -> io::Result<Vec<Segment>> {
+    let mut segments = scan(dir, |segment, path, error| {
+        readers
+            .damage
+            .record_file(&segment.site, path, crate::Stamp::read(path).ok());
+        report(error);
+        Ok(())
+    })?;
+    segments.retain(parsed);
+    Ok(segments)
+}
+
+fn scan(
+    dir: &Path,
+    mut report: impl FnMut(&Segment, &Path, io::Error) -> io::Result<()>,
+) -> io::Result<Vec<Segment>> {
+    let indexed = segments_in(&dir.join("index/parsed"), &mut report)?;
+    let root = dir.join("parts");
+    let segments = segments_in(&root, &mut report)?;
     let present: HashSet<_> = segments.iter().collect();
-    if let Some(missing) = indexed
+    for missing in indexed
         .iter()
-        .find(|segment| parsed(segment) && !present.contains(segment))
+        .filter(|segment| parsed(segment) && !present.contains(segment))
     {
-        return Err(corrupt(format!("missing archive for {missing}")));
+        let path = root.join(missing.dir());
+        report(
+            missing,
+            &path,
+            corrupt(format!("missing archive for {missing}: {}", path.display())),
+        )?;
     }
     Ok(segments)
 }
 
-fn segments_in(root: &Path) -> io::Result<Vec<Segment>> {
+fn segments_in(
+    root: &Path,
+    report: &mut impl FnMut(&Segment, &Path, io::Error) -> io::Result<()>,
+) -> io::Result<Vec<Segment>> {
     let mut segments = Vec::new();
     if !root.try_exists()? {
         return Ok(segments);
@@ -313,21 +349,31 @@ fn segments_in(root: &Path) -> io::Result<Vec<Segment>> {
         if !site.is_dir() {
             continue;
         }
-        for prefix in fs::read_dir(&site)? {
-            let prefix = prefix?.path();
-            if !prefix.is_dir() {
-                continue;
+        let name = site.file_name().unwrap().to_string_lossy();
+        let start = segments.len();
+        let mut visit = || -> io::Result<()> {
+            for prefix in fs::read_dir(&site)? {
+                let prefix = prefix?.path();
+                if !prefix.is_dir() {
+                    continue;
+                }
+                let segment = prefix
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|prefix| Segment::from_dir(&name, prefix))
+                    .ok_or_else(|| corrupt(format!("{} is not a segment", prefix.display())))?;
+                segments.push(segment);
             }
-            let name = |path: &Path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .map(str::to_owned)
-            };
-            let segment = name(&site)
-                .zip(name(&prefix))
-                .and_then(|(site, prefix)| Segment::from_dir(&site, &prefix))
-                .ok_or_else(|| corrupt(format!("{} is not a segment", prefix.display())))?;
-            segments.push(segment);
+            Ok(())
+        };
+        if let Err(error) = visit() {
+            segments.truncate(start);
+            let segment = Segment::from_dir(&name, "-").unwrap_or_else(|| Segment::from_key(&name));
+            report(
+                &Segment::from_key(&segment.site),
+                &site,
+                corrupt(format!("{}: {error}", site.display())),
+            )?;
         }
     }
     Ok(segments)
@@ -457,7 +503,11 @@ impl Store {
         takeover::finish(dir)?;
         split::finish(dir)?;
         remove_dir(&dir.join("split-inputs.tmp"))?;
-        let segments = segments_in(&dir.join("parts"))?;
+        let mut broken_rows = BTreeMap::new();
+        let segments = scan(dir, |segment, _, error| {
+            broken_rows.insert(segment.clone(), Some(error.to_string()));
+            Ok(())
+        })?;
         let mut store = Store {
             archive_sites: BTreeSet::new(),
             dir: dir.to_owned(),
@@ -473,18 +523,24 @@ impl Store {
             segments: BTreeMap::new(),
             replay_filter: None,
             broken: false,
-            broken_rows: BTreeMap::new(),
+            broken_rows,
             damage: Arc::default(),
             unconfirmed: false,
         };
         let mut latest = BTreeMap::new();
         for segment in segments {
-            if store
-                .segment_dir(&segment)
-                .with_file_name("captures-only")
-                .try_exists()?
-            {
-                store.archive_sites.insert(segment.site.clone());
+            let marker = store.segment_dir(&segment).with_file_name("captures-only");
+            match marker.try_exists() {
+                Ok(true) => {
+                    store.archive_sites.insert(segment.site.clone());
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    store
+                        .broken_rows
+                        .insert(segment, Some(format!("{}: {error}", marker.display())));
+                    continue;
+                }
             }
             let state = match store.recover(&segment) {
                 Ok(state) => state,

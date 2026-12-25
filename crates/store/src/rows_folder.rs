@@ -37,7 +37,7 @@ use crate::parsed::Index;
 use crate::readers::{BuildError, Readers};
 use crate::record::CaptureRecord;
 use crate::segment::Segment;
-use crate::store::{Stored, segments_on_disk};
+use crate::store::{Stored, segments_to_build};
 use crate::{RowsFile, RowsFormat, RowsPolicy};
 
 pub(crate) const FORMATS: [Format; 5] = [
@@ -754,7 +754,7 @@ impl Builder {
         self.deadline = None;
         let mut worked = false;
         let guard = self.readers.enter();
-        for segment in segments_on_disk(&self.dir)? {
+        for segment in segments_to_build(&self.dir, &self.readers, report)? {
             if !(self.policy.index_site)(&segment.site) {
                 continue;
             }
@@ -774,11 +774,11 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.checked.remove(&root);
-                    if let Ok(meta) = root.metadata() {
-                        self.readers
-                            .damage
-                            .record(&segment.site, &root, crate::Stamp::of(&meta));
-                    }
+                    self.readers.damage.record_file(
+                        &segment.site,
+                        &root,
+                        crate::Stamp::read(&root).ok(),
+                    );
                     self.failed.insert(root);
                     self.readers
                         .set_build_error(Some(BuildError::Segment(error.to_string())));

@@ -1444,3 +1444,40 @@ fn a_damaged_writer_record_pauses_the_site_named_by_its_checkpoint() {
     assert!(store.open_bytes("example.com").unwrap().is_none());
     assert_eq!(fs::read(file).unwrap(), damaged);
 }
+
+#[test]
+fn a_missing_site_folder_does_not_stop_building_other_sites_rows_or_text() {
+    let dir = test_peer::folder().unwrap();
+    let root = dir.path();
+    let mut store = Store::open(root).unwrap();
+    let stop = AtomicBool::new(false);
+    record_pages(&mut store, &[("/a", 12)]);
+    store.seal().unwrap();
+    owc_store::build_missing_rows(root, &stop).unwrap();
+    let missing = segment_dir(root);
+    fs::remove_dir_all(&missing).unwrap();
+    let other = Segment::from_key("other.test");
+    let mut record = CaptureRecord::new("https://other.test/", 2, "r1");
+    record.format = Some("html".into());
+    record.http_status = Some(200);
+    store
+        .record_response(&other, record, Some(b"hello"), Some(b"hello"))
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(root).unwrap();
+    let readers = owc_store::Readers::new();
+    store.track_publications(readers.clone());
+    assert!(owc_store::build_missing_rows(root, &stop).is_err());
+    assert_eq!(
+        owc_store::ReadView::open(root, other.clone(), None)
+            .unwrap()
+            .0
+            .ready,
+        1
+    );
+    assert!(owc_store::build_missing_text(root, &readers, &stop).is_err());
+    assert_eq!(readers.enter().text_processed(&other).unwrap(), 1);
+    assert!(store.damaged("example.com"));
+    assert!(!store.damaged("other.test"));
+    assert!(owc_store::snapshot(root).is_err());
+}

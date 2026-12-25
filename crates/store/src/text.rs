@@ -28,7 +28,7 @@ use crate::readers::Readers;
 use crate::rows_folder::{damage, readable, stopped};
 use crate::search::{TextView, Verified, has_damaged_files};
 use crate::segment::Segment;
-use crate::store::{Stored, segments_on_disk};
+use crate::store::{Stored, segments_to_build};
 use crate::words::Words;
 
 const TEXT_INDEX_VERSION: u32 = 1;
@@ -298,7 +298,7 @@ impl Builder {
     }
 
     fn pass(&mut self, stop: &AtomicBool, report: &mut dyn FnMut(io::Error)) -> io::Result<bool> {
-        let segments = segments_on_disk(&self.dir)?;
+        let segments = segments_to_build(&self.dir, &self.readers, report)?;
         let present: HashSet<&Segment> = segments.iter().collect();
         let mut batch = Batch {
             stale: self
@@ -319,6 +319,14 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.cursors.remove(segment);
+                    if !self.readers.damage.at(&segment.site) {
+                        let path = self.dir.join("parts").join(segment.dir());
+                        self.readers.damage.record_file(
+                            &segment.site,
+                            &path,
+                            crate::Stamp::read(&path).ok(),
+                        );
+                    }
                     report(error);
                 }
             }
