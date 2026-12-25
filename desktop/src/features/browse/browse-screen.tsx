@@ -447,6 +447,7 @@ function BrowseContent({
           <ResultsList
             reply={browse.view.reply}
             query={browse.view.input}
+            solo={corpus.solo}
             onOpenUrl={handleOpenUrl}
           />
         ) : browse.view.kind === "uncaptured" ? (
