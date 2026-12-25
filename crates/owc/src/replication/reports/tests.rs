@@ -1170,6 +1170,55 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
 }
 
 #[tokio::test]
+async fn a_saved_board_is_checked_again_and_a_damaged_file_is_set_aside() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = peer(dir.path(), Network::new(None).unwrap()).await;
+    let invite = first.invite();
+    let network = || Network::join(&invite).unwrap().network;
+    let fleet = FleetSecret::load(dir.path())?;
+    let path = dir.path().join(BOARD);
+    let at = now();
+    let mut saved = Vec::new();
+    for when in [at, at - FRESH, at + 600, at] {
+        let key = SecretKey::generate();
+        let report = make(&key, &fleet, when, Contribution::default());
+        first
+            .replication
+            .fleets
+            .admit(key.public(), report.author)?;
+        saved.push(report);
+    }
+    let expected = saved[0].author.peer;
+    saved[3].counter += 1;
+    saved.push(make(
+        &SecretKey::generate(),
+        &fleet,
+        at,
+        Contribution::default(),
+    ));
+    first.shutdown().await;
+    disk::save(&path, &saved)?;
+    let second = peer(dir.path(), network()).await;
+    let view = second.replication.network_view();
+    assert_eq!(view.reports.len(), 1);
+    assert_eq!(view.reports[0].peer_id, expected.to_string());
+    second.shutdown().await;
+    std::fs::write(&path, b"[{")?;
+    let third = peer(dir.path(), network()).await;
+    assert_eq!(third.replication.board_peers(), 0);
+    third.replication.post_for_test();
+    assert_eq!(third.replication.board_peers(), 1);
+    assert!(std::fs::read_dir(dir.path())?.flatten().any(|entry| {
+        entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"board.damaged-")
+            && std::fs::read(entry.path()).unwrap() == b"[{"
+    }));
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let first = peer(dir.path(), Network::new(None).unwrap()).await;
@@ -1198,6 +1247,7 @@ async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss()
     assert_eq!(post(&third, at - 60)?.counter, ahead.counter + 1);
     third.shutdown().await;
     std::fs::remove_file(&path)?;
+    std::fs::remove_file(dir.path().join(BOARD))?;
     let fourth = peer(dir.path(), network()).await;
     let service = &fourth.replication;
     let neighbour = SecretKey::generate().public();

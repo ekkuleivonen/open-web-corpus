@@ -215,6 +215,35 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restarted_neighbours_still_expect_the_peer_that_stayed_off() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    post_to(&a, &b)?;
+    post_to(&b, &a)?;
+    post_to(&c, &a)?;
+    post_to(&c, &b)?;
+    c.router.shutdown().await?;
+    let a = a.restart(&net, &lookup).await;
+    let b = b.restart(&net, &lookup).await;
+    let _a = attach(&a)?;
+    let _b = attach(&b)?;
+    post_to(&a, &b)?;
+    post_to(&b, &a)?;
+    let run = start(&a, "SELECT count(*) FROM captures").await?;
+    assert!(
+        run.status.to_string().starts_with("2 of 3 peers answered"),
+        "{}",
+        run.status
+    );
+    assert!(!crate::format::is_complete_status(&run.status));
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(0)]]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_empty_board_allows_metadata_but_never_reads_the_askers_captures() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();

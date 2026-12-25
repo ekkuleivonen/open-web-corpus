@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::{Replication, Reply, Request, disk, fleet::SignedFleetBinding};
 use crate::discovery::Discovery;
 
+const BOARD: &str = "board.json";
 const COUNTER: &str = "peer-report-counter.json";
 const MAX_PERIOD: u64 = 6 * 3600;
 #[cfg(not(test))]
@@ -239,6 +240,50 @@ impl Replication {
         now()
     }
 
+    pub(super) fn load_board(&self) {
+        let path = self.dir.join(BOARD);
+        let read = || -> Result<Vec<Signed>> {
+            if let Ok(meta) = path.metadata() {
+                ensure!(
+                    meta.len() <= (LIMIT * (MAX_REPORT + 1) + 1) as u64,
+                    "board too large"
+                );
+            }
+            let saved: Vec<Signed> = disk::read(&path)?;
+            ensure!(saved.len() <= LIMIT, "too many peer reports");
+            Ok(saved)
+        };
+        match read() {
+            Ok(saved) => {
+                let at = self.report_time();
+                let network = self.fleets.own.binding.network_id;
+                let verified = saved
+                    .into_iter()
+                    .filter(|report| report.verify(network, at, self.stay_up()).is_ok());
+                let mut reports = self.peer_reports.lock().unwrap();
+                self.merge_reports(&mut reports, verified);
+                if let Some(own) = reports.latest.get(&self.endpoint.id()) {
+                    reports.counter = own.counter;
+                }
+                self.refresh_holders(&reports);
+            }
+            Err(error) => {
+                let damaged = path.with_extension(format!("damaged-{}", rand::random::<u64>()));
+                tracing::warn!(%error, file = %damaged.display(), "setting aside damaged board");
+                if let Err(error) = std::fs::rename(path, damaged) {
+                    tracing::warn!(%error, "cannot set aside damaged board");
+                }
+            }
+        }
+    }
+
+    fn save_board(&self, reports: &Reports) {
+        let board: Vec<_> = reports.latest.values().collect();
+        if let Err(error) = disk::save(&self.dir.join(BOARD), &board) {
+            tracing::warn!(%error, "cannot save board");
+        }
+    }
+
     fn retain_reports(&self, reports: &mut Reports, at: u64) {
         reports.latest.retain(|_, report| {
             report.fresh(at, self.stay_up()) && self.fleets.accepts_report(&report.author)
@@ -437,6 +482,7 @@ impl Replication {
             self.retain_reports(&mut reports, at);
             reports.counter = counter;
             reports.latest.insert(self.endpoint.id(), signed);
+            self.save_board(&reports);
             self.peer_report_posted.notify_one();
             self.refresh_holders(&reports);
             self.board_changed.notify_one();
@@ -560,9 +606,29 @@ impl Replication {
             }
         }
         ensure!(self.report_neighbour(peer));
+        let mut reports = self.current_reports(at);
+        let (progress, upgraded) = self.merge_reports(&mut reports, verified);
+        if progress {
+            self.save_board(&reports);
+            self.refresh_holders(&reports);
+            if upgraded {
+                self.keep.reconnected();
+            }
+            self.board_changed.notify_one();
+        }
+        Ok(Pull {
+            more: more && progress && reports.latest.len() < LIMIT,
+            progress,
+        })
+    }
+
+    fn merge_reports(
+        &self,
+        reports: &mut Reports,
+        verified: impl IntoIterator<Item = Signed>,
+    ) -> (bool, bool) {
         let mut progress = false;
         let mut upgraded = false;
-        let mut reports = self.current_reports(at);
         for report in verified {
             let id = report.author.peer;
             if !self.fleets.accepts_report(&report.author) {
@@ -573,8 +639,9 @@ impl Replication {
                     continue;
                 }
                 upgraded |= !old.same_version() && report.same_version();
-            } else if reports.latest.len()
-                >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
+            } else if id != self.endpoint.id()
+                && reports.latest.len()
+                    >= LIMIT - usize::from(!reports.latest.contains_key(&self.endpoint.id()))
             {
                 let neighbours = self.neighbours.lock().unwrap();
                 if !neighbours.contains(&id) {
@@ -594,17 +661,7 @@ impl Replication {
             reports.latest.insert(id, report);
             progress = true;
         }
-        if progress {
-            self.refresh_holders(&reports);
-            if upgraded {
-                self.keep.reconnected();
-            }
-            self.board_changed.notify_one();
-        }
-        Ok(Pull {
-            more: more && progress && reports.latest.len() < LIMIT,
-            progress,
-        })
+        (progress, upgraded)
     }
 
     async fn ask_reports(self: &Arc<Self>, peer: EndpointId) -> Result<Pull> {
