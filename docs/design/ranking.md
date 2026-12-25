@@ -163,7 +163,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 
 Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
 
-A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. How long it stays up is a network setting, as section 10 sets out. The repeat comes four times within that time, and at least every six hours.
+A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. This release keeps reports for three days and renews them every six hours, as section 10 sets out.
 
 A short repeat is ruled out. The facts every peer must agree on move slowly, and a short repeat from every peer would cost each of them gigabytes a month in a large network.
 
@@ -257,7 +257,7 @@ In the test world, with real admission and five runs at each size, measured on a
 - **Most of the remaining idle traffic is iroh’s five-second heartbeat.** iroh 1.7 clamps per-path QUIC keep-alives to five seconds, which costs about 0.11 MB an hour TX for each open connection. With one gossip connection and one request connection per neighbour, five neighbours have a heartbeat floor near 1.1 MB an hour TX (~1.6 GB a month total). Getting lower needs either carrying board checks on the gossip connection or lifting that clamp upstream.
 - **The board is only as fast as the fleet bindings under it.** A report from a peer whose binding has not arrived yet is refused. On an overloaded machine, two runs left a newcomer short of a few bindings after 90 seconds.
 - **After a quick restart, the other peers keep the peer’s previous report for about half a minute** in small networks, until their old connections to it time out. The peer stays on the board meanwhile.
-- **Looking for lost peers costs at most four requests each time a peer renews its report.** With the default of three days that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
+- **Looking for lost peers costs at most four requests each time a peer renews its report.** With a renewal every six hours that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
 - **One signed report is about 1.4 KB without notes.** A report holds as many no-answer notes as fit within 2,048 bytes. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
@@ -370,7 +370,7 @@ All of this happens inside the algorithm. Code outside it only asks who holds an
 
 A delivery uses the first answer in the order to ask. An archiver that knows better redirects it. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
 
-**The archive and the tables have the same segments.** We size them for the tables. On 125 saved pages the tables took 4.2 times the space of the archive, or 3.3 times without the largest page. The table of page elements, `dom`, took 88% of the table space. So the network setting starts at 256 MiB of sealed archive bytes per segment, about 0.9 to 1.1 GiB of tables.
+**The archive and the tables have the same segments.** We size them for the tables. On 125 saved pages the tables took 4.2 times the space of the archive, or 3.3 times without the largest page. The table of page elements, `dom`, took 88% of the table space. This release uses a target of 256 MiB of sealed archive bytes per segment, about 0.9 to 1.1 GiB of tables.
 
 We considered cutting the archive into fewer segments. With one count, Index 1 can follow Archive 1 for the whole segment, without testing each address or keeping a second count.
 
@@ -406,7 +406,7 @@ In the same simulation, storage was 60% used. Weighing by storage offered alone 
 
 **Not built.** OWC takes up to three holders per chain. The following design would also take account of when peers usually run.
 
-The same network settings apply separately to archivers and indexers: at least three and at most six of each. Within them the algorithm does its best.
+The proposal would take three to six archivers and three to six indexers when enough peers are available.
 
 The first holder is the first peer in the segment’s ranking. Each of the others is picked from the next few peers in the ranking: the one whose usual hours add the most to the hours already covered. Each peer report says when the peer is usually running, for each hour of the week.
 
@@ -687,15 +687,11 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 - **An interrupted deletion needs a fresh decision.** The leaving peer writes its ID to `deleting` before signing its removal and stopping. Starting a marked peer stops with instructions and leaves its files in place. A snapshot restored in place can have the same identity as the original folder. Only the person knows whether to keep it. To finish, `owc peer delete` locks the stopped peer, reads its ID and the marker, shows what the folder holds and asks once. The desktop app asks the same question. A review alone changes nothing. When replacing a peer, the marker goes with the old folder in the exchange.
 - **The command reports two counts.** It stops if any site has no confirmed copy elsewhere and no progress has been made for a minute. It can finish with sites down to one copy and says how many. It names up to twenty sites in each group when asking for a decision or giving the result. Only an explicit choice to discard the pages bypasses the check. The board still says the peer is handing over pages until every current holder has confirmed, as in section 8.
 
-### How long a report stays up is a network setting
+### How long a report stays up
 
-It is set in hours or days. An absence longer than this costs one copy of that peer’s captures, sent to the peer that stepped in. Coming back moves almost nothing, because the peer kept its disk.
+This release keeps a report on the board for three days, long enough for a weekend away. A peer renews its report every six hours. After a longer absence, the peer that steps in needs a copy of the captures. Coming back moves almost nothing if the returning peer kept its disk.
 
-Networks differ. One that expects servers running day and night sets a short time, and reacts to a loss within hours. One whose computers run in office hours sets it long enough that a weekend away moves nothing.
-
-The default is three days, a starting figure that covers a weekend.
-
-A long time is safe because of the rule above. The slow clock applies only while several holders remain.
+The slow clock applies only while several holders remain.
 
 ### Still to decide
 
@@ -715,7 +711,8 @@ A long time is safe because of the rule above. The slow clock applies only while
  (a120) ── "you rank high for example.com, here it is" ──▶ (k310)           filling up, gently
 ```
 
-- **An invitation carries three things:** where the board is, one peer to contact, and the network’s settings.
+- **The person creating a network chooses its name once.** In the app and at an interactive prompt, OWC suggests a name from the local account and shows it for editing before creation. Unattended creation without a name leaves the network unnamed.
+- **An invitation tells a peer where the board is and whom to contact.** People who receive it see the network’s name if it has one.
 - **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. The same error stops a running peer. If the computer cannot measure a positive share of each resource, the peer refuses to start.
 - **Index weight is capped by the CPU and memory offered.** It counts up to 64 GiB per core and 32 GiB per GiB of memory, and never more than four fifths of the storage offered. Archive counts the rest, so at least a fifth, with a minimum weight of one for any positive storage offer. The tables took 4.2 times the space of the archive on 125 saved pages (section 6), about four parts to one.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
@@ -757,60 +754,42 @@ A newcomer compares with its first neighbours straight away and fetches what it 
 - **When a site has been too busy for long enough, its holders raise its copies wanted.** The proposal is for the root archivers to keep that number beside the segment count.
 - **The holders are then that many peers from the ranking,** by the same rule as always. Askers find the extra holders the way they find any holder, and a restart forgets nothing.
 - **When the site has been quiet for long enough, its holders lower the number.** The peer that is no longer a holder lets go as section 10 sets out.
-- **Copies wanted never goes above the most holders a network allows.** A segment has at most that many, whether the reason is hours or load.
+- **The number of copies wanted never exceeds the limit in section 6.** A segment has at most that many, whether the reason is hours or load.
 - **It is built once a measurement shows that the holders a segment already has are not enough,** not before.
 
 This does not help a short burst. Copying a site takes longer than ten busy minutes, so during a burst askers are told "busy, try again shortly". Each extra holder costs one more copy of the tables and the work of fetching and parsing the archive.
 
-### The settings
+### Proposed values
 
-How readily a network adds holders is its own choice. The network’s settings hold four plain numbers, for those who want control. The figures are starting guesses. The most holders a segment may have is set in section 6.
+These are starting figures for a future release. Section 6 sets out the proposed upper limit on holders.
 
-| Setting | Default |
+| Measure | Proposed value |
 |---|---|
 | A site is too busy when its holders turn away more than this share of askers | 10% |
 | Holders are added after a site has been too busy for | 1 hour |
 | Holders added at a time | 1 |
 | An extra holder lets go after the site has been quiet for | 3 days |
 
-The desktop app can hide the last three behind three levels:
-
-| | Sparing | Balanced | Generous |
-|---|---|---|---|
-| Added after too busy for | 6 hours | 1 hour | 10 minutes |
-| Added at a time | 1 | 1 | 2 |
-| Lets go after quiet for | 1 day | 3 days | 2 weeks |
-| Favours | storage | neither | speed |
-
-"Too busy" is measured in askers turned away because that is per site and easy to picture. How hard a computer is working is not per site.
+The share of askers turned away measures demand for one site. How hard the computer is working covers all its sites together.
 
 ### Still to decide
 
 - How a site’s holders agree on copies wanted, given that it can go down as well as up.
 
-## 13. Network settings
+## 13. Values set by each release
 
-A network’s settings are stored as plain numbers, for those who want control. The desktop app can offer simpler choices that set several numbers at once. Everything else is decided by the algorithm and is the same in every network. The segment size target, report lifetime and site pace are in use. The holder range, trial period, popularity and freshness settings below are proposals.
+**Decided 25 December 2026.** Every peer on the same release uses the same values. A change reaches each computer when it upgrades. During an upgrade, two versions can briefly disagree, including about when a report leaves the board.
 
-Changing which settings exist, or what one of them means, is a change to the program and raises the version. Changing the value of a setting is not. A network does that for itself, within a version.
+| What the release sets | Value |
+|---|---|
+| Most requests to one site per second from each dispatcher | 100 |
+| How long a peer report stays on the board | 3 days |
+| Maximum age of an open archive chunk or table stream | 15 minutes |
+| Target sealed archive bytes per segment | 256 MiB |
 
-| Setting | Default | Section |
-|---|---|---|
-| Sealed archive bytes per segment | 256 MiB | 6 |
-| Fewest holders of a segment | 3 | 6 |
-| Most holders of a segment | 6 | 6 |
-| How long a peer report stays up | 3 days | 10 |
-| How long a newcomer is measured before it counts as a holder | 1 week | 11 |
-| A site is too busy when its holders turn away more than this share of askers | 10% | 12 |
-| Holders are added after a site has been too busy for | 1 hour | 12 |
-| Holders added at a time | 1 | 12 |
-| An extra holder lets go after the site has been quiet for | 3 days | 12 |
-| Most requests a second to one site, from each dispatcher | 100 | 16 |
-| Page freshness target | 7 days | 18 |
+The segment count only goes up. If a release lowers the target and a site splits, raising it later cannot undo the split.
 
-### Still to decide
-
-- Who can change a network setting once the network exists, and how the change reaches every peer.
+Peers keep the admission key used by networks created with the defaults in 0.1.29. Old invitations with those defaults still work. A network created with other values uses the release values after upgrade. Until all its peers upgrade, the old and new groups have different admission keys.
 
 ## 14. Upgrading
 
@@ -832,7 +811,7 @@ Changing which settings exist, or what one of them means, is a change to the pro
 - **A peer upgrades itself.** It looks for a new release, checks the signature, installs it and restarts. Its owner does nothing.
 - **A peer works only with peers on its own version.** Same version means same behaviour, so nothing has to be translated between versions.
 - **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It does not fetch, keep or answer, and the next in line takes its place for each delivery and each question, as the second [principle](../principles.md) says.
-- **A version difference alone moves no captures.** A peer report stays up for three days by default, and a release reaches every peer in hours.
+- **A version difference alone moves no captures.** A peer report stays up for three days, and a release reaches every peer in hours.
 - **A release that changes a ranking can move captures.** The old holders keep them until the new ones confirm.
 - **A peer that never upgrades is treated like any peer that went quiet.** After the stay-up time, section 10 applies and others take over its sites. When it does upgrade, it catches up without losing its disk.
 - **While a release spreads, a question may reach fewer peers.** It says so, as section 8 sets out.
@@ -989,7 +968,7 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **Only a matching address costs a place in the crawl.** The dispatcher arranges a fetch of a starting page outside the pattern for its links without keeping it. If the start is flagged and the pattern has a wildcard, the dispatcher also tries the starting host’s front page once, before following links. The same rule applies there. Both requests take their turn at the site’s pace. A link handed to another dispatcher is not a new start.
 - **The dispatcher dates its captures.** A loan carries the time at lending. The fetcher adds the time on its steady clock from receipt until the response. The dispatcher measures the interval from lending to receipt of the reply on its own steady clock. A date before lending or later than the lending date plus that interval is a lost loan. A dispatcher fetching for itself uses its own clock.
 - **A fetcher borrows one address at a time.** Once an archiver confirms the capture, the fetcher returns the URL, status and links. If the stream fails or the deadline passes, the dispatcher tries the next ranked fetcher at a free place. A lost confirmation can mean fetching the page twice. The deadline allows 10 seconds for lookup and 30 for the response.
-- **Each dispatcher limits how many requests a site gets in any one second.** The number is a network setting, and its default is 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. A slow site or a `Retry-After` can delay new starts. See [pacing and exceptions](../running-a-peer.md#share-a-crawl).
+- **Each dispatcher limits how many requests a site gets in any one second.** This release allows 100. The limit is counted at the site and not at the dispatcher, because requests travel for different lengths of time and can bunch up on arrival. So a site has that many places. A request takes one when its address is lent, and gives it back a second after its answer has come back. Starts are spread evenly as well. A slow site or a `Retry-After` can delay new starts. See [pacing and exceptions](../running-a-peer.md#share-a-crawl).
 - **A link to another site is handed over with one credit from the crawl’s budget, and goes one step.** Budget is taken off before it is handed over, so it is never spent twice.
 - **A dispatcher need not wait for earlier loans to expire.** Earlier loans can still reach the site. After a split, status counts each capture ID once and reports how far the total exceeds the limit.
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A crawl that cannot be registered is reported when that happens.
@@ -1071,7 +1050,7 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 - **A new contributor is useful at once.** It fetches straight away and counts as a holder later, as section 11 sets out.
 - **A peer can ask about the sites it contributes to and about its own fleet’s crawls.** A question that names no site covers those, not everything the network holds.
 - **Anyone in the network can see which sites exist,** and for each how much has been collected and how many peers contribute to it.
-- **A crawl started by hand stays on the fleet that started it.** It is copied to other peers only if the network’s settings say so.
+- **A crawl started by hand stays on the fleet that started it.**
 - **A site with few contributors is less safe.** With fewer contributors than the fewest holders, the ranking takes the contributors there are, as section 6 does for a small network. That is accepted.
 - **A public network is an ordinary network whose invitation has been published.** It needs no code of its own.
 
@@ -1105,7 +1084,7 @@ Every peer learns that a site exists and how many peers contribute to it. Nobody
 
 ## 18. How often a page is fetched
 
-**Agreed as the direction on 19 December 2026. Not built.** A network collects the sites its peers contribute to without being asked. One network setting, the page freshness target, says how old the newest capture of an address may get before the network fetches it again.
+**Agreed as the direction on 19 December 2026. Not built.** A network collects the sites its peers contribute to without being asked. The proposed page freshness target says how old the newest capture of an address may get before the network fetches it again.
 
 ```
  small site, 100 pages   ▮ all fetched ........ 7 days ........ ▮ all fetched ........
@@ -1118,7 +1097,7 @@ The second line is a site with more pages than its pace can fetch in seven days.
 - **The target applies to every address the network has captured or found a link to,** whether or not it is a page in the glossary’s sense.
 - **The dispatcher fetches what is due, oldest first, at the site’s pace.** There are no runs, so nothing has to finish and nothing waits in between.
 - **It is a target and not a promise.** How fresh a site really is depends on how many pages it has and on its pace.
-- **The target is a network setting, the same for every site.** Its default is seven days. A target for each site would need someone to decide it for each site.
+- **The proposed target is seven days for every site.** A target for each site would need someone to decide it for each site.
 - **What is due is a question over the captures a site’s holders keep.** No list of it is kept.
 
 ### An address that is not found

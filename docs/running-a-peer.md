@@ -6,7 +6,7 @@ A peer is one running copy of OWC. It uses your internet connection. You can ask
 
 Only collect public pages you have permission to crawl. **OWC does not check `robots.txt`.** It renders public pages that run JavaScript in its headless browser, and never logs in, pays for access or bypasses bot challenges. Blocked, login-walled, paywalled or empty-shell responses are archived flagged and excluded from `pages`.
 
-Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Each [dispatcher](#share-a-crawl) allows **100 fetches per site per second** by default (a browser render issues subresource requests in addition to the page fetch). While peers disagree about who dispatches a site, each of those dispatchers allows that pace by itself. Use it only on test sites. Don’t rely on OWC to slow down across all sites if your connection is blocked.
+Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Each [dispatcher](#share-a-crawl) allows **100 fetches per site per second** (a browser render issues subresource requests in addition to the page fetch). While peers disagree about who dispatches a site, each of those dispatchers allows that pace by itself. Use it only on test sites. Don’t rely on OWC to slow down across all sites if your connection is blocked.
 
 ## Use the command line
 
@@ -73,13 +73,13 @@ If the starting page is flagged and the pattern contains `*`, OWC also tries the
 
 Crawls, loans and offers of sealed chunks to the same peer share a connection. A peer starts at most four frontier connections at once, one per destination. Queuing does not use up the time allowed to connect or lend an address. `owc crawl --file sites` reports a failed crawl as soon as it fails, naming the pattern. Crawls for other sites carry on. The command exits unsuccessfully if any crawl failed.
 
-**What a site owner can expect.** With one dispatcher, all crawls and fetchers together send a site at most **N requests in any sliding second** for loans answered or expired normally. Set N when creating the network, for example `owc network create --site-requests-per-second 10`. Invitations carry the setting. The default is 100. Check `peer.protection.site_requests_per_second` in `owc status --json`; a missing field means 100. Separate sites have separate limits. At 1, requests cannot overlap. At higher settings the dispatcher spaces starts out, but requests can overlap or arrive together on different connections.
+**What a site owner can expect.** With one dispatcher, all crawls and fetchers together send a site at most **100 requests in any sliding second** for loans answered or expired normally. Separate sites have separate limits. The dispatcher spaces starts out, but requests can overlap or arrive together on different connections.
 
 The asking peer dates the crawl. The dispatcher dates loans, captures and the end note. If its clock goes back, it keeps using the newest date for that site until the clock catches up. After a restart it reads that date from the saved checkpoint for the crawl. A fetcher adds its elapsed time from receiving the loan to observing the response to the time the dispatcher sent. The dispatcher measures the time from lending to receiving the reply on its own steady clock. If the fetcher adds more time than that or gives a date before lending, the dispatcher tries the next fetcher. An accepted date can advance the site’s newest date even while the wall clock is behind. A wrong dispatcher clock can give a whole site wrong dates. Different dispatcher clocks can leave captures outside a crawl’s interval.
 
-Each request occupies one of N places until a second after the dispatcher receives its answer, the stream fails or the fetch deadline passes (10 seconds for lookup, 30 for the HTTP response and up to 90 for browser rendering). If the loan fails, the dispatcher tries the next ranked fetcher at a free place. A lost confirmation can cause a second fetch even if the archive already saved the first capture. At 50 ms from admission to answer, 100 places allow about 95 requests a second (100 / 1.05), before other costs. Slow replies and errors increase the delay. A `Retry-After` on a 429 or server error can hold new starts for up to 15 minutes. This cannot recall work already lent.
+Each request occupies one of 100 places until a second after the dispatcher receives its answer, the stream fails or the fetch deadline passes (10 seconds for lookup, 30 for the HTTP response and up to 90 for browser rendering). If the loan fails, the dispatcher tries the next ranked fetcher at a free place. A lost confirmation can cause a second fetch even if the archive already saved the first capture. At 50 ms from admission to answer, 100 places allow about 95 requests a second (100 / 1.05), before other costs. Slow replies and errors increase the delay. A `Retry-After` on a 429 or server error can hold new starts for up to 15 minutes. This cannot recall work already lent.
 
-**Exceptions.** A fetch made after its stream failed or its loan expired can add one request per late loan. There is no fixed bound on how many such requests could arrive together. A peer can lend addresses as soon as its board names it the site’s dispatcher, even at startup or while loans from the previous dispatcher are still out. A fetcher refuses work from a dispatcher its own board does not name. Each dispatcher keeps the pace by itself. For as long as groups of peers disagree, a site can get N requests in a sliding second from each group that names its own dispatcher. There is no fixed bound on the total, and several groups may ask for the same page.
+**Exceptions.** A fetch made after its stream failed or its loan expired can add one request per late loan. There is no fixed bound on how many such requests could arrive together. A peer can lend addresses as soon as its board names it the site’s dispatcher, even at startup or while loans from the previous dispatcher are still out. A fetcher refuses work from a dispatcher its own board does not name. Each dispatcher keeps the pace by itself. For as long as groups of peers disagree, a site can get 100 requests in a sliding second from each group that names its own dispatcher. There is no fixed bound on the total, and several groups may ask for the same page.
 
 ### Find a saved crawl
 
@@ -203,7 +203,7 @@ WHERE c.site = 'example.com' AND d.name = 'h2';
 
 Run `owc sql --file headings.sql` as often as you like. You can query ready rows before any of the crawl’s archive chunks seal. A capture is filed under the site of its own address. If a crawl follows a redirect to another site and keeps the target, use the target’s site to find it. [Check the coverage](#ask-from-any-peer) before interpreting the result. The same heading can appear twice on a page or in separate captures. Check `documents.parse_error` if a document has no headings. If SQL reports an error, discard the answer and check the [query limits](schema.md#query-limits).
 
-A capture’s parsed rows become visible together. You don’t need to wait for another page or for a chunk to seal. The peer writes a compressed Arrow stream for each table that has rows in that part of the index. Each stream seals independently at 32 MiB or the network’s `--max-age-seconds` (15 minutes by default), whichever comes first. The age runs from that stream’s first write, even across restarts and splits. It isn’t tied to the archive chunk’s clock. The peer seals idle streams too. If the clock moves back before the first write, the peer seals that stream rather than extending its lifetime.
+A capture’s parsed rows become visible together. You don’t need to wait for another page or for a chunk to seal. The peer writes a compressed Arrow stream for each table that has rows in that part of the index. Each stream seals independently at 32 MiB or 15 minutes, whichever comes first. The age runs from that stream’s first write, even across restarts and splits. It isn’t tied to the archive chunk’s clock. The peer seals idle streams too. If the clock moves back before the first write, the peer seals that stream rather than extending its lifetime.
 
 Once sealed, a stream converts to Parquet when it reaches 32 MiB, 1,024 rows for `dom`, or 16 rows or 64 KiB for the other tables. Smaller sealed streams stay in Arrow. When eight small sealed streams accumulate for one table, the peer combines the four smallest files.
 
@@ -227,9 +227,11 @@ If the doctor reports no other problem and only the parsed index is damaged, sto
 
 **Check permission to share before inviting or joining.** Peers can fetch public pages for other members. Archivers share captures automatically. Indexers receive the same bytes to build tables. Files can include request and response headers (including cookies), URLs, bodies and failed attempts. Members can keep copies even after you stop sharing. Your computer may also hold other members’ files.
 
+**Choose the name before you create the network.** People you invite will see it and you can’t change it later. OWC suggests a name such as “Alice’s network” from the first word of your full name on this computer, or from your account name. Accept it, edit it or fill in the field if there’s no suggestion. The same choice appears when **Invite someone** or **Add a computer…** starts a network from solo mode.
+
 Both `owc network create` and `owc join` show the network, what will happen to your fleet and this computer’s recommended [contribution](glossary.md) in cores and GiB before you confirm. Use the menu to choose **Start peer**, **Edit contribution**, **Restore recommendations** (after editing) or **Cancel**. When editing, enter CPU in cores and memory or storage in GiB (decimal values such as `0.5` or `3.3` work, as do explicit units such as `512 MiB`). Enter a lower amount to set a limit. For CPU and memory, entering the displayed recommendation clears the limit; for storage, setup always saves the agreed amount in `contribution.json` (rounded to whole GiB when at least 1 GiB). Press Return to keep an amount or `c` to cancel the edit. Save changes to return to the review. The limits apply from the first announcement.
 
-For unattended use, explicitly confirm with `--yes`. For example, `owc network create --name 'Nordic news' --yes --cpu-millicores 500` or `owc join --stdin --yes --memory-bytes 2147483648 --disk-bytes 10737418240 < desktop.invitation`. These skip review. Use only invitations you’ve checked. Don’t put invitation text or keys in commands, logs or shell history.
+For unattended use, explicitly confirm with `--yes`. For example, `owc network create --name 'Nordic news' --yes --cpu-millicores 500` or `owc join --stdin --yes --memory-bytes 2147483648 --disk-bytes 10737418240 < desktop.invitation`. These skip review. With `owc network create --yes` and no `--name`, the network stays unnamed. Use only invitations you’ve checked. Don’t put invitation text or keys in commands, logs or shell history.
 
 Each peer belongs to one [fleet](glossary.md) in one network. For example, your laptop and VPS share your fleet. Alice has her own fleet in the same network. OWC checks the keys, not who owns the computers. To take part in another network, your computers [move there together](#move-to-another-network).
 
@@ -243,7 +245,7 @@ It works with any Linux computer with glibc (x86-64 or ARM64) that you can sign 
 
 1. The first time, the app shows the computer’s SSH key and asks you to trust it, then asks for a password if one is needed. It uses the password once, to add your SSH key there with `ssh-copy-id`. If you have no SSH key, it makes one. In a terminal, set up key login yourself first.
 2. OWC looks at the computer without changing anything. It installs or updates OWC there only after you choose **Add**.
-3. If you were on your own, this quietly starts a network for your computers.
+3. If this starts a new network, choose its name before you confirm. If you join the other computer’s network, it keeps its name.
 
 **The computer that is alone moves.** A new laptop that adds your server joins the server’s network, not the other way round. If both already share a network with others, OWC asks which one to keep; in a terminal, use `--keep mine` or `--keep theirs`. Pages your computers fetched [come along](#move-to-another-network). A computer that is already in the same network as someone else’s must have its peer deleted first.
 
@@ -253,7 +255,7 @@ If the connection drops, add the computer again to finish.
 
 ### Invite another person
 
-Run `owc network invite` and send the output to Alice. This reusable network invitation **never includes your fleet secret**. It contains the network secret, pacing and timing settings, name if set, and the inviting peer’s ID and contact details, which can include IP addresses. Check who sent it. A signature detects damage but doesn’t make the invitation private or tell you whom to trust.
+Run `owc network invite` and send the output to Alice. This reusable network invitation **never includes your fleet secret**. It contains the network secret, the name if set and the inviting peer’s ID and contact details, which can include IP addresses. Check who sent it. A signature detects damage but doesn’t make the invitation private or tell you whom to trust.
 
 You can share a network invitation privately or publish it as-is on a static website. Anyone with a copy can join and invite others. Taking it down doesn’t revoke copies. Publishing it doesn’t make untrusted participation safe. **Never publish a fleet invitation or backup.**
 
@@ -263,7 +265,7 @@ Verification and setup don’t need a connection to the inviter. Setup waits up 
 
 ### Reconnect after a restart
 
-Start the peer with its usual data folder. If `owc peer stop` says the store is still closing, wait before restarting it. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh contributions. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute. A peer that still has neighbours also looks for peers it has stopped hearing from. Each time it renews its [report](glossary.md), it asks up to four known peers whose reports are overdue or off the board, and connects to the first that answers. With the default settings that can take up to about 18 hours. Without internet discovery it can reach only peers whose address it has learned since it started. To learn them, a peer asks each new neighbour for the addresses of peers that neighbour knows. A peer left with no neighbours relies on Iroh Gossip’s retries or on another peer finding it.
+Start the peer with its usual data folder. If `owc peer stop` says the store is still closing, wait before restarting it. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh contributions. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute. A peer that still has neighbours also looks for peers it has stopped hearing from. Each time it renews its [report](glossary.md), it asks up to four known peers whose reports are overdue or off the board, and connects to the first that answers. In this release that can take up to about 18 hours. Without internet discovery it can reach only peers whose address it has learned since it started. To learn them, a peer asks each new neighbour for the addresses of peers that neighbour knows. A peer left with no neighbours relies on Iroh Gossip’s retries or on another peer finding it.
 
 Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses about once a minute. A joining peer also keeps its inviter’s contact details. When a peer learns of a removal, it drops that peer ID from its recent contacts and skips it even if it was the inviter. These are hints about where to connect, not contributions or permission to work. Addresses can go out of date.
 
@@ -281,7 +283,7 @@ On builds of `main`, the same handover runs when you delete this computer’s pe
 
 - OWC starts a stopped peer first. While handing over pages, it offers no storage. The [ranking](glossary.md) chooses the computers to keep each site. They can belong to someone else’s fleet.
 - OWC waits for at least one confirmed copy elsewhere of every part of each site. Just before deleting the peer, OWC checks again. A computer that is itself leaving cannot count as a copy. When deletion finishes, OWC tells you which sites have only one confirmed copy left. The holders make the missing copies as they normally do.
-- When deletion goes ahead, OWC tells the network to remove the peer, even if all the other computers belong to other fleets. When they learn of the removal, the handover warning ends. If OWC cannot confirm that the news reached another computer, it says so. The warning can then last until the report expires, up to three days with the default settings.
+- When deletion goes ahead, OWC tells the network to remove the peer, even if all the other computers belong to other fleets. When they learn of the removal, the handover warning ends. If OWC cannot confirm that the news reached another computer, it says so. The warning can then last until the report expires, up to three days.
 - If a minute passes without progress, nothing is deleted. OWC tells you how many sites have no confirmed copy elsewhere and how many have only one. It lists up to 20 names in each group and says how many more there are. Choose **Wait**, **Cancel** or **Delete anyway**. You can also stop the command or close the app window while it copies pages. The peer keeps its pages and offers storage again with your previous limits.
 - If the connection breaks during the handover, try again. If deletion stops after OWC has marked the peer for deletion, the peer stays stopped and its files stay in place. Run `owc peer delete` to review what it holds and confirm once, or choose **Finish deleting** in the app. This deletes the marked peer without starting it. `--yes` confirms the deletion. If you were replacing the peer, you may need to run setup again.
 - To keep a restored folder, remove only the `deleting` file at the path OWC shows, then run `owc peer start` or choose **Check again** in the app. Keep a backup. Other peers may already have recorded the removal of this peer ID.
@@ -381,7 +383,7 @@ On first launch, the desktop app starts this computer’s peer in [solo mode](gl
 - **Moves when it’s back** and **Resets when it’s back** finish by themselves while the app is open.
 - **Not added yet** is a computer an older version of the app had saved. Choose it to add it.
 
-**Join a network** in the status bar, or **Join another network…** on **Network**, takes an invitation from someone in that network. Paste, drop or open it. **Invite someone** on **Network** makes an invitation. While nobody else is in your network, it’s in the status bar too. If you’re on your own, it asks you to name your network first.
+**Join a network** in the status bar, or **Join another network…** on **Network**, takes an invitation from someone in that network. Paste, drop or open it. **Invite someone** on **Network** makes an invitation. While nobody else is in your network, it’s in the status bar too. In solo mode, you choose a network name before OWC creates the invitation.
 
 If this computer’s peer is missing, stopped, older or newer than the app, the app says so and offers the one step that fixes it.
 
@@ -419,7 +421,7 @@ On a running peer, `owc board` shows an aligned table of the latest signed peer 
 
 These weights affect the order, not a promise of work or a reservation of space. A large disk with little CPU favours Archive. A fast computer with little disk can dispatch and fetch. A balanced computer can build tables and answer SQL. You don’t select jobs.
 
-A peer reporting a different software version still counts in the ranking but is not asked to fetch, keep or answer. Unknown readings are `null`. In this build every member can see the software version too. Use the same build on every peer: earlier builds cannot read the new reports.
+A peer reporting a different software version still counts in the ranking but is not asked to fetch, keep or answer. Unknown readings are `null`. In this build every member can see the software version too. Keep all peers on the same release so they can share work.
 
 **Last matched a neighbour** (`lastMatchedNeighbourAtSeconds`) is the last time this peer found the same board at a neighbour, or **never** (`null`) since startup. **Caught up with one neighbour** (`caughtUpWithNeighbour`) means the local board still matches that reading, the neighbour is still connected and the board is below its limit. It doesn’t mean everyone agrees. The command reads the local board without contacting anyone.
 
@@ -433,7 +435,7 @@ The peer saves its board in `peer/board.json`. It saves changes to who is on the
 
 **When a peer gives no answer**, your peer can spend five seconds waiting for a connection. A [no-answer note](glossary.md) in the asking peer’s report tells the ranking to ask that peer last. The same peers keep the data. A peer that is busy, refuses work or replies with a different version has answered. If the first exchange on a pooled connection times out, the peer counts as silent. Once that exchange finishes, a QUIC acknowledgement or other traffic received while waiting for a reply keeps the connection open for other work and prevents a note. The note stops counting when that peer starts again, clears the note or renews its report on schedule. Posting a note about someone else keeps its renewal number unchanged. A running peer that sees a note about itself posts again straight away the first time. If it receives further notes within an hour, it waits a minute, then twice as long each time, up to its usual renewal interval.
 
-Posting time determines age, not which report wins. Future reports don’t count. Reports stay up for three days by default. Choose a different time at creation, for example `owc network create --report-stay-up-seconds 43200` for twelve hours. Invitations carry this setting. Each peer renews every quarter of that time or every six hours, whichever is sooner, staggered by peer ID. The shortest interval is one second. Short stay-up times are for testing: reports can expire before they spread.
+Posting time determines age, not which report wins. Future reports don’t count. Reports stay up for three days. Each peer renews every six hours, staggered by peer ID.
 
 Each peer keeps up to 1,024 reports of at most 2,048 bytes each. At the limit a newer report for an existing author can still replace the old one. A neighbour can displace the oldest report from another peer, but not this peer’s own report or another neighbour’s. Other new authors wait for space. Boards can then stay different and keep requesting repairs.
 
@@ -501,6 +503,12 @@ Every Browse lookup runs standard read-only OWC SQL through the peer’s normal 
 
 ### Keep OWC up to date
 
+Each release sets the request limit per site, the lifetime of a peer report, the sealing age and the segment size target. Upgrading brings these values to every network.
+
+If you created the network with the defaults in 0.1.29, peers still see each other’s reports during the upgrade. They share work again once their versions match. Existing invitations still work.
+
+If you chose different values, upgrade all peers together. Peers on the old release won’t connect to those on the new one. Ask an upgraded peer for a fresh invitation.
+
 Both the CLI and the desktop app show the installed OWC version (`owc --version`, `owc status`, and the desktop status bar and start screen), along with the **connected peer**’s version when they differ. While the status bar offers an update, point at it to see the installed version.
 
 - **Check for updates:** Run `owc update --check` (or `--json`). The desktop app checks GitHub Releases automatically on launch and caches the result for 6 hours. Set `OWC_NO_UPDATE_CHECK=1` to disable automatic checks and auto-follow.
@@ -511,9 +519,9 @@ Both the CLI and the desktop app show the installed OWC version (`owc --version`
 
 A site starts as one segment. The archive and index use the same segments, with separate rankings for each. The root archivers for `example.com` keep the segment count and pass it down their chain. Dispatch still covers the whole site.
 
-Set the target when creating the network, for example `owc network create --segment-archive-bytes 268435456`. The default is **256 MiB of sealed archive bytes per segment**. In our sample that meant about 0.9–1.1 GiB of tables. This is a target, not a disk limit.
+This release aims for **256 MiB of sealed archive bytes per segment**. In our sample that meant about 0.9–1.1 GiB of tables. This is a target, not a disk limit.
 
-When a segment reaches the target and its addresses can be divided, the count doubles: **1 → 2 → 4** and so on. A hash of the address keeps roughly half the addresses in each old segment and moves the rest to a new one. All versions of a page stay together. The old holders keep the moving captures until the new archive chain confirms them. On a network of one, the site stays together because there is no second archiver to confirm the split.
+A later increase in the target won’t merge existing segments. When a segment reaches the target and its addresses can be divided, the count doubles: **1 → 2 → 4** and so on. A hash of the address keeps roughly half the addresses in each old segment and moves the rest to a new one. All versions of a page stay together. The old holders keep the moving captures until the new archive chain confirms them. On a network of one, the site stays together because there is no second archiver to confirm the split.
 
 The three chains can overlap. On one computer all four jobs run locally. With two peers each chain has two places. With three or more, each chain has three places, but the peers can differ. If a peer cannot take a job, the next peer in that ranking gets a chance. A failure in one job doesn’t change the other rankings.
 
@@ -533,7 +541,7 @@ When the ranking changes, a displaced dispatcher keeps its copy until all curren
 
 If a dispatcher stops, the next available dispatcher resumes unfinished crawls from the saved checkpoints without reading captures or SQL tables. Before resuming it checks for a newer checkpoint with every dispatcher, including those with a no-answer note. A sudden stop can cause pages since the last checkpoint to be fetched again. When a higher-ranked dispatcher returns, the one collecting stops lending, waits for the pages already lent, saves its latest checkpoint and hands it over. Until then the others leave the crawl to it, even if it is no longer one of the three. If the ranking changes while it saves a checkpoint, it checks its rank again and saves or hands back the same progress. On one computer, restarting the peer resumes its own unfinished crawls from disk. If the only peer on the board has a checkpoint written by another dispatcher, it gives reports up to five seconds to arrive before taking over. A changed ranking triggers a fresh check. A long network split can still lead to repeated requests.
 
-Each open chunk seals at the first of its compressed size target, 15 minutes from the first write by default, or midnight UTC. A capture in progress finishes first. Later captures and restarts don’t restart the clock. If the peer was stopped, it seals overdue chunks when it starts. The deadline is for sealing, **not** completing a transfer.
+Each open chunk seals at the first of its compressed size target, 15 minutes from the first write, or midnight UTC. A capture in progress finishes first. Later captures and restarts don’t restart the clock. If the peer was stopped, it seals overdue chunks when it starts. The deadline is for sealing, **not** completing a transfer.
 
 Each chunk starts with a target of one minute’s estimated upload, or 64 MiB without a reading. OWC takes the smaller of this estimate and one sixteenth of the free space on the data filesystem, then bounds the result to 1–256 MiB. The `disk_bytes` cap affects whether you can accept a capture, not this sealing target. OWC never splits a capture.
 
