@@ -21,7 +21,6 @@ pub struct Job {
     pub address: Url,
     pub linked: Url,
     pub follows: Option<[u8; 32]>,
-    pub attempt: u64,
     #[serde(default)]
     pub render_hint: Option<owc_fetcher::RenderHint>,
 }
@@ -39,7 +38,6 @@ pub enum Archive {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CaptureReport {
     pub crawl: String,
-    pub attempt: u64,
     pub address: Url,
     pub observed_at_millis: u64,
     pub status: Option<u16>,
@@ -191,7 +189,6 @@ mod tests {
         ] {
             let report = CaptureReport {
                 crawl: "c".to_owned(),
-                attempt: 1,
                 address: Url::parse("https://example.com/page").unwrap(),
                 observed_at_millis: 1000,
                 status: Some(200),

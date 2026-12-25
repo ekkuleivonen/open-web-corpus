@@ -123,7 +123,6 @@ async fn the_dispatcher_dates_loans_and_rejects_dates_outside_them() -> Result<(
         linked: url,
         crawl: String::new(),
         follows: None,
-        attempt: 1,
         render_hint: None,
     };
     let _store = dispatcher.attach()?;
@@ -177,7 +176,6 @@ async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> 
         linked: url,
         crawl: String::new(),
         follows: None,
-        attempt: 1,
         render_hint: None,
     };
     let complete = fetcher.service.browser_check();
@@ -239,7 +237,6 @@ async fn a_busy_fetcher_keeps_its_loan_and_gets_no_note_when_a_question_times_ou
         linked: url,
         crawl: String::new(),
         follows: None,
-        attempt: 1,
         render_hint: None,
     };
     let gate = fetcher.service.reply_gate.lock().await;
@@ -320,7 +317,6 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
                     linked: url,
                     crawl: String::new(),
                     follows: None,
-                    attempt: 1,
                     render_hint: None,
                 };
                 let sent = std::time::SystemTime::UNIX_EPOCH
@@ -373,7 +369,6 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
             linked: remote_url.clone(),
             crawl: String::new(),
             follows: None,
-            attempt: 1,
             render_hint: None,
         };
         let (page, _) = dispatcher
@@ -412,7 +407,6 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
             linked: local_first_url,
             crawl: String::new(),
             follows: None,
-            attempt: 1,
             render_hint: None,
         };
         let (page, _) = dispatcher
@@ -435,7 +429,6 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
                 linked: url,
                 crawl: String::new(),
                 follows: None,
-                attempt: 1,
                 render_hint: None,
             };
             let service = &dispatcher.service;
@@ -460,7 +453,6 @@ fn page_job(address: url::Url) -> owc_crawl::work::Job {
         linked: address,
         crawl: String::new(),
         follows: None,
-        attempt: 1,
         render_hint: None,
     }
 }
@@ -615,7 +607,6 @@ async fn a_page_saved_by_an_archiver_the_dispatcher_does_not_know_yet_is_not_fet
         linked: url,
         crawl: String::new(),
         follows: None,
-        attempt: 1,
         render_hint: None,
     };
     let lending = Default::default();
@@ -677,7 +668,6 @@ async fn a_lost_loan_goes_to_the_next_fetcher_but_a_slow_page_is_waited_for() ->
             linked: address,
             crawl: String::new(),
             follows: None,
-            attempt: 1,
             render_hint: None,
         };
         let started = Instant::now();

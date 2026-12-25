@@ -918,7 +918,6 @@ impl Replication {
             address: address.url,
             linked: address.linked,
             follows: address.follows,
-            attempt: 1,
             crawl: crawl.to_owned(),
             render_hint: None,
         };

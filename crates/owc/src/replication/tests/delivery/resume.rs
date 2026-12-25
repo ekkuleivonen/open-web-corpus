@@ -315,7 +315,6 @@ async fn fetch_page(own: &Peer, server: &TestServer, page: &str) -> Result<()> {
         linked: address,
         crawl: String::new(),
         follows: None,
-        attempt: 1,
         render_hint: None,
     };
     own.service.visit(job, true, &Default::default()).await?;
@@ -2096,7 +2095,6 @@ async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save
             linked: url,
             crawl: "loan".into(),
             follows: None,
-            attempt: 1,
             render_hint: None,
         };
         let sent = std::time::SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as i64;
