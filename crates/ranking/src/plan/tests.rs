@@ -270,12 +270,12 @@ fn a_quiet_network_moves_nothing_for_sixty_days() {
         }
         let mut before = Vec::new();
         for renewal in 0..240 {
-            for i in 0..offers.len() {
+            for offer in &mut offers {
                 let reports: Vec<_> = (0..60)
                     .map(|_| (wobble(copy / 20), Some(wobble(copy / 300))))
                     .collect();
                 let seen = one_copy(reports.into_iter());
-                offers[i].total_step = Some(next_total_step(offers[i].total_step, seen));
+                offer.total_step = Some(next_total_step(offer.total_step, seen));
             }
             let weights = Plan::new(&offers).weights;
             assert!(renewal == 0 || weights == before, "{copy} {renewal}");

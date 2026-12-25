@@ -25,6 +25,7 @@ impl Replication {
             .into_iter()
             .flatten()
             .map(|(file, detail)| format!("{detail} {}", file.display()))
+            .chain(self.uptime.lock().unwrap().problem())
     }
 
     pub(crate) fn check_segment_files(&self, problems: &mut Vec<Problem>) {

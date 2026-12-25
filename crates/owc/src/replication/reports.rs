@@ -785,7 +785,7 @@ impl Replication {
         }
         let mut step = previous.and_then(|r| r.number(RELIABILITY_STEP));
         if renewal || step.is_none() {
-            step = Some(self.uptime.lock().unwrap().step());
+            step = self.uptime.lock().unwrap().step().or(step);
         }
         let mut total = previous.and_then(|r| r.number(TOTAL_STEP));
         let mut named_first = previous.and_then(|r| r.number(NAMED_FIRST));
