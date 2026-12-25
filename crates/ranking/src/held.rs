@@ -50,7 +50,7 @@ pub fn vote(
     matched: bool,
     reports: impl Iterator<Item = (u64, Option<Sketch>)>,
 ) -> Option<u16> {
-    if matched {
+    if matched || total.is_some() {
         Some(next_total_step(total, one_copy(reports)))
     } else {
         total

@@ -2482,6 +2482,9 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_sketch() -> Result<()
     service.load_board();
     service.post_for_test();
     assert_eq!(numbers(), (Some(3), left, Some(sketch(&[c]))));
+    post(renewal(&[a, b, c]), 1);
+    near(numbers().1, 5 * 13_000_000);
+    assert!(numbers().1 > left, "a start votes from the saved board");
     Ok(())
 }
 

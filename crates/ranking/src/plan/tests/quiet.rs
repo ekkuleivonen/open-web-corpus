@@ -159,7 +159,7 @@ impl Run<'_> {
             };
             Some((self.network.offers[p].storage, Some(sketch)))
         });
-        let total = vote(previous, computer.matched && !starting, reports);
+        let total = vote(previous, computer.matched, reports);
         computer.board[peer] = Some(Report {
             posted: now,
             total,
@@ -490,8 +490,18 @@ fn settles(name: &str, networks: u64, network: fn(u64) -> Network) {
         for thread in 0..4 {
             scope.spawn(move || {
                 for seed in (thread..networks).step_by(4) {
-                    let (last, _) = network(seed).run();
+                    let network = network(seed);
+                    let (last, totals) = network.run();
                     assert!(last < SETTLED, "{name} {seed} moves data in hour {last}");
+                    let mut totals: Vec<_> = totals.into_iter().flatten().collect();
+                    totals.sort_unstable();
+                    let middle = total_bytes(totals[(totals.len() - 1) / 2]).max(MIB);
+                    let archive = network.segments.iter().map(|(_, bytes)| bytes[0]);
+                    let copy = (5 * archive.sum::<u64>()).max(MIB);
+                    assert!(
+                        (copy / 2..=copy * 2).contains(&middle),
+                        "{name} {seed} says {middle} for {copy}"
+                    );
                 }
             });
         }
@@ -517,8 +527,9 @@ fn larger_peers_that_are_on_by_day_keep_what_they_took_over() {
 }
 
 #[test]
-fn two_peers_that_are_on_for_four_hours_a_day_both_post_a_total() {
+fn two_peers_that_are_never_on_at_their_renewal_hour_follow_the_data() {
     let mut network = Network::day_and_night();
+    network.crawled_at = 34;
     network.offers.truncate(2);
     network.rhythms.truncate(2);
     network.rhythms.fill(Rhythm {
@@ -529,7 +540,10 @@ fn two_peers_that_are_on_for_four_hours_a_day_both_post_a_total() {
     });
     let (last, totals) = network.run();
     assert!(last < SETTLED, "{last}");
-    assert!(totals.iter().all(Option::is_some), "{totals:?}");
+    for total in totals {
+        let copy = total_bytes(total.unwrap());
+        assert!((750 * MIB..=1024 * MIB).contains(&copy), "{copy}");
+    }
 }
 
 #[test]
