@@ -63,6 +63,38 @@ async fn once(server: &TestServer) {
 }
 
 #[tokio::test]
+async fn a_crawl_started_in_the_future_can_finish_without_misdating_captures() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let peer = Peer::new(&net, &lookup).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let (store, _rows) = enable(&peer, &server)?;
+    let request = request(&server)?;
+    let began = peer.service.dispatcher_date()? + 26 * 3600 * 1_000_000_000;
+    let name = format!("{:032x}", 1);
+    let state = peer.service.new_dispatch(owc_store::SavedCrawl {
+        name: name.clone(),
+        pattern: request.pattern.to_string(),
+        from: request.starting_address().to_string(),
+        limit: request.limit,
+        began,
+    });
+    peer.service.save_dispatch(&state).await?;
+    let check = async {
+        wait(&peer, SITE, &name, 2, true).await?;
+        let saved = peer.service.local_dispatch(SITE, &name).await?.unwrap();
+        assert_eq!(saved.end.unwrap().ended, began);
+        assert!(saved.checkpoint.clock < began);
+        let pages = store.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
+        assert_eq!(pages.len(), 2);
+        assert!(pages.iter().all(|page| page.record.observed_at < began));
+        anyhow::Ok(())
+    };
+    tokio::select! {_=peer.service.run()=>unreachable!(),r=timeout(Duration::from_secs(10),check)=>r?}
+}
+
+#[tokio::test]
 async fn alone_after_restart() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;

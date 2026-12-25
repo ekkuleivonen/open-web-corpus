@@ -751,7 +751,7 @@ impl Replication {
                             site: name.clone(),
                             name: dispatch.crawl.name.clone(),
                             began: dispatch.crawl.began,
-                            ended: c.clock,
+                            ended: c.clock.max(dispatch.crawl.began),
                             capped: c.capped,
                         });
                     }
