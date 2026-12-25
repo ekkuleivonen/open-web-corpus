@@ -61,6 +61,7 @@ pub(super) enum Request {
     CountWords(Box<super::sql::Count>),
     EmptySegment(String),
     Archived(String, Vec<super::Hash>),
+    Staying(Vec<String>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
@@ -379,6 +380,7 @@ impl Request {
                 | Self::CountWords(_)
                 | Self::EmptySegment(_)
                 | Self::Archived(..)
+                | Self::Staying(_)
         )
     }
 
@@ -852,6 +854,7 @@ impl Replication {
             Request::CountWords(count) => self.answer_word_counts(*count).await?,
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::Archived(site, hashes) => self.archived(site, hashes).await?,
+            Request::Staying(sites) => self.staying(sites).await?,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().contains(&peer));
@@ -877,7 +880,7 @@ impl Replication {
             conn.close(1u8.into(), b"lost acceptance");
             return reply;
         }
-        if matches!(reply, Reply::Recommendations(_)) {
+        if matches!(reply, Reply::Recommendations(_) | Reply::Archived(_)) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }

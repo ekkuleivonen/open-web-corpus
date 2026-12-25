@@ -2353,3 +2353,30 @@ async fn a_disconnect_during_the_final_check_prevents_the_marker() -> Result<()>
     assert!(!a.dir.path().join(crate::network::DELETING).exists());
     Ok(())
 }
+
+#[tokio::test]
+async fn a_holder_that_leaves_after_its_last_confirmation_cannot_count() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (_source, sites) = sealed_sites(&a, 1)?;
+    let _copy = b.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&[b.id()]));
+    }
+    b.service.follow(&sites[0], a.id(), false).await?;
+    let gate = b.service.reply_gate.lock().await;
+    let mut deleting = std::pin::pin!(leaving.request(Delete));
+    tokio::select! {
+        _ = &mut deleting => panic!("the copy was never checked"),
+        _ = b.service.reached_gate.notified() => (),
+    }
+    let _also_leaving = b.service.leave(b.id()).await.unwrap();
+    drop(gate);
+    assert!(matches!(deleting.await, Decision::Unconfirmed(h) if h.without_copy == 1));
+    assert!(!a.dir.path().join(crate::network::DELETING).exists());
+    Ok(())
+}
