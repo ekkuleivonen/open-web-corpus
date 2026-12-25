@@ -757,6 +757,7 @@ class WorldTest(unittest.TestCase):
         lines = [f'job {job}']
         lines += [f"offer {row['peerId']} {row['fleetId']} {row['storageOffered'] or 0} {row.get('cpuMillicores') or 0} {row.get('memoryBytes') or 0} {int(bool(row.get('rendersPages')))}"
                   for row in board]
+        lines += [f"data-centre {row['peerId']}" for row in board if row.get('dataCentre')]
         lines += [f'key {site}' for site in sites]
         result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',
                      input='\n'.join(lines) + '\ntake 3\n')

@@ -9,6 +9,7 @@ pub(crate) struct Settings {
     pub report_stay_up_seconds: NonZeroU32,
     pub max_age_seconds: NonZeroU32,
     pub segment_archive_bytes: NonZeroU64,
+    pub data_centre: bool,
 }
 
 const RELEASE: Settings = Settings {
@@ -16,6 +17,7 @@ const RELEASE: Settings = Settings {
     report_stay_up_seconds: NonZeroU32::new(3 * 86400).unwrap(),
     max_age_seconds: owc_store::ArchivePolicy::MAX_AGE_SECONDS,
     segment_archive_bytes: NonZeroU64::new(256 << 20).unwrap(),
+    data_centre: false,
 };
 
 impl Default for Settings {

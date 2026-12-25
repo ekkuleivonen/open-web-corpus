@@ -594,7 +594,6 @@ mod tests {
         CaptureReport {
             address: start,
             crawl: String::new(),
-            attempt: 1,
             observed_at_millis: 0,
             status: Some(200),
             flag: None,

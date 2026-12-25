@@ -543,7 +543,6 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
             linked: url.parse()?,
             crawl: String::new(),
             follows: None,
-            attempt: 1,
             render_hint: None,
         }),
         1,

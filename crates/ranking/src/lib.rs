@@ -83,6 +83,7 @@ pub struct Offer<I> {
     pub holds_archive: Option<bool>,
     pub not_ready: Vec<Job>,
     pub no_answer: bool,
+    pub data_centre: bool,
 }
 
 impl<I> Offer<I> {
@@ -256,8 +257,17 @@ fn ready_first<I>(mut order: Vec<&Offer<I>>, job: impl Fn(&Offer<I>) -> Job) -> 
     order
 }
 
-pub fn for_work<I>(order: Vec<&Offer<I>>, job: Job) -> Vec<&Offer<I>> {
+fn for_work<I>(order: Vec<&Offer<I>>, job: Job) -> Vec<&Offer<I>> {
     ready_first(ask_first(order), |_| job)
+}
+
+pub fn fetchers<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a [Offer<I>],
+    page: &[u8],
+) -> TryNow<'a, I> {
+    let mut order = job_order(board, Job::Fetch, page);
+    order.sort_by_key(|offer| (offer.not_ready.contains(&Job::Fetch), offer.data_centre));
+    try_now(order, Purpose::Read)
 }
 
 pub fn ask_first<I>(mut order: Vec<&Offer<I>>) -> Vec<&Offer<I>> {
@@ -518,6 +528,7 @@ mod tests {
             holds_index: None,
             not_ready: Vec::new(),
             no_answer: false,
+            data_centre: false,
         }
     }
 
@@ -680,6 +691,150 @@ mod tests {
     }
 
     #[test]
+    fn fetch_names_who_to_try_now_by_readiness_then_data_centre_then_the_draw() {
+        type Facts = (&'static str, bool, bool, bool);
+        type Groups = &'static [&'static [&'static str]];
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let before = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let with = |facts: [Facts; 4]| {
+            facts.map(|(id, no_answer, not_ready, data_centre)| Offer {
+                no_answer,
+                not_ready: if not_ready { vec![Job::Fetch] } else { vec![] },
+                data_centre,
+                ..offer(id, 64, 1, 2)
+            })
+        };
+        let (yes, no) = (true, false);
+        let cases: [(&str, [Facts; 4], Groups, Groups); 7] = [
+            (
+                "all on",
+                [
+                    ("a", no, no, no),
+                    ("b", no, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["a", "b"], &["c", "d"]],
+                &[],
+            ),
+            (
+                "one off",
+                [
+                    ("a", yes, no, no),
+                    ("b", no, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["b"], &["c", "d"]],
+                &[&["a"]],
+            ),
+            (
+                "one not ready",
+                [
+                    ("a", no, yes, no),
+                    ("b", no, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["b"], &["c", "d"], &["a"]],
+                &[],
+            ),
+            (
+                "one off and one not ready",
+                [
+                    ("a", yes, no, no),
+                    ("b", no, yes, no),
+                    ("c", no, no, yes),
+                    ("d", no, yes, yes),
+                ],
+                &[&["c"], &["b"], &["d"]],
+                &[&["a"]],
+            ),
+            (
+                "the whole first group off",
+                [
+                    ("a", yes, no, no),
+                    ("b", yes, no, no),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["c", "d"]],
+                &[&["a", "b"]],
+            ),
+            (
+                "everyone noted",
+                [
+                    ("a", yes, no, no),
+                    ("b", yes, yes, no),
+                    ("c", yes, no, yes),
+                    ("d", yes, no, yes),
+                ],
+                &[&["a"], &["c", "d"], &["b"]],
+                &[],
+            ),
+            (
+                "all in a data centre",
+                [
+                    ("a", no, no, yes),
+                    ("b", no, no, yes),
+                    ("c", no, no, yes),
+                    ("d", no, no, yes),
+                ],
+                &[&["a", "b", "c", "d"]],
+                &[],
+            ),
+        ];
+        for page in keys(50) {
+            let key = page.as_bytes();
+            let draw = ids(job_order(&before, Job::Fetch, key));
+            for (name, facts, ask, unanswered) in &cases {
+                let board = with(*facts);
+                let expected = |groups: Groups| {
+                    let mut order = Vec::new();
+                    for group in groups {
+                        order.extend(draw.iter().copied().filter(|id| group.contains(id)));
+                    }
+                    order
+                };
+                let now = fetchers(&board, key);
+                assert_eq!(ids(now.ask), expected(ask), "{name}");
+                assert_eq!(ids(now.unanswered), expected(unanswered), "{name}");
+            }
+            let alone = with([("a", yes, yes, yes); 4]);
+            assert_eq!(ids(fetchers(&alone[..1], key).ask), ["a"]);
+        }
+    }
+
+    #[test]
+    fn a_data_centre_changes_no_order_but_fetch() {
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let mut before = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        before[0].no_answer = true;
+        before[1].not_ready.extend(JOBS);
+        let mut after = before.clone();
+        after[1].data_centre = true;
+        after[2].data_centre = true;
+        for site in keys(50) {
+            let key = site.as_bytes();
+            let orders = |board: &[Offer<&'static str>]| {
+                [Job::Archive, Job::Index, Job::Dispatch].map(|job| {
+                    let order = job_order(board, job, key);
+                    let own: &str = order[0].id;
+                    (
+                        ids(order.clone()),
+                        ids(read_order(board, job, key)),
+                        ids(dispatch_order(order, &own)),
+                        ids(index_sources(board, key, &own)),
+                    )
+                })
+            };
+            assert_eq!(orders(&before), orders(&after));
+        }
+    }
+
+    #[test]
     fn an_indexer_tries_a_ready_archiver_first_for_its_inputs() {
         let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";
@@ -762,6 +917,7 @@ mod tests {
             peer.holds_archive = Some(peer.id == "a");
             peer.holds_index = Some(peer.id == "b");
             peer.not_ready.extend(JOBS);
+            peer.data_centre = peer.id < "d";
         }
         let ids =
             |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
@@ -817,6 +973,7 @@ mod tests {
             holds_index: None,
             not_ready: Vec::new(),
             no_answer: false,
+            data_centre: false,
         }];
         let empty = offer("empty", 0, 0, 0);
         for job in JOBS {

@@ -20,6 +20,7 @@ use tokio::time::{Instant, interval, sleep_until};
 
 use self::contacts::Contacts;
 use crate::contribution::{self, Limits};
+use crate::data_centre;
 use crate::network::Network;
 use crate::replication::{
     self, Replication,
@@ -199,6 +200,7 @@ impl Discovery {
                 .map_err(|e| crate::network::startup_error(format!("{e:#}")))?,
         );
         admission.attach(&replication);
+        replication.set_data_centre(replication.in_data_centre(&endpoint.addr()));
         let limits = replication.settings.read().map_err(|e| e.to_string())?;
         let capacity = contribution::Capacity::measure(dir);
         let own = replication.contribution_from(
@@ -374,16 +376,23 @@ impl Discovery {
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let mut rejoining: Option<tokio::task::AbortHandle> = None;
-        let countries = endpoint.watch_addr().stream().then(|addr| async move {
-            tokio::task::spawn_blocking(move || contribution::country(&addr))
+        let addresses = endpoint.watch_addr().stream().then(|addr| {
+            let replication = self.replication.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let in_data_centre = replication.in_data_centre(&addr);
+                    (contribution::country(&addr), in_data_centre)
+                })
                 .await
-                .unwrap_or(None)
+                .unwrap_or_default()
+            }
         });
         let failed = self.replication.settings.failed();
-        tokio::pin!(countries, failed);
+        tokio::pin!(addresses, failed);
         let mut config = interval(Duration::from_secs(2));
         let mut limits = self.initial_limits.clone();
         let mut country = self.country();
+        let mut clears_at = None;
         let mut refresh = next_refresh();
         loop {
             let mut revised = false;
@@ -500,10 +509,24 @@ impl Discovery {
                     revised = true;
                     limits = updated;
                 }
-                Some(updated) = countries.next() => {
+                Some((updated, in_data_centre)) = addresses.next() => {
+                    if in_data_centre {
+                        self.replication.set_data_centre(true);
+                    }
+                    clears_at = data_centre::clears_at(
+                        self.replication.data_centre(),
+                        in_data_centre,
+                        clears_at,
+                        Instant::now(),
+                    );
                     if country == updated { continue; }
                     revised = true;
                     country = updated;
+                }
+                _ = sleep_until(clears_at.unwrap_or(refresh)), if clears_at.is_some() => {
+                    clears_at = None;
+                    self.replication.set_data_centre(false);
+                    continue;
                 }
                 _ = sleep_until(refresh) => {
                     refresh = next_refresh();
