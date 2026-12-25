@@ -75,6 +75,8 @@ fn now() -> u64 {
 }
 
 const RENDERS_PAGES: &str = "renders_pages";
+const HOLDS_ARCHIVE: &str = "holds_archive";
+const HOLDS_INDEX: &str = "holds_index";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
 
@@ -198,6 +200,14 @@ impl Signed {
             .is_some_and(|value| value == "yes")
     }
 
+    fn holds(&self, field: &str) -> Option<bool> {
+        match self.fields.get(field)?.as_str() {
+            "yes" => Some(true),
+            "no" => Some(false),
+            _ => None,
+        }
+    }
+
     fn renders_pages(&self) -> bool {
         self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
     }
@@ -308,7 +318,10 @@ impl Reports {
     fn accept(&mut self, report: Signed) {
         let id = report.author.peer;
         self.save_due |= self.latest.get(&id).is_none_or(|old| {
-            old.leaving() != report.leaving() || old.handed_over() != report.handed_over()
+            old.leaving() != report.leaving()
+                || old.handed_over() != report.handed_over()
+                || old.holds(HOLDS_INDEX) != report.holds(HOLDS_INDEX)
+                || old.holds(HOLDS_ARCHIVE) != report.holds(HOLDS_ARCHIVE)
         });
         self.latest.insert(id, report);
     }
@@ -523,6 +536,8 @@ impl Replication {
                     software_version: report.fields.get("software_version").cloned(),
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
+                    holds_index: report.holds(HOLDS_INDEX),
+                    holds_archive: report.holds(HOLDS_ARCHIVE),
                 })
                 .collect(),
         }
@@ -595,8 +610,19 @@ impl Replication {
         Ok(counter)
     }
 
+    fn holds_data(&self) -> Option<(bool, bool)> {
+        let writer = self.archive_writer().ok()?;
+        Some(writer.with_store(|s| (s.holds_archive(), s.holds_index())))
+    }
+
     fn publish(&self, at: impl Into<ReportTime>, contribution: Contribution, usage: Usage) {
-        self.publish_report(at.into(), contribution, usage, Post::Renewal);
+        self.publish_report(
+            at.into(),
+            contribution,
+            usage,
+            Post::Renewal,
+            self.holds_data(),
+        );
     }
 
     fn publish_report(
@@ -605,6 +631,7 @@ impl Replication {
         mut contribution: Contribution,
         usage: Usage,
         post: Post,
+        holds: Option<(bool, bool)>,
     ) {
         if self.settings.read().is_err() {
             return;
@@ -612,7 +639,7 @@ impl Replication {
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
         let mut reports = self.current_reports(at);
-        self.post(&mut reports, at.seconds, contribution, usage, post);
+        self.post(&mut reports, at.seconds, contribution, usage, post, holds);
     }
 
     pub(super) fn renewal_number(&self, id: EndpointId) -> Option<u64> {
@@ -646,12 +673,14 @@ impl Replication {
             stored_bytes: self.used(),
             ..Default::default()
         };
+        let holds = report.holds(HOLDS_ARCHIVE).zip(report.holds(HOLDS_INDEX));
         self.post(
             &mut reports,
             at.seconds,
             contribution,
             usage,
             Post::NoAnswer(no_answer_note(id, counter)),
+            holds,
         );
     }
 
@@ -662,6 +691,7 @@ impl Replication {
         mut contribution: Contribution,
         usage: Usage,
         post: Post,
+        holds: Option<(bool, bool)>,
     ) {
         if self.leaving.load(super::Ordering::Acquire) {
             contribution.disk_bytes = Some(0);
@@ -677,6 +707,11 @@ impl Replication {
         let period = self.report_period();
         let connection = reports.checks.take(at, period);
         let mut fields = fields(self.renders_pages(), connection);
+        if let Some((archive, index)) = holds {
+            for (field, held) in [(HOLDS_ARCHIVE, archive), (HOLDS_INDEX, index)] {
+                fields.insert(field.into(), if held { "yes" } else { "no" }.into());
+            }
+        }
         if contribution.disk_bytes == Some(0) && self.sites_held() == Some(0) {
             fields.insert(HANDED_OVER.into(), "yes".into());
         }
@@ -1204,6 +1239,11 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
+            let peer = replication.clone();
+            let holds = tokio::task::spawn_blocking(move || peer.holds_data())
+                .await
+                .ok()
+                .flatten();
             let (published, due, same_offer, renewal) = {
                 let mut reports = replication.peer_reports.lock().unwrap();
                 let own = reports.latest.get(&replication.endpoint.id());
@@ -1228,6 +1268,12 @@ impl Discovery {
                     || reports.revised
                     || own.is_some_and(|r| r.renders_pages() != replication.renders_pages())
                     || clear
+                    || own.is_some_and(|r| {
+                        holds.is_some_and(|(archive, index)| {
+                            r.holds(HOLDS_ARCHIVE) != Some(archive)
+                                || r.holds(HOLDS_INDEX) != Some(index)
+                        })
+                    })
                     || handover_changed
                     || reports.connection_known)
                     && !replication.fleets.removed(replication.endpoint.id());
@@ -1257,6 +1303,7 @@ impl Discovery {
                         same_offer.unwrap_or(contribution),
                         usage,
                         if renewal { Post::Renewal } else { Post::Update },
+                        holds,
                     );
                 }
             }
