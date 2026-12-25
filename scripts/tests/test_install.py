@@ -31,7 +31,7 @@ def make_tar_gz(entries: dict[str, tuple[bytes, int]]) -> bytes:
 
 
 def make_archive(binary_body: bytes) -> bytes:
-    return make_tar_gz({"owc": (binary_body, 0o755)})
+    return make_tar_gz({"owc": (binary_body, 0o755), "NOTICES.md": (b"Notices\n", 0o644)})
 
 
 def make_macos_desktop_archive(owc_body: bytes) -> bytes:
@@ -52,6 +52,7 @@ def make_linux_desktop_archive(owc_body: bytes) -> bytes:
             "owc": (owc_body, 0o755),
             "open-web-corpus.png": (b"\x89PNG\r\n\x1a\n", 0o644),
             "LICENSE": (b"MIT\n", 0o644),
+            "NOTICES.md": (b"Notices\n", 0o644),
         }
     )
 
@@ -185,6 +186,7 @@ class InstallScriptTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             binary = install_dir / "owc"
+            self.assertEqual((install_dir / "owc-NOTICES.md").read_text(), "Notices\n")
             self.assertTrue(binary.is_file())
             out = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=True)
             self.assertEqual(out.stdout.strip(), "owc 0.1.0")
@@ -550,6 +552,7 @@ class DesktopInstallScriptTest(unittest.TestCase):
         result, desktop_dir = self.install_linux(fake_owc("0.1.20", log, running))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((desktop_dir / "owc-desktop").is_file())
+        self.assertTrue((desktop_dir / "NOTICES.md").is_file())
         self.assertTrue((desktop_dir / "owc").is_file())
         bin_dir, data_home = self.home / "bin", self.home / "share"
         self.assertEqual((bin_dir / "open-web-corpus").resolve(), (desktop_dir / "owc-desktop").resolve())
