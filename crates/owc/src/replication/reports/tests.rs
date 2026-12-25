@@ -701,22 +701,12 @@ async fn a_peer_reports_a_data_centre_once_while_its_address_comes_and_goes() ->
         let reports = service.network_view().reports;
         reports.first().and_then(|report| report.data_centre)
     };
-    let counters = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-    let watch = tokio::spawn({
-        let (local, counters) = (local.clone(), counters.clone());
-        async move {
-            loop {
-                let counter = local.replication.peer_reports.lock().unwrap().counter;
-                counters.lock().unwrap().insert(counter);
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        }
-    });
+    let count = || service.peer_reports.lock().unwrap().posts;
     let posts = async || {
         loop {
-            let before = counters.lock().unwrap().len();
+            let before = count();
             tokio::time::sleep(Duration::from_millis(300)).await;
-            if counters.lock().unwrap().len() == before {
+            if count() == before {
                 return before;
             }
         }
@@ -748,8 +738,6 @@ async fn a_peer_reports_a_data_centre_once_while_its_address_comes_and_goes() ->
     wait(|| reported() == Some(true)).await;
     assert_eq!(posts().await, before + 2);
     assert_eq!(local.country().as_deref(), Some("US"));
-    watch.abort();
-    let _ = watch.await;
     task.abort();
     let _ = task.await;
     local.shutdown().await;

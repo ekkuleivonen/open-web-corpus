@@ -301,6 +301,8 @@ pub(super) struct Reports {
     clearing: Option<Clearing>,
     #[cfg(test)]
     time: Option<u64>,
+    #[cfg(test)]
+    posts: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -819,6 +821,10 @@ impl Replication {
             reports.counter = counter;
             reports.save_due |= matches!(post, Post::Renewal);
             reports.accept(signed);
+            #[cfg(test)]
+            {
+                reports.posts += 1;
+            }
             self.peer_report_posted.notify_one();
             self.refresh_holders(reports);
             self.board_changed.notify_one();
