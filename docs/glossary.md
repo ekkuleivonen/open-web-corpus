@@ -62,7 +62,15 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
-**Uptime record** — A peer’s own private record of how long it was **on** in each of the last 720 hours. It starts when the peer joins its network, so earlier time counts as neither on nor off. A peer is **on** while it runs and has internet, even if it is locked for a wrong clock or a missing browser. A restart for an update of up to two minutes counts too. A computer that is asleep, switched off or without internet is **off**. **Uptime** is the share of recorded time the peer was on, over the last 7 or 30 days. Only its owner sees it.
+**Uptime record** — A peer’s own private record of how long it was **on** in each of the last 720 hours. It starts when the peer joins its network, so earlier time counts as neither on nor off. A peer is **on** while it runs and has internet, even if it is locked for a wrong clock or a missing browser. A restart for an update of up to two minutes counts too. A computer that is asleep, switched off or without internet is **off**. **Uptime** is the share of recorded time the peer was on, over the last 7 or 30 days. Only its owner sees the record. Others see the **reliability step** worked out from it.
+
+**Reliability step** — A number from 0 to 3 that a peer works out once a day from its **uptime record** and puts in its **peer report**. Step 3 is for a peer that is nearly always on. A newcomer starts at step 1. The ranking counts a missing step as step 1.
+
+**Named first** — A peer is named first for a segment when it comes first in that segment’s Archive ranking. Its report gives the archive bytes it holds for the segments it is named first for.
+
+**Total step** — A peer’s estimate of the size of one copy of everything in the network, archive and tables together. It goes up and down in steps of 10% and is part of the **peer report**. The estimate says nothing about one peer.
+
+**Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps** and **total steps**. It gives each peer a **share**, which is at most one full copy. The plan is the same on every peer with the same board and names no segment.
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
