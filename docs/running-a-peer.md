@@ -116,7 +116,7 @@ Add `--json` to `list` or `status` for the same fields on each crawl. `captures`
 
 The dispatcher starts fetching as soon as it has saved the crawl. For example, **saved on 1 of 2 dispatchers** means the request has one confirmed copy. The command prints an update if the second dispatcher confirms while it is running. If it says **only on this computer**, switching it off can leave no copy available.
 
-After a handover, a command still waiting for the final report asks the current dispatchers every two seconds. If none answers, the command keeps waiting while the board names a dispatcher. Closing the command stops these checks. If the site’s Dispatch ranking is empty, the request ends with **Crawl paused: no dispatcher is available. Its saved progress resumes when one returns.** You don’t need to start another crawl. Use `owc crawl status example.com/<id>` or **Crawls** to check progress later.
+If the dispatcher stops or hands the crawl over after saving it, the command says **waiting for a dispatcher** and asks the current dispatchers every two seconds for the final report. When the crawl ends, the command prints the result, including how many captures it did not show. If none answers, the command keeps waiting while the board names a dispatcher. Closing the command or pressing Ctrl+C stops these checks and leaves the saved crawl running. If the site’s Dispatch ranking is empty, the request ends with **Crawl paused: no dispatcher is available. Its saved progress resumes when one returns.** You don’t need to start another crawl. Use `owc crawl status example.com/<id>` or **Crawls** to check progress later.
 
 On restart or takeover, collection [resumes from a checkpoint](#how-holders-keep-a-site).
 

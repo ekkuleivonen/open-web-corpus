@@ -1132,14 +1132,28 @@ async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new
             };
             let connection = starter.service.requests.pool.get_or_connect(a.id()).await?;
             connection.close(1u8.into(), b"lost reply");
-            let error = run.await.unwrap_err().to_string();
-            assert!(error.contains("dispatcher stopped"), "{error}");
+            loop {
+                tokio::select! {
+                    result = &mut run => panic!("stopped waiting: {result:?}"),
+                    update = rx.recv() => match update {
+                        Some(owc_crawl::Update::Waiting(reason)) => {
+                            assert_eq!(reason.to_string(), "waiting for a dispatcher");
+                            break;
+                        }
+                        Some(_) => (),
+                        None => panic!("lost the waiting command"),
+                    }
+                }
+            }
+            starter.service.keep.refresh(offers(&[]));
+            let last = starter.service.crawl_status(&key).await?;
+            starter.service.keep.refresh(ranks.clone());
+            assert!(last.last_known && last.ready_last_known && last.text.contains("(last known)"));
+            let report = run.await?;
+            assert_eq!(report.captured, 2);
+            assert_eq!(report.ending, owc_crawl::Ending::Capped);
             key
         };
-        starter.service.keep.refresh(offers(&[]));
-        let last = starter.service.crawl_status(&key).await?;
-        starter.service.keep.refresh(ranks.clone());
-        assert!(last.last_known && last.ready_last_known && last.text.contains("(last known)"));
         ready(&a.service, 2).await?;
         while starter.service.crawl_status(&key).await?.ended.is_none() {
             tokio::task::yield_now().await;

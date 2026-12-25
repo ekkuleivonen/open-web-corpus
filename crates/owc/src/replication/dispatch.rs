@@ -401,7 +401,6 @@ impl Replication {
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
         let board = self.keep.board();
-        ensure!(board.dispatchers(&site) == ranks, RankingChanged);
         let [_, earlier] = board.repair_order(Job::Dispatch, &site, self.endpoint.id());
         for id in earlier {
             if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {

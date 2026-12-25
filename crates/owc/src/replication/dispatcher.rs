@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::{
     EndpointId,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{Connection, ReadExactError, RecvStream, SendStream},
 };
 use iroh_util::connection_pool::ConnectionRef;
 use owc_crawl::{
@@ -271,9 +271,10 @@ impl Replication {
         });
         let Some(report) = self.route_crawl(&Crawl::Start(crawl), &mut here).await? else {
             self.crawls.disconnected(&key);
+            let _ = progress.try_send(Update::Waiting(Waiting::Dispatcher));
             return tokio::select! {
                 biased;
-                _ = progress.closed() => anyhow::bail!("stopped watching after handover"),
+                _ = progress.closed() => anyhow::bail!("stopped watching the crawl"),
                 report = self.wait_for_report(&key, &mut here) => report,
             };
         };
@@ -301,6 +302,14 @@ impl Replication {
                     if !last.is::<Waiting>() {
                         last = error;
                     }
+                }
+                Err(error)
+                    if dispatcher != self.endpoint.id()
+                        && matches!(crawl, Crawl::Start(_))
+                        && (error.is::<ReadExactError>()
+                            || error.is::<tokio::time::error::Elapsed>()) =>
+                {
+                    return Ok(None);
                 }
                 result => return result,
             }
@@ -339,7 +348,7 @@ impl Replication {
             let mut size = [0; 4];
             rx.read_exact(&mut size)
                 .await
-                .context("dispatcher stopped; crawl incomplete")?;
+                .context("dispatcher connection closed")?;
             let size = u32::from_le_bytes(size) as usize;
             ensure!(size <= MAX_METADATA);
             let mut bytes = vec![0; size];
@@ -524,7 +533,12 @@ impl Replication {
         let (site, name) = key.split_once('/').unwrap();
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let state = self.first_dispatch(site, name, |_| true).await;
+            let Progress::Here(starter) = progress else {
+                unreachable!()
+            };
+            let state = self
+                .first_dispatch(site, name, |state| state.crawl == starter.crawl)
+                .await;
             #[cfg(test)]
             if state.is_none() {
                 self.reached_gate.notify_one();
@@ -536,12 +550,17 @@ impl Replication {
             let Some((state, activity)) = state else {
                 continue;
             };
-            if let Some(note) = state.end {
-                return Ok(Tally {
-                    capped: note.capped,
-                    ..state.checkpoint.tally()
-                }
-                .into());
+            if let Some(note) = &state.end {
+                let report = Report {
+                    ended: Some(note.ended),
+                    ..Tally {
+                        capped: note.capped,
+                        ..state.checkpoint.tally()
+                    }
+                    .into()
+                };
+                self.record_progress(key, Some((state, activity)));
+                return Ok(report);
             }
             if let Activity::Waiting(reason) = activity {
                 progress.update(Update::Waiting(reason)).await?;

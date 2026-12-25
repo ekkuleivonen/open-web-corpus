@@ -98,7 +98,9 @@ print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in pathlib.P
             self.world.kill_peer(dispatcher)
             holders = [peers[id] for id in after['big.test']]
             code, result = crawl.result(timeout=90)
-            self.assertNotEqual(code, 0, result)
+            self.assertEqual(code, 0, result)
+            self.assertIn('waiting for a dispatcher', result)
+            self.assertIn('40 pages captured', result)
         deadline = time.monotonic() + 120
         while True:
             files = [self.files(p) for p in holders]

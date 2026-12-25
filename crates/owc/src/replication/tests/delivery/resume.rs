@@ -469,11 +469,11 @@ async fn second_dispatcher_finishes_the_saved_frontier_without_an_archive() -> R
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let work = async {
+        let run = world.peers[0].service.register(&request, tx);
+        tokio::pin!(run);
         let name = {
             let service = first.service.run();
             tokio::pin!(service);
-            let run = world.peers[0].service.register(&request, tx);
-            tokio::pin!(run);
             let name = tokio::select! {
                 _ = &mut service => unreachable!(),
                 r = &mut run => panic!("early end {r:?}"),
@@ -492,6 +492,9 @@ async fn second_dispatcher_finishes_the_saved_frontier_without_an_archive() -> R
         for p in &world.peers {
             p.service.keep.refresh(board.clone());
         }
+        let report = run.await?;
+        assert_eq!(report.captured, 3);
+        assert!(report.ended.is_some());
         wait(second, site, &name, 3, true).await?;
         world.captures(site, 3).await?;
         let key = format!("{site}/{name}");
@@ -982,7 +985,7 @@ async fn interrupted_handback(first_returns: bool) -> Result<()> {
     };
     tokio::select! {
         _ = old.service.keep.run(&old.service) => unreachable!(),
-        result = timeout(Duration::from_secs(25), work) => result?,
+        result = timeout(Duration::from_secs(45), work) => result?,
     }
 }
 

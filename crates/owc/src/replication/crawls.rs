@@ -1,6 +1,6 @@
 use super::{
     Replication, Reservation, disk,
-    dispatch::Activity,
+    dispatch::{Activity, Crawl},
     protocol::{MAX_METADATA, blocking},
 };
 use anyhow::{Context, Result, ensure};
@@ -447,6 +447,10 @@ impl Replication {
                 state.crawl == summary.crawl && (summary.ended.is_none() || state.end.is_some())
             })
             .await;
+        self.record_progress(key, state);
+    }
+
+    pub(super) fn record_progress(&self, key: &str, state: Option<(Crawl, Activity)>) {
         let mut captures = Captures::new();
         if let Some((state, _)) = &state {
             for (address, id) in &state.checkpoint.visited {
@@ -469,6 +473,11 @@ impl Replication {
         let Some(entry) = entries.get_mut(key) else {
             return;
         };
+        if entry.summary.ended.is_some()
+            && state.as_ref().is_none_or(|(crawl, _)| crawl.end.is_none())
+        {
+            return;
+        }
         entry.last_known = entry.summary.ended.is_none();
         entry.waiting = None;
         if let Some((state, activity)) = state {
