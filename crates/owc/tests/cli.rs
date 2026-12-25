@@ -1666,12 +1666,15 @@ async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membershi
     let own = desktop.command(&["fleet", "remove", &desktop_id]).await;
     assert!(!own.status.success());
     assert!(peer_dir(desktop.0.path()).exists());
-    owc_control::Client::connect(&peer_dir(desktop.0.path()))
-        .await
-        .unwrap()
-        .remove(desktop_id.clone())
-        .await
-        .unwrap();
+    desktop.run(&["peer", "stop"]).await;
+    laptop.run(&["fleet", "remove", &desktop_id]).await;
+    laptop.run(&["peer", "stop"]).await;
+    fs::copy(
+        peer_dir(laptop.0.path()).join("fleets.sqlite"),
+        peer_dir(desktop.0.path()).join("fleets.sqlite"),
+    )
+    .unwrap();
+    desktop.run(&["peer", "start"]).await;
     assert_eq!(
         desktop.status().await["removed"],
         serde_json::json!([&desktop_id])
