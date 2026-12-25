@@ -104,6 +104,8 @@ If several people or screens ask together, they share one check. Your peer reuse
 
 If the dispatcher reports **waiting for memory (1152 MiB needed, 512 MiB available to fetch)**, no fetcher has enough memory available. Collection can resume when more memory is available. **Waiting for a fetcher** means the dispatcher could not get a fetcher to take the work.
 
+On a peer running alone, **waiting for an archiver because a local file is damaged (see owc status)** means this peer has paused writes for the site. [Check the collection](#check-the-collection) to find the file. If another archiver is available, it can save new captures.
+
 The first time you look after a restart or a lost connection, your peer asks the site’s dispatchers for saved progress in ranking order. If another dispatcher took over from an earlier checkpoint, the final count can be lower than the one you saw while collecting. If none can confirm progress, both counts are marked **(last known)**. If no dispatcher answers, you see **waiting for a dispatcher**. A reason such as **waiting for memory** lasts only while a dispatcher reports it. If only the indexers cannot confirm their count, just **Ready to query** is marked **(last known)**.
 
 Only crawls started on this computer appear here. Helping with a crawl started elsewhere adds nothing to the list. The list keeps up to 1,024 crawls within 512 KiB, allowing room for the counts to grow. To make room, the oldest finished crawl with all its captures ready leaves the list. Its captures stay available. If every crawl is still collecting or waiting for confirmation that all its captures are ready, you have to wait before starting another.
@@ -556,7 +558,11 @@ The default limit is 24 MiB both before and after gzip decompression. A refused,
 
 ## Check the collection
 
-After a crash, an error message or restoring a backup, start the peer and run `owc doctor`. Starting the peer recovers an interrupted append first: it discards an unconfirmed tail and keeps every capture that was confirmed. You don’t need to run anything by hand.
+After a crash, an error message or restoring a backup, start the peer and run `owc doctor`. The peer checks the saved part of each open archive chunk before it discards an unconfirmed tail. If the saved part is damaged, the peer keeps the whole file and pauses writes for that site. Other sites carry on.
+
+`owc status` names each known damaged file and the site it belongs to. For example, you might see **Damaged file for example.com** followed by a path ending in `.warc.gz`. The peer keeps a damaged file and leaves it out when offering or counting copies. It can still answer from readable tables and will warn you about [incomplete answers](schema.md#coverage-and-remote-work).
+
+Starting the peer does not check every sealed chunk. After a restart a damaged file may only show up when the peer next reads it, even if it appeared in the previous status report. Run `owc doctor` to check the files now.
 
 `owc doctor` asks the running peer to check, without stopping crawls or SQL:
 

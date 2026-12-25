@@ -18,7 +18,9 @@ A named site may have more than one segment. Without a signed count, a question 
 
 If the board names no holder or no holder answers, the question fails. The asking peer reads its own captures only in ranking order, even on a network of one.
 
-**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its parsed tables and open-chunk lengths against its local checkpoints, and checks open-chunk records when reading `documents.text`; `owc doctor` verifies every signed capture and body across open and sealed chunks. A capture not yet received by that indexer is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-crawl) to see how many of a particular crawl’s captures are ready to query, including redirects and failed attempts. A damaged index is an error.
+**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its parsed tables and open-chunk lengths against its local checkpoints, and checks open-chunk records when reading `documents.text`; `owc doctor` verifies every signed capture and body across open and sealed chunks. A capture not yet received by that indexer is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-crawl) to see how many of a particular crawl’s captures are ready to query, including redirects and failed attempts.
+
+If a file is damaged, a question about a named site tries the next indexer in the ranking. A question about everything uses the readable tables and warns that some pages may be missing. Check the warning even if every peer answered and every capture has a row. In `owc sql --json`, `complete` is false and `damaged` names an affected site.
 
 For a question that uses [`search`](#search), the first number counts captures that are in both the tables and the [text index](glossary.md). The text index follows the tables, so it can be a little behind while a crawl runs.
 
@@ -240,8 +242,10 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture the text came from |
-| `text` | text | The whole document, turned into characters; available once its rows have been built |
+| `text` | text | The whole document turned into characters, or `NULL` if the original cannot be read |
 | `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_limit_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. `document_malformed` and `parse_limit_exceeded` are the same on every machine; `parse_crashed` records an unexpected panic inside a parser and can vary across builds |
+
+If an original is damaged after its row has been built, the row keeps its `capture_id` and `parse_error`. In an incomplete answer, `COUNT(*)` still counts this row and `COUNT(text)` leaves it out. A filter such as `WHERE text LIKE '%lighthouse%'` also leaves it out. Use `WHERE text IS NULL` to find these rows.
 
 The characters come from a fixed rule for each format: a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 
