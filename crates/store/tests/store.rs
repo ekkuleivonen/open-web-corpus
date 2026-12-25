@@ -476,7 +476,11 @@ fn metadata_skips_response_members_but_verification_checks_them() {
         assert_eq!(store.records(&segment()).unwrap(), expected);
         assert!(store.verify().is_err());
         bytes[end - 8] ^= 1;
-        fs::write(&path, bytes).unwrap();
+        let replacement = dir.path().join("replacement");
+        fs::write(&replacement, bytes).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(!store.damaged("example.com"));
+        assert_eq!(store.verify().unwrap(), 2);
     }
 }
 
