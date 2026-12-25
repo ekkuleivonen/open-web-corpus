@@ -11,6 +11,8 @@ pub mod remote;
 #[cfg(unix)]
 pub mod transport;
 
+#[cfg(unix)]
+pub use data::suggested_network_name;
 pub use data::{MAX_INVITATION, check_network_name, data_dir, peer_dir, resolve_data_dir};
 pub use frame::{
     FrameError, MAX_FRAME_BYTES, MAX_REQUEST_FRAME_BYTES, read_frame, read_frame_with_limit,

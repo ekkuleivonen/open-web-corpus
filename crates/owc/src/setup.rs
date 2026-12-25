@@ -84,6 +84,22 @@ fn ask_text(message: &str, theme: &Theme) -> Result<String, String> {
         .map_err(map_inquire_error)
 }
 
+pub(super) fn ask_network_name() -> Result<String, String> {
+    if !io::stderr().is_terminal() {
+        return Err(TERMINAL.into());
+    }
+    let suggestion = owc_control::suggested_network_name().unwrap_or_default();
+    let name = Text::new("Network name:")
+        .with_initial_value(&suggestion)
+        .with_help_message("People you invite will see this name. You can’t change it later.")
+        .with_render_config(render_config(&Theme::for_stderr()))
+        .prompt()
+        .map_err(map_inquire_error)?;
+    let name = name.trim();
+    check_network_name(name)?;
+    Ok(name.to_owned())
+}
+
 pub(super) fn ask_confirm(message: &str, theme: &Theme) -> Result<bool, String> {
     if !io::stderr().is_terminal() {
         return Err(TERMINAL.into());
@@ -322,6 +338,11 @@ impl Start {
         solo: bool,
     ) -> Result<Option<String>, String> {
         let existing = replace::found(data)?;
+        let name = match name {
+            _ if solo => None,
+            None if !self.yes && !self.review => Some(ask_network_name()?),
+            other => other,
+        };
         if !solo
             && !self.replace
             && let Some(found) = &existing
@@ -329,15 +350,6 @@ impl Start {
         {
             return self.promote_solo(data, data_flag, name, found).await;
         }
-        let theme = Theme::for_stderr();
-        let name = if solo {
-            None
-        } else {
-            match name {
-                None if !self.yes && !self.review => Some(ask_text("Network name:", &theme)?),
-                other => other,
-            }
-        };
         let fingerprint = blake3::hash(&serde_json::to_vec(&(&name, solo)).unwrap());
         let network = Network::new(name)?;
         self.finish(
@@ -367,11 +379,6 @@ impl Start {
         if !saved.solo {
             return Err("this peer is already in a network".into());
         }
-        let theme = Theme::for_stderr();
-        let name = match name {
-            None if !self.yes && !self.review => Some(ask_text("Network name:", &theme)?),
-            other => other,
-        };
         if let Some(label) = &name {
             check_network_name(label)?;
         }

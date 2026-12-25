@@ -16,6 +16,9 @@ serde = { version = "1", features = ["derive"] }
 minicbor = { version = "2", features = ["alloc", "derive"] }
 tokio = { version = "1.54.1", features = ["io-util", "net", "macros", "process", "time"] }
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.32", features = ["user"] }
+
 [dev-dependencies]
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
