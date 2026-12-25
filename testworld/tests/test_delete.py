@@ -89,3 +89,41 @@ class DeleteWithOneCopy(RankedWorld):
             self.assertLess(time.monotonic(), deadline, board)
             time.sleep(0.1)
         self.wait_for_count(other, "SELECT count(*) FROM captures WHERE site='big.test'", 1, timeout=30)
+
+
+class InterruptedDeletion(RankedWorld):
+    world = World(peers=0, open_peers=2, auto_start=False)
+
+    def test_start_finishes_deletion_when_the_command_or_the_peer_died_after_the_marker(self):
+        ids, _ = self.predict(['big.test'], age=3)
+        first, second = self.world.peers
+        self.world.owc(first, 'crawl', 'http://big.test/', '--limit', '1')
+        deadline = time.monotonic() + 20
+        while not all(self.files(peer) for peer in ids):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.1)
+        for peer in (first, second):
+            container = self.world.container(peer)
+            run('docker', 'exec', container, 'python3', '-c', '''
+import os, pathlib, signal, subprocess, sys, time
+marker = pathlib.Path(sys.argv[1]) / 'deleting'
+daemon = int(subprocess.check_output(['pidof', 'owc']))
+args = ['owc', 'peer', 'delete', '--yes']
+if sys.argv[2] == 'peer':
+    args.append('--discard')
+with subprocess.Popen(args) as command:
+    deadline = time.monotonic() + 40
+    while not marker.exists():
+        assert command.poll() is None
+        assert time.monotonic() < deadline
+        time.sleep(0.001)
+    command.kill()
+    if sys.argv[2] == 'peer':
+        os.kill(daemon, signal.SIGKILL)
+    assert command.wait(timeout=5) != 0
+    assert marker.read_text() == sys.argv[3]
+''', self.root, 'command' if peer == first else 'peer', ids[peer])
+            self.assertTrue(self.world.wait_until_owc_is_gone(peer))
+            self.assertTrue(self.files(peer))
+            self.assertIn('finished deleting', self.world.owc(peer, 'peer', 'start'))
+            run('docker', 'exec', container, 'test', '!', '-e', self.root)

@@ -2314,9 +2314,13 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     };
     refused(&mut leaving).await;
     fs::rename(backup, path)?;
-    let also_leaving = b.service.leave(b.id()).await.unwrap();
-    refused(&mut leaving).await;
+    let mut also_leaving = b.service.leave(b.id()).await.unwrap();
+    b.service.keep.refresh(offers(&[a.id()]));
+    let ((), other) = tokio::join!(refused(&mut leaving), also_leaving.request(Delete));
+    assert!(matches!(other, Decision::Unconfirmed(h) if h.without_copy == 1));
+    assert!(!b.dir.path().join(crate::network::DELETING).exists());
     drop(also_leaving);
+    b.service.keep.refresh(offers(&[b.id()]));
     fs::create_dir(&marker)?;
     assert!(matches!(leaving.request(Delete).await, Decision::Failed(_)));
     assert!(!a.service.fleets.removed(a.id()));
