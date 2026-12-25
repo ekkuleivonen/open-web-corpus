@@ -2105,6 +2105,15 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     };
     refused(&mut leaving).await;
     fs::rename(backup, path)?;
+    let (file, original) = damage_copy(&copy, site)?;
+    assert!(matches!(
+        b.service.staying(sites.clone()).await?,
+        Reply::Refused
+    ));
+    refused(&mut leaving).await;
+    let restored = b.dir.path().join("restored");
+    fs::write(&restored, original)?;
+    fs::rename(restored, file)?;
     let mut also_leaving = b.service.leave(b.id()).await.unwrap();
     b.service.keep.refresh(offers(&[a.id()]));
     let ((), other) = tokio::join!(refused(&mut leaving), also_leaving.request(Delete));
@@ -2170,5 +2179,74 @@ async fn a_holder_that_leaves_after_its_last_confirmation_cannot_count() -> Resu
     drop(gate);
     assert!(matches!(deleting.await, Decision::Unconfirmed(h) if h.without_copy == 1));
     assert!(!a.dir.path().join(crate::network::DELETING).exists());
+    Ok(())
+}
+
+fn damage_copy(store: &CrawlStore, site: &str) -> Result<(std::path::PathBuf, Vec<u8>)> {
+    let file = store.with_store(|s| s.sealed_files(site))?.remove(0);
+    let original = fs::read(&file)?;
+    let mut bytes = original.clone();
+    bytes[0] ^= 1;
+    fs::write(&file, bytes)?;
+    let stamp = owc_store::Stamp::read(&file)?;
+    store.with_store(|s| s.report_damage(&file, stamp));
+    assert!(store.with_store(|s| s.damaged(site)));
+    Ok((file, original))
+}
+
+#[tokio::test]
+async fn deleting_a_damaged_archive_needs_another_copy_of_the_same_file() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (source, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    let copy = b.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&[b.id()]));
+    }
+    b.service.follow(site, a.id(), false).await?;
+    timeout(Duration::from_secs(5), async {
+        while !a.service.keep.confirmed_by(site, b.id()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    damage_copy(&source, site)?;
+    let (file, original) = damage_copy(&copy, site)?;
+    b.service.follow(site, a.id(), false).await?;
+    let marker = a.dir.path().join(crate::network::DELETING);
+    let progress = async |leaving: &mut management::Leaving, expected: u64| {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let Decision::Details(details) = leaving.progress().await else {
+                    panic!()
+                };
+                let status = details.handover.unwrap();
+                if status.without_copy == expected && status.one_copy == 1 - expected {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+    };
+    progress(&mut leaving, 1).await?;
+    assert!(
+        matches!(leaving.request(Delete).await, Decision::Unconfirmed(h) if h.without_copy_sites==sites)
+    );
+    assert!(!marker.exists());
+    let restored = b.dir.path().join("restored");
+    fs::write(&restored, original)?;
+    fs::rename(restored, file)?;
+    b.service.follow(site, a.id(), false).await?;
+    progress(&mut leaving, 0).await?;
+    assert!(
+        matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy_sites==sites)
+    );
+    assert!(marker.exists());
     Ok(())
 }

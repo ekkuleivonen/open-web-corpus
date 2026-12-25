@@ -1618,10 +1618,17 @@ impl Store {
         Ok(files)
     }
 
-    pub fn archived_hashes(&self, site: &str) -> io::Result<std::collections::BTreeSet<[u8; 32]>> {
+    pub fn hashes_to_keep(&self, site: &str) -> io::Result<Vec<[u8; 32]>> {
         Ok(crate::writer::segment_files(&self.dir, site)?
             .into_iter()
-            .filter(|file| file.path.is_file())
+            .map(|file| *file.hash.as_bytes())
+            .collect())
+    }
+
+    pub fn archived_hashes(&self, site: &str) -> io::Result<BTreeSet<[u8; 32]>> {
+        Ok(crate::writer::segment_files(&self.dir, site)?
+            .into_iter()
+            .filter(|file| file.path.is_file() && !self.damage.contains(&file.path))
             .map(|file| *file.hash.as_bytes())
             .collect())
     }

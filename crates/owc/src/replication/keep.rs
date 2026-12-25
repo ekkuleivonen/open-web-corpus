@@ -1100,7 +1100,11 @@ impl Keep {
                     .unwrap()
                     .get(site)
                     .and_then(|s| s.confirmed.get(&id))
-                    .is_some_and(|hashes| files.iter().all(|f| hashes.contains(&chunk(*f).hash)))
+                    .is_some_and(|hashes| {
+                        files
+                            .iter()
+                            .all(|hash| hashes.contains(&Hash::from_bytes(*hash)))
+                    })
             })
         })
     }
@@ -1142,9 +1146,9 @@ impl Keep {
                                 writer.with_store(|store| {
                                     Ok::<Vec<_>, io::Error>(
                                         store
-                                            .sealed_chunks(&key)?
+                                            .hashes_to_keep(&key)?
                                             .into_iter()
-                                            .map(|f| chunk(f).hash)
+                                            .map(Hash::from_bytes)
                                             .collect(),
                                     )
                                 })
@@ -1215,7 +1219,9 @@ impl Keep {
                             .get(site)
                             .and_then(|copies| copies.get(&id))
                             .is_some_and(|hashes| {
-                                files.iter().all(|f| hashes.contains(&chunk(*f).hash))
+                                files
+                                    .iter()
+                                    .all(|hash| hashes.contains(&Hash::from_bytes(*hash)))
                             })
                 })?
             };
@@ -1244,7 +1250,7 @@ impl Keep {
         peer: &Replication,
         board: &View,
         store: &owc_store::Store,
-        confirmed: impl Fn(&str, EndpointId, &[ArchiveChunk]) -> bool,
+        confirmed: impl Fn(&str, EndpointId, &[[u8; 32]]) -> bool,
     ) -> Result<owc_control::fleet::Handover> {
         let own = peer.endpoint.id();
         let mut result = owc_control::fleet::Handover {
@@ -1267,13 +1273,13 @@ impl Keep {
             let mut waiting = false;
             for part in group {
                 let key = &part.site;
-                let files = store.sealed_chunks(key)?;
-                let open = store.open_chunk(key).is_some();
-                if files.is_empty() && !open {
+                let files = store.hashes_to_keep(key)?;
+                let open = store.open_chunk(key).is_some() || store.paused(key).is_some();
+                if files.is_empty() && !open && !store.damaged(key) {
                     continue;
                 }
                 let (ask, unanswered) = board.try_now(Job::Archive, key, Purpose::Handover);
-                let confirmed = if open || store.transient(key) {
+                let confirmed = if files.is_empty() || open || store.transient(key) {
                     0
                 } else {
                     ask.iter()
@@ -1655,6 +1661,23 @@ impl Replication {
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if self.leaving.load(super::Ordering::Acquire)
+            && holders.contains(&conn.remote_id())
+            && self.archive_writer()?.with_store(|s| s.damaged(&site))
+        {
+            let view = keep.view.borrow();
+            if self::holders(&view, &site) == holders {
+                keep.segments
+                    .lock()
+                    .unwrap()
+                    .entry(site)
+                    .or_default()
+                    .confirmed
+                    .insert(conn.remote_id(), known);
+                self.report_changed.notify_one();
+            }
+            return Ok(());
+        }
         keep.confirm(self, &site, conn.remote_id(), count, files)
             .await
     }
@@ -1925,6 +1948,7 @@ impl Replication {
                     && sites.iter().all(|site| {
                         holders(&board, site).contains(&own)
                             && !store.transient(site)
+                            && !store.damaged(site)
                             && store
                                 .archived_hashes(site)
                                 .is_ok_and(|files| !files.is_empty())

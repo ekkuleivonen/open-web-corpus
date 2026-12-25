@@ -847,7 +847,16 @@ async fn publication_on_the_last_index_waits_for_an_archive_copy_before_dropping
         .cleanup_index(&i.service, SITE.into())
         .await?;
     assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
-    fs::rename(backup, path)?;
+    fs::rename(&backup, path)?;
+    let (file, original) = damage_copy(&archive, SITE)?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    fs::write(&backup, original)?;
+    fs::rename(backup, file)?;
+    assert!(!archive.with_store(|s| s.damaged(SITE)));
     i.service
         .keep
         .cleanup_index(&i.service, SITE.into())
