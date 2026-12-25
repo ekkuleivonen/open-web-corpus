@@ -344,6 +344,22 @@ test("history stack supports push, back, forward, replace and forward truncation
   assert.equal(state.entries.length, 2);
 });
 
+test("the coverage stamp leaves a tile empty during handover even when every peer answers", () => {
+  const { renderToStaticMarkup } = require("react-dom/server");
+  const { CoverageStamp, parseCoverageMetrics } = loader({})("@/components/tile-meters");
+  for (const captures of ["", " Coverage: 1 of 1 archived capture."]) {
+    const reply = `1 of 1 peers answered.${captures}`;
+    const warning = "1 computer is still handing over its pages, so some may be missing.";
+    const stamp = (metrics) => renderToStaticMarkup(createElement(CoverageStamp, { metrics, tiles: 10 }));
+    const partial = stamp(parseCoverageMetrics(`${reply} ${warning}`, true));
+    assert.match(partial, /Partial/);
+    assert.ok(partial.includes(warning));
+    assert.equal(partial.split("bg-warning/20").length - 1, 1);
+    const complete = stamp(parseCoverageMetrics(reply, false));
+    assert.equal(complete.split("bg-foreground/70").length - 1, 10);
+  }
+});
+
 test("URL candidate detection and coverage formatting match navigation rules", () => {
   const { detectUrlCandidate, formatCoverage, formatSqlCoverage, isMissingHolderError } = loader({})("@/features/browse/history");
 

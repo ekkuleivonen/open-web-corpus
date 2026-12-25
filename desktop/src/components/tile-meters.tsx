@@ -208,10 +208,7 @@ export function parseCoverageMetrics(rawCoverage: string, indexingUncertain: boo
   };
 }
 
-function computeCoverageTiles(
-  metrics: CoverageMetrics,
-  totalTiles: number,
-): { solidTiles: number; pulsingTiles: number; emptyTiles: number } {
+function coverageWarnings(metrics: CoverageMetrics) {
   const hasMissingPeers =
     (metrics.expectedPeers !== null &&
       metrics.expectedPeers > 0 &&
@@ -224,6 +221,14 @@ function computeCoverageTiles(
       metrics.readyCaptures !== null &&
       metrics.readyCaptures < metrics.archivedCaptures);
 
+  return { hasIndexingGap, warningTone: hasMissingPeers || (metrics.uncertain && !hasIndexingGap) };
+}
+
+function computeCoverageTiles(
+  metrics: CoverageMetrics,
+  totalTiles: number,
+): { solidTiles: number; pulsingTiles: number; emptyTiles: number } {
+  const { hasIndexingGap, warningTone } = coverageWarnings(metrics);
   if (metrics.archivedCaptures !== null && metrics.archivedCaptures > 0 && metrics.readyCaptures !== null) {
     const captureRatio = Math.min(1, Math.max(0, metrics.readyCaptures / metrics.archivedCaptures));
     const peerRatio =
@@ -233,7 +238,7 @@ function computeCoverageTiles(
     const effectiveRatio = Math.min(captureRatio, peerRatio);
 
     let solidTiles = metrics.readyCaptures > 0 ? Math.max(1, Math.round(effectiveRatio * totalTiles)) : 0;
-    const reservedMissing = hasMissingPeers ? 1 : 0;
+    const reservedMissing = warningTone ? 1 : 0;
     const reservedIndexing = hasIndexingGap ? 1 : 0;
     solidTiles = Math.min(solidTiles, Math.max(0, totalTiles - reservedMissing - reservedIndexing));
 
@@ -249,7 +254,7 @@ function computeCoverageTiles(
   if (metrics.expectedPeers !== null && metrics.expectedPeers > 0 && metrics.answeredPeers !== null) {
     const peerRatio = Math.min(1, Math.max(0, metrics.answeredPeers / metrics.expectedPeers));
     let solidTiles = metrics.answeredPeers > 0 ? Math.max(1, Math.round(peerRatio * totalTiles)) : 0;
-    if (hasMissingPeers) {
+    if (warningTone) {
       solidTiles = Math.min(solidTiles, totalTiles - 1);
     }
     const pulsingTiles = hasIndexingGap ? Math.min(1, totalTiles - solidTiles) : 0;
@@ -276,18 +281,7 @@ export function CoverageStamp({
   className?: string;
 }) {
   const { solidTiles, pulsingTiles } = computeCoverageTiles(metrics, tiles);
-  const hasMissingPeers =
-    (metrics.expectedPeers !== null &&
-      metrics.expectedPeers > 0 &&
-      metrics.answeredPeers !== null &&
-      metrics.answeredPeers < metrics.expectedPeers) ||
-    metrics.missingSites.length > 0;
-  const hasIndexingGap =
-    metrics.awaitingCaptures > 0 ||
-    (metrics.archivedCaptures !== null &&
-      metrics.readyCaptures !== null &&
-      metrics.readyCaptures < metrics.archivedCaptures);
-  const warningTone = hasMissingPeers || (metrics.uncertain && !hasIndexingGap);
+  const { hasIndexingGap, warningTone } = coverageWarnings(metrics);
 
   const capturesLabel =
     metrics.readyCaptures !== null && metrics.archivedCaptures !== null && metrics.archivedCaptures > 0

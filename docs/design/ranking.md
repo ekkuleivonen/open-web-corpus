@@ -538,7 +538,7 @@ Indexers follow the archive as section 15 sets out. An answer covers what the ho
 
 When a search asks a second question to count captures, the answer keeps warnings from either question, including the larger number of captures awaiting indexing. The same captures can occur in both questions. An unconfirmed segment count makes the answer incomplete, even if every indexer answered. JSON calls this warning `unconfirmedSegments` and MCP calls it `unconfirmed_segments`.
 
-**While a peer is leaving,** a question that reads the collection is incomplete until the peer says it has handed over its last site. This includes named sites, because the asker cannot tell which sites the peer still holds. The leaving peer is outside every ranking and adds nothing to the expected replies. The answer says how many computers are still handing over pages. A removal, an expired report or a new offer of storage also ends the warning.
+**While a peer is leaving,** a question that reads the collection is incomplete until the peer says it has handed over its last site. This includes named sites, because the asker cannot tell which sites the peer still holds. The leaving peer is outside every ranking and adds nothing to the expected replies. The answer says how many computers are still handing over pages. If every peer has answered and every known capture is indexed, the desktop still marks the answer as partial and leaves a tile empty. A removal, an expired report or a new offer of storage also ends the warning.
 
 ### What a tool does
 
