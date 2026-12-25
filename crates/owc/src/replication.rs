@@ -259,7 +259,6 @@ impl Replication {
         };
         replication.keep.resume_copying(dir);
         replication.load_board();
-        replication.resume_data_centre();
         Ok(replication)
     }
 

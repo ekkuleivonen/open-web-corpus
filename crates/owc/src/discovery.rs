@@ -200,6 +200,7 @@ impl Discovery {
                 .map_err(|e| crate::network::startup_error(format!("{e:#}")))?,
         );
         admission.attach(&replication);
+        replication.set_data_centre(replication.in_data_centre(&endpoint.addr()));
         let limits = replication.settings.read().map_err(|e| e.to_string())?;
         let capacity = contribution::Capacity::measure(dir);
         let own = replication.contribution_from(

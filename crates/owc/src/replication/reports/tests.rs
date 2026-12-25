@@ -745,14 +745,7 @@ async fn a_peer_reports_a_data_centre_once_while_its_address_comes_and_goes() ->
     let again = peer(dir.path(), network).await;
     again.replication.post_for_test();
     let own = again.replication.network_view().reports.remove(0);
-    assert_eq!(own.data_centre, Some(true));
-    let task = run(&again);
-    wait(|| {
-        let own = again.replication.network_view().reports.remove(0);
-        own.data_centre.is_none()
-    })
-    .await;
-    task.abort();
+    assert_eq!(own.data_centre, None);
     Ok(())
 }
 

@@ -623,16 +623,6 @@ impl Replication {
         self.report_changed.notify_one();
     }
 
-    pub(super) fn resume_data_centre(&self) {
-        let own = self.endpoint.id();
-        let reports = self.peer_reports.lock().unwrap();
-        let reported = reports.latest.get(&own).is_some_and(Signed::data_centre);
-        self.data_centre.store(
-            reported || self.policy.data_centre,
-            super::Ordering::Relaxed,
-        );
-    }
-
     pub(crate) fn data_centre(&self) -> bool {
         self.data_centre.load(super::Ordering::Relaxed)
     }

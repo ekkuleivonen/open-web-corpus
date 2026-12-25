@@ -156,7 +156,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 
 - At startup, without waiting for the browser. The peer posts, renews and compares boards even if no check page is reachable. Its report says it cannot render pages until the check passes.
 - When its contribution or IP country changes, or it becomes complete or stops being complete.
-- When its public addresses become known to belong to a data centre. It takes that back only after ten minutes without such an answer, so an address that comes and goes causes no reports. Ten minutes is a first guess. The saved report carries the answer over a restart.
+- When its public addresses become known to belong to a data centre. It takes that back only after ten minutes without such an answer, so an address that comes and goes causes no reports. Ten minutes is a first guess. At every start the peer works the answer out again from its addresses, so an old answer never outlives the program.
 - Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no holder.
 - When another peer gives it no answer, and when it finds a no-answer note about its own current renewal. [No-answer notes](#no-answer-notes) sets this out.
 - When it first holds archive data or index data, or stops holding either. The peer checks both once a second. More captures or tables alone cause no report.
