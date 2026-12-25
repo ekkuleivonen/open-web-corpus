@@ -42,16 +42,21 @@ class DataCentres(unittest.TestCase):
             self.assertEqual(hashlib.sha256(table).hexdigest(), pin["tables"][name], name)
 
     def test_ranges_that_cannot_be_searched_are_refused(self):
-        for rows in (
-            [row("1.0.1.0", "1.0.1.255"), row("1.0.0.0", "1.0.0.255")],
-            [row("1.0.0.0", "1.0.1.255"), row("1.0.1.0", "1.0.2.255")],
-            [row("1.0.1.0", "1.0.0.255")],
-            [row("2001:db8::", "2001:db8::ff")],
-            [row("1.0.0.0", "1.0.0.255") | {"ip_version": "6"}],
-            [],
+        v4 = row("1.0.4.0", "1.0.4.255")
+        data_centres.reduce([v4, V6])
+        for name, rows, message in (
+            ("earlier than the last", [v4, V6, row("1.0.0.0", "1.0.0.255")], "out of order"),
+            ("overlapping", [v4, V6, row("1.0.4.0", "1.0.5.255")], "out of order"),
+            ("empty", [v4, V6, row("1.0.9.0", "1.0.8.255")], "out of order"),
+            ("backwards", [v4, V6, row("1.0.9.0", "1.0.6.255")], "out of order"),
+            ("part of a network", [v4, V6, row("2001:db9::", "2001:db9::ff")], "splits a network"),
+            ("up to the last address", [v4, V6, row("255.255.255.0", "255.255.255.255")], "out of order"),
+            ("the other family", [row("::100:0", "::100:ff") | {"ip_version": "4"}, v4, V6], "not IPv4"),
+            ("no IPv4", [V6], "empty"),
+            ("no IPv6", [v4], "empty"),
         ):
-            with self.assertRaises(ValueError):
-                data_centres.reduce([*rows, V6] if rows else rows)
+            with self.subTest(name), self.assertRaisesRegex(ValueError, message):
+                data_centres.reduce(rows)
 
     def test_a_download_that_does_not_match_its_pin_replaces_nothing(self):
         text = io.StringIO()

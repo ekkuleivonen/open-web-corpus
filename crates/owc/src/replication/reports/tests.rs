@@ -701,42 +701,55 @@ async fn a_peer_reports_a_data_centre_once_while_its_address_comes_and_goes() ->
         let reports = service.network_view().reports;
         reports.first().and_then(|report| report.data_centre)
     };
-    let posted = || service.peer_reports.lock().unwrap().counter;
-    let looked_up = || local.country();
-    wait(|| !service.network_view().reports.is_empty()).await;
-    assert_eq!(reported(), None);
-    let hetzner = "95.216.1.1:1234".parse()?;
-    let comcast = "73.0.0.1:1234".parse()?;
-    service.endpoint.add_external_addr(hetzner).await;
-    wait(|| reported() == Some(true)).await;
-    wait(|| looked_up().is_some()).await;
-    let bytes = serde_json::to_string(&service.peer_reports.lock().unwrap().latest)?;
-    assert!(!bytes.contains("95.216"));
-    let settled = async {
-        let mut last = posted();
-        loop {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            if last == posted() {
-                return last;
+    let counters = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+    let watch = tokio::spawn({
+        let (local, counters) = (local.clone(), counters.clone());
+        async move {
+            loop {
+                let counter = local.replication.peer_reports.lock().unwrap().counter;
+                counters.lock().unwrap().insert(counter);
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
-            last = posted();
+        }
+    });
+    let posts = async || {
+        loop {
+            let before = counters.lock().unwrap().len();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if counters.lock().unwrap().len() == before {
+                return before;
+            }
         }
     };
-    settled.await;
-    for _ in 0..2 {
+    let holds = |ip| service.endpoint.addr().ip_addrs().any(|addr| *addr == ip);
+    wait(|| !service.network_view().reports.is_empty()).await;
+    assert_eq!(reported(), None);
+    let google = "8.8.8.8:1234".parse()?;
+    let comcast = "73.0.0.1:1234".parse()?;
+    service.endpoint.add_external_addr(google).await;
+    wait(|| reported() == Some(true)).await;
+    wait(|| local.country().as_deref() == Some("US")).await;
+    let bytes = serde_json::to_string(&service.peer_reports.lock().unwrap().latest)?;
+    assert!(!bytes.contains("8.8.8"));
+    let before = posts().await;
+    for _ in 0..3 {
         service.endpoint.add_external_addr(comcast).await;
-        wait(|| looked_up().is_none()).await;
-        assert_eq!(reported(), Some(true));
+        wait(|| holds(comcast)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         service.endpoint.remove_external_addr(&comcast).await;
-        wait(|| looked_up().is_some()).await;
-        assert_eq!(reported(), Some(true));
+        wait(|| !holds(comcast)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
+    assert_eq!((posts().await, reported()), (before, Some(true)));
     service.endpoint.add_external_addr(comcast).await;
-    wait(|| looked_up().is_none()).await;
-    assert_eq!(reported(), Some(true));
     wait(|| reported().is_none()).await;
+    assert_eq!(posts().await, before + 1);
     service.endpoint.remove_external_addr(&comcast).await;
     wait(|| reported() == Some(true)).await;
+    assert_eq!(posts().await, before + 2);
+    assert_eq!(local.country().as_deref(), Some("US"));
+    watch.abort();
+    let _ = watch.await;
     task.abort();
     let _ = task.await;
     local.shutdown().await;
