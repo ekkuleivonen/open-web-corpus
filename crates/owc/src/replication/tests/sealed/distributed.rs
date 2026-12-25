@@ -1596,3 +1596,56 @@ async fn damage_before_indexing_keeps_other_sites_in_an_incomplete_answer() -> R
     assert_eq!(fs::read(path)?, damaged);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_retry_keeps_the_rows_of_two_unreadable_documents_and_the_rest_of_the_text()
+-> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = attach(&peer)?;
+    add_capture(&store, 1)?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    let first = damage_sealed(&store)?;
+    wikipedia(&store, 2, 1)?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    let second = damage_sealed(&store)?;
+    let mut record = CaptureRecord::new("https://healthy.test/", 3, "r1");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    store.with_store(|s| {
+        s.record_response(
+            &Segment::from_key("healthy.test"),
+            record,
+            Some(b"hello"),
+            Some(b"hello"),
+        )
+    })?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    let sql = "SELECT count(*),count(text),max(text) FROM documents";
+    let mut run = start(&peer, sql).await?;
+    let error = run.next_rows().await.unwrap_err();
+    let run = run
+        .restart(
+            &peer.service,
+            sql,
+            store.readers(),
+            QueryLimits::of_this_machine().unwrap(),
+            error,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(!run.status.is_complete());
+    assert!(run.status.to_string().contains("damaged"));
+    assert_eq!(
+        collect(run).await?.0,
+        [vec![
+            Value::Integer(3),
+            Value::Integer(1),
+            Value::Text("hello".into())
+        ]]
+    );
+    for (path, damaged) in [first, second] {
+        assert_eq!(fs::read(path)?, damaged);
+    }
+    Ok(())
+}

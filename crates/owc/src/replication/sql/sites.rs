@@ -136,12 +136,27 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
     ) -> Result<(Vec<SegmentFiles>, Progress)> {
         let named = matches!(work, Work::Sites { .. });
+        let retry = matches!(
+            work,
+            Work::All {
+                retry_read: true,
+                ..
+            }
+        );
         let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
-        let (segments, progress) = self
+        let (mut segments, progress) = self
             .read_sites(sites, named, segment_counts.clone(), searches, guard)
             .await?;
         ensure!(!named || segments.len() == expected, "missing site files");
+        if retry || progress.damaged.is_some() {
+            for of in segments
+                .iter_mut()
+                .flat_map(|segment| &mut segment.archives)
+            {
+                of.allow_missing_text = true;
+            }
+        }
         Ok((segments, progress))
     }
 
@@ -304,7 +319,7 @@ impl Replication {
                 );
                 Ok(sites)
             }
-            Work::All { peers } => {
+            Work::All { peers, .. } => {
                 let own = self.endpoint.id();
                 ensure!(
                     peers.len() <= reports::LIMIT && peers.contains_key(&own),
@@ -451,6 +466,7 @@ impl Replication {
                                 id,
                                 Work::All {
                                     peers: peers.clone(),
+                                    retry_read: report.retry_read,
                                 },
                             )
                         })

@@ -679,6 +679,21 @@ impl Records {
         })
     }
 
+    pub(crate) fn read_available(&mut self) -> io::Result<Option<Stored>> {
+        let input = Location::read(&mut self.reader)?;
+        let row = match self.read_input(input) {
+            Ok(row) => Some(row),
+            Err(error)
+                if !matches!(input, Input::Rows) && error.kind() == io::ErrorKind::InvalidData =>
+            {
+                None
+            }
+            Err(error) => return Err(error),
+        };
+        self.cursor.next += 1;
+        Ok(row)
+    }
+
     pub(crate) fn unpublished_ids(
         mut self,
         through: u64,
@@ -686,23 +701,16 @@ impl Records {
     ) -> io::Result<bool> {
         let mut damaged = false;
         while self.cursor.next <= self.archive.name.last {
-            let input = Location::read(&mut self.reader)?;
-            if self.cursor.next > through || matches!(input, Input::Rows) {
-                match self.read_input(input) {
-                    Ok(row) if self.cursor.next > through => {
-                        take(row.capture_id, row.record.observed_at)?
-                    }
-                    Ok(_) => (),
-                    Err(error)
-                        if !matches!(input, Input::Rows)
-                            && error.kind() == io::ErrorKind::InvalidData =>
-                    {
-                        damaged = true
-                    }
-                    Err(error) => return Err(error),
+            if self.cursor.next <= through {
+                if matches!(Location::read(&mut self.reader)?, Input::Rows) {
+                    self.rows()?;
                 }
+                self.cursor.next += 1;
+            } else if let Some(row) = self.read_available()? {
+                take(row.capture_id, row.record.observed_at)?;
+            } else {
+                damaged = true;
             }
-            self.cursor.next += 1;
         }
         if self.reader.stream_position()? != self.end {
             return Err(corrupt("wrong index length".into()));

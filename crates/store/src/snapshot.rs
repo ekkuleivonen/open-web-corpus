@@ -15,6 +15,7 @@ pub struct DocumentsOf {
     pub archive: IndexChunk,
     pub files: Vec<RowsFile>,
     pub through: u64,
+    pub allow_missing_text: bool,
 }
 
 impl DocumentsOf {
@@ -54,6 +55,7 @@ fn coverage(dir: &Path, segment: &Segment, index: &Index) -> io::Result<Vec<Docu
             )));
         }
         archives.push(DocumentsOf {
+            allow_missing_text: false,
             archive,
             files: Vec::new(),
             through,

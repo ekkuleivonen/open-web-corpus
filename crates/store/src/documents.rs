@@ -150,6 +150,9 @@ struct TextBatches {
     batch_size: usize,
     source: Records,
     doc_rows: HashMap<String, Option<String>>,
+    allow_missing_text: bool,
+    skipped: bool,
+    missing: Option<std::collections::hash_map::IntoIter<String, Option<String>>>,
     next_sequence: u64,
     stop_at: u64,
     whole: bool,
@@ -176,7 +179,7 @@ impl TextBatches {
             return Ok(());
         }
         let reached = self.next_sequence.checked_sub(1) == Some(self.stop_at);
-        let ended = !self.whole || self.source.read()?.is_none();
+        let ended = self.allow_missing_text || !self.whole || self.source.read()?.is_none();
         if !reached || !ended {
             return Err(damage(format!(
                 "{} does not hold the captures its name says",
@@ -193,6 +196,16 @@ impl TextBatches {
     }
 
     fn next_capture(&mut self) -> io::Result<Option<Stored>> {
+        if self.allow_missing_text {
+            while self.next_sequence <= self.stop_at {
+                self.next_sequence += 1;
+                if let Some(row) = self.source.read_available()? {
+                    return Ok(Some(row));
+                }
+                self.skipped = true;
+            }
+            return Ok(None);
+        }
         if self.next_sequence > self.stop_at {
             return Ok(None);
         }
@@ -222,11 +235,29 @@ impl TextBatches {
         let mut errors = Vec::new();
         let mut text_bytes = 0usize;
         while texts.len() < self.batch_size && text_bytes < MAX_DOCUMENT_BATCH_BYTES {
+            if let Some(missing) = &mut self.missing {
+                let Some((id, error)) = missing.next() else {
+                    self.done = true;
+                    break;
+                };
+                if need_id {
+                    ids.push(id);
+                }
+                if need_error {
+                    errors.push(error);
+                }
+                texts.push(None);
+                continue;
+            }
             if self.filtered && self.doc_rows.is_empty() {
                 self.done = true;
                 break;
             }
             let Some(capture) = self.next_capture()? else {
+                if self.skipped {
+                    self.missing = Some(std::mem::take(&mut self.doc_rows).into_iter());
+                    continue;
+                }
                 self.done = true;
                 self.finish()?;
                 break;
@@ -249,7 +280,7 @@ impl TextBatches {
             if need_id {
                 ids.push(doc_id);
             }
-            texts.push(decoded);
+            texts.push(Some(decoded));
             if need_error {
                 errors.push(parse_error);
             }
@@ -378,6 +409,9 @@ pub fn read_document_batches_filtered(
             batch_size,
             source,
             doc_rows,
+            allow_missing_text: of.allow_missing_text,
+            skipped: false,
+            missing: None,
             next_sequence: archive.name.first,
             stop_at: of.through,
             whole: of.ready(),

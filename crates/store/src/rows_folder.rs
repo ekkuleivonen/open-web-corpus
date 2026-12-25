@@ -140,7 +140,7 @@ static DOCUMENTS: LazyLock<SchemaRef> = LazyLock::new(|| {
 static FULL_DOCUMENTS: LazyLock<SchemaRef> = LazyLock::new(|| {
     Arc::new(Schema::new(vec![
         capture_id_field(),
-        Field::new("text", DataType::Utf8, false),
+        Field::new("text", DataType::Utf8, true),
         Field::new("parse_error", DataType::Utf8, true),
     ]))
 });

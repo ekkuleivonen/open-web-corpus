@@ -602,7 +602,7 @@ impl QueryStatus {
                 damaged: Some(site),
                 ..
             } => Some(format!(
-                "A file for {site} is damaged. Some pages may be missing."
+                "A file for {site} is damaged. Some pages may be missing. Unreadable text is NULL."
             )),
             _ => None,
         }
