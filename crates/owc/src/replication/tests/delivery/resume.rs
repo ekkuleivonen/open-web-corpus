@@ -1319,12 +1319,11 @@ async fn the_dispatcher_reports_a_memory_shortage_until_it_can_fetch() -> Result
         let key = format!("{SITE}/{}", saved_name(&mut rx, SITE).await?);
         let expected = Some(error.to_string());
         assert_eq!(starter.service.crawl_status(&key).await?.reason, expected);
-        starter.service.follow_crawl(&key).await;
         assert_eq!(starter.service.crawl_status(&key).await?.reason, expected);
         assert!(server.log().await.is_empty());
         limit(2 << 30).replace(dir)?;
         wait(&dispatcher, SITE, key.split_once('/').unwrap().1, 2, true).await?;
-        starter.service.follow_crawl(&key).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
         let status = starter.service.crawl_status(&key).await?;
         assert!(status.reason.is_none() && !status.last_known && status.ended.is_some());
         assert_eq!(status.captures, 2);
@@ -1388,7 +1387,6 @@ async fn a_remote_crawl_stays_queryable_after_the_client_leaves_and_the_starter_
             }
         };
         let starter = with_board(starter, &[], &net, &lookup).await?;
-        starter.service.follow_crawl(&key).await;
         let last = starter.service.crawl_status(&key).await?;
         assert!(last.last_known && last.ready_last_known);
         assert!(last.captures >= 2 && last.ready_captures >= 2);
@@ -1396,17 +1394,16 @@ async fn a_remote_crawl_stays_queryable_after_the_client_leaves_and_the_starter_
         assert_eq!(last.reason.as_deref(), Some("waiting for a dispatcher"));
         starter.service.keep.refresh(offers(&board));
         loop {
-            starter.service.follow_crawl(&key).await;
             let status = starter.service.crawl_status(&key).await?;
             if status.ended.is_some() && status.ready_captures == 6 {
                 assert_eq!(status.captures, 6);
                 assert!(!status.last_known && !status.ready_last_known);
-                assert_eq!(starter.service.list_crawls()?, [status]);
+                assert_eq!(starter.service.list_crawls().await?, [status]);
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert!(dispatcher.service.list_crawls()?.is_empty());
+        assert!(dispatcher.service.list_crawls().await?.is_empty());
         assert_eq!(server.log().await.len(), 6);
         anyhow::Ok(())
     };

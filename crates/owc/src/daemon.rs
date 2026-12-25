@@ -993,7 +993,7 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_LIST_CRAWLS => {
-            let response = match discovery.replication.list_crawls() {
+            let response = match discovery.replication.list_crawls().await {
                 Ok(entries) => Response::crawls(entries),
                 Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
             };

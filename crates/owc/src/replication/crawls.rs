@@ -17,7 +17,13 @@ use std::{
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
-use tokio::sync::Notify;
+use tokio::{
+    sync::{Notify, watch},
+    time::{Instant, timeout},
+};
+
+const FRESH: Duration = Duration::from_secs(2);
+const RESPONSE: Duration = Duration::from_millis(500);
 
 const FILE: &str = "crawls.json";
 
@@ -28,27 +34,38 @@ struct Summary {
     updated: i64,
     ended: Option<i64>,
     ready: u64,
+    #[serde(default)]
+    ready_last_known: bool,
 }
 
 type Captures = BTreeMap<String, Vec<(u64, [u8; 32])>>;
 
 struct Entry {
+    checking: Option<watch::Receiver<()>>,
+    checked: Option<Instant>,
     waiting: Option<owc_crawl::Waiting>,
     captures: Captures,
-    ready_last_known: bool,
     summary: Summary,
     streaming: bool,
     last_known: bool,
 }
 
 impl Entry {
+    fn complete(&self) -> bool {
+        self.summary.ended.is_some()
+            && !self.last_known
+            && !self.summary.ready_last_known
+            && self.summary.ready == self.summary.tally.captured
+    }
+
     fn status(&self, key: &str) -> CrawlStatus {
         let summary = &self.summary;
         let crawl = &summary.crawl;
         let tally = &summary.tally;
+        let last_known = self.last_known
+            || (self.checking.is_some() && !self.streaming && summary.ended.is_none());
         let reason = self.waiting.map(|reason| reason.to_string()).or_else(|| {
-            (self.last_known && summary.ended.is_none())
-                .then(|| "waiting for a dispatcher".to_owned())
+            (last_known && summary.ended.is_none()).then(|| "waiting for a dispatcher".to_owned())
         });
         let state = match summary.ended {
             Some(_) if tally.capped => CrawlState::LimitReached,
@@ -57,13 +74,14 @@ impl Entry {
             None => CrawlState::Collecting,
         };
         let label = reason.clone().unwrap_or_else(|| state.to_string());
-        let ready_last_known = self.last_known || self.ready_last_known;
+        let ready_last_known =
+            last_known || self.summary.ready_last_known || self.checking.is_some();
         let mark = |last| if last { " (last known)" } else { "" };
         let text = format!(
             "{} · {label}\n{} collected{} · {} ready to query{}{}",
             crawl.pattern,
             tally.captured,
-            mark(self.last_known),
+            mark(last_known),
             summary.ready,
             mark(ready_last_known),
             crate::format::ended_elsewhere(
@@ -82,7 +100,7 @@ impl Entry {
             updated: summary.updated,
             state,
             reason,
-            last_known: self.last_known,
+            last_known,
             ready_last_known,
             captures: tally.captured,
             ready_captures: summary.ready,
@@ -101,6 +119,8 @@ pub(super) struct Crawls {
     entries: Mutex<BTreeMap<String, Entry>>,
     size: Mutex<u64>,
     changed: Notify,
+    #[cfg(test)]
+    pub(super) checks: std::sync::atomic::AtomicUsize,
 }
 
 impl Crawls {
@@ -114,15 +134,17 @@ impl Crawls {
         ensure!(size <= MAX_METADATA as u64, "crawl list is too large");
         let saved: Vec<Summary> = disk::read(&file)?;
         let mut entries = BTreeMap::new();
-        for summary in saved {
+        for mut summary in saved {
+            summary.ready_last_known |= summary.ready != summary.tally.captured;
             let key = format!("{}/{}", summary.crawl.site()?, summary.crawl.name);
             entries.insert(
                 key,
                 Entry {
+                    checking: None,
+                    checked: None,
                     waiting: None,
                     streaming: false,
                     captures: Captures::new(),
-                    ready_last_known: summary.ready != summary.tally.captured,
                     last_known: summary.ended.is_none(),
                     summary,
                 },
@@ -132,7 +154,7 @@ impl Crawls {
             Arc::new(Self {
                 entries: Mutex::new(entries),
                 size: Mutex::new(size),
-                changed: Notify::new(),
+                ..Default::default()
             }),
             size,
         ))
@@ -152,7 +174,7 @@ impl Crawls {
                 .or_default()
                 .push((place_of_address(page.address.as_str()), id));
             let summary = &mut entry.summary;
-            entry.ready_last_known = true;
+            summary.ready_last_known = true;
             summary.tally.captured += 1;
             summary.tally.redirects += u64::from(page.redirect.is_some());
             summary.tally.flagged += u64::from(page.redirect.is_none() && page.flag.is_some());
@@ -205,11 +227,58 @@ impl Crawls {
 }
 
 impl Replication {
-    pub(crate) fn list_crawls(&self) -> Result<Vec<CrawlStatus>> {
+    async fn check_crawls(self: &Arc<Self>, key: Option<&str>) {
+        let mut checks = Vec::new();
+        let mut waiting = Vec::new();
+        {
+            let mut entries = self.crawls.entries.lock().unwrap();
+            for (name, entry) in entries.iter_mut() {
+                if key.is_some_and(|key| key != name)
+                    || entry.complete()
+                    || entry.checked.is_some_and(|at| at.elapsed() < FRESH)
+                {
+                    continue;
+                }
+                let receiver = entry.checking.get_or_insert_with(|| {
+                    let (tx, rx) = watch::channel(());
+                    checks.push((name.clone(), tx));
+                    rx
+                });
+                waiting.push(receiver.clone());
+            }
+        }
+        if !checks.is_empty() {
+            let peer = self.clone();
+            tokio::spawn(async move {
+                stream::iter(checks)
+                    .for_each_concurrent(super::routes::FANOUT, |(name, done)| {
+                        let peer = &peer;
+                        async move {
+                            peer.follow_crawl(&name).await;
+                            if let Some(entry) = peer.crawls.entries.lock().unwrap().get_mut(&name)
+                            {
+                                entry.checked = Some(Instant::now());
+                                entry.checking = None;
+                            }
+                            drop(done);
+                        }
+                    })
+                    .await;
+            });
+        }
+        let _ = timeout(
+            RESPONSE,
+            futures::future::join_all(waiting.iter_mut().map(watch::Receiver::changed)),
+        )
+        .await;
+    }
+
+    pub(crate) async fn list_crawls(self: &Arc<Self>) -> Result<Vec<CrawlStatus>> {
         ensure!(
             self.fleets.in_my_fleet(self.endpoint.id()),
             "Not in this fleet."
         );
+        self.check_crawls(None).await;
         let mut entries: Vec<_> = self
             .crawls
             .entries
@@ -222,20 +291,28 @@ impl Replication {
         Ok(entries)
     }
 
-    pub(crate) async fn crawl_status(&self, key: &str) -> Result<CrawlStatus> {
+    pub(crate) async fn crawl_status(self: &Arc<Self>, key: &str) -> Result<CrawlStatus> {
         ensure!(
             self.fleets.in_my_fleet(self.endpoint.id()),
             "Not in this fleet."
         );
-        self.crawls
-            .entries
+        self.check_crawls(Some(key)).await;
+        self.crawls.saved_status(key)
+    }
+}
+
+impl Crawls {
+    pub(super) fn saved_status(&self, key: &str) -> Result<CrawlStatus> {
+        self.entries
             .lock()
             .unwrap()
             .get(key)
             .map(|e| e.status(key))
             .context("No crawl with that key was started on this computer.")
     }
+}
 
+impl Replication {
     async fn save_crawls(&self) -> Result<()> {
         let crawls = self.crawls.clone();
         let used = self.used.clone();
@@ -271,15 +348,17 @@ impl Replication {
             updated: crawl.began,
             ended: None,
             ready: 0,
+            ready_last_known: false,
         };
         self.crawls.entries.lock().unwrap().insert(
             key.into(),
             Entry {
                 summary,
+                checking: None,
+                checked: None,
                 waiting: None,
                 streaming: true,
                 captures: Captures::new(),
-                ready_last_known: false,
                 last_known: false,
             },
         );
@@ -322,7 +401,7 @@ impl Replication {
         }
         let mut entries = self.crawls.entries.lock().unwrap();
         let entry = entries.get_mut(key).unwrap();
-        entry.last_known = true;
+        entry.last_known = entry.summary.ended.is_none();
         if let Some((state, activity)) = state {
             let tally = state.checkpoint.tally();
             entry.waiting = match activity {
@@ -335,13 +414,14 @@ impl Replication {
             }
             if tally.captured == 0 {
                 entry.summary.ready = 0;
-                entry.ready_last_known = false;
+                entry.summary.ready_last_known = false;
             } else if entry.captures != captures {
-                entry.ready_last_known = true;
+                entry.summary.ready_last_known = true;
             }
             entry.captures = captures;
             entry.summary = Summary {
                 ready: entry.summary.ready,
+                ready_last_known: entry.summary.ready_last_known,
                 crawl: state.crawl,
                 updated: state.checkpoint.clock.max(entry.summary.crawl.began),
                 ended: state.end.map(|note| note.ended),
@@ -378,6 +458,8 @@ impl Replication {
     }
 
     pub(super) async fn follow_crawl(&self, key: &str) {
+        #[cfg(test)]
+        self.crawls.checks.fetch_add(1, Ordering::Relaxed);
         let catch_up = {
             let entries = self.crawls.entries.lock().unwrap();
             let Some(e) = entries.get(key) else { return };
@@ -398,7 +480,11 @@ impl Replication {
         let ready = self.ready_to_query(captures).await;
         let mut entries = self.crawls.entries.lock().unwrap();
         let entry = entries.get_mut(key).unwrap();
-        entry.ready_last_known = ready.is_err() || checked != entry.summary.tally.captured;
+        let last_known = ready.is_err() || checked != entry.summary.tally.captured;
+        if entry.summary.ready_last_known != last_known {
+            entry.summary.ready_last_known = last_known;
+            self.crawls.changed.notify_one();
+        }
         if let Ok(ready) = ready {
             if entry.summary.ready != ready {
                 entry.summary.ready = ready;
@@ -411,38 +497,12 @@ impl Replication {
     }
 
     pub(super) async fn follow_crawls(&self) {
-        let save = async {
-            loop {
-                self.crawls.changed.notified().await;
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                if let Err(error) = self.save_crawls().await {
-                    tracing::warn!(%error,"could not save the crawl list");
-                }
+        loop {
+            self.crawls.changed.notified().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Err(error) = self.save_crawls().await {
+                tracing::warn!(%error,"could not save the crawl list");
             }
-        };
-        let check = async {
-            loop {
-                let keys: Vec<_> = self
-                    .crawls
-                    .entries
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|(_, e)| {
-                        e.summary.ended.is_none()
-                            || e.summary.ready < e.summary.tally.captured
-                            || e.ready_last_known
-                    })
-                    .map(|(key, _)| key.clone())
-                    .collect();
-                stream::iter(keys)
-                    .for_each_concurrent(super::routes::FANOUT, |key| async move {
-                        self.follow_crawl(&key).await;
-                    })
-                    .await;
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        };
-        tokio::join!(save, check);
+        }
     }
 }

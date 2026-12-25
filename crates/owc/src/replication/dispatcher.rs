@@ -1186,7 +1186,6 @@ pub(super) async fn collect_with_full_observer(
     assert!(matches!(update, Update::CatchUp));
     here.update(update).await?;
     assert!(rx.recv().await.is_none());
-    starter.follow_crawl(&key).await;
     let status = starter.crawl_status(&key).await?;
     assert_eq!(status.captures, 2);
     assert!(status.ended.is_some() && !status.last_known);

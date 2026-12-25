@@ -764,8 +764,19 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         assert_eq!(holders[&key], id.to_string());
         assert_eq!((captures.ready, captures.archived), (4, 4));
         assert_eq!(collect(run).await?.0, [vec![Value::Integer(4); 3]]);
-        service.follow_crawl("example.com/news").await;
-        let status = service.crawl_status("example.com/news").await?;
+        if rank == 1 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let status = timeout(Duration::from_secs(45), async {
+            loop {
+                let status = service.crawl_status("example.com/news").await?;
+                if !status.ready_last_known {
+                    return anyhow::Ok(status);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
         assert_eq!((status.captures, status.ready_captures), (4, 4));
         assert!(!status.ready_last_known);
     }

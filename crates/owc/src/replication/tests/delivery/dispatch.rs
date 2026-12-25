@@ -1001,7 +1001,7 @@ async fn a_page_on_another_site_arriving_during_a_check_is_still_unchecked() -> 
         .crawls
         .page(key, &page("https://other.test/", [2; 32]));
     check.await;
-    let status = a.service.crawl_status(key).await?;
+    let status = a.service.crawls.saved_status(key)?;
     assert_eq!((status.captures, status.ready_captures), (2, 1));
     assert!(status.ready_last_known);
     Ok(())
@@ -1038,7 +1038,6 @@ async fn a_dispatchers_end_note_can_reduce_the_count_after_takeover() -> Result<
     c.service.start_following(key, &crawl()).await?;
     c.service.crawls.page(key, &page(TERMS, [1; 32]));
     c.service.crawls.disconnected(key);
-    c.service.follow_crawl(key).await;
     let status = c.service.crawl_status(key).await?;
     assert_eq!(status.ended, Some(5));
     assert_eq!((status.captures, status.ready_captures), (0, 0));
@@ -1060,9 +1059,60 @@ async fn an_idle_first_dispatcher_cannot_hide_the_next_dispatchers_end_note() ->
     let key = "example.com/terms";
     c.service.start_following(key, &crawl()).await?;
     c.service.crawls.disconnected(key);
-    c.service.follow_crawl(key).await;
     let status = c.service.crawl_status(key).await?;
     assert_eq!(status.ended, Some(5));
     assert!(!status.last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_readers_check_progress_and_share_a_slow_answer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    for peer in [&a, &c] {
+        peer.service.keep.refresh(offers(&[a.id()]));
+    }
+    let (store, _rows) = writer(&a.service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(&a.service, 1).await?;
+    let mut state = a.service.new_dispatch(crawl());
+    state.end = Some(end());
+    a.service.save_dispatch(&state).await?;
+    let starter = &c.service;
+    let key = "example.com/terms";
+    starter.start_following(key, &crawl()).await?;
+    starter.crawls.disconnected(key);
+    let live = "example.com/news";
+    starter.start_following(live, &unfinished_crawl()).await?;
+    starter.crawls.page(live, &page(TERMS, capture.id()));
+    let checks = || starter.crawls.checks.load(Ordering::Relaxed);
+    tokio::select! {
+        _ = starter.follow_crawls() => unreachable!(),
+        _ = tokio::time::sleep(Duration::from_millis(1200)) => {},
+    }
+    assert_eq!(checks(), 0);
+    let gate = a.service.reply_gate.lock().await;
+    let (list, slow) = timeout(Duration::from_secs(2), async {
+        tokio::join!(starter.list_crawls(), starter.crawl_status(key))
+    })
+    .await?;
+    let list = list?;
+    let slow = slow?;
+    assert!(slow.last_known && slow.ready_last_known);
+    assert!(list.contains(&slow));
+    assert_eq!(list[0].ready_captures, 1);
+    assert!(!list[0].ready_last_known);
+    assert_eq!(checks(), 2);
+    drop(gate);
+    let status = starter.crawl_status(key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert_eq!(starter.crawl_status(live).await?, list[0]);
+    assert_eq!(checks(), 2);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    starter.list_crawls().await?;
+    assert_eq!(checks(), 3);
     Ok(())
 }

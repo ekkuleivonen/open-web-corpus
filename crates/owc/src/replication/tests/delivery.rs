@@ -1037,7 +1037,9 @@ async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new
             assert!(error.contains("dispatcher stopped"), "{error}");
             key
         };
+        starter.service.keep.refresh(offers(&[]));
         let last = starter.service.crawl_status(&key).await?;
+        starter.service.keep.refresh(ranks.clone());
         assert!(last.last_known && last.ready_last_known && last.text.contains("(last known)"));
         ready(&a.service, 2).await?;
         while starter.service.crawl_status(&key).await?.ended.is_none() {
@@ -1063,8 +1065,8 @@ async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new
             other => panic!("unexpected update: {other:?}"),
         };
         assert_ne!(second_key, key);
-        let original = starter.service.list_crawls()?.remove(0);
-        let repeated = b.service.list_crawls()?.remove(0);
+        let original = starter.service.list_crawls().await?.remove(0);
+        let repeated = b.service.list_crawls().await?.remove(0);
         assert_ne!(repeated.name, original.name);
 
         assert_eq!(server.log().await.len(), 4);
@@ -1653,9 +1655,9 @@ async fn only_the_starter_lists_a_crawl_after_the_client_disconnects() -> Result
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         drop(rx);
         assert_eq!(a.service.register(&request, tx).await?.captured, 1);
-        let list = a.service.list_crawls()?;
+        let list = a.service.list_crawls().await?;
         assert_eq!(list.len(), 1);
-        assert!(b.service.list_crawls()?.is_empty());
+        assert!(b.service.list_crawls().await?.is_empty());
         let key = format!("big.test/{}", list[0].name);
         let status = loop {
             let status = a.service.crawl_status(&key).await?;
@@ -1665,9 +1667,9 @@ async fn only_the_starter_lists_a_crawl_after_the_client_disconnects() -> Result
             tokio::task::yield_now().await;
         };
         assert_eq!(status.began, list[0].began);
-        assert_eq!(status, a.service.list_crawls()?.remove(0));
+        assert_eq!(status, a.service.list_crawls().await?.remove(0));
         assert!(b.service.crawl_status(&key).await.is_err());
-        assert!(c.service.list_crawls()?.is_empty());
+        assert!(c.service.list_crawls().await?.is_empty());
         assert!(c.service.crawl_status(&key).await.is_err());
         Ok(())
     };
@@ -1717,15 +1719,14 @@ async fn readiness_uses_one_indexer_and_keeps_the_last_count_when_neither_answer
     let key = "example.com/news";
     starter.start_following(key, &unfinished_crawl()).await?;
     starter.crawls.disconnected(key);
-    starter.follow_crawl(key).await;
     let status = starter.crawl_status(key).await?;
     assert_eq!((status.ready_captures, status.ready_last_known), (1, false));
     let _busy = first.service.inspections.acquire_many(4).await?;
-    starter.follow_crawl(key).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     let status = starter.crawl_status(key).await?;
     assert_eq!((status.ready_captures, status.ready_last_known), (2, false));
     let _also_busy = second.service.inspections.acquire_many(4).await?;
-    starter.follow_crawl(key).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
     let status = starter.crawl_status(key).await?;
     assert_eq!((status.ready_captures, status.ready_last_known), (2, true));
     Ok(())
