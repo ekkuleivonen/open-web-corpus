@@ -2385,6 +2385,18 @@ for (const event of [
   });
 }
 
+test("a repeated completion after a stall and a later ready count cannot wake the Agent twice", async (t) => {
+  const { emit, update, accepted, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update();
+  assert.equal(prompts.length, 2);
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update(makeCrawlStatus({ state: "finished", ready_captures: 12 }));
+  await emit(accepted);
+  await update();
+  assert.equal(prompts.length, 2);
+});
+
 for (const lastKnown of [false, true]) {
   test(`stalled indexing after end note wakes agent with partial-indexing note (last known ${lastKnown})`, async (t) => {
     const ui = await mountAgentWorkspace(t, {

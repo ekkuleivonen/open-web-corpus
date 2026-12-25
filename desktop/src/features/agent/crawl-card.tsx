@@ -253,7 +253,7 @@ export function CrawlStatusCard({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {onToggleWatch && item.crawlKey && (item.watch === "watching" || item.watch === "off") && (
+          {onToggleWatch && item.crawlKey && item.watch !== "none" && (
             <Button
               type="button"
               size="xs"

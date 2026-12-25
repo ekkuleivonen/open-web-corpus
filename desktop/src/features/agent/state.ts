@@ -843,7 +843,7 @@ export function toggleAgentCrawlWatch(tab: AgentTab, itemId: string): AgentTab {
   const items = tab.items.map((item) => {
     if (item.kind !== "crawl-status" || item.id !== itemId) return item;
     if (item.state !== "accepted" || !item.crawlKey) return item;
-    if (item.watch !== "watching" && item.watch !== "off") return item;
+    if (item.watch === "none") return item;
     changed = true;
     return { ...item, watch: item.watch === "watching" ? ("off" as const) : ("watching" as const) };
   });
@@ -1500,6 +1500,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
 
           const crawlState = parsed.state === "finished" ? "finished" : "accepted";
           const crawlKey = stringField(parsed, "crawl");
+          if (existing?.kind === "crawl-status" && crawlKey && existing.crawlKey === crawlKey) return tab;
           const watch: CrawlWatchState =
             crawlState === "accepted" && crawlKey
               ? existing?.kind === "crawl-status" && existing.watch !== "none"

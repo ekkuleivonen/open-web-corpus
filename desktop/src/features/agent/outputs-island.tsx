@@ -64,7 +64,7 @@ function CrawlOutputRow({
     entry.state === "accepted" && (live === undefined || (live !== null && isCrawlActiveStatus(live)));
   const label = entry.crawlKey ?? entry.pattern;
   const canToggleWatch =
-    isActive && Boolean(entry.crawlKey) && (entry.watch === "watching" || entry.watch === "off");
+    isActive && Boolean(entry.crawlKey) && entry.watch !== "none";
   const watching = entry.watch === "watching";
 
   let tone: "info" | "success" | "error" = "info";
