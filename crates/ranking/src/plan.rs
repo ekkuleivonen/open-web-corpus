@@ -3,7 +3,8 @@ use crate::{ARCHIVE_SHARE, HIGHEST_STEP, Job, Offer, Weight};
 const COPIES: usize = 3;
 const SMALLEST_TOTAL: u64 = 1 << 20;
 const TABLE_LIMIT_BITS: u32 = 16;
-const TABLE_LIMIT: u128 = 4 << TABLE_LIMIT_BITS;
+const TABLE_LIMIT: u128 = 8 << TABLE_LIMIT_BITS;
+const SLOW_DISK: u128 = 8;
 
 const FULL_COPY: u8 = 2;
 const PART: u8 = 1;
@@ -44,16 +45,21 @@ impl Plan {
                 .filter(move |&i| offers[i].step() == step)
         };
         let disk = |i: usize| u128::from(offers[i].storage);
-        let served = |i: usize| u128::from(offers[i].weight(Job::Index));
+        let link = |i: usize| u128::from(offers[i].link());
+        let speed = |i: usize| u128::from(offers[i].table_speed());
+        let slowed = |i: usize, weight: u128| match offers[i].slow_disk {
+            true => weight.div_ceil(SLOW_DISK),
+            false => weight,
+        };
         let mut fit = vec![0; offers.len()];
         for step in 0..=HIGHEST_STEP {
             let amount = at_step(step).map(disk).sum::<u128>() * 4 / 5;
-            let peers = at_step(step).map(|i| (i, served(i), disk(i) * 9 / 10));
+            let peers = at_step(step).map(|i| (i, slowed(i, speed(i)), disk(i) * 9 / 10));
             for (i, tables) in share_out(amount, peers.collect()) {
                 fit[i] = tables;
             }
         }
-        let most = |i: usize, limit: u128| (served(i) * limit) >> TABLE_LIMIT_BITS;
+        let most = |i: usize, limit: u128| (speed(i) * limit) >> TABLE_LIMIT_BITS;
         let tables = |i: usize, limit: u128| fit[i].min(most(i, limit)) * 4 / 5;
         let mut limit = TABLE_LIMIT;
         while staying
@@ -72,7 +78,8 @@ impl Plan {
                     .map(|i| {
                         let tables = tables(i, limit);
                         let room = [disk(i) * 4 / 5 - tables, tables][job];
-                        (i, room, room.min(one[job]))
+                        let weight = [room, slowed(i, room)][job] * link(i);
+                        (i, weight, room.min(one[job]))
                     })
                     .collect();
                 let amount = left.min(peers.iter().map(|&(_, _, most)| most).sum());

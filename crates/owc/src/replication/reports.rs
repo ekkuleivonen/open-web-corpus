@@ -504,6 +504,8 @@ impl Replication {
                         holds_index: report.holds(HOLDS_INDEX),
                         not_ready: report.not_ready(),
                         data_centre: report.data_centre(),
+                        connection: None,
+                        slow_disk: false,
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })

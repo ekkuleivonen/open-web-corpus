@@ -1757,6 +1757,8 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
             total_step: None,
             no_answer: false,
             data_centre: false,
+            connection: None,
+            slow_disk: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -2510,6 +2512,8 @@ async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
                 not_ready: Vec::new(),
                 no_answer: false,
                 data_centre: false,
+                connection: None,
+                slow_disk: false,
             }
         });
         keep.refresh(offers.collect());
