@@ -24,6 +24,7 @@ pub(crate) struct Clock {
     wall: Duration,
     steady: Duration,
     confirmed: Option<(Duration, Duration)>,
+    difference: i64,
     rechecking: bool,
     reports: Duration,
     generation: u64,
@@ -33,11 +34,20 @@ pub(crate) struct Clock {
 
 impl Default for Clock {
     fn default() -> Self {
-        let wall = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        Self::at(
+            SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default(),
+            steady_time(),
+        )
+    }
+}
+
+impl Clock {
+    pub(crate) fn at(wall: Duration, steady: Duration) -> Self {
         Self {
             wall,
-            steady: steady_time(),
+            steady,
             confirmed: None,
+            difference: 0,
             rechecking: false,
             reports: wall,
             generation: 0,
@@ -45,10 +55,18 @@ impl Default for Clock {
             slept: Duration::ZERO,
         }
     }
-}
 
-impl Clock {
-    fn read(&mut self, wall: Duration, steady: Duration) -> bool {
+    pub(crate) fn times(&self) -> (Duration, Duration) {
+        (self.steady, self.wall)
+    }
+
+    pub(crate) fn true_time(&self) -> Option<Duration> {
+        let (wall, steady) = self.confirmed?;
+        let now = wall + self.steady.saturating_sub(steady);
+        Some(without(now, self.difference))
+    }
+
+    pub(crate) fn read(&mut self, wall: Duration, steady: Duration) -> bool {
         let elapsed = steady.saturating_sub(self.steady);
         let expected = self.reports + elapsed;
         let limit = Duration::from_secs(owc_browser::CLOCK_LIMIT);
@@ -76,13 +94,22 @@ impl Clock {
 
     pub(crate) fn checked(&mut self, difference: i64) {
         self.confirmed = Some((self.wall, self.steady));
+        self.difference = difference;
         self.rechecking = false;
-        self.reports = if difference > 0 {
+        self.reports = if difference.unsigned_abs() <= owc_browser::CLOCK_LIMIT {
             self.wall
-                .saturating_sub(Duration::from_secs(difference as u64))
         } else {
-            self.wall + Duration::from_secs(difference.unsigned_abs())
+            without(self.wall, difference)
         };
+    }
+}
+
+fn without(time: Duration, difference: i64) -> Duration {
+    let seconds = Duration::from_secs(difference.unsigned_abs());
+    if difference > 0 {
+        time.saturating_sub(seconds)
+    } else {
+        time + seconds
     }
 }
 
@@ -150,11 +177,11 @@ impl Replication {
             return;
         }
         let confirmed = check.clock_difference.is_some();
-        if confirmed {
+        if let Some(difference) = check.clock_difference {
             if check.clock_problem.is_none() {
                 check.clock_difference = None;
             }
-            clock.checked(check.clock_difference.unwrap_or_default());
+            clock.checked(difference);
         } else {
             let previous = self.browser.borrow();
             if retry && previous.complete() && check.page.is_none() && !check.sandbox_blocked {
@@ -376,6 +403,29 @@ mod tests {
             true,
         );
         assert!(peer.renders_pages());
+    }
+
+    #[tokio::test]
+    async fn a_clock_a_few_minutes_out_is_allowed_but_its_difference_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = crate::discovery::Discovery::with_builder(
+            dir.path(),
+            crate::network::Network::new(None).unwrap(),
+            iroh::Endpoint::builder(iroh::endpoint::presets::Minimal),
+        )
+        .await
+        .unwrap();
+        let check = BrowserCheck {
+            page: Some("http://localhost/".into()),
+            clock_difference: Some(-240),
+            ..Default::default()
+        };
+        peer.replication.finish_check(0, check, false);
+        assert!(peer.replication.renders_pages());
+        let clock = peer.replication.read_clock();
+        assert_eq!(clock.reports, clock.wall);
+        let ahead = clock.true_time().unwrap().as_secs() - clock.wall.as_secs();
+        assert!((239..=241).contains(&ahead), "{ahead}");
     }
 
     #[test]

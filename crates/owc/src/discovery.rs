@@ -243,6 +243,10 @@ impl Discovery {
         self.solo
     }
 
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        self.router.endpoint()
+    }
+
     pub fn invite(&self) -> String {
         self.network.invite(self.router.endpoint())
     }
@@ -282,6 +286,7 @@ impl Discovery {
             moving: self.moving.lock().unwrap().clone(),
             damaged_files: vec![],
             connections: BTreeMap::new(),
+            uptime: self.replication.uptime.lock().unwrap().info(),
         }
     }
 
@@ -294,6 +299,7 @@ impl Discovery {
     }
 
     pub async fn shutdown(&self) {
+        self.save_uptime().await;
         self.replication.live_bytes.close();
         let _ = self.router.shutdown().await;
         self.replication.save_board(true);

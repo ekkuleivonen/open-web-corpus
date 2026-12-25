@@ -13,7 +13,8 @@ use owc::format::start_command_hint;
 use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{
-    BrowserCheck, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, ViewInfo,
+    BrowserCheck, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, TimeOn, Uptime,
+    ViewInfo,
 };
 use serde_json::{Map, Value, json};
 
@@ -508,6 +509,37 @@ fn version_line(peer_version: Option<&str>) -> String {
     }
 }
 
+fn uptime_line(uptime: Option<Uptime>) -> String {
+    let Some(uptime) = uptime else {
+        return "not known yet".into();
+    };
+    let percent =
+        |time: TimeOn| time.on_seconds * 100 / (time.on_seconds + time.off_seconds).max(1);
+    let since = chrono::DateTime::from_timestamp(uptime.since_seconds as i64, 0)
+        .unwrap_or_default()
+        .date_naive();
+    format!(
+        "{}% over 7 days, {}% over 30 days, recorded since {since}",
+        percent(uptime.last_7_days),
+        percent(uptime.last_30_days),
+    )
+}
+
+fn uptime_json(uptime: Uptime) -> Value {
+    let time = |time: TimeOn| {
+        json!({
+            "share": time.share(),
+            "onSeconds": time.on_seconds,
+            "offSeconds": time.off_seconds,
+        })
+    };
+    json!({
+        "sinceSeconds": uptime.since_seconds,
+        "last7Days": time(uptime.last_7_days),
+        "last30Days": time(uptime.last_30_days),
+    })
+}
+
 fn describe_status(
     info: &StatusInfo,
     update: Option<&owc_update::ReleaseInfo>,
@@ -564,6 +596,9 @@ fn describe_status(
         format!("  Fetching:      {}", fetching),
         format!("  Active crawls: {}", info.active_crawls),
     ]);
+    if !info.is_solo() {
+        peer_lines.push(format!("  Uptime:        {}", uptime_line(info.uptime)));
+    }
     for (site, file) in &info.damaged_files {
         peer_lines.push(theme.warn(if site.is_empty() {
             format!("  Damaged file: {file}")
@@ -932,6 +967,7 @@ pub async fn status(
         "boardPeers": status.as_ref().map(|s| s.board_peers),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
         "connections": status.as_ref().map(|s| &s.connections),
+        "uptime": status.as_ref().and_then(|s| s.uptime).map(uptime_json),
     });
     Ok(StatusOutput::Running(result.to_string()))
 }
@@ -1280,6 +1316,7 @@ mod tests {
             moving: None,
             damaged_files: vec![],
             connections,
+            uptime: None,
         }
     }
 
@@ -1360,6 +1397,36 @@ mod tests {
         let text = describe_status(&info, None, false, &Theme::plain());
         assert!(text.contains("Complete:      yes"));
         assert!(text.contains("waiting for memory"));
+    }
+
+    #[test]
+    fn status_shows_uptime_in_one_line_and_never_rounds_it_up() {
+        let mut info = sample_status(1, 0, 0);
+        let line = |info: &StatusInfo| {
+            let text = describe_status(info, None, false, &Theme::plain());
+            let lines: Vec<_> = text.lines().filter(|l| l.contains("Uptime:")).collect();
+            assert!(lines.len() < 2, "{text}");
+            lines.first().map(|line| line.trim().to_owned())
+        };
+        assert_eq!(line(&info).unwrap(), "Uptime:        not known yet");
+        let time = |on_seconds, off_seconds| owc_control::TimeOn {
+            on_seconds,
+            off_seconds,
+        };
+        let mut uptime = owc_control::Uptime {
+            since_seconds: 1_800_000_000,
+            last_7_days: time(604_799, 1),
+            last_30_days: time(3, 1),
+        };
+        info.uptime = Some(uptime);
+        let shown = "Uptime:        99% over 7 days, 75% over 30 days, recorded since 2027-01-15";
+        assert_eq!(line(&info).unwrap(), shown);
+        assert_eq!(super::uptime_json(uptime)["last30Days"]["share"], 0.75);
+        uptime.last_30_days = time(29, 71);
+        info.uptime = Some(uptime);
+        assert!(line(&info).unwrap().contains(", 29% over 30 days"));
+        info.solo = Some(true);
+        assert_eq!(line(&info), None);
     }
 
     #[test]

@@ -174,6 +174,34 @@ pub struct StatusInfo {
     #[n(21)]
     #[cbor(default)]
     pub damaged_files: Vec<(String, String)>,
+    #[n(22)]
+    pub uptime: Option<Uptime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct Uptime {
+    #[n(0)]
+    pub since_seconds: u64,
+    #[n(1)]
+    pub last_7_days: TimeOn,
+    #[n(2)]
+    pub last_30_days: TimeOn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct TimeOn {
+    #[n(0)]
+    pub on_seconds: u64,
+    #[n(1)]
+    pub off_seconds: u64,
+}
+
+impl TimeOn {
+    pub fn share(&self) -> f64 {
+        self.on_seconds as f64 / (self.on_seconds + self.off_seconds).max(1) as f64
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize)]

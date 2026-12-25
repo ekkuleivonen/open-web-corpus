@@ -95,7 +95,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 |---|---|---|---|---|
 | R1 | Running since | Peers that have run for long tend to keep running | On start | Partly: others can note when they first reached it |
 | R2 | First seen in this network | Don’t lean on a newcomer yet | Never | Yes: others saw its fleet binding arrive |
-| R3 | Share of time running over 24 hours, 7 days and 30 days | How many copies its files need | Daily | Partly, by contacting it now and then |
+| R3 | Share of time on over 24 hours, 7 days and 30 days | How many copies its files need | Daily | Partly, by contacting it now and then |
 | R4 | Hours of the day it usually runs | Choose holders whose hours cover each other | Weekly | Partly, as for R3 |
 | R5 | Restarts and crashes in the last week | A flaky computer | Daily | No |
 | R6 | Laptop or always-on; battery or mains | How likely it is to stop soon | On change | No |
@@ -109,6 +109,23 @@ These are candidates for the peer report, not a proposal to collect everything.
 | R14 | Clock offset | How far to trust its timestamps | Daily | Yes, by comparing clocks |
 | R15 | Software version | Which behaviour to expect | On upgrade | No |
 | R16 | Parser version | Who can build or answer for which parsed index | On upgrade | Yes: it refuses a capture for another version |
+
+#### The uptime record
+
+Each peer keeps its own [uptime record](../glossary.md) for R3. For now only its owner sees it. It is not in the peer report, on the board or in any ranking.
+
+- **It starts when the peer creates or joins the network**, even if it is first run later. Earlier time counts as neither on nor off. An existing peer starts its record when it upgrades. A peer that joins another network gets a new folder and so a new record. A peer in solo mode keeps none.
+- **Once a minute the peer checks whether it is on.** It is on if its home relay is connected or a neighbour has an active connection. Iroh drops a connection that has been silent for about 30 seconds. The check sends no traffic of its own.
+- **With `OWC_DIRECT_ONLY=1` only a neighbour counts.** A peer alone there counts as off, even if it has internet. We accept that.
+- **Sleep counts as off.** The peer uses a clock that ignores corrections and keeps running during sleep. More than two minutes between two checks is off. A sleep shorter than that can count as on.
+- **The clock check gives the time off its length.** The peer keeps the difference it measured, even one small enough to allow. Correcting the clock by a few minutes then adds no time off. Each start keeps its own gap, with its length by the computer’s clock and whether it was an update. Until the time is confirmed, new time waits in the file and the peer gives no uptime at all, so an old figure is never taken for a new one.
+- **Two confirmed times fix the total.** If the peer started several times between them, any difference from the computer’s clock goes to the latest gap that was not an update, then to the earlier ones. The total is then right. If someone also corrected the clock in between, time off can end up in the wrong one of those gaps.
+- **Before the first confirmed time the computer’s clock has to do.** A clock that is wrong but left alone does no harm. If it is corrected while the peer is off, before the peer has saved a confirmed time, the correction counts as time off or hides some. Nothing on the computer can tell the two apart.
+- **A restart for an update counts as on for up to two minutes.** The peer recognises one by its new version. A longer one is off in full, and so is any other restart.
+- **It is saved at every start, every five minutes and on a clean stop**, which includes stopping for an update. After a crash, the time since the last save counts as off.
+- **A damaged file is set aside and the record starts again.** A file that cannot be read, for example because of its permissions, is left as it is. The peer then shows no uptime and saves none until a restart can read it.
+
+`uptime.json` holds the last 30 days as a list of stretches in order, in seconds. A positive number is time on and a negative one is time off. Beside it are when the record began, up to when it is confirmed, the computer’s clock at the last check, the starts still waiting for a confirmed time and the version that wrote it. A hash is saved with them to show damage. Two neighbouring stretches of under a minute are joined to the ones beside them, which keeps the totals and moves time by less than a minute. A computer that sleeps twice a day has about 120 stretches, under 1 KiB. If the internet came and went every minute for 30 days, the file would be about 150 KiB. What waits for a confirmed time is limited to 5,000 entries. Beyond that the oldest are joined: their totals stay right, but not the order within them, and an update among them counts as off. The file then always stays small enough to read back.
 
 ### What it holds now
 Use `owc status` to check the local peer. Not everything it shows is posted on the board.
