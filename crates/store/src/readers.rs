@@ -46,6 +46,12 @@ impl Damage {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum BuildError {
+    Segment(String),
+    Store(String),
+}
+
 #[derive(Debug, Default)]
 struct State {
     last: u64,
@@ -54,7 +60,7 @@ struct State {
     wake: Option<Sender<()>>,
     waiting_on: Option<u64>,
     paused: bool,
-    build_error: Option<String>,
+    build_error: Option<BuildError>,
     publication: u64,
     text: Option<Result<TextView, String>>,
     text_suspect: bool,
@@ -153,7 +159,7 @@ impl Readers {
         (state.active.is_empty() && state.pinned.is_empty()).then(work)
     }
 
-    pub(crate) fn set_build_error(&self, error: Option<String>) {
+    pub(crate) fn set_build_error(&self, error: Option<BuildError>) {
         let mut state = self.state();
         if state.build_error != error {
             state.build_error = error;
@@ -173,7 +179,7 @@ impl Readers {
     ) -> std::io::Result<T> {
         loop {
             let before = self.state().publication;
-            self.check_rows().map_err(std::io::Error::other)?;
+            self.check_all_rows().map_err(std::io::Error::other)?;
             if let Some(value) = read()? {
                 return Ok(value);
             }
@@ -221,8 +227,17 @@ impl Readers {
     }
 
     pub fn check_rows(&self) -> Result<(), String> {
+        if let Some(BuildError::Store(error)) = &self.state().build_error {
+            return Err(format!("could not build parsed rows: {error}"));
+        }
+        Ok(())
+    }
+
+    pub fn check_all_rows(&self) -> Result<(), String> {
         match &self.state().build_error {
-            Some(error) => Err(format!("could not build parsed rows: {error}")),
+            Some(BuildError::Store(error) | BuildError::Segment(error)) => {
+                Err(format!("could not build parsed rows: {error}"))
+            }
             None => Ok(()),
         }
     }

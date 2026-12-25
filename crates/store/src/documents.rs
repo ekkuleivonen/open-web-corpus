@@ -179,7 +179,7 @@ impl TextBatches {
             return Ok(());
         }
         let reached = self.next_sequence.checked_sub(1) == Some(self.stop_at);
-        let ended = self.allow_missing_text || !self.whole || self.source.read()?.is_none();
+        let ended = !self.whole || self.source.read()?.is_none();
         if !reached || !ended {
             return Err(damage(format!(
                 "{} does not hold the captures its name says",

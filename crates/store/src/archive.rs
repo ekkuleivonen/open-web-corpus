@@ -690,6 +690,10 @@ impl Records {
             }
             Err(error) => return Err(error),
         };
+        self.cursor.offset = self.reader.stream_position()?;
+        if let Some(stored) = &row {
+            self.cursor.hash.update(stored.capture_id);
+        }
         self.cursor.next += 1;
         Ok(row)
     }

@@ -34,7 +34,7 @@ use url::Url;
 use crate::archive::{Bodies, Cursor, Records};
 use crate::chunk::{IndexChunk, index_chunks_in};
 use crate::parsed::Index;
-use crate::readers::Readers;
+use crate::readers::{BuildError, Readers};
 use crate::record::CaptureRecord;
 use crate::segment::Segment;
 use crate::store::{Stored, segments_on_disk};
@@ -779,7 +779,8 @@ impl Builder {
                             .record(&segment.site, &root, crate::Stamp::of(&meta));
                     }
                     self.failed.insert(root);
-                    self.readers.published();
+                    self.readers
+                        .set_build_error(Some(BuildError::Segment(error.to_string())));
                     report(error);
                 }
             }
@@ -864,7 +865,8 @@ impl Builder {
                         .damage
                         .record(&segment.site, &archive.path, stamp);
                 }
-                self.readers.published();
+                self.readers
+                    .set_build_error(Some(BuildError::Segment(error.to_string())));
                 report(error);
             }
             return Ok(true);
@@ -995,13 +997,17 @@ impl RowsBuilder {
                 match builder.pass(&stopping, &mut report) {
                     Ok(true) => continue,
                     Ok(false) => {
-                        builder.readers.set_build_error(None);
+                        if builder.failed.is_empty() {
+                            builder.readers.set_build_error(None);
+                        }
                     }
                     Err(error) => {
                         if stopping.load(Ordering::Relaxed) {
                             return;
                         }
-                        builder.readers.set_build_error(Some(error.to_string()));
+                        builder
+                            .readers
+                            .set_build_error(Some(BuildError::Store(error.to_string())));
                         report(error);
                     }
                 }
