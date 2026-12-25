@@ -42,6 +42,17 @@ const MAX_ATTEMPTS: u64 = 16;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
 
+fn waiting_for_fetcher(count: usize, short: usize, available: u64) -> Waiting {
+    if count > 0 && short == count {
+        Waiting::Memory {
+            needed: super::crawl::FETCH_MEMORY,
+            available,
+        }
+    } else {
+        Waiting::Fetcher
+    }
+}
+
 enum Fetcher {
     Own(usize),
     Peer(OwnedSemaphorePermit, ConnectionRef, SendStream, RecvStream),
@@ -113,6 +124,7 @@ impl Crawl {
 #[derive(Serialize, Deserialize)]
 enum Event {
     Update(Update),
+    Waiting(Waiting),
     End(Result<Report, String>),
 }
 
@@ -273,7 +285,11 @@ impl Replication {
                     .await
             };
             match result {
-                Err(error) if !accepted => last = error,
+                Err(error) if !accepted => {
+                    if !last.is::<Waiting>() {
+                        last = error;
+                    }
+                }
                 result => return result,
             }
         }
@@ -338,6 +354,7 @@ impl Replication {
                     }
                     progress.update(update).await?;
                 }
+                Event::Waiting(reason) => return Err(reason.into()),
                 Event::End(result) => {
                     let report = result.map_err(anyhow::Error::msg)?;
                     ensure!(
@@ -358,7 +375,14 @@ impl Replication {
                 .await
         }
         .await;
-        send(&mut tx, Event::End(result.map_err(|e| e.to_string()))).await?;
+        let event = match result {
+            Err(error) => match error.downcast::<Waiting>() {
+                Ok(reason) => Event::Waiting(reason),
+                Err(error) => Event::End(Err(error.to_string())),
+            },
+            Ok(report) => Event::End(Ok(report)),
+        };
+        send(&mut tx, event).await?;
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
@@ -843,7 +867,7 @@ impl Replication {
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let mut board = self.keep.board_view();
-        let mut last = anyhow::Error::new(Waiting::Fetcher);
+        let mut last = anyhow::anyhow!("no fetcher available");
         let visit_started = Instant::now();
         let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
         let mut failed_peers: HashSet<EndpointId> = HashSet::new();
@@ -1013,20 +1037,13 @@ impl Replication {
                         failed_peers.insert(id);
                         job.attempt += 1;
                         if job.attempt >= MAX_ATTEMPTS {
-                            return Err(last);
+                            return Err(last.context(waiting_for_fetcher(count, short, available)));
                         }
                     }
                 }
             }
-            if count > 0 && short == count {
-                return Err(Waiting::Memory {
-                    needed: super::crawl::FETCH_MEMORY,
-                    available,
-                }
-                .into());
-            }
             if !busy || visit_started.elapsed() >= max_busy_wait || job.attempt >= MAX_ATTEMPTS {
-                return Err(last);
+                return Err(last.context(waiting_for_fetcher(count, short, available)));
             }
             let remaining = max_busy_wait.saturating_sub(visit_started.elapsed());
             tokio::select! {
@@ -1040,7 +1057,7 @@ impl Replication {
                 _ = tokio::time::sleep(backoff.min(remaining)) => {
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                     if visit_started.elapsed() >= max_busy_wait {
-                        return Err(last);
+                        return Err(last.context(waiting_for_fetcher(count, short, available)));
                     }
                 }
             }

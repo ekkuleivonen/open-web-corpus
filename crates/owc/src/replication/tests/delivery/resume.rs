@@ -298,8 +298,8 @@ async fn an_ended_crawl_reaches_a_returning_dispatcher_then_a_new_higher_rank() 
 }
 
 struct World {
-    peers: Vec<Peer>,
     stores: Vec<(Arc<CrawlStore>, RowsBuilder)>,
+    peers: Vec<Peer>,
     board: Vec<owc_ranking::Offer<String>>,
     server: TestServer,
 }
@@ -1403,4 +1403,63 @@ async fn a_remote_crawl_stays_queryable_after_the_client_leaves_and_the_starter_
         anyhow::Ok(())
     };
     tokio::select! { _ = dispatcher.service.run() => unreachable!(), r = timeout(Duration::from_secs(25), check) => r? }
+}
+
+#[tokio::test]
+async fn a_redirect_reports_the_destination_dispatchers_memory_shortage() -> Result<()> {
+    let world = World::new().await?;
+    let dest = world.peer(world.keep().dispatchers("other.test")[0]);
+    let start = world.peer(world.keep().dispatchers("status.test")[0]);
+    assert_ne!(start.id(), dest.id());
+    dest.service.keep.refresh(offers(&[dest.id()]));
+    Limits {
+        memory_bytes: Some(512 << 20),
+        ..Default::default()
+    }
+    .save(dest.dir.path())?;
+    let request = CrawlRequest {
+        pattern: Pattern::parse("http://*.test/*")?,
+        from: Some(world.server.url("status.test/redirect/other-site")),
+        limit: 2,
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let starter = &world.peers[0].service;
+        let error = starter.register(&request, tx).await.unwrap_err();
+        let name = saved_name(&mut rx, "status.test").await?;
+        let status = starter.crawl_status(&format!("status.test/{name}")).await?;
+        assert_eq!(
+            status.reason.as_deref(),
+            Some("waiting for memory (1152 MiB needed, 512 MiB available to fetch)"),
+            "{error:#}"
+        );
+        Ok(())
+    };
+    tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(20),work)=>r?}
+}
+
+#[tokio::test]
+async fn a_silent_fetcher_and_a_shortage_do_not_confirm_a_wait_for_memory() -> Result<()> {
+    let [first, _middle, last] = dispatchers().await?;
+    let server = TestServer::start().await;
+    let (_store, _rows) = enable(&first, &server)?;
+    Limits {
+        memory_bytes: Some(512 << 20),
+        ..Default::default()
+    }
+    .save(first.dir.path())?;
+    last.router.shutdown().await?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let request = request(&server)?;
+    let work = async {
+        let error = first.service.register(&request, tx).await.unwrap_err();
+        assert_eq!(error.to_string(), "waiting for a fetcher");
+        let key = format!("{SITE}/{}", saved_name(&mut rx, SITE).await?);
+        assert_eq!(
+            first.service.crawl_status(&key).await?.reason.as_deref(),
+            Some("waiting for a fetcher")
+        );
+        Ok(())
+    };
+    tokio::select! { _=first.service.run()=>unreachable!(), r=timeout(Duration::from_secs(20),work)=>r? }
 }
