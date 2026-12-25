@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "owc"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "anstream",
  "anstyle",
@@ -5079,14 +5079,14 @@ dependencies = [
 
 [[package]]
 name = "owc-address"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-ai"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "agent-client-protocol",
  "owc-control",
@@ -5098,14 +5098,14 @@ dependencies = [
 
 [[package]]
 name = "owc-body"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "owc-browser"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "anyhow",
  "chromiumoxide",
@@ -5125,7 +5125,7 @@ dependencies = [
 
 [[package]]
 name = "owc-control"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "minicbor",
  "serde",
@@ -5136,7 +5136,7 @@ dependencies = [
 
 [[package]]
 name = "owc-crawl"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "anyhow",
  "blake3",
@@ -5157,7 +5157,7 @@ dependencies = [
 
 [[package]]
 name = "owc-fetcher"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "bytes",
  "html5ever",
@@ -5177,7 +5177,7 @@ dependencies = [
 
 [[package]]
 name = "owc-flagger"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "owc-parse",
  "serde_json",
@@ -5186,7 +5186,7 @@ dependencies = [
 
 [[package]]
 name = "owc-keys"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "iroh-base",
  "serde",
@@ -5195,7 +5195,7 @@ dependencies = [
 
 [[package]]
 name = "owc-logs"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -5206,7 +5206,7 @@ dependencies = [
 
 [[package]]
 name = "owc-parse"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "encoding_rs",
  "html5ever",
@@ -5221,7 +5221,7 @@ dependencies = [
 
 [[package]]
 name = "owc-query"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "async-trait",
  "cssparser",
@@ -5255,14 +5255,14 @@ dependencies = [
 
 [[package]]
 name = "owc-ranking"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "owc-store"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "arrow-array",
  "arrow-cast",
@@ -5298,7 +5298,7 @@ dependencies = [
 
 [[package]]
 name = "owc-update"
-version = "0.1.27"
+version = "0.1.28"
 dependencies = [
  "anyhow",
  "flate2",
