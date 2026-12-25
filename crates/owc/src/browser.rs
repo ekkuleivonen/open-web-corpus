@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use owc_browser::{Browsers, DidNotStart, SandboxUnavailable, pin};
 use owc_control::BrowserCheck;
@@ -8,13 +8,27 @@ use crate::replication::Replication;
 
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 const SANDBOX_LONGEST_WAIT: Duration = Duration::from_secs(15);
-const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+
+fn steady_time() -> Duration {
+    use rustix::time::{ClockId, clock_gettime};
+    #[cfg(target_os = "linux")]
+    let clock = ClockId::Boottime;
+    #[cfg(not(target_os = "linux"))]
+    let clock = ClockId::Monotonic;
+    let time = clock_gettime(clock);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
 
 pub(crate) struct Clock {
     wall: Duration,
-    steady: Instant,
+    steady: Duration,
+    confirmed: Option<(Duration, Duration)>,
+    rechecking: bool,
     reports: Duration,
     generation: u64,
+    #[cfg(test)]
+    pub(crate) slept: Duration,
 }
 
 impl Default for Clock {
@@ -22,27 +36,35 @@ impl Default for Clock {
         let wall = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
         Self {
             wall,
-            steady: Instant::now(),
+            steady: steady_time(),
+            confirmed: None,
+            rechecking: false,
             reports: wall,
             generation: 0,
+            #[cfg(test)]
+            slept: Duration::ZERO,
         }
     }
 }
 
 impl Clock {
-    fn read(&mut self, wall: Duration, steady: Instant) -> bool {
-        let elapsed = steady.duration_since(self.steady);
+    fn read(&mut self, wall: Duration, steady: Duration) -> bool {
+        let elapsed = steady.saturating_sub(self.steady);
         let expected = self.reports + elapsed;
         let limit = Duration::from_secs(owc_browser::CLOCK_LIMIT);
         let corrected =
             self.wall.abs_diff(self.reports) > limit && wall.abs_diff(expected) <= limit;
-        let jumped = corrected
-            || wall.abs_diff(self.wall + elapsed) > Duration::from_secs(5)
-            || elapsed > Duration::from_secs(120);
+        let drifted = !self.rechecking
+            && self.confirmed.is_some_and(|(then, start)| {
+                wall.abs_diff(then + steady.saturating_sub(start)) > Duration::from_secs(60)
+            });
+        let jumped =
+            corrected || drifted || wall.abs_diff(self.wall + elapsed) > Duration::from_secs(5);
         if jumped {
             self.generation += 1;
+            self.rechecking = true;
         }
-        self.reports = if jumped || self.wall != self.reports {
+        self.reports = if self.rechecking || self.wall != self.reports {
             expected
         } else {
             wall
@@ -52,7 +74,9 @@ impl Clock {
         jumped
     }
 
-    fn checked(&mut self, difference: i64) {
+    pub(crate) fn checked(&mut self, difference: i64) {
+        self.confirmed = Some((self.wall, self.steady));
+        self.rechecking = false;
         self.reports = if difference > 0 {
             self.wall
                 .saturating_sub(Duration::from_secs(difference as u64))
@@ -90,10 +114,11 @@ fn clock_problem(seconds: i64) -> Option<String> {
 impl Replication {
     pub(crate) fn read_clock(&self) -> std::sync::MutexGuard<'_, Clock> {
         let mut clock = self.clock.lock().unwrap();
-        if clock.read(
-            SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default(),
-            Instant::now(),
-        ) {
+        let wall = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let steady = steady_time();
+        #[cfg(test)]
+        let (wall, steady) = (wall + clock.slept, steady + clock.slept);
+        if clock.read(wall, steady) {
             self.browser.send_modify(|check| {
                 check.clock_difference =
                     Some(clock.wall.as_secs() as i64 - clock.reports.as_secs() as i64);
@@ -118,17 +143,40 @@ impl Replication {
         self.read_clock().reports
     }
 
-    fn finish_check(&self, generation: u64, check: BrowserCheck) {
+    pub(crate) fn time_confirmed(&self) -> bool {
+        self.clock.lock().unwrap().confirmed.is_some()
+    }
+
+    fn finish_check(&self, generation: u64, mut check: BrowserCheck) {
         let mut clock = self.read_clock();
         if generation != clock.generation {
             return;
         }
-        if check.page.is_some() {
+        let confirmed = check.clock_difference.is_some();
+        if confirmed {
+            if check.clock_problem.is_none() {
+                check.clock_difference = None;
+            }
             clock.checked(check.clock_difference.unwrap_or_default());
+        } else {
+            let previous = self.browser.borrow();
+            if clock.rechecking {
+                check.clock_problem.get_or_insert_with(|| {
+                    "This computer's clock has changed. The time could not be checked. This peer will try again within a minute.".into()
+                });
+                check.clock_difference = previous.clock_difference;
+            } else if previous.clock_difference.is_some() {
+                check.clock_problem.clone_from(&previous.clock_problem);
+                check.clock_difference = previous.clock_difference;
+            }
         }
+        let complete = check.complete();
         let old = self.browser.send_replace(check);
         drop(clock);
-        if old.complete() != self.renders_pages() || old.clock_problem.is_some() {
+        if confirmed {
+            self.expire_reports();
+        }
+        if old.complete() != complete || old.clock_problem.is_some() {
             self.revise_report();
         }
     }
@@ -180,6 +228,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
             checked_at,
             ..Default::default()
         };
+        let mut cap = LONGEST_WAIT;
         match result {
             Ok(proof) => {
                 tracing::info!(page = %proof.page, browser = %proof.browser, "browser checked");
@@ -194,7 +243,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.browser = Some(proof.browser);
                 check.sandbox_blocked = false;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
-                check.clock_difference = check.clock_problem.as_ref().map(|_| difference);
+                check.clock_difference = proof.clock_difference;
                 replication.finish_check(generation, check);
                 match browsers.remove_unused().await {
                     Ok(removed) => {
@@ -206,8 +255,11 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                         tracing::warn!(error = format!("{error:#}"), "browser cleanup failed");
                     }
                 }
-                wait = FIRST_WAIT;
-                recheck.notified().await;
+                if proof.clock_difference.is_some() {
+                    wait = FIRST_WAIT;
+                    recheck.notified().await;
+                    continue;
+                }
             }
             Err(error) => {
                 let is_sandbox = error.is::<SandboxUnavailable>();
@@ -218,11 +270,9 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 } else {
                     format!("{error:#}")
                 };
-                let cap = if is_sandbox {
-                    SANDBOX_LONGEST_WAIT
-                } else {
-                    LONGEST_WAIT
-                };
+                if is_sandbox {
+                    cap = SANDBOX_LONGEST_WAIT;
+                }
                 let delay = wait.min(cap);
                 tracing::warn!(
                     problem = %problem,
@@ -238,15 +288,12 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.sandbox_blocked = is_sandbox;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
                 replication.finish_check(generation, check);
-                tokio::select! {
-                    _ = recheck.notified() => {
-                        wait = FIRST_WAIT;
-                    }
-                    _ = tokio::time::sleep(delay) => {
-                        wait = (delay * 2).min(cap);
-                    }
-                }
             }
+        }
+        let delay = wait.min(cap);
+        tokio::select! {
+            _ = recheck.notified() => wait = FIRST_WAIT,
+            _ = tokio::time::sleep(delay) => wait = (delay * 2).min(cap),
         }
     }
 }
@@ -278,15 +325,63 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_missing_date_cannot_clear_a_confirmed_clock_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = crate::discovery::Discovery::with_builder(
+            dir.path(),
+            crate::network::Network::new(None).unwrap(),
+            iroh::Endpoint::builder(iroh::endpoint::presets::Minimal),
+        )
+        .await
+        .unwrap();
+        let peer = &peer.replication;
+        let rendered = BrowserCheck {
+            page: Some("http://localhost/".into()),
+            checked_at: Some(1),
+            ..Default::default()
+        };
+        peer.finish_check(
+            0,
+            BrowserCheck {
+                clock_problem: clock_problem(93600),
+                clock_difference: Some(93600),
+                ..rendered.clone()
+            },
+        );
+        let before = peer.report_now();
+        peer.finish_check(0, rendered);
+        assert!(!peer.renders_pages());
+        assert!(peer.report_now().abs_diff(before) < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn gradual_drift_is_measured_from_the_last_check() {
+        let mut clock = Clock::default();
+        clock.checked(0);
+        let (wall, steady) = (clock.wall, clock.steady);
+        let mut step = |n| {
+            clock.read(
+                wall + Duration::from_secs(2 * n),
+                steady + Duration::from_secs(n),
+            )
+        };
+        for n in 1..=60 {
+            assert!(!step(n));
+        }
+        assert!(step(61));
+        assert!(!step(62));
+    }
+
     #[test]
     fn reports_follow_the_steady_clock_during_a_jump_and_recover_after_correction() {
-        let start = Instant::now();
+        let start = steady_time();
         let at = |s: u64| Duration::from_secs(1_800_000_000 + s);
         let mut clock = Clock {
             steady: start,
             wall: at(0),
             reports: at(0),
-            generation: 0,
+            ..Clock::default()
         };
         let tick = |s| start + Duration::from_secs(s);
         assert!(!clock.read(at(2), tick(1)));
@@ -298,8 +393,8 @@ mod tests {
         assert!(clock.read(at(5), tick(4)));
         clock.checked(0);
         assert_eq!(clock.reports, at(5));
-        assert!(clock.read(at(605), tick(604)));
-        assert_eq!(clock.generation, 3);
+        assert!(!clock.read(at(605), tick(604)));
+        assert_eq!(clock.generation, 2);
         clock.checked(-302);
         assert!(!clock.read(at(607), tick(605)));
         assert!(clock.read(at(609), tick(606)));

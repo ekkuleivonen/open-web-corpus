@@ -423,7 +423,7 @@ impl Replication {
         reports
     }
 
-    pub(super) fn expire_reports(&self) {
+    pub(crate) fn expire_reports(&self) {
         drop(self.current_reports(self.report_time()));
     }
 

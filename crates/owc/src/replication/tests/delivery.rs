@@ -1293,6 +1293,8 @@ async fn sql_counts_captures_whose_tables_are_not_built_yet() -> Result<()> {
     let rows = RowsBuilder::start(dir, store.readers().clone(), |e| panic!("{e}"));
     ready(&peer.service, 1).await?;
     drop(rows);
+    peer.service.clock.lock().unwrap().slept = Duration::from_secs(8 * 3600);
+    assert!(peer.service.renders_pages());
     assert_eq!(status().await?, (1, 1));
     let second = prepare_capture(&store, "https://example.org/terms", 2);
     store.with_store(|s| s.archive_group(&[second]))?;
