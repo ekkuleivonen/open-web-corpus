@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use bytes::Bytes;
 use iroh_base::{EndpointId, SecretKey};
 use parquet::bloom_filter::Sbbf;
+use sha2::digest::common::hazmat::SerializableState;
 use sha2::{Digest, Sha256};
 
 use crate::SignedCapture;
@@ -180,9 +181,29 @@ impl<'a> RowPlan<'a> {
     }
 }
 
-struct Index {
-    first: u64,
-    hash: Sha256,
+enum Index {
+    Writing { first: u64, hash: Sha256 },
+    Previous(ChunkName),
+}
+
+impl Index {
+    fn resume(head: &Checkpoint) -> Self {
+        let first = head.name.first;
+        if head.name.last < first {
+            return Self::Writing {
+                first,
+                hash: Sha256::new(),
+            };
+        }
+        if let Some(bytes) = &head.hash
+            && let Ok(saved) = bytes.as_slice().try_into()
+            && let Ok(hash) = Sha256::deserialize(&saved)
+            && hash.clone().finalize().as_slice() == head.name.id
+        {
+            return Self::Writing { first, hash };
+        }
+        Self::Previous(head.name.clone())
+    }
 }
 
 struct SegmentState {
@@ -614,45 +635,21 @@ impl Store {
                 fs::remove_file(path)?;
             }
         }
-        let mut rebuild =
-            (parsed(segment) && next > 1 && state.inputs.is_none()).then(Builder::default);
-        if let Some(inputs) = &mut rebuild {
-            for archive in archives.iter().filter(|a| a.length.is_none()) {
-                let mut records = Records::open(segment, archive, Bodies::None)?;
-                while let Some(row) = records.read()? {
-                    inputs.record(segment, &row.record, row.capture_id);
-                }
-            }
-        }
         if let Some(archive) = open {
-            let mut records = Records::open(segment, archive, Bodies::All)?;
-            let mut seen = HashSet::new();
-            while let Some(stored) = records.read()? {
-                if let Some(inputs) = &mut rebuild {
-                    inputs.record(segment, &stored.record, stored.capture_id);
-                }
-                if !seen.insert(stored.capture_id) {
-                    return Err(corrupt(format!(
-                        "{segment} holds capture {} twice",
-                        hex(&stored.capture_id)
-                    )));
-                }
-            }
+            let head = checkpoint.as_ref().unwrap();
             let file = OpenOptions::new().append(true).open(&archive.path)?;
-            if file.metadata()?.len() != records.cursor.offset {
-                file.set_len(records.cursor.offset)?;
+            let length = file.metadata()?.len();
+            if length < head.length {
+                return Err(corrupt(format!(
+                    "{} is shorter than its checkpoint",
+                    archive.path.display()
+                )));
+            }
+            if length > head.length {
+                file.set_len(head.length)?;
                 file.sync_all()?;
             }
-            state.open = Some(Index {
-                first: archive.name.first,
-                hash: records.cursor.hash,
-            });
-        }
-        if let Some(inputs) = rebuild {
-            let mut head = checkpoint.ok_or_else(|| corrupt("missing checkpoint".into()))?;
-            state.inputs = Some(inputs.finish());
-            head.inputs.clone_from(&state.inputs);
-            head.publish(&dir)?;
+            state.open = Some(Index::resume(head));
         }
         Ok(state)
     }
@@ -880,6 +877,19 @@ impl Store {
                 "reopen the store before indexing more captures here",
             ));
         }
+        if let Some(state) = self.segments.get(segment) {
+            if parsed(segment) && state.next > 1 && state.inputs.is_none() {
+                let mut inputs = Builder::default();
+                self.each_record(segment, |row| {
+                    inputs.record(segment, &row.record, row.capture_id);
+                    Ok(())
+                })?;
+                self.segments.get_mut(segment).unwrap().inputs = Some(inputs.finish());
+            }
+            if matches!(self.segments[segment].open, Some(Index::Previous(_))) {
+                self.try_finish_index(segment)?;
+            }
+        }
         let kept = self.append(segment, signed, write, group, last);
         if kept.is_err() {
             if matches!(write, Write::Rows(_)) && parsed(segment) {
@@ -911,10 +921,10 @@ impl Store {
         let state = self.segments.get_mut(segment).unwrap();
         let file = if let Some(file) = group.offsets.take() {
             file
-        } else if let Some(index) = &state.open {
+        } else if let Some(Index::Writing { first, .. }) = &state.open {
             OpenOptions::new()
                 .append(true)
-                .open(open_path(&dir, index.first))?
+                .open(open_path(&dir, *first))?
         } else {
             let first = state.next;
             let file = File::create_new(open_path(&dir, first))?;
@@ -927,11 +937,12 @@ impl Store {
                     id: sha256(&[]),
                 },
                 length: 0,
+                hash: None,
                 sites: state.sites.clone(),
                 latest: state.latest,
             }
             .publish(&dir)?;
-            state.open = Some(Index {
+            state.open = Some(Index::Writing {
                 first,
                 hash: Sha256::new(),
             });
@@ -973,7 +984,9 @@ impl Store {
         let mut meta = signed.meta.clone();
         meta.segment = segment.to_string();
         meta.sequence = state.next;
-        let open = state.open.as_mut().unwrap();
+        let Some(Index::Writing { first, hash }) = state.open.as_mut() else {
+            unreachable!()
+        };
         let mut appended = None;
         let warc_bytes = if let Write::Rows(text) = write {
             if let Some((sequence, location)) = signed.reference(segment, self.key.public()) {
@@ -1050,7 +1063,7 @@ impl Store {
             }
             position.end - position.start
         };
-        let finish = state.next + 1 - open.first >= 1024;
+        let finish = state.next + 1 - *first >= 1024;
         let seal = appended
             .as_ref()
             .is_some_and(|(position, _)| self.writers[&position.id].due((self.policy.now)()));
@@ -1061,12 +1074,7 @@ impl Store {
             }
             file.sync_data()?;
         }
-        open.hash.update(meta.capture_id);
-        let name = ChunkName {
-            first: open.first,
-            last: state.next,
-            id: open.hash.clone().finalize().into(),
-        };
+        hash.update(meta.capture_id);
         if parsed(segment)
             && let Some(sites) = &mut state.sites
             && let Some(site) = key
@@ -1090,7 +1098,12 @@ impl Store {
             self.unconfirmed = true;
             Checkpoint {
                 inputs: state.inputs.clone(),
-                name,
+                name: ChunkName {
+                    first: *first,
+                    last: state.next,
+                    id: hash.clone().finalize().into(),
+                },
+                hash: Some(hash.serialize().to_vec().into()),
                 sites: state.sites.clone(),
                 latest: state.latest,
                 length: file.stream_position()?,
@@ -1511,14 +1524,17 @@ impl Store {
         let Some(open) = state.open.take() else {
             return Ok(None);
         };
-        if state.next == open.first {
-            state.open = Some(open);
-            return Ok(None);
-        }
-        let name = ChunkName {
-            first: open.first,
-            last: state.next - 1,
-            id: open.hash.finalize().into(),
+        let name = match open {
+            Index::Previous(name) => name,
+            Index::Writing { first, .. } if state.next == first => {
+                state.open = Some(open);
+                return Ok(None);
+            }
+            Index::Writing { first, hash } => ChunkName {
+                first,
+                last: state.next - 1,
+                id: hash.finalize().into(),
+            },
         };
         fs::rename(open_path(&dir, name.first), dir.join(name.file_name()))?;
         sync_dir(&dir)?;
@@ -1730,7 +1746,7 @@ fn a_full_disk_stops_recording_before_the_next_capture_is_confirmed() {
 
 #[cfg(test)]
 #[test]
-fn reopening_an_old_segment_rebuilds_committed_inputs_once_across_sealed_and_open_offsets()
+fn appending_to_an_old_segment_rebuilds_committed_inputs_across_sealed_and_open_offsets()
 -> io::Result<()> {
     let dir = crate::test_peer::folder()?;
     let mut store = Store::open(dir.path())?;
@@ -1749,11 +1765,21 @@ fn reopening_an_old_segment_rebuilds_committed_inputs_once_across_sealed_and_ope
     }
     drop(store);
     let mut old = Checkpoint::read(&root)?.unwrap();
-    let expected = old.inputs.take().unwrap();
+    let mut expected = old.inputs.take().unwrap().resume()?;
     old.publish(&root)?;
-    let restored = Store::open(dir.path())?;
+    let mut restored = Store::open(dir.path())?;
     assert_eq!(restored.records(&segment)?.len(), 2);
-    assert_eq!(Checkpoint::read(&root)?.unwrap().inputs, Some(expected));
+    let capture = restored.prepare(
+        CaptureRecord::new("https://example.com/", 3, "1p1"),
+        None,
+        None,
+    )?;
+    expected.record(&segment, &capture.record, capture.id());
+    restored.keep_rows(&segment, &capture)?;
+    assert_eq!(
+        Checkpoint::read(&root)?.unwrap().inputs,
+        Some(expected.finish())
+    );
     Ok(())
 }
 
@@ -1844,6 +1870,32 @@ fn retirement_interrupted_after_any_metadata_removal_finishes_on_reopen() -> io:
         }
         assert!(store.sealed_chunks(site)?.is_empty());
         assert!(!root.join("retiring").exists());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn an_unusable_saved_hash_closes_only_the_previous_offsets() -> io::Result<()> {
+    for saved in [
+        None,
+        Some(vec![1].into()),
+        Some(Sha256::new().serialize().to_vec().into()),
+    ] {
+        let dir = crate::test_peer::folder()?;
+        let segment = Segment::from_key("example.com");
+        let mut store = Store::open(dir.path())?;
+        let record = |n| CaptureRecord::new("https://example.com/", n, "r1");
+        store.record_response(&segment, record(1), None, None)?;
+        let root = store.segment_dir(&segment);
+        drop(store);
+        let mut head = Checkpoint::read(&root)?.unwrap();
+        head.hash = saved;
+        head.publish(&root)?;
+        let mut store = Store::open(dir.path())?;
+        store.record_response(&segment, record(2), None, None)?;
+        assert!(root.join(head.name.file_name()).exists());
+        assert_eq!(store.verify()?, 2);
     }
     Ok(())
 }

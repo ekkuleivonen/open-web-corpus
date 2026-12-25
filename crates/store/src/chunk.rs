@@ -93,6 +93,8 @@ pub(crate) struct Checkpoint {
     pub sites: Option<std::collections::BTreeSet<String>>,
     #[n(4)]
     pub inputs: Option<crate::fingerprint::Evidence>,
+    #[n(5)]
+    pub hash: Option<minicbor::bytes::ByteVec>,
 }
 
 impl Checkpoint {

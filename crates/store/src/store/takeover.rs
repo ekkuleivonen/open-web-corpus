@@ -178,6 +178,7 @@ impl Change {
             sites: head.sites,
             latest: head.latest.filter(|c| c.id != self.old.id),
             inputs: Some(inputs.finish()),
+            hash: None,
         }
         .publish(&out)
     }

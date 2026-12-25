@@ -1239,3 +1239,30 @@ fn invalid_fetch_method_and_browser_combinations_are_rejected() -> std::io::Resu
     }
     Ok(())
 }
+
+fn damage_file(path: &Path, tail: &[u8]) -> Vec<u8> {
+    let mut bytes = fs::read(path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    bytes.extend_from_slice(tail);
+    fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn a_damaged_sealed_warc_does_not_block_startup_or_the_next_capture() {
+    for built in [false, true] {
+        let dir = test_peer::folder().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        record_pages(&mut store, &[("/a", 12)]);
+        let file = store.seal().unwrap().unwrap();
+        drop(store);
+        if built {
+            owc_store::build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
+        }
+        let damaged = damage_file(&file, &[]);
+        let mut store = Store::open(dir.path()).unwrap();
+        record_pages(&mut store, &[("/b", 12)]);
+        assert_eq!(fs::read(&file).unwrap(), damaged);
+    }
+}
