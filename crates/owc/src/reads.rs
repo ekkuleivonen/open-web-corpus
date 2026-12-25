@@ -153,6 +153,7 @@ pub fn board(
                     "totalBytes": report.total_step.map(owc_ranking::total_bytes),
                     "namedFirstBytes": report.named_first_bytes,
                     "connection": report.connection,
+                    "dataCentre": report.data_centre,
                 })
             })
             .collect();
@@ -293,6 +294,9 @@ fn render_board(
             if !report.renders_pages {
                 peer_cell.push('!');
             }
+            if report.data_centre == Some(true) {
+                peer_cell.push('#');
+            }
             let connection = report
                 .connection
                 .map_or("—", |connection| connection.as_str());
@@ -303,7 +307,11 @@ fn render_board(
             };
             let archive = held(report.holds_archive, 'A');
             let index = held(report.holds_index, 'I');
-            let posted = format_relative_age(report.published, now);
+            let age = format_relative_age(report.published, now);
+            let posted = match age.as_str() {
+                "just now" => "now".into(),
+                age => age.trim_end_matches(" ago").to_owned(),
+            };
             table.add_row([
                 peer_cell,
                 cores,
@@ -350,6 +358,9 @@ fn render_board(
             "! cannot render pages · Holds: A archive, I index, – none, ? unknown\n\
                  On: reliability step from 0 to 3, 3 for a peer that is nearly always on",
         ));
+        if shown.iter().any(|report| report.data_centre == Some(true)) {
+            sections.push(theme.muted("# known to be in a data centre"));
+        }
 
         if !show_all {
             let notice = wrap_prose(
@@ -1384,6 +1395,7 @@ mod tests {
                 reliability_step: [Some(3), Some(0), Some(1), None][i % 4],
                 total_step: [Some(262), None][i % 2],
                 named_first_bytes: [Some(5 << 30), None][i % 2],
+                data_centre: (i == 3).then_some(true),
             });
         }
         NetworkView {
@@ -1587,6 +1599,11 @@ mod tests {
             "{four}"
         );
         assert!(four.contains(" CPU "), "{four}");
+        assert_eq!(json["board"][3]["dataCentre"], true);
+        assert!(json["board"][0]["dataCentre"].is_null());
+        assert_eq!(four.matches("# known to be in a data centre").count(), 1);
+        assert_eq!(four.matches('#').count(), 2, "{four}");
+        assert!(!two.contains('#'), "{two}");
         assert!(four.contains(" 0.5 "), "{four}");
         for connection in ["direct", "mixed", "relayed", "—"] {
             assert!(four.contains(&format!(" {connection} ")), "{four}");
@@ -1601,6 +1618,19 @@ mod tests {
                 "board line exceeded 80 columns ({}): {line}",
                 line.chars().count()
             );
+        }
+
+        let mut marked = sample_board(4, 1);
+        for report in &mut marked.reports {
+            report.renders_pages = false;
+            report.data_centre = Some(true);
+            report.contribution.cpu_millicores = Some(19_500);
+            report.connection = Some(Connection::Relayed);
+        }
+        let marked = render_board(&marked, false, false, true, 80, now, &plain);
+        assert!(marked.contains(" *!# "), "{marked}");
+        for line in marked.lines() {
+            assert!(line.chars().count() <= 80, "{marked}");
         }
 
         let many_view = sample_board(120, 1);

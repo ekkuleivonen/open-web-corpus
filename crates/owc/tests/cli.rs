@@ -59,6 +59,27 @@ async fn wait_for_status(peer: &mut Child, data: &Path) -> String {
 }
 
 #[tokio::test]
+async fn the_program_prints_the_notices_it_carries_without_a_peer() {
+    let output = run_cli(&["notices"]).await;
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for part in [
+        "This product utilizes data provided by RouteViews",
+        "Copyright (c) 2026 X4B (Mathew Heard)",
+        "Copyright (c) 2025 Brian Hamachek",
+        "Permission is hereby granted, free of charge",
+    ] {
+        assert!(text.contains(part), "{part}");
+    }
+    let help = run_cli(&["--help"]).await;
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("owc notices")
+    );
+}
+
+#[tokio::test]
 async fn cli_peer_run_status_stop_and_lock_contention() {
     let dir = short_dir();
     let data_arg = dir.path().to_str().unwrap();

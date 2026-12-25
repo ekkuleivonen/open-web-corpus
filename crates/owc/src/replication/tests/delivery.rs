@@ -294,6 +294,61 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
 }
 
 #[tokio::test]
+async fn a_new_plan_or_step_moves_an_archive_only_after_every_holder_confirms() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let store = a.attach()?;
+    let keep = &a.service.keep;
+    let mut ids = vec![a.id()];
+    ids.extend((0..3).map(|_| SecretKey::generate().public()));
+    let board = |own_step, total| {
+        let mut board = offers(&ids);
+        for offer in &mut board {
+            offer.storage = 1 << 41;
+            offer.cpu_millicores = 8000;
+            offer.memory_bytes = 32 << 30;
+            offer.reliability_step = Some(3);
+            offer.total_step = total;
+        }
+        board[0].reliability_step = Some(own_step);
+        board
+    };
+    let total = Some(262);
+    for (n, before, after) in [
+        (0, board(1, None), board(1, total)),
+        (1, board(3, total), board(1, total)),
+    ] {
+        keep.refresh(before.clone());
+        let site = (0..100)
+            .map(|site| format!("plan-{n}-{site}.com"))
+            .find(|site| keep.archivers(site).contains(&a.id()))
+            .unwrap();
+        let capture = prepare_capture(&store, &format!("https://{site}/"), 1);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+        store.with_store(|s| s.seal())?;
+        let files = store.with_store(|s| s.sealed_chunks(&site))?;
+        assert_eq!(files.len(), 1);
+        keep.refresh(after.clone());
+        let holders = keep.archivers(&site);
+        assert!(holders.len() == 3 && !holders.contains(&a.id()));
+        for holder in &holders[..2] {
+            keep.confirm(&a.service, &site, *holder, 1, files.clone())
+                .await?;
+        }
+        keep.refresh(before);
+        keep.refresh(after);
+        for holder in [2, 0, 1] {
+            assert_eq!(store.with_store(|s| s.sealed_chunks(&site))?, files);
+            keep.confirm(&a.service, &site, holders[holder], 1, files.clone())
+                .await?;
+        }
+        assert!(store.with_store(|s| s.sealed_chunks(&site))?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone() -> Result<()> {
     recover_from_holder(false).await
 }
@@ -543,7 +598,6 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
             linked: url.parse()?,
             crawl: String::new(),
             follows: None,
-            attempt: 1,
             render_hint: None,
         }),
         1,

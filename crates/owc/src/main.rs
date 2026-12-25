@@ -47,7 +47,7 @@ enum SqlOutputFormat {
 #[command(
     name = "owc",
     version,
-    after_help = "IP Geolocation by DB-IP (https://db-ip.com/) · Country Lite, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)"
+    after_help = "IP Geolocation by DB-IP (https://db-ip.com/) · Country Lite, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\nData-centre addresses from OpenASN · owc notices prints the credits and licences"
 )]
 struct Owc {
     /// Where OWC keeps its data. Defaults to ~/.local/share/owc.
@@ -207,6 +207,8 @@ enum Command {
         #[command(subcommand)]
         command: ViewCommand,
     },
+    #[command(about = "Print the credits and licences for the data-centre addresses")]
+    Notices,
     #[command(about = "Install the browser this release renders pages with")]
     Browser {
         #[command(subcommand)]
@@ -1123,6 +1125,11 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 }))
             }
         },
+        Command::Notices => Ok(Some(
+            include_str!("../data-centres/NOTICES.md")
+                .trim_end()
+                .to_owned(),
+        )),
         Command::Browser { command } => match command {
             BrowserCommand::Install => owc_browser::Browsers::new(&data)
                 .install()

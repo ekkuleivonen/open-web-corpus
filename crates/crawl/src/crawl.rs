@@ -434,7 +434,6 @@ impl CrawlStore {
         let links = found(&record, &job.address, rows);
         let capture = CaptureReport {
             crawl: job.crawl,
-            attempt: job.attempt,
             address: job.address,
             observed_at_millis: record.observed_at.max(0) as u64 / 1_000_000,
             status: record.http_status,

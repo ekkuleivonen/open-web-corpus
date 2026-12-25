@@ -793,6 +793,7 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
             reliability_step: None,
             total_step: None,
             no_answer: false,
+            data_centre: false,
             id: newcomer.id().to_string(),
             fleet: newcomer.id().to_string(),
             ..template

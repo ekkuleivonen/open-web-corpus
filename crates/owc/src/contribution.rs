@@ -322,16 +322,18 @@ fn country_from(data: &[u8], addr: &EndpointAddr) -> Option<String> {
     })
 }
 
+pub(crate) fn public_addresses(addr: &EndpointAddr) -> impl Iterator<Item = IpAddr> {
+    addr.ip_addrs()
+        .map(|addr| addr.ip().to_canonical())
+        .filter(|ip| is_public(*ip))
+}
+
 fn agreed_country(
     addr: &EndpointAddr,
     lookup: impl Fn(IpAddr) -> Option<String>,
 ) -> Option<String> {
     let mut found = None;
-    for ip in addr
-        .ip_addrs()
-        .map(|addr| addr.ip())
-        .filter(|ip| is_public(*ip))
-    {
+    for ip in public_addresses(addr) {
         let code = lookup(ip)?;
         if CountryCode::for_alpha2(&code).is_err() || found.as_ref().is_some_and(|old| old != &code)
         {
@@ -502,6 +504,9 @@ mod tests {
             agreed_country(&direct, |_| Some("FI".into())).as_deref(),
             Some("FI")
         );
+        let mapped = EndpointAddr::new(iroh::SecretKey::generate().public())
+            .with_ip_addr("[::ffff:8.8.8.8]:1234".parse().unwrap());
+        assert_eq!(country(&mapped), country(&direct));
         let changed = direct.with_ip_addr("1.1.1.1:1234".parse().unwrap());
         assert_eq!(
             agreed_country(&changed, |ip| Some(

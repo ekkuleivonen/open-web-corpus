@@ -178,7 +178,8 @@ class ComparisonWorld(World):
             if not all(r.get('rendersPages', True) for r in rows):
                 return {}
             return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes'), r.get('fleetId'),
-                                   ''.join(' -' if r[field] is None else f' {r[field]}' for field in ('reliabilityStep', 'totalStep') if field in r))
+                                   ''.join(f' {name}={r[field]}' for name, field in (('step', 'reliabilityStep'), ('total', 'totalStep'))
+                                           if r.get(field) is not None))
                     for r in rows}
 
         names = {key: peer for peer, key in ids.items()}
@@ -194,7 +195,7 @@ class ComparisonWorld(World):
                 time.sleep(0.5)
         self.weights = {names[key]: weight for key, weight in board.items()}
         if any(cpu is not None or memory is not None for _, cpu, memory, _, _ in board.values()):
-            lines = ['job archive'] + [f'offer {key} {fleet} {storage or 0} {cpu or 0} {memory or 0} 1{steps}' if fleet
+            lines = ['job archive'] + [f'offer {key} {fleet} {storage or 0} {cpu or 0} {memory or 0} {"renders" if steps else 1}{steps}' if fleet
                                        else f'offer {key} {storage or 0} {cpu or 0} {memory or 0}'
                                        for key, (storage, cpu, memory, fleet, steps) in board.items()]
         else:

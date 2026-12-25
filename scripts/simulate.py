@@ -37,10 +37,10 @@ def total_step(size):
 
 
 def holders(board, sites, job, size=None):
-    total = "-" if size is None else total_step(size)
+    total = size and total_step(size)
     lines = [f"job {job}"] + [
-        f"offer {peer} {fleet} {storage * GIB} {cores * 1000} {memory * GIB} 1 "
-        f"{'-' if size is None else step} {total}"
+        f"offer {peer} {fleet} {storage * GIB} {cores * 1000} {memory * GIB} renders"
+        + ("" if size is None else f" step={step} total={total}")
         for peer, (storage, cores, memory, fleet, step) in board.items()
     ]
     lines += [f"key {site}" for site in sites]
@@ -172,7 +172,7 @@ def main():
     sites = [f"site-{index:06}.test" for index in range(arguments.sites)]
     fleet_networks(sites)
     print("Full means three copies as a share of the servers’ room, or of everyone’s without a server.")
-    print("Offers alone is the ranking for a board without any total. Moves count tables as four fifths.")
+    print("Offers alone is the ranking for a board without any step or total. Moves count tables as four fifths.")
     print()
     for count in arguments.peers:
         simulate(count, sites, arguments.seed)

@@ -1,7 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-use owc_ranking::{Board, Job, Offer, choose, ranking_for};
+use owc_ranking::{Board, Job, Offer, choose, fetchers, ranking_for};
 
 fn main() -> io::Result<()> {
     let mut offers = Vec::new();
@@ -12,28 +12,7 @@ fn main() -> io::Result<()> {
         let line = line?;
         let mut words = line.split_whitespace();
         if let Some(line) = line.strip_prefix("offer ") {
-            let fields = line.split_whitespace().collect::<Vec<_>>();
-            let [id, fleet, storage, cpu, memory, renders, step, total] = fields.as_slice() else {
-                return Err(invalid("invalid offer"));
-            };
-            offers.push(Offer {
-                holds_archive: None,
-                holds_index: None,
-                not_ready: Vec::new(),
-                no_answer: false,
-                id: id.to_string(),
-                fleet: fleet.to_string(),
-                storage: storage.parse().map_err(invalid)?,
-                cpu_millicores: cpu.parse().map_err(invalid)?,
-                memory_bytes: memory.parse().map_err(invalid)?,
-                renders_pages: match *renders {
-                    "1" => true,
-                    "0" => false,
-                    _ => return Err(invalid("renders pages is 0 or 1")),
-                },
-                reliability_step: known(step)?,
-                total_step: known(total)?,
-            });
+            offers.push(offer(line)?);
             continue;
         }
         match (words.next(), words.next(), words.next(), words.next()) {
@@ -59,7 +38,13 @@ fn main() -> io::Result<()> {
     let chosen: Vec<Vec<String>> = keys
         .iter()
         .map(|key| {
-            let order = ranking_for(&board, job, key.as_bytes());
+            let order = if job == Job::Fetch {
+                let now = fetchers(&board, key.as_bytes());
+                let order = now.ask.into_iter().chain(now.unanswered);
+                order.map(|offer| offer.id.clone()).collect()
+            } else {
+                ranking_for(&board, job, key.as_bytes())
+            };
             choose(&order, |taken| taken.len() >= take, |_| true)
         })
         .collect();
@@ -72,10 +57,36 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn known<T: std::str::FromStr<Err: ToString>>(field: &str) -> io::Result<Option<T>> {
-    (field != "-")
-        .then(|| field.parse().map_err(invalid))
-        .transpose()
+fn offer(line: &str) -> io::Result<Offer<String>> {
+    let fields = line.split_whitespace().collect::<Vec<_>>();
+    let [id, fleet, storage, cpu, memory, facts @ ..] = fields.as_slice() else {
+        return Err(invalid("invalid offer"));
+    };
+    let mut offer = Offer {
+        id: id.to_string(),
+        fleet: fleet.to_string(),
+        storage: storage.parse().map_err(invalid)?,
+        cpu_millicores: cpu.parse().map_err(invalid)?,
+        memory_bytes: memory.parse().map_err(invalid)?,
+        renders_pages: false,
+        reliability_step: None,
+        total_step: None,
+        holds_archive: None,
+        holds_index: None,
+        not_ready: Vec::new(),
+        no_answer: false,
+        data_centre: false,
+    };
+    for fact in facts {
+        match fact.split_once('=') {
+            None if *fact == "renders" => offer.renders_pages = true,
+            None if *fact == "data-centre" => offer.data_centre = true,
+            Some(("step", step)) => offer.reliability_step = Some(step.parse().map_err(invalid)?),
+            Some(("total", total)) => offer.total_step = Some(total.parse().map_err(invalid)?),
+            _ => return Err(invalid(format!("unknown fact: {fact}"))),
+        }
+    }
+    Ok(offer)
 }
 
 fn invalid(error: impl ToString) -> io::Error {

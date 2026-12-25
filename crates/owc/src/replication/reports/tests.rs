@@ -116,6 +116,7 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     assert_eq!(forwarded.holds(HOLDS_ARCHIVE), None);
     assert_eq!(forwarded.holds(HOLDS_INDEX), None);
     assert!(forwarded.not_ready().is_empty());
+    assert!(!forwarded.data_centre());
     forwarded
         .fields
         .insert("not_ready".into(), "Index,Fetch,Future,Index".into());
@@ -677,6 +678,75 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     assert_eq!(service.network_view().reports[0].published, start);
     assert!(service.traffic.lock().unwrap().is_empty());
     task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_reports_a_data_centre_once_while_its_address_comes_and_goes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let network = Network::join(&local.invite()).unwrap().network;
+    let run = |peer: &Arc<Discovery>| {
+        let peer = peer.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                result = peer.exchange(peer.replication.dir()) => result.unwrap(),
+                _ = peer.reporting() => unreachable!(),
+            }
+        })
+    };
+    let service = &local.replication;
+    let task = run(&local);
+    let reported = || {
+        let reports = service.network_view().reports;
+        reports.first().and_then(|report| report.data_centre)
+    };
+    let count = || service.peer_reports.lock().unwrap().posts;
+    let posts = async || {
+        loop {
+            let before = count();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if count() == before {
+                return before;
+            }
+        }
+    };
+    let holds = |ip| service.endpoint.addr().ip_addrs().any(|addr| *addr == ip);
+    wait(|| !service.network_view().reports.is_empty()).await;
+    assert_eq!(reported(), None);
+    let google = "8.8.8.8:1234".parse()?;
+    let comcast = "73.0.0.1:1234".parse()?;
+    service.endpoint.add_external_addr(google).await;
+    wait(|| reported() == Some(true)).await;
+    wait(|| local.country().as_deref() == Some("US")).await;
+    let bytes = serde_json::to_string(&service.peer_reports.lock().unwrap().latest)?;
+    assert!(!bytes.contains("8.8.8"));
+    let before = posts().await;
+    for _ in 0..3 {
+        service.endpoint.add_external_addr(comcast).await;
+        wait(|| holds(comcast)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        service.endpoint.remove_external_addr(&comcast).await;
+        wait(|| !holds(comcast)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!((posts().await, reported()), (before, Some(true)));
+    service.endpoint.add_external_addr(comcast).await;
+    wait(|| reported().is_none()).await;
+    assert_eq!(posts().await, before + 1);
+    service.endpoint.remove_external_addr(&comcast).await;
+    wait(|| reported() == Some(true)).await;
+    assert_eq!(posts().await, before + 2);
+    assert_eq!(local.country().as_deref(), Some("US"));
+    task.abort();
+    let _ = task.await;
+    local.shutdown().await;
+    drop(local);
+
+    let again = peer(dir.path(), network).await;
+    again.replication.post_for_test();
+    let own = again.replication.network_view().reports.remove(0);
+    assert_eq!(own.data_centre, None);
     Ok(())
 }
 
@@ -1686,6 +1756,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
             reliability_step: None,
             total_step: None,
             no_answer: false,
+            data_centre: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -1942,11 +2013,17 @@ fn clearing_a_no_answer_note_waits_longer_each_time_until_an_hour_passes() {
 fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> {
     use owc_control::reports::{CpuUsage, MemoryUsage};
     let key = SecretKey::from_bytes(&[4; 32]);
-    let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
+    let fleet_key = SecretKey::from_bytes(&[5; 32]);
+    let network = [255; 32];
+    let proof = fleet_key.sign(&[b"owc:fleet-secret:".as_slice(), &network].concat());
+    let secret = [network, fleet_key.to_bytes()].concat();
+    let fleet = FleetSecret::decode(&[secret.as_slice(), &proof.to_bytes()].concat())?;
+    let author = SignedFleetBinding::new(&key, &fleet);
     let mut fields = fields(true, Some(Connection::Relayed));
     fields.insert("not_ready".into(), "Archive,Index,Dispatch,Fetch".into());
     fields.insert(HOLDS_INDEX.into(), "yes".into());
     fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
+    fields.insert(DATA_CENTRE.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());
     let notes = (1..=40)
         .map(|n| {
@@ -1983,13 +2060,22 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
         },
         fields,
     );
-    let size = serde_json::to_vec(&report)?.len();
     let count = report.no_answer_notes().count();
-    println!("{count} no-answer notes in {size} bytes");
-    assert!(size <= 2048, "{size} bytes");
-    assert!(count >= 12);
+    assert!(serde_json::to_vec(&report)?.len() <= MAX_REPORT);
     assert_eq!(report.fields[NO_ANSWER], notes[..count].join(","));
-    report.verify([255; 32], u64::MAX, FRESH)?;
+    report.verify(network, u64::MAX, FRESH)?;
+    let mut more = report;
+    more.fields
+        .insert(NO_ANSWER.into(), notes[..=count].join(","));
+    more.signature = key.sign(&message(
+        &more.author,
+        more.counter,
+        more.published,
+        &more.contribution,
+        &more.usage,
+        &more.fields,
+    ));
+    assert!(serde_json::to_vec(&more)?.len() > MAX_REPORT);
     Ok(())
 }
 
@@ -2390,6 +2476,7 @@ async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
                 holds_index: None,
                 not_ready: Vec::new(),
                 no_answer: false,
+                data_centre: false,
             }
         });
         keep.refresh(offers.collect());
@@ -2452,4 +2539,35 @@ async fn a_peer_counts_the_archive_it_holds_where_it_is_named_first() -> Result<
     assert!(expected > 0 && expected < sealed);
     assert_eq!(service.named_first_bytes(), Some(expected));
     Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_posts_its_first_total_once_as_soon_as_its_board_matches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let own = service.endpoint.id();
+    let state = || {
+        let reports = service.peer_reports.lock().unwrap();
+        let total = reports.latest[&own].number::<u16>(TOTAL_STEP);
+        (reports.posts, total)
+    };
+    let reporting = local.reporting();
+    let changes = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let (posts, total) = state();
+        assert_eq!(total, None);
+        let neighbour = SecretKey::generate().public();
+        service.peer_reports.lock().unwrap().last_match =
+            Some((neighbour, now(), blake3::hash(b"board")));
+        wait(|| state().1.is_some()).await;
+        assert_eq!(state().0, posts + 1);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(state().0, posts + 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(15), changes) => result?,
+    }
 }

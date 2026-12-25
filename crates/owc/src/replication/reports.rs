@@ -90,6 +90,7 @@ const TOTAL_STEP: &str = "total_step";
 const NAMED_FIRST: &str = "named_first_bytes";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
+const DATA_CENTRE: &str = "data_centre";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
@@ -231,6 +232,10 @@ impl Signed {
         self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
     }
 
+    fn data_centre(&self) -> bool {
+        self.fields.get(DATA_CENTRE).is_some_and(|v| v == "yes")
+    }
+
     fn connection(&self) -> Option<Connection> {
         let value = self.fields.get(CONNECTION)?;
         Connection::ALL.into_iter().find(|c| c.as_str() == value)
@@ -300,6 +305,8 @@ pub(super) struct Reports {
     clearing: Option<Clearing>,
     #[cfg(test)]
     time: Option<u64>,
+    #[cfg(test)]
+    posts: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -490,6 +497,7 @@ impl Replication {
                         holds_archive: report.holds(HOLDS_ARCHIVE),
                         holds_index: report.holds(HOLDS_INDEX),
                         not_ready: report.not_ready(),
+                        data_centre: report.data_centre(),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })
@@ -561,6 +569,7 @@ impl Replication {
                     software_version: report.fields.get("software_version").cloned(),
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
+                    data_centre: report.data_centre().then_some(true),
                     not_ready: report
                         .not_ready()
                         .into_iter()
@@ -623,6 +632,20 @@ impl Replication {
     pub(crate) fn revise_report(&self) {
         self.peer_reports.lock().unwrap().revised = true;
         self.report_changed.notify_one();
+    }
+
+    pub(crate) fn data_centre(&self) -> bool {
+        self.data_centre.load(super::Ordering::Relaxed)
+    }
+
+    pub(crate) fn in_data_centre(&self, addr: &iroh::EndpointAddr) -> bool {
+        self.policy.data_centre || crate::data_centre::known(addr)
+    }
+
+    pub(crate) fn set_data_centre(&self, known: bool) {
+        if self.data_centre.swap(known, super::Ordering::Relaxed) != known {
+            self.report_changed.notify_one();
+        }
     }
 
     fn next_counter(&self, reports: &Reports) -> Result<u64> {
@@ -769,6 +792,9 @@ impl Replication {
         if !jobs.is_empty() {
             fields.insert(NOT_READY.into(), jobs.join(","));
         }
+        if self.data_centre() {
+            fields.insert(DATA_CENTRE.into(), "yes".into());
+        }
         if let Some((archive, index)) = holds {
             for (field, held) in [(HOLDS_ARCHIVE, archive), (HOLDS_INDEX, index)] {
                 fields.insert(field.into(), if held { "yes" } else { "no" }.into());
@@ -789,11 +815,8 @@ impl Replication {
         }
         let mut total = previous.and_then(|r| r.number(TOTAL_STEP));
         let mut named_first = previous.and_then(|r| r.number(NAMED_FIRST));
-        if let Post::Renewal {
-            named_first: Some(bytes),
-        } = post
-        {
-            named_first = Some(bytes);
+        if let Post::Renewal { named_first: bytes } = post {
+            named_first = bytes.or(named_first);
             if reports.last_match.is_some() {
                 let others = reports
                     .latest
@@ -848,6 +871,10 @@ impl Replication {
             reports.counter = counter;
             reports.save_due |= renewal;
             reports.accept(signed);
+            #[cfg(test)]
+            {
+                reports.posts += 1;
+            }
             self.peer_report_posted.notify_one();
             self.refresh_holders(reports);
             self.board_changed.notify_one();
@@ -1346,8 +1373,10 @@ impl Discovery {
                 let mut reports = replication.peer_reports.lock().unwrap();
                 let own = reports.latest.get(&replication.endpoint.id());
                 let published = own.map(|r| r.published);
-                let renew =
-                    published.is_none_or(|time| at < time || at >= next(time, offset, period));
+                let first_total = reports.last_match.is_some()
+                    && own.is_some_and(|r| r.number::<u16>(TOTAL_STEP).is_none());
+                let renew = first_total
+                    || published.is_none_or(|time| at < time || at >= next(time, offset, period));
                 let clear = own.is_some_and(|report| {
                     reports
                         .clearing
@@ -1370,7 +1399,10 @@ impl Discovery {
                 let due = (renew
                     || copying_changed
                     || reports.revised
-                    || own.is_some_and(|r| r.renders_pages() != replication.renders_pages())
+                    || own.is_some_and(|r| {
+                        r.renders_pages() != replication.renders_pages()
+                            || r.data_centre() != replication.data_centre()
+                    })
                     || clear
                     || own.is_some_and(|r| {
                         holds.is_some_and(|(archive, index)| {

@@ -731,6 +731,16 @@ class World:
                 )
 
 
+def offer_line(row):
+    words = ["offer", row["peerId"], row["fleetId"], row["storageOffered"] or 0,
+             row.get("cpuMillicores") or 0, row.get("memoryBytes") or 0]
+    words += ["renders"] if row.get("rendersPages") else []
+    words += ["data-centre"] if row.get("dataCentre") else []
+    words += [f"{name}={row[key]}" for name, key in (("step", "reliabilityStep"), ("total", "totalStep"))
+              if row.get(key) is not None]
+    return " ".join(map(str, words))
+
+
 class WorldTest(unittest.TestCase):
     world = None
     maxDiff = None
@@ -755,9 +765,7 @@ class WorldTest(unittest.TestCase):
 
     def ranking(self, first, board, sites, job='archive'):
         lines = [f'job {job}']
-        lines += [f"offer {row['peerId']} {row['fleetId']} {row['storageOffered'] or 0} {row.get('cpuMillicores') or 0} {row.get('memoryBytes') or 0} {int(bool(row.get('rendersPages')))}"
-                  + ''.join(' -' if row.get(field) is None else f' {row[field]}' for field in ('reliabilityStep', 'totalStep'))
-                  for row in board]
+        lines += [offer_line(row) for row in board]
         lines += [f'key {site}' for site in sites]
         result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',
                      input='\n'.join(lines) + '\ntake 3\n')

@@ -18,7 +18,7 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 
 Use `world.join(peer, ticket, "--no-start")` in tests. It redirects the invitation to `owc join --stdin --yes --no-start`, not into command arguments or the command log.
 
-For shorter runs, set `world.test_settings` before creating or joining the network, for example `world.test_settings = {"max_age_seconds": 8}`. The test world passes this as `OWC_TEST_SETTINGS` to every peer command, including restarts. See [Contributing](../CONTRIBUTING.md#choose-checks) for the available values.
+For shorter runs, set `world.test_settings` before creating or joining the network, for example `world.test_settings = {"max_age_seconds": 8}`. The test world passes this as `OWC_TEST_SETTINGS` to every peer command, including restarts. Change it before starting a peer to give that peer other values, such as `{"data_centre": True}`. See [Contributing](../CONTRIBUTING.md#choose-checks) for the available values.
 
 The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. The archive test queries two captures before sealing, then uses `warcio` to seek to both responses independently and check their gzip bodies, record links and repeated headers without fetching again.
 
