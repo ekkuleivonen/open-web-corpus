@@ -209,3 +209,57 @@ class ClockCheck(WorldTest):
         self.assertGreaterEqual(len(dates), minimum)
         for date in dates:
             self.assertLess(abs(date - time.time()), 300)
+
+    def test_a_lone_dispatcher_pauses_and_dates_the_next_page_after_recovery(self):
+        self.jump_during_crawl(self.world.peers[:1])
+
+    def test_the_next_dispatcher_collects_while_the_first_has_the_wrong_time(self):
+        self.jump_during_crawl(self.world.peers)
+
+    def jump_during_crawl(self, peers):
+        world = self.world
+        board = self.start(peers)
+        names = {json.loads(world.owc(p, "status", "--json"))["peer"]["peerId"]: p for p in peers}
+        dispatch = self.ranking(peers[0], board, ["big.test"], "dispatch")["big.test"]
+        dispatcher = names[dispatch[0]]
+        asker = next((p for p in peers if p != dispatcher), dispatcher)
+        backup = names[dispatch[1]] if len(peers) > 1 else dispatcher
+        with ThreadPoolExecutor(1) as pool:
+            crawl = pool.submit(world.run_owc, asker, ["crawl", "http://big.test/*", "--limit", "8"])
+            deadline = time.monotonic() + 90
+            while True:
+                saved = run("docker", "exec", world.container(backup), "python3", "-c", """
+import json, pathlib
+files = pathlib.Path('/root/.local/share/owc/peer/dispatch').glob('*.v1.json')
+print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in files), default=0))
+""")
+                if int(saved) >= 2:
+                    break
+                self.assertFalse(crawl.done())
+                self.assertLess(time.monotonic(), deadline)
+            self.assertFalse(crawl.done())
+            world.set_clock(dispatcher, 26)
+            try:
+                while json.loads(world.owc(dispatcher, "board", "--json"))["clockProblem"] != self.problem:
+                    self.assertLess(time.monotonic(), deadline)
+                if len(peers) == 1:
+                    entry, = json.loads(world.owc(asker, "crawl", "list", "--json"))
+                    self.assertEqual(entry["state"], "waiting")
+                    self.assertEqual(entry["reason"], self.problem)
+                    code, result = crawl.result(timeout=90)
+                    self.assertNotEqual(code, 0, result)
+                    self.assertIn("Crawl paused.", result)
+                else:
+                    code, result = crawl.result(timeout=90)
+                    self.assertEqual(code, 0, result)
+                    self.assertIn("8 pages captured", result)
+                    self.check_dates(asker, 8)
+            finally:
+                world.set_clock(dispatcher, 0)
+            self.board(peers)
+        if len(peers) == 1:
+            self.wait_for_count(dispatcher, "SELECT count(*) FROM captures", 8, 45)
+            self.check_dates(dispatcher, 8)
+        world.owc(dispatcher, "crawl", "http://big.test/", "--limit", "1")
+        self.wait_for_count(dispatcher, "SELECT count(*) FROM captures", 9, 30)
+        self.check_dates(dispatcher, 9)
