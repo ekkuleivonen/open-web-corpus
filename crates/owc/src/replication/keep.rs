@@ -10,7 +10,7 @@ use super::{
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
-use futures::{FutureExt, StreamExt, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use iroh::{
     EndpointId,
     endpoint::{Connection, SendStream},
@@ -1080,6 +1080,112 @@ impl Keep {
 
     pub(super) fn handover(&self, peer: &Replication) -> Result<owc_control::fleet::Handover> {
         let writer = peer.archive_writer()?;
+        let board = self.view.borrow();
+        writer.with_store(|store| {
+            Self::count_copies(peer, &board, store, |site, id, files| {
+                self.segments
+                    .lock()
+                    .unwrap()
+                    .get(site)
+                    .and_then(|s| s.confirmed.get(&id))
+                    .is_some_and(|hashes| files.iter().all(|f| hashes.contains(&chunk(*f).hash)))
+            })
+        })
+    }
+
+    pub(super) async fn check_deletion(
+        &self,
+        peer: &Replication,
+        requester: EndpointId,
+        discard: bool,
+    ) -> Result<owc_control::fleet::Handover> {
+        let writer = peer.archive_writer()?;
+        let own = peer.endpoint.id();
+        let id = own.to_string();
+        let mut changes = self.board_view();
+        let stopped = |view: &View| {
+            !view
+                .board
+                .iter()
+                .any(|offer| offer.id == id && offer.storage > 0)
+        };
+        let before = timeout(HANDSHAKE, changes.wait_for(stopped))
+            .await
+            .context("This computer is still accepting pages.")??
+            .clone();
+        let mut confirmed = BTreeMap::new();
+        if !discard {
+            let source = writer.clone();
+            let sites = blocking(move || source.with_store(|store| store.segments())).await?;
+            confirmed = stream::iter(sites)
+                .map(|part| {
+                    let site = part.site;
+                    let board = &before;
+                    let writer = writer.clone();
+                    async move {
+                        let key = site.clone();
+                        let hashes = blocking(move || {
+                            writer.with_store(|store| {
+                                Ok::<Vec<_>, io::Error>(
+                                    store
+                                        .sealed_chunks(&key)?
+                                        .into_iter()
+                                        .map(|f| chunk(f).hash)
+                                        .collect(),
+                                )
+                            })
+                        })
+                        .await??;
+                        let mut copies = BTreeMap::new();
+                        for id in board.try_now(Job::Archive, &site, Purpose::Handover).0 {
+                            if id != own && !hashes.is_empty() {
+                                copies.insert(id, peer.confirmed_hashes(id, &site, &hashes).await);
+                            }
+                        }
+                        Ok::<_, anyhow::Error>((site, copies))
+                    }
+                })
+                .buffer_unordered(8)
+                .try_collect()
+                .await?;
+        }
+        let board = self.view.borrow();
+        ensure!(stopped(&board), "This computer is still accepting pages.");
+        writer.with_store(|store| {
+            let result = if discard {
+                Default::default()
+            } else {
+                Self::count_copies(peer, &board, store, |site, id, files| {
+                    holders(&before, site) == holders(&board, site)
+                        && confirmed
+                            .get(site)
+                            .and_then(|copies| copies.get(&id))
+                            .is_some_and(|hashes| {
+                                files.iter().all(|f| hashes.contains(&chunk(*f).hash))
+                            })
+                })?
+            };
+            if result.without_copy == 0 {
+                peer.fleets
+                    .while_member(requester, || {
+                        owc_keys::save_private(
+                            &peer.dir.join(crate::network::DELETING),
+                            own.to_string().as_bytes(),
+                        )
+                        .map_err(|e| format!("Could not save the deletion. {e}"))
+                    })
+                    .map_err(anyhow::Error::msg)?;
+            }
+            Ok(result)
+        })
+    }
+
+    fn count_copies(
+        peer: &Replication,
+        board: &View,
+        store: &owc_store::Store,
+        confirmed: impl Fn(&str, EndpointId, &[ArchiveChunk]) -> bool,
+    ) -> Result<owc_control::fleet::Handover> {
         let own = peer.endpoint.id();
         let mut result = owc_control::fleet::Handover {
             alone: peer
@@ -1089,58 +1195,46 @@ impl Keep {
                 .all(|(id, _, removed)| *id == own || *removed),
             ..Default::default()
         };
-        let board = self.view.borrow();
-        writer.with_store(|store| {
-            ensure!(!store.is_broken(), "The store needs to be opened again.");
-            let mut sites = store.segments();
-            sites.sort_unstable_by(|a, b| {
-                owc_ranking::root_site(&a.site).cmp(owc_ranking::root_site(&b.site))
-            });
-            for group in sites
-                .chunk_by(|a, b| owc_ranking::root_site(&a.site) == owc_ranking::root_site(&b.site))
-            {
-                let mut copies = usize::MAX;
-                let mut waiting = false;
-                for part in group {
-                    let key = &part.site;
-                    let files = store.sealed_chunks(key)?;
-                    let open = store.open_chunk(key).is_some();
-                    if files.is_empty() && !open {
-                        continue;
-                    }
-                    let (ask, unanswered) = board.try_now(Job::Archive, key, Purpose::Handover);
-                    let segments = self.segments.lock().unwrap();
-                    let confirmed = if open || store.transient(key) {
-                        0
-                    } else {
-                        ask.iter()
-                            .filter(|&&id| {
-                                id != own
-                                    && segments
-                                        .get(key)
-                                        .and_then(|s| s.confirmed.get(&id))
-                                        .is_some_and(|hashes| {
-                                            files.iter().all(|f| hashes.contains(&chunk(*f).hash))
-                                        })
-                            })
-                            .count()
-                    };
-                    copies = copies.min(confirmed);
-                    waiting |= confirmed == 0 || confirmed < ask.len() + unanswered.len();
+        ensure!(!store.is_broken(), "The store needs to be opened again.");
+        let mut sites = store.segments();
+        sites.sort_unstable_by(|a, b| {
+            owc_ranking::root_site(&a.site).cmp(owc_ranking::root_site(&b.site))
+        });
+        for group in sites
+            .chunk_by(|a, b| owc_ranking::root_site(&a.site) == owc_ranking::root_site(&b.site))
+        {
+            let mut copies = usize::MAX;
+            let mut waiting = false;
+            for part in group {
+                let key = &part.site;
+                let files = store.sealed_chunks(key)?;
+                let open = store.open_chunk(key).is_some();
+                if files.is_empty() && !open {
+                    continue;
                 }
-                result.waiting += u64::from(waiting);
-                let (count, names) = match copies {
-                    0 => (&mut result.without_copy, &mut result.without_copy_sites),
-                    1 => (&mut result.one_copy, &mut result.one_copy_sites),
-                    _ => continue,
+                let (ask, unanswered) = board.try_now(Job::Archive, key, Purpose::Handover);
+                let confirmed = if open || store.transient(key) {
+                    0
+                } else {
+                    ask.iter()
+                        .filter(|&&id| id != own && confirmed(key, id, &files))
+                        .count()
                 };
-                *count += 1;
-                if names.len() < 20 {
-                    names.push(owc_ranking::root_site(&group[0].site).to_owned());
-                }
+                copies = copies.min(confirmed);
+                waiting |= confirmed == 0 || confirmed < ask.len() + unanswered.len();
             }
-            Ok(result)
-        })
+            result.waiting += u64::from(waiting);
+            let (count, names) = match copies {
+                0 => (&mut result.without_copy, &mut result.without_copy_sites),
+                1 => (&mut result.one_copy, &mut result.one_copy_sites),
+                _ => continue,
+            };
+            *count += 1;
+            if names.len() < 20 {
+                names.push(owc_ranking::root_site(&group[0].site).to_owned());
+            }
+        }
+        Ok(result)
     }
 
     #[cfg(test)]

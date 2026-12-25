@@ -71,7 +71,7 @@ pub enum Operation {
         #[n(2)]
         disk_bytes: Limit,
     },
-    #[n(4)]
+    #[n(5)]
     Leave,
 }
 
@@ -137,4 +137,18 @@ pub enum Reply {
     Failed(#[n(0)] String),
     #[n(4)]
     UnsupportedProtocol,
+    #[n(5)]
+    Deleting(#[n(0)] Box<Handover>, #[n(1)] bool),
+    #[n(6)]
+    Unconfirmed(#[n(0)] Box<Handover>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum HandoverRequest {
+    #[n(0)]
+    Progress,
+    #[n(1)]
+    Delete,
+    #[n(2)]
+    Discard,
 }

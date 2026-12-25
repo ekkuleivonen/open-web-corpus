@@ -199,7 +199,15 @@ impl Client {
         Ok(())
     }
 
-    pub async fn fleet_reply(&mut self) -> Result<crate::fleet::Reply, ClientError> {
+    pub async fn handover(
+        &mut self,
+        request: crate::fleet::HandoverRequest,
+    ) -> Result<crate::fleet::Reply, ClientError> {
+        write_frame(&mut self.stream, &request).await?;
+        self.fleet_reply().await
+    }
+
+    async fn fleet_reply(&mut self) -> Result<crate::fleet::Reply, ClientError> {
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             crate::protocol::RESPONSE_FLEET => response
@@ -258,12 +266,11 @@ impl Client {
         }
     }
 
-    pub async fn remove(mut self, peer_id: String) -> Result<bool, ClientError> {
+    pub async fn remove(mut self, peer_id: String) -> Result<(), ClientError> {
         write_frame(&mut self.stream, &Request::remove(peer_id)).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
-            crate::protocol::RESPONSE_REMOVED => Ok(true),
-            crate::protocol::RESPONSE_REMOVAL_UNCONFIRMED => Ok(false),
+            crate::protocol::RESPONSE_REMOVED => Ok(()),
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
                 "unexpected response kind {other} for removal"

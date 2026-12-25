@@ -336,3 +336,41 @@ async fn a_deletion_marker_for_a_different_peer_cannot_delete_a_replacement() {
     assert!(message.contains("different peer"), "{message}");
     assert_eq!(before, warcs(&folder));
 }
+
+#[tokio::test]
+async fn a_restarted_peer_never_accepts_a_delete_from_the_old_connection() {
+    let computer = Computer::with_a_capture().await;
+    let folder = peer_dir(computer.0.path());
+    let before = warcs(&folder);
+    computer.run(&["peer", "start"]).await;
+    let review = computer.json(&["peer", "delete", "--review"]).await;
+    let id = review["peerId"].as_str().unwrap();
+    let mut client = owc_control::Client::connect(&folder).await.unwrap();
+    client.leave(id.into()).await.unwrap();
+    client
+        .handover(owc_control::fleet::HandoverRequest::Progress)
+        .await
+        .unwrap();
+    computer.run(&["peer", "stop"]).await;
+    computer.run(&["peer", "start"]).await;
+    assert!(
+        client
+            .handover(owc_control::fleet::HandoverRequest::Discard)
+            .await
+            .is_err()
+    );
+    let reason = computer.refused(&["peer", "delete", "--finish", id]).await;
+    assert!(reason.contains("did not confirm"), "{reason}");
+    assert_eq!(before, warcs(&folder));
+}
+
+#[tokio::test]
+async fn signing_our_own_removal_requires_a_committed_deletion() {
+    let computer = Computer::with_a_capture().await;
+    let folder = peer_dir(computer.0.path());
+    computer.run(&["peer", "start"]).await;
+    let review = computer.json(&["peer", "delete", "--review"]).await;
+    let id = review["peerId"].as_str().unwrap();
+    let client = owc_control::Client::connect(&folder).await.unwrap();
+    assert!(client.remove(id.into()).await.is_err());
+}

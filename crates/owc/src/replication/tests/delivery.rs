@@ -2277,3 +2277,51 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (source, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    let copy = b.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&[b.id()]));
+    }
+    b.service.follow(site, a.id(), false).await?;
+    let path = copy.with_store(|s| s.sealed_files(site))?.remove(0);
+    let files = source.with_store(|s| s.sealed_chunks(site))?;
+    a.service
+        .keep
+        .confirm(&a.service, site, b.id(), 1, files)
+        .await?;
+    assert_eq!(a.service.keep.handover(&a.service)?.without_copy, 0);
+    let backup = b.dir.path().join("saved");
+    fs::rename(&path, &backup)?;
+    let marker = a.dir.path().join(crate::network::DELETING);
+    let refused = async |leaving: &mut management::Leaving| {
+        assert!(
+            matches!(leaving.request(Delete).await, Decision::Unconfirmed(h) if h.without_copy == 1)
+        );
+        assert!(!marker.exists());
+        assert_eq!(source.with_store(|s| s.verify()).unwrap(), 1);
+        assert!(!a.service.fleets.removed(a.id()));
+        drop(leaving.progress().await);
+    };
+    refused(&mut leaving).await;
+    fs::rename(backup, path)?;
+    let also_leaving = b.service.leave(b.id()).await.unwrap();
+    refused(&mut leaving).await;
+    drop(also_leaving);
+    fs::create_dir(&marker)?;
+    assert!(matches!(leaving.request(Delete).await, Decision::Failed(_)));
+    assert!(!a.service.fleets.removed(a.id()));
+    fs::remove_dir(&marker)?;
+    assert!(matches!(leaving.request(Delete).await, Decision::Deleting(h, _) if h.one_copy == 1));
+    assert_eq!(fs::read_to_string(marker)?, a.id().to_string());
+    Ok(())
+}

@@ -285,7 +285,12 @@ impl Found {
         format!("{what}\n{archive}")
     }
 
-    pub(super) async fn hand_over(&self, data: &Path, steps: bool) -> Result<HandedOver, String> {
+    pub(super) async fn hand_over(
+        &self,
+        data: &Path,
+        steps: bool,
+        discard: bool,
+    ) -> Result<Option<HandedOver>, String> {
         check_unchanged(data, self)?;
         let folder = peer_dir(data);
         let files = self.folder.as_deref().unwrap_or(&folder);
@@ -296,6 +301,9 @@ impl Found {
             )
         };
         let Existing::Peer { peer, .. } = &self.existing else {
+            if discard {
+                return Ok(None);
+            }
             return Err(kept(
                 "OWC cannot read this peer to hand over its pages.".into(),
             ));
@@ -306,18 +314,23 @@ impl Found {
                 folder.display()
             ));
         }
-        if self.older.is_some() || exists(&owc::moving::staged_dir(data))? {
+        if !discard && (self.older.is_some() || exists(&owc::moving::staged_dir(data))?) {
             return Err(kept(
                 "OWC cannot hand over older data or pages still moving between networks.".into(),
             ));
         }
-        if LocalPeer::find(&folder).await.map_err(&kept)?.is_none() {
-            super::run_peer_start(data, super::Peers::Unwatched)
-                .await
-                .map_err(|e| kept(format!("OWC could not start this peer. {e}")))?;
+        if LocalPeer::find(&folder).await.map_err(&kept)?.is_none()
+            && let Err(e) = super::run_peer_start(data, super::Peers::Unwatched).await
+        {
+            if discard {
+                return Ok(None);
+            }
+            return Err(kept(format!("OWC could not start this peer. {e}")));
         }
         check_unchanged(data, self)?;
-        Remove::local(&folder, peer, files, steps).await
+        Remove::local(&folder, peer, files, steps, discard)
+            .await
+            .map(Some)
     }
 
     pub fn json(&self) -> Value {
@@ -358,29 +371,10 @@ pub async fn stop(folder: &Path, data_flag: Option<&Path>) -> Result<Option<Stri
 }
 
 pub async fn stop_and_lock(data: &Path, reviewed: &Found) -> Result<Option<File>, String> {
-    Ok(stop_reviewed(data, reviewed, false).await?.0)
-}
-
-async fn stop_reviewed(
-    data: &Path,
-    reviewed: &Found,
-    deleting: bool,
-) -> Result<(Option<File>, bool), String> {
     check_unchanged(data, reviewed)?;
     let peer = peer_dir(data);
     let kept = |e| format!("{e}. Nothing was deleted");
     let running = LocalPeer::find(&peer).await.map_err(kept)?;
-    let announced = if deleting
-        && let Existing::Peer {
-            peer: id,
-            solo: false,
-            ..
-        } = &reviewed.existing
-    {
-        Remove::tell_network(&peer, id).await?
-    } else {
-        true
-    };
     if let Some(running) = running {
         running.stop().await.map_err(kept)?;
     }
@@ -390,7 +384,7 @@ async fn stop_reviewed(
         None
     };
     check_unchanged(data, reviewed)?;
-    Ok((lock, announced))
+    Ok(lock)
 }
 
 fn lock_older(data: &Path) -> Result<Vec<File>, String> {
@@ -429,6 +423,7 @@ pub async fn install(
     reviewed: Option<&Found>,
     stage: Option<TempDir>,
     set_aside: bool,
+    handover: Option<&mut HandedOver>,
 ) -> Result<bool, String> {
     let peer = peer_dir(data);
     if peer.is_symlink() {
@@ -439,11 +434,31 @@ pub async fn install(
     }
     let _older = lock_older(data)?;
     let trash = tempfile::Builder::new()
-        .prefix(".owc-deleting")
+        .prefix(if handover.is_some() {
+            STAGE_PREFIX
+        } else {
+            ".owc-deleting"
+        })
         .tempdir_in(data)
         .map_err(|e| e.to_string())?;
     let (_lock, announced) = match reviewed {
-        Some(found) => stop_reviewed(data, found, !set_aside).await?,
+        Some(found) if let Some(done) = handover => {
+            check_unchanged(data, found)?;
+            let announced = done.delete_now().await?;
+            let lock = lock_stopped(&peer).await?;
+            check_unchanged(data, found)?;
+            let Existing::Peer { peer: id, .. } = &found.existing else {
+                return Err(CHANGED.into());
+            };
+            if fs::read(peer.join(DELETING)).map_err(|e| e.to_string())? != id.as_bytes() {
+                return Err(CHANGED.into());
+            }
+            (Some(lock), announced)
+        }
+        Some(found) => (
+            stop_and_lock(data, found).await?,
+            set_aside || found.is_solo(),
+        ),
         None if contents(data)?.is_some() => return Err(CHANGED.into()),
         None => (None, true),
     };
@@ -525,6 +540,17 @@ fn keep_older(data: &Path, moved: PathBuf, peer: Option<PathBuf>) -> Result<(), 
     Ok(())
 }
 
+pub async fn finish_deletion(data: &Path, id: &str) -> Result<Option<String>, String> {
+    let _setup = lock_setup(data)?;
+    let peer = peer_dir(data);
+    if peer.is_symlink() || !exists(&peer.join(DELETING))? {
+        return Err("The peer did not confirm its deletion.".into());
+    }
+    drop(lock_stopped(&peer).await?);
+    finish_deletion_locked(data, Some(id))?;
+    Ok(None)
+}
+
 pub async fn delete(
     data: &Path,
     review: bool,
@@ -559,16 +585,12 @@ pub async fn delete(
             return Err("nothing was deleted".into());
         }
     }
-    let handover = if discard {
-        None
-    } else {
-        Some(existing.hand_over(data, steps).await?)
-    };
+    let mut handover = existing.hand_over(data, steps, discard).await?;
     let _setup_lock = lock_setup(data)?;
     if steps {
         owc::display::write_stdout(&json!({ "step": "resetting" }).to_string());
     }
-    let announced = install(data, Some(&existing), None, false).await?;
+    let announced = install(data, Some(&existing), None, false, handover.as_mut()).await?;
     finish_handover(handover, announced, steps);
     Ok(Some(if steps {
         json!({"deleted": true}).to_string()
@@ -625,12 +647,12 @@ mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         fs::write(segments.join("1/z.warc.gz"), [0; 1]).unwrap();
         let changed = runtime
-            .block_on(install(data.path(), Some(&found), None, false))
+            .block_on(install(data.path(), Some(&found), None, false, None))
             .unwrap_err();
         assert!(changed.contains("changed since the review"), "{changed}");
         fs::remove_file(segments.join("1/z.warc.gz")).unwrap();
         runtime
-            .block_on(install(data.path(), Some(&found), None, false))
+            .block_on(install(data.path(), Some(&found), None, false, None))
             .unwrap();
         let left: Vec<_> = fs::read_dir(data.path())
             .unwrap()
@@ -647,7 +669,7 @@ mod tests {
         let held = File::create(peer.join("lock")).unwrap();
         held.lock().unwrap();
         let found = found(data.path()).unwrap().unwrap();
-        let refused = install(data.path(), Some(&found), None, false)
+        let refused = install(data.path(), Some(&found), None, false, None)
             .await
             .unwrap_err();
         assert!(refused.contains("still using"), "{refused}");
@@ -675,7 +697,7 @@ mod tests {
         held.lock().unwrap();
         let reviewed = found(data.path()).unwrap().unwrap();
         assert!(reviewed.describe().contains(older.to_str().unwrap()));
-        let busy = install(data.path(), Some(&reviewed), None, false)
+        let busy = install(data.path(), Some(&reviewed), None, false, None)
             .await
             .unwrap_err();
         assert!(busy.contains("an older peer is still using"), "{busy}");
@@ -686,7 +708,7 @@ mod tests {
         fs::rename(&peer, &real).unwrap();
         std::os::unix::fs::symlink(&real, &peer).unwrap();
         let reviewed = found(data.path()).unwrap().unwrap();
-        let linked = install(data.path(), Some(&reviewed), None, false)
+        let linked = install(data.path(), Some(&reviewed), None, false, None)
             .await
             .unwrap_err();
         assert!(linked.contains("symbolic link"), "{linked}");
@@ -700,7 +722,7 @@ mod tests {
         fs::create_dir(&peer).unwrap();
         fs::write(peer.join("private"), b"keep").unwrap();
         let stage = tempfile::tempdir_in(data.path()).unwrap();
-        let refused = install(data.path(), None, Some(stage), false)
+        let refused = install(data.path(), None, Some(stage), false, None)
             .await
             .unwrap_err();
         assert_eq!(refused, CHANGED);

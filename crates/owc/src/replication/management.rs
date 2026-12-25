@@ -12,7 +12,7 @@ use iroh::{
     },
     protocol::{AcceptError, ProtocolHandler},
 };
-use owc_control::fleet::{Details, Operation, Profile, Reply};
+use owc_control::fleet::{Details, HandoverRequest, Operation, Profile, Reply};
 use tokio::time::timeout;
 
 use super::Ordering;
@@ -37,11 +37,14 @@ pub(crate) struct Leaving {
     owner: Arc<Replication>,
     peer: EndpointId,
     remote: Option<(SendStream, RecvStream)>,
+    deleting: bool,
 }
 
 impl Drop for Leaving {
     fn drop(&mut self) {
-        if self.remote.is_none() {
+        if self.deleting {
+            self.owner.deletion.notify_one();
+        } else if self.remote.is_none() {
             self.owner.leaving.store(false, Ordering::Release);
             self.owner.revise_report();
         }
@@ -49,29 +52,75 @@ impl Drop for Leaving {
 }
 
 impl Leaving {
+    #[cfg(test)]
     pub(crate) async fn progress(&mut self) -> Reply {
-        let Some((tx, rx)) = &mut self.remote else {
+        self.request(HandoverRequest::Progress).await
+    }
+
+    pub(crate) async fn request(&mut self, request: HandoverRequest) -> Reply {
+        if !self.owner.fleets.in_my_fleet(self.peer) {
+            return Reply::Rejected;
+        }
+        if let Some((tx, rx)) = &mut self.remote {
+            let exchange = async {
+                owc_control::write_frame(tx, &request).await?;
+                Ok::<_, anyhow::Error>(owc_control::read_frame_with_limit(rx, MAX_METADATA).await?)
+            };
+            let limit = if request == HandoverRequest::Progress {
+                DEADLINE
+            } else {
+                protocol::TRANSFER
+            };
+            return match timeout(limit, exchange).await {
+                Ok(Ok(Some(Reply::Details(details))))
+                    if details.peer_id == self.peer.to_string() && details.profile.valid() =>
+                {
+                    Reply::Details(details)
+                }
+                Ok(Ok(Some(
+                    reply @ (Reply::Failed(_)
+                    | Reply::Rejected
+                    | Reply::Deleting(..)
+                    | Reply::Unconfirmed(_)),
+                ))) => reply,
+                _ => Reply::Failed(LOST.into()),
+            };
+        }
+        if request == HandoverRequest::Progress {
             return self
                 .owner
                 .local_details(self.peer, Operation::Inspect)
                 .await;
-        };
-        if !self.owner.fleets.in_my_fleet(self.peer) {
-            return Reply::Rejected;
         }
-        let read = async {
-            tx.write_all(b"?").await?;
-            Ok::<_, anyhow::Error>(owc_control::read_frame_with_limit(rx, MAX_METADATA).await?)
-        };
-        match timeout(DEADLINE, read).await {
-            Ok(Ok(Some(Reply::Details(details))))
-                if details.peer_id == self.peer.to_string() && details.profile.valid() =>
-            {
-                Reply::Details(details)
+        match self
+            .owner
+            .keep
+            .check_deletion(&self.owner, self.peer, request == HandoverRequest::Discard)
+            .await
+        {
+            Ok(progress) if progress.without_copy > 0 => Reply::Unconfirmed(Box::new(progress)),
+            Ok(progress) => {
+                self.deleting = true;
+                Reply::Deleting(Box::new(progress), true)
             }
-            Ok(Ok(Some(reply @ (Reply::Failed(_) | Reply::Rejected)))) => reply,
-            _ => Reply::Unreachable,
+            Err(e) => Reply::Failed(format!(
+                "Could not finish checking the pages. {e} Nothing was deleted."
+            )),
         }
+    }
+
+    pub(crate) async fn announce(&self) -> bool {
+        if !self.deleting {
+            return true;
+        }
+        let id = self.owner.endpoint.id();
+        let alone = self
+            .owner
+            .fleets
+            .known_peers()
+            .iter()
+            .all(|(peer, _, removed)| *peer == id || *removed);
+        self.owner.fleets.announce_removal().await.unwrap_or(false) || alone
     }
 }
 
@@ -85,17 +134,33 @@ impl ProtocolHandler for Management {
             .map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))?;
         if let Some((mut tx, mut rx)) = handover {
             let mut leaving = self.0.leave_here(peer);
-            let mut request = [0];
-            while rx.read_exact(&mut request).await.is_ok() && &request == b"?" {
+            while let Ok(Some(request)) =
+                owc_control::read_frame_with_limit(&mut rx, REQUEST_BYTES).await
+            {
+                let mut byte = [0];
                 let reply = match &mut leaving {
-                    Ok(guard) => guard.progress().await,
+                    Ok(guard) => tokio::select! {
+                        biased;
+                        _ = rx.read(&mut byte) => break,
+                        reply = guard.request(request) => reply,
+                    },
                     Err(reply) => reply.clone(),
                 };
-                if !matches!(
-                    timeout(DEADLINE, owc_control::write_frame(&mut tx, &reply)).await,
-                    Ok(Ok(()))
-                ) || !matches!(reply, Reply::Details(_))
+                let sent = timeout(DEADLINE, async {
+                    owc_control::write_frame(&mut tx, &reply).await?;
+                    if matches!(reply, Reply::Deleting(..)) {
+                        tx.finish()?;
+                        tx.stopped().await?;
+                    }
+                    Ok::<_, anyhow::Error>(())
+                })
+                .await;
+                if matches!(reply, Reply::Deleting(..))
+                    && let Ok(guard) = &leaving
                 {
+                    guard.announce().await;
+                }
+                if !matches!(sent, Ok(Ok(()))) || !matches!(reply, Reply::Details(_)) {
                     break;
                 }
             }
@@ -134,7 +199,7 @@ impl Replication {
         tx.write_all(b"+").await?;
         let mut tag = [0];
         rx.read_exact(&mut tag).await?;
-        if tag == *b"L" {
+        if tag == *b"D" {
             *handover = Some((tx, rx));
             return Ok(());
         }
@@ -254,6 +319,7 @@ impl Replication {
             owner: self.clone(),
             peer,
             remote: None,
+            deleting: false,
         })
     }
 
@@ -270,7 +336,7 @@ impl Replication {
                 .connect(self.fleet_address(peer), ALPN)
                 .await?;
             let (mut tx, rx) = self.open_fleet(&conn).await?;
-            tx.write_all(b"L").await?;
+            tx.write_all(b"D").await?;
             Ok::<_, anyhow::Error>((tx, rx))
         };
         let Ok(Ok(remote)) = timeout(DEADLINE, open).await else {
@@ -280,6 +346,7 @@ impl Replication {
             owner: self.clone(),
             peer,
             remote: Some(remote),
+            deleting: false,
         })
     }
 

@@ -32,11 +32,7 @@ pub(super) struct Cursor {
 const TELL: Duration = Duration::from_secs(2);
 
 impl Fleets {
-    pub(crate) async fn announce_removal(&self, peer: EndpointId) -> Result<bool> {
-        if peer != self.own.peer {
-            self.remove(peer)?;
-            return Ok(true);
-        }
+    pub(in crate::replication) async fn announce_removal(&self) -> Result<bool> {
         let neighbour = self
             .state
             .lock()
@@ -45,7 +41,7 @@ impl Fleets {
             .iter()
             .filter_map(|c| c.upgrade())
             .find(|c| c.alpn() == super::GOSSIP_ALPN && c.close_reason().is_none());
-        self.remove(peer)?;
+        self.remove(self.own.peer)?;
         let Some(conn) = neighbour else {
             return Ok(false);
         };

@@ -839,16 +839,12 @@ impl Start {
             drop(setup_lock);
             target_saved
         } else {
-            let handover = match &existing {
+            let mut handover = match &existing {
                 Some(found) if !set_aside => {
                     if self.yes && self.reviewed.is_none() {
                         write_stderr(&stderr_theme.warn(found.describe()));
                     }
-                    if self.discard {
-                        None
-                    } else {
-                        Some(found.hand_over(data, false).await?)
-                    }
+                    found.hand_over(data, false, self.discard).await?
                 }
                 _ => None,
             };
@@ -865,8 +861,14 @@ impl Start {
                 None => network.initialise(stage.path()),
             }
             .map_err(|e| e.to_string())?;
-            let announced =
-                replace::install(data, existing.as_ref(), Some(stage), set_aside).await?;
+            let announced = replace::install(
+                data,
+                existing.as_ref(),
+                Some(stage),
+                set_aside,
+                handover.as_mut(),
+            )
+            .await?;
             super::computers::finish_handover(handover, announced, false);
             drop(setup_lock);
             saved
