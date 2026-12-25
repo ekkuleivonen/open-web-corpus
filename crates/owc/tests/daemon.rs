@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve_with_options};
-use owc::network::{Network, Protection};
+use owc::network::Network;
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
     prepare_run_dir, read_frame, socket_path, write_frame,
@@ -44,18 +44,11 @@ fn checked() -> DaemonOptions {
 }
 
 fn short_dir() -> tempfile::TempDir {
-    peer_dir(Protection::default())
-}
-
-fn peer_dir(protection: Protection) -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("owc")
         .tempdir_in("/tmp")
         .unwrap();
-    Network::create(None, protection)
-        .unwrap()
-        .initialise(dir.path())
-        .unwrap();
+    Network::new(None).unwrap().initialise(dir.path()).unwrap();
     dir
 }
 
@@ -290,11 +283,7 @@ async fn interrupting_the_crawl_request_stops_watching_without_stopping_the_peer
 #[tokio::test]
 async fn stop_cancels_active_crawl_without_faking_done() {
     let server = TestServer::start().await;
-    let dir = peer_dir(Protection {
-        site_requests_per_second: 1.try_into().unwrap(),
-        max_age_seconds: 1.try_into().unwrap(),
-        ..Default::default()
-    });
+    let dir = short_dir();
     let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(60));
@@ -432,6 +421,19 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         .await
         .unwrap()
         .peer_id;
+    for command in [14, 15, 16, 12] {
+        let mut request = Request::fleet(peer.clone(), Operation::Leave);
+        request.command = command;
+        if command != 12 {
+            request.fleet = None;
+        }
+        let mut socket = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        write_frame(&mut socket, &request).await.unwrap();
+        let response: Response = read_frame(&mut socket).await.unwrap().unwrap();
+        let error = response.error.unwrap();
+        assert_eq!(error.error_code(), ErrorCode::IncompatibleVersion);
+        assert!(error.to_string().contains("restart the peer"));
+    }
     let mut missing = Request::fleet(peer, Operation::Inspect);
     missing.fleet = None;
     for request in [
@@ -930,9 +932,11 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
         },
     ));
     wait::peer_answers(dir.path(), &daemon).await;
+    wait::complete(dir.path()).await;
     let mut client = Client::connect(dir.path()).await.unwrap();
     let status = client.check_target().await.unwrap();
-    let view = client.reports().await.unwrap();
+    let (view, check) = client.reports_with_browser().await.unwrap();
+    assert!(check.unwrap().complete());
     assert_eq!(view.connected_peer, status.peer_id);
     assert!(!view.neighbours);
     assert_eq!(view.reports.len(), 1);
@@ -945,15 +949,12 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
 }
 
 #[tokio::test]
-async fn cli_lists_started_and_watched_crawls_after_restart() {
+async fn cli_lists_local_crawls_after_restart() {
     let server = TestServer::start().await;
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&data)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
     let start = || {
         let data = data.clone();
         let fetcher = server.fetcher();
@@ -985,6 +986,14 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     let daemon = start();
     wait::peer_answers(&data, &daemon).await;
     let pattern = pattern_for(&server, "big.test/*");
+    let missing = Client::connect(&data)
+        .await
+        .unwrap()
+        .crawl_status("big.test/missing".into())
+        .await;
+    assert!(
+        matches!(missing, Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::CrawlNotListed)
+    );
     let (_, first_err) = cli_output(&[&pattern, "--limit", "1"]).await;
     let key = saved_key(&first_err);
     let id = key.strip_prefix("big.test/").unwrap();
@@ -1006,7 +1015,7 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     assert_eq!(status.text, text.trim());
     assert_eq!(status.captures, 1);
     assert_eq!(status.state, owc_control::CrawlState::LimitReached);
-    assert_eq!(status.holders[0].archived, 1);
+    assert!(text.contains("1 collected · 1 ready to query"));
     assert!(cli(&["list"]).await.contains(&key));
     let (_, second_err) = cli_output(&[&pattern, "--limit", "1"]).await;
     let second_key = saved_key(&second_err);
@@ -1014,8 +1023,6 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     let second_id = second_key.strip_prefix("big.test/").unwrap();
     assert_eq!(second_id.len(), 32);
     assert!(second_id.bytes().all(|b| b.is_ascii_hexdigit()));
-    cli(&["watch", "other.test/later"]).await;
-    cli(&["watch", &key]).await;
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
     let daemon = start();
@@ -1023,14 +1030,39 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     wait::complete(&data).await;
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&cli(&["list", "--json"]).await).unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["name"], second_id);
-    assert_eq!(rows[1]["name"], id);
-    assert_eq!(rows[1]["began"], status.began.unwrap());
-    assert_eq!(rows[1]["status"]["captures"], 1);
-    assert_eq!(rows[2]["name"], "later");
-    assert_eq!(rows[2]["status"]["state"], "Unknown");
+    assert_eq!(rows[1], serde_json::json!(status));
     Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_posts_and_answers_board_requests_while_the_check_page_is_silent() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut options = checked();
+    options.browsers.as_mut().unwrap().pages =
+        vec![format!("http://{}/", listener.local_addr().unwrap())];
+    let daemon = tokio::spawn(serve_with_options(
+        dir.path().to_path_buf(),
+        server.fetcher(),
+        options,
+        std::future::pending(),
+    ));
+    wait::peer_answers(dir.path(), &daemon).await;
+    let client = Client::connect(dir.path()).await.unwrap();
+    let (view, browser) = client.reports_with_browser().await.unwrap();
+    assert!(browser.unwrap().checked_at.is_none());
+    assert_eq!(view.reports.len(), 1);
+    assert!(!view.reports[0].renders_pages);
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
     daemon.await.unwrap().unwrap();
 }
 
@@ -1123,10 +1155,7 @@ async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&data)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
 
     {
         let mut store = Store::open(&data).unwrap();
@@ -1430,10 +1459,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&data)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
 
     {
         let mut store = Store::open(&data).unwrap();

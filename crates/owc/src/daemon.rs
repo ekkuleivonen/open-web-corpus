@@ -92,7 +92,6 @@ struct ConnectionContext {
     doctor: Arc<tokio::sync::Mutex<()>>,
     folder: Arc<PathBuf>,
     browsers: owc_browser::Browsers,
-    browser_recheck: Arc<tokio::sync::Notify>,
     shutdown_browser: ShutdownBrowser,
 }
 
@@ -168,9 +167,15 @@ where
         pause_indexing,
         fleet_auto_update,
     } = options;
-    let (saved, key, mut store) = Membership::open_store(&data)?;
+    let peer = Arc::new(std::sync::OnceLock::<Arc<crate::replication::Replication>>::new());
+    let clock = peer.clone();
+    let (saved, key, mut store) = Membership::open_store_with_clock(&data, move || {
+        clock
+            .get()
+            .map_or(SystemTime::UNIX_EPOCH, |peer| peer.archive_now())
+    })?;
     let peer_id = store.peer().to_string();
-    let max_age = saved.network.protection.max_age();
+    let max_age = crate::release::settings()?.max_age();
     let solo = saved.solo;
     let has_bootstrap = saved.network.bootstrap.is_some();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key, solo).await?);
@@ -186,7 +191,10 @@ where
     };
     let readers = Readers::new();
     let replication = discovery.replication.clone();
+    peer.set(replication.clone()).unwrap();
+    let clock = replication.clone();
     let policy = RowsPolicy {
+        now: Box::new(move || clock.archive_now()),
         max_age,
         pause_indexing,
         ..replication.rows_policy()
@@ -225,11 +233,9 @@ where
     };
     let fetcher = Arc::new(fetcher);
     discovery.replication.enable_crawling(fetcher.clone());
-    let browser_recheck = Arc::new(tokio::sync::Notify::new());
     let browser_check = tokio::spawn(crate::browser::keep_checking(
         browsers.clone(),
         Arc::clone(&discovery.replication),
-        Arc::clone(&browser_recheck),
     ));
     let shutdown_fetcher = Arc::clone(&fetcher);
     let shutdown_browser: ShutdownBrowser = Arc::new(move || {
@@ -289,7 +295,6 @@ where
         doctor: Arc::default(),
         folder: Arc::clone(&data),
         browsers,
-        browser_recheck,
         shutdown_browser,
     };
 
@@ -318,6 +323,7 @@ where
                 });
                 break;
             }
+            _ = discovery.replication.deletion.notified() => break,
             _ = &mut shutdown => {
                 break;
             }
@@ -555,14 +561,14 @@ async fn seal_when_due(
         let next = *due.borrow_and_update();
         if let Some(when) = next {
             let limit = Duration::from_secs(30);
-            let wait = when.duration_since(SystemTime::now()).unwrap_or_default();
+            let wait = when.duration_since(peer.archive_now()).unwrap_or_default();
             let deferred = wait.is_zero() && checked == next;
             tokio::select! {
                 _ = due.changed() => continue,
                 _ = peer.board_matched.notified(), if deferred => {}
                 _ = tokio::time::sleep(if deferred { limit } else { wait.min(limit) }) => {}
             }
-            checked = (when <= SystemTime::now()).then_some(when);
+            checked = (when <= peer.archive_now()).then_some(when);
             let store = Arc::clone(&store);
             match tokio::task::spawn_blocking(move || store.seal_due()).await {
                 Ok(Ok(())) => {
@@ -605,8 +611,13 @@ async fn run_crawl_worker(
         &crawl_store,
         &submission.request,
         signal.subscribe(),
+        progress.closed(),
         |capture| {
             let response = match capture {
+                owc_crawl::Update::Waiting(
+                    reason @ (owc_crawl::Waiting::Dispatcher | owc_crawl::Waiting::Memory { .. }),
+                ) => Response::crawl(format!("crawl for {}: {reason}", submission.pattern)),
+                owc_crawl::Update::CatchUp | owc_crawl::Update::Waiting(_) => return,
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
                     name,
@@ -726,7 +737,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         doctor,
         folder,
         browsers,
-        browser_recheck,
         shutdown_browser,
     } = ctx;
     let mut checked = false;
@@ -767,8 +777,20 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         if checked {
             return;
         }
-        let mut info = discovery.status(active_crawls.lock().unwrap().len() as u32);
+        let count = active_crawls.lock().unwrap().len() as u32;
+        let mut info = discovery.status(count);
         info.connections = discovery.connections().await;
+        if !check {
+            info.damaged_files = crawl_store.with_store(|store| store.damaged_files());
+            info.damaged_files
+                .extend(discovery.replication.damaged_checkpoints());
+            info.damaged_files.extend(
+                discovery
+                    .replication
+                    .damaged_lists()
+                    .map(|detail| (String::new(), detail)),
+            );
+        }
         if !write_bounded(&mut stream, &Response::status(info), write_timeout).await || !check {
             return;
         }
@@ -791,6 +813,21 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             return;
         }
     }
+    if matches!(
+        (request.command, &request.fleet),
+        (14..=16, _)
+            | (
+                owc_control::protocol::COMMAND_FLEET,
+                Some(owc_control::fleet::Operation::Leave)
+            )
+    ) {
+        let response = Response::error(
+            ErrorCode::IncompatibleVersion,
+            "Update this client and restart the peer.",
+        );
+        let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        return;
+    }
     match request.command {
         COMMAND_BROWSER_SANDBOX => {
             let response = match request.allow_no_sandbox {
@@ -805,11 +842,12 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                             if !allow {
                                 let _ = timeout(Duration::from_secs(7), (shutdown_browser)()).await;
                             }
-                            let mut check = discovery.replication.browser_check();
-                            check.allow_no_sandbox = allow;
-                            discovery.replication.set_browser_check(check.clone());
-                            browser_recheck.notify_one();
-                            Response::browser_sandbox(check)
+                            discovery
+                                .replication
+                                .browser
+                                .send_modify(|check| check.allow_no_sandbox = allow);
+                            discovery.replication.browser_recheck.notify_one();
+                            Response::browser_sandbox(discovery.replication.browser_check())
                         }
                         Ok(Err(error)) => {
                             Response::error(ErrorCode::StorageFailed, format!("{error:#}"))
@@ -824,21 +862,59 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_REPORTS => {
-            let response = Response::reports(discovery.replication.network_view());
+            let mut response = Response::reports(discovery.replication.network_view());
+            response.browser = Some(discovery.replication.browser_check());
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
-        owc_control::protocol::COMMAND_FLEET => {
+        owc_control::protocol::COMMAND_FLEET | owc_control::protocol::COMMAND_HANDOVER => {
+            if request.command == owc_control::protocol::COMMAND_HANDOVER {
+                if !matches!(request.fleet, Some(owc_control::fleet::Operation::Leave)) {
+                    let _ = write_bounded(
+                        &mut stream,
+                        &Response::fleet(owc_control::fleet::Reply::Rejected),
+                        write_timeout,
+                    )
+                    .await;
+                    return;
+                }
+                if !write_bounded(&mut stream, &Response::handover(), write_timeout).await {
+                    return;
+                }
+            }
             let (mut reader, mut writer) = stream.split();
-            let result = async {
-                let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
-                    (Some(id), Some(operation)) => {
-                        discovery.replication.manage(id, operation).await
-                    }
-                    _ => owc_control::fleet::Reply::Rejected,
-                };
-                write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await
+            use owc_control::fleet::{Operation, Reply};
+            let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
+                (Some(id), Some(Operation::Leave)) => match discovery.replication.leave(id).await {
+                    Ok(mut leaving) => loop {
+                        let Ok(Some(action)) = read_frame_with_limit(&mut reader, 1024).await
+                        else {
+                            return;
+                        };
+                        let mut reply = leaving.request_on(action, reader.read(&mut [0])).await;
+                        if let Reply::Deleting(_, announced) = &mut reply {
+                            *announced = leaving.announce().await;
+                        }
+                        let more = matches!(reply, Reply::Details(_));
+                        if !write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await
+                            || !more
+                        {
+                            return;
+                        }
+                    },
+                    Err(reply) => reply,
+                },
+                (Some(id), Some(operation)) => {
+                    let Some(reply) =
+                        unless_hung_up(&mut reader, discovery.replication.manage(id, operation))
+                            .await
+                    else {
+                        return;
+                    };
+                    reply
+                }
+                _ => Reply::Rejected,
             };
-            let _ = unless_hung_up(&mut reader, result).await;
+            let _ = write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await;
         }
         COMMAND_DOCTOR => {
             let (mut reader, mut writer) = stream.split();
@@ -913,6 +989,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 Response::error(ErrorCode::InvalidRequest, SOLO_REFUSAL)
             } else {
                 match request.peer_id.and_then(|id| id.parse().ok()) {
+                    Some(id) if id == discovery.replication.fleets.own.peer => Response::error(
+                        ErrorCode::InvalidRequest,
+                        "Use owc peer delete on this computer.",
+                    ),
                     Some(id) => match discovery.replication.fleets.remove(id) {
                         Ok(()) => {
                             tracing::info!(peer = %id, "peer removed from the fleet");
@@ -992,23 +1072,22 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_LIST_CRAWLS => {
-            let response = match discovery.replication.list_crawls() {
+            let response = match discovery.replication.list_crawls().await {
                 Ok(entries) => Response::crawls(entries),
                 Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
-        owc_control::protocol::COMMAND_CRAWL_STATUS
-        | owc_control::protocol::COMMAND_WATCH_CRAWL => {
+        owc_control::protocol::COMMAND_CRAWL_STATUS => {
             let key = request.crawl.as_deref().unwrap_or_default();
-            let result = if request.command == owc_control::protocol::COMMAND_WATCH_CRAWL {
-                discovery.replication.watch_crawl(key).await
-            } else {
-                discovery.replication.crawl_status(key).await
-            };
+            let result = discovery.replication.crawl_status(key).await;
             let response = match result {
                 Ok(status) => Response::crawl_status(status),
-                Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                Err(e) => Response::error(
+                    e.downcast_ref::<ControlError>()
+                        .map_or(ErrorCode::InvalidRequest, ControlError::error_code),
+                    e.to_string(),
+                ),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
@@ -1059,6 +1138,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                         listening = false;
                         if matches!(byte, Ok(owc_control::protocol::CANCEL_CRAWLS)) {
                             signal.send_replace(owc_crawl::Signal::Cancel);
+                        } else {
+                            return;
                         }
                         continue;
                     }
@@ -1103,8 +1184,9 @@ async fn unless_hung_up<T>(
 ) -> Option<T> {
     let mut byte = [0u8; 1];
     tokio::select! {
-        done = work => Some(done),
+        biased;
         _ = stream.read(&mut byte) => None,
+        done = work => Some(done),
     }
 }
 

@@ -2,14 +2,9 @@ use super::{Replication, Reply, Request, disk, fleet::Fleets, keep, protocol::bl
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream};
 use iroh::{EndpointId, SecretKey, Signature};
-use owc_ranking::{is_valid_segment_count, split_segment_key};
+use owc_ranking::{Job, Purpose, is_valid_segment_count, split_segment_key};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering, time::Duration};
-use tokio::time::Instant;
-
-const ARCHIVERS: usize = 3;
-const SLOW: Duration = Duration::from_secs(1);
-const SKIP_SILENT: Duration = Duration::from_secs(30);
+use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Action {
@@ -134,7 +129,7 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
     let dir = dir.join("pieces");
     let mut sizes = BTreeMap::new();
     if dir.try_exists()? {
-        for entry in fs::read_dir(dir)? {
+        for entry in fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(site) = name.to_str().and_then(|name| name.strip_prefix('-')) {
@@ -151,42 +146,41 @@ impl Replication {
     }
 
     pub(super) async fn segment_count_to_read(&self, site: &str) -> Result<u32> {
-        Ok(self.read_segments(site).await?.count)
+        Ok(self.read_segments(site, &self.keep.board()).await?.0.count)
     }
 
     pub(super) async fn saved_segment_count(&self, site: &str) -> Result<Option<u32>> {
-        let record = self.read_segments(site).await?;
+        let (record, _) = self.read_segments(site, &self.keep.board()).await?;
         Ok((!record.witnesses.is_empty()).then_some(record.count))
     }
 
-    async fn read_segments(&self, site: &str) -> Result<SegmentRecord> {
+    pub(super) async fn read_segments(
+        &self,
+        site: &str,
+        board: &super::keep::View,
+    ) -> Result<(SegmentRecord, bool)> {
         let own = self.endpoint.id();
-        let (mut whole, mut unknown, mut failed) = (0, 0, 0);
-        let ranking = self.keep.archive_ranking(root(site)?.0);
-        for (rank, id) in ranking.into_iter().take(2 * ARCHIVERS).enumerate() {
-            let displaced = rank >= ARCHIVERS;
-            if displaced && unknown == 0 {
+        let (mut whole, mut unknown, mut failed) = (0, 0, [0; 2]);
+        for (group, (ask, unanswered)) in
+            board.read_archivers(root(site)?.0).into_iter().enumerate()
+        {
+            if group == 1 && unknown == 0 && failed[0] != 1 {
                 break;
             }
-            let started = Instant::now();
-            let reply = if id == own {
-                self.answer_segments(own, site, Action::Read).await
-            } else if self.was_silent(id) {
-                failed += u32::from(!displaced);
-                continue;
-            } else {
-                self.ask_about_segments(id, site, Action::Read).await
-            };
-            match reply {
-                Ok(Reply::Segments(record)) if !record.witnesses.is_empty() => return Ok(record),
-                Ok(Reply::Segments(_)) => whole += 1,
-                Ok(_) => unknown += 1,
-                Err(_) => {
-                    failed += u32::from(!displaced);
-                    if started.elapsed() > SLOW {
-                        let mut silent = self.silent_archivers.lock().unwrap();
-                        silent.insert(id, Instant::now());
+            failed[group] = unanswered.len();
+            for id in ask {
+                let reply = if id == own {
+                    self.answer_segments(own, site, Action::Read).await
+                } else {
+                    self.ask_about_segments(id, site, Action::Read).await
+                };
+                match reply {
+                    Ok(Reply::Segments(record)) if !record.witnesses.is_empty() => {
+                        return Ok((record, true));
                     }
+                    Ok(Reply::Segments(_)) => whole += 1,
+                    Ok(_) => unknown += usize::from(group == 0),
+                    Err(_) => failed[group] += 1,
                 }
             }
         }
@@ -195,17 +189,13 @@ impl Replication {
             "no root archiver confirmed the segment count for {site}"
         );
         ensure!(
-            whole > 0 || failed == 0,
+            whole > 0 || failed[0] == 0,
             "some archivers did not answer and the others hold nothing; \
              no holder could be read for {site}"
         );
-        Ok(SegmentRecord::new(1))
-    }
-
-    fn was_silent(&self, id: EndpointId) -> bool {
-        let mut silent = self.silent_archivers.lock().unwrap();
-        silent.retain(|_, at| at.elapsed() < SKIP_SILENT);
-        silent.contains_key(&id)
+        let [current, displaced] = failed;
+        let confirmed = current <= 1 && (unknown == 0 || displaced == 0);
+        Ok((SegmentRecord::new(1), confirmed))
     }
 
     pub(super) async fn answer_segments(
@@ -247,7 +237,7 @@ impl Replication {
     async fn route_segments(&self, key: &str, action: Action) -> Result<SegmentRecord> {
         let (site, _) = root(key)?;
         let own = self.endpoint.id();
-        for id in self.keep.archivers(site) {
+        for id in self.keep.ask_first(Job::Archive, site.as_bytes()) {
             let result = if id == own {
                 self.receive_segments(own, key, action.clone()).await
             } else {
@@ -442,11 +432,13 @@ impl Replication {
     async fn hand_over_segments(
         &self,
         site: &str,
+        board: &keep::View,
         ranks: &[EndpointId],
         record: SegmentRecord,
     ) -> Result<()> {
-        let mut confirmed = true;
-        for &id in ranks {
+        let (ask, unanswered) = board.try_now(Job::Archive, site, Purpose::Handover);
+        let mut confirmed = unanswered.is_empty() && ask == ranks;
+        for id in ask {
             confirmed &= self
                 .ask_segments(id, site, Action::Handover(record.clone()))
                 .await
@@ -480,7 +472,8 @@ impl Replication {
     }
 
     pub(super) async fn repair_segments(&self, site: &str, only: Option<EndpointId>) {
-        let ranks = self.keep.archivers(site);
+        let board = self.keep.board();
+        let ranks = keep::holders(&board, site);
         let own = self.endpoint.id();
         if ranks.is_empty()
             || only.is_some_and(|id| !ranks.contains(&id))
@@ -490,7 +483,7 @@ impl Replication {
         }
         let local = match self.load_segments(site).await {
             Ok(Stored::Valid(record)) if !ranks.contains(&own) => {
-                if let Err(error) = self.hand_over_segments(site, &ranks, record).await {
+                if let Err(error) = self.hand_over_segments(site, &board, &ranks, record).await {
                     tracing::warn!(%site, error = format!("{error:#}"), "segment hand-over failed");
                 }
                 return;
@@ -498,7 +491,7 @@ impl Replication {
             Ok(Stored::Valid(record)) => record,
             Ok(Stored::Corrupt) if ranks.contains(&own) => {
                 let mut best = None;
-                for &id in &ranks {
+                for id in board.try_now(Job::Archive, site, Purpose::Read).0 {
                     if id != own
                         && let Ok(record) = self.ask_segments(id, site, Action::Read).await
                         && record.signed_by(id)

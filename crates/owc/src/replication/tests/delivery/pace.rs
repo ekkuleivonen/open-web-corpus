@@ -1,5 +1,5 @@
 use super::*;
-use futures::{StreamExt, stream};
+use futures::{FutureExt, StreamExt, stream};
 
 use tokio::time::Instant;
 
@@ -202,8 +202,73 @@ async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> 
         Replication::loan_reply(&mut rx, sent, started).await
     };
     assert!(matches!(borrow().await?, dispatcher::LoanReply::Refused));
+    {
+        let _clock = fetcher.service.clock.lock().unwrap();
+        let fetch =
+            fetcher
+                .service
+                .fetch(job.clone(), owc_fetcher::fetch::CaptureClock::Local, false);
+        assert!(matches!(fetch.now_or_never(), Some(Err(_))));
+    }
     fetcher.service.set_browser_check(complete);
     assert!(matches!(borrow().await?, dispatcher::LoanReply::Done(..)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_fetcher_keeps_its_loan_and_gets_no_note_when_a_question_times_out() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let fetcher = Peer::new(&net, &lookup).await;
+    post_to(&dispatcher, &fetcher)?;
+    post_to(&fetcher, &dispatcher)?;
+    let _store = fetcher.attach()?;
+    assert!(
+        fetcher
+            .service
+            .capacity
+            .set(Capacity::controlled(4000, 6 << 30))
+            .is_ok()
+    );
+    fetcher.service.enable_crawling(Arc::new(server.fetcher()));
+    let url = server.url("status.test/");
+    let job = owc_crawl::work::Job {
+        address: url.clone(),
+        linked: url,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+        render_hint: None,
+    };
+    let gate = fetcher.service.reply_gate.lock().await;
+    let lent = 1_000_000_000;
+    let started = Instant::now();
+    let request = protocol::FrontierRequest::Borrow(Box::new(job), lent, false);
+    let (conn, mut rx) = dispatcher
+        .service
+        .frontier_request(fetcher.id().into(), request)
+        .await?;
+    timeout(protocol::HANDSHAKE, fetcher.service.reached_gate.notified()).await?;
+    let slots = &fetcher.service.requests.streams;
+    let held = slots.acquire_many(slots.available_permits() as u32).await?;
+    let before = dispatcher.service.own_peer_report().unwrap();
+    let error = dispatcher
+        .service
+        .ask(fetcher.id().into(), Request::CanAnswer(vec![]))
+        .await
+        .err()
+        .unwrap();
+    assert!(error.is::<tokio::time::error::Elapsed>(), "{error}");
+    assert!(conn.close_reason().is_none());
+    assert!(dispatcher.service.own_peer_report().unwrap() == before);
+    drop(held);
+    drop(gate);
+    assert!(matches!(
+        Replication::loan_reply(&mut rx, lent, started).await?,
+        dispatcher::LoanReply::Done(..)
+    ));
     Ok(())
 }
 

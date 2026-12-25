@@ -11,7 +11,7 @@ use owc::display::{
     parse_gib_bytes, short_id, terminal_prose_width, wrap_prose, write_stderr, write_stdout,
 };
 use owc::format::start_command_hint;
-use owc::network::{Joined, Membership, Network, Protection};
+use owc::network::{Joined, Membership, Network};
 use owc_control::{Contribution, MAX_INVITATION, check_network_name, check_socket_path, peer_dir};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -34,6 +34,12 @@ pub struct Start {
         help = "With --yes, delete a peer or older data already in the data folder"
     )]
     replace: bool,
+    #[arg(
+        long,
+        requires = "replace",
+        help = "Delete the old peer even if pages would be lost"
+    )]
+    discard: bool,
     #[command(flatten)]
     limits: Limits,
     #[arg(long, hide = true, conflicts_with = "yes")]
@@ -78,6 +84,22 @@ fn ask_text(message: &str, theme: &Theme) -> Result<String, String> {
         .map_err(map_inquire_error)
 }
 
+pub(super) fn ask_network_name() -> Result<String, String> {
+    if !io::stderr().is_terminal() {
+        return Err(TERMINAL.into());
+    }
+    let suggestion = owc_control::suggested_network_name().unwrap_or_default();
+    let name = Text::new("Network name:")
+        .with_initial_value(&suggestion)
+        .with_help_message("People you invite will see this name. You can’t change it later.")
+        .with_render_config(render_config(&Theme::for_stderr()))
+        .prompt()
+        .map_err(map_inquire_error)?;
+    let name = name.trim();
+    check_network_name(name)?;
+    Ok(name.to_owned())
+}
+
 pub(super) fn ask_confirm(message: &str, theme: &Theme) -> Result<bool, String> {
     if !io::stderr().is_terminal() {
         return Err(TERMINAL.into());
@@ -89,7 +111,11 @@ pub(super) fn ask_confirm(message: &str, theme: &Theme) -> Result<bool, String> 
         .map_err(map_inquire_error)
 }
 
-fn ask_select(message: &str, options: Vec<&str>, theme: &Theme) -> Result<usize, String> {
+pub(super) fn ask_select(
+    message: &str,
+    options: Vec<&str>,
+    theme: &Theme,
+) -> Result<usize, String> {
     if !io::stderr().is_terminal() {
         return Err(TERMINAL.into());
     }
@@ -295,6 +321,7 @@ impl Start {
             yes: true,
             no_start: false,
             replace: false,
+            discard: false,
             limits,
             review: false,
             reviewed: None,
@@ -308,30 +335,23 @@ impl Start {
         data: &Path,
         data_flag: Option<&Path>,
         name: Option<String>,
-        protection: Protection,
         solo: bool,
     ) -> Result<Option<String>, String> {
         let existing = replace::found(data)?;
+        let name = match name {
+            _ if solo => None,
+            None if !self.yes && !self.review => Some(ask_network_name()?),
+            other => other,
+        };
         if !solo
             && !self.replace
             && let Some(found) = &existing
             && found.is_solo()
         {
-            return self
-                .promote_solo(data, data_flag, name, protection, found)
-                .await;
+            return self.promote_solo(data, data_flag, name, found).await;
         }
-        let theme = Theme::for_stderr();
-        let name = if solo {
-            None
-        } else {
-            match name {
-                None if !self.yes && !self.review => Some(ask_text("Network name:", &theme)?),
-                other => other,
-            }
-        };
-        let fingerprint = blake3::hash(&serde_json::to_vec(&(&name, protection, solo)).unwrap());
-        let network = Network::create(name, protection)?;
+        let fingerprint = blake3::hash(&serde_json::to_vec(&(&name, solo)).unwrap());
+        let network = Network::new(name)?;
         self.finish(
             data,
             data_flag,
@@ -352,7 +372,6 @@ impl Start {
         data: &Path,
         data_flag: Option<&Path>,
         name: Option<String>,
-        protection: Protection,
         found: &Found,
     ) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
@@ -360,24 +379,12 @@ impl Start {
         if !saved.solo {
             return Err("this peer is already in a network".into());
         }
-        if protection != saved.network.protection {
-            return Err(
-                "cannot change network protection settings when starting a network from solo mode"
-                    .into(),
-            );
-        }
-        let theme = Theme::for_stderr();
-        let name = match name {
-            None if !self.yes && !self.review => Some(ask_text("Network name:", &theme)?),
-            other => other,
-        };
         if let Some(label) = &name {
             check_network_name(label)?;
         }
         let label = super::reads::network_label(name.as_deref());
-        let fingerprint = blake3::hash(
-            &serde_json::to_vec(&("promote", &name, protection, found.key())).unwrap(),
-        );
+        let fingerprint =
+            blake3::hash(&serde_json::to_vec(&("promote", &name, found.key())).unwrap());
         let recommended = Limits::recommended(data);
         if self.review {
             return Ok(Some(
@@ -630,7 +637,7 @@ impl Start {
             && !self.replace
         {
             return Err(format!(
-                "{}\nAdd --replace to delete it and continue.",
+                "{}\nKeep this peer with `owc peer start`, or try a new network in a different folder with `owc --data <folder> network create`.",
                 found.describe()
             ));
         }
@@ -828,6 +835,15 @@ impl Start {
             drop(setup_lock);
             target_saved
         } else {
+            let mut handover = match &existing {
+                Some(found) if !set_aside => {
+                    if self.yes && self.reviewed.is_none() {
+                        write_stderr(&stderr_theme.warn(found.describe()));
+                    }
+                    found.hand_over(data, false, self.discard).await?
+                }
+                _ => None,
+            };
             let setup_lock = replace::lock_setup(data)?;
             let stage = tempfile::Builder::new()
                 .prefix(replace::STAGE_PREFIX)
@@ -841,7 +857,15 @@ impl Start {
                 None => network.initialise(stage.path()),
             }
             .map_err(|e| e.to_string())?;
-            replace::install(data, existing.as_ref(), Some(stage), set_aside).await?;
+            let announced = replace::install(
+                data,
+                existing.as_ref(),
+                Some(stage),
+                set_aside,
+                handover.as_mut(),
+            )
+            .await?;
+            super::computers::finish_handover(handover, announced, false);
             drop(setup_lock);
             saved
         };
@@ -910,13 +934,11 @@ mod tests {
         let data = tempfile::tempdir_in("/tmp").unwrap();
         let folder = peer_dir(data.path());
         fs::create_dir(&folder).unwrap();
-        let old = Network::create(None, Protection::default())
-            .unwrap()
-            .initialise(&folder)
-            .unwrap();
+        let old = Network::new(None).unwrap().initialise(&folder).unwrap();
         let start = Start {
             yes: true,
             replace: true,
+            discard: true,
             no_start: true,
             limits: Limits::default(),
             review: false,
@@ -925,7 +947,7 @@ mod tests {
             quiet: false,
         };
         let joined = Joined {
-            network: Network::create(None, Protection::default()).unwrap(),
+            network: Network::new(None).unwrap(),
             fleet: Some(FleetSecret::generate([0; 32])),
         };
         let existing = replace::found(data.path()).unwrap();

@@ -19,6 +19,7 @@ fn status(peer: &str) -> Response {
         fleet_ids: Default::default(),
         removed: Vec::new(),
         board_peers: 0,
+        fetch_memory: None,
         browser: None,
         software_version: None,
         name: None,
@@ -27,6 +28,7 @@ fn status(peer: &str) -> Response {
         neighbours: Default::default(),
         solo: None,
         moving: None,
+        damaged_files: vec![],
         connections: Default::default(),
     })
 }
@@ -155,6 +157,27 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
         (QueryStatus::Local, false),
         (
             QueryStatus::Holders {
+                handing_over: 1,
+                unconfirmed_segments: false,
+                different_indexers: false,
+                damaged: None,
+                expected: 1,
+                answered: 1,
+                missing: Vec::new(),
+                captures: CaptureCoverage {
+                    ready: 1,
+                    archived: 1,
+                },
+                holders: Default::default(),
+            },
+            true,
+        ),
+        (
+            QueryStatus::Holders {
+                handing_over: 0,
+                unconfirmed_segments: false,
+                different_indexers: false,
+                damaged: None,
                 expected: 1,
                 answered: 1,
                 missing: Vec::new(),
@@ -592,13 +615,21 @@ async fn first_launch_updates_an_older_peer_and_deleting_it_leaves_nothing_saved
     let fingerprint = review["fingerprint"].as_str().unwrap();
     assert!(
         state
-            .delete_peer(generation - 1, fingerprint)
+            .delete_peer(generation - 1, fingerprint, false, None)
             .await
             .is_err()
     );
-    assert!(state.delete_peer(generation, "another").await.is_err());
+    assert!(
+        state
+            .delete_peer(generation, "another", true, None)
+            .await
+            .is_err()
+    );
     assert!(peer_dir(data).exists());
-    let left = state.delete_peer(generation, fingerprint).await.unwrap();
+    let left = state
+        .delete_peer(generation, fingerprint, false, None)
+        .await
+        .unwrap();
     assert!(!peer_dir(data).exists());
     assert!(left.saved.is_empty());
     assert_eq!(left.selected, None);
@@ -744,6 +775,8 @@ async fn browser_sandbox_setting_and_status_use_the_verified_control_connection(
         checked_at: Some(1_700_000_000),
         sandbox_blocked: true,
         allow_no_sandbox: false,
+        clock_problem: None,
+        clock_difference: None,
     };
     let mut with_browser = status("peer");
     with_browser.status.as_mut().unwrap().browser = Some(blocked.clone());

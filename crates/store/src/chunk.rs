@@ -61,10 +61,13 @@ pub(crate) fn chunks_in(dir: &Path) -> io::Result<Vec<(ChunkName, PathBuf)>> {
         let file = entry.file_name();
         let file = file.to_string_lossy();
         if file.ends_with(".warc.gz") || file.ends_with(".arrows") || file.ends_with(".parquet") {
-            return Err(corrupt(format!(
-                "unsupported archive {} from an older build; create or join a network to replace it",
-                entry.path().display()
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "unsupported archive {} from an older build; create or join a network to replace it",
+                    entry.path().display()
+                ),
+            ));
         }
         if file.starts_with("segment-") && !file.ends_with(".tmp") {
             found.push((chunk_name(&entry.path())?, entry.path()));
@@ -93,6 +96,8 @@ pub(crate) struct Checkpoint {
     pub sites: Option<std::collections::BTreeSet<String>>,
     #[n(4)]
     pub inputs: Option<crate::fingerprint::Evidence>,
+    #[n(5)]
+    pub hash: Option<minicbor::bytes::ByteVec>,
 }
 
 impl Checkpoint {
@@ -136,6 +141,7 @@ pub(crate) fn open_path(dir: &Path, first: u64) -> PathBuf {
 
 #[derive(Clone, Debug)]
 pub struct IndexChunk {
+    pub(crate) damage: Option<std::sync::Arc<crate::readers::Damage>>,
     pub(crate) standalone: bool,
     pub path: PathBuf,
     pub(crate) name: ChunkName,
@@ -165,6 +171,7 @@ pub(crate) fn index_chunks_in(dir: &Path) -> io::Result<Vec<IndexChunk>> {
             .into_iter()
             .map(|(name, path)| IndexChunk {
                 standalone: false,
+                damage: None,
                 name,
                 path,
                 length: None,
@@ -183,6 +190,7 @@ pub(crate) fn index_chunks_in(dir: &Path) -> io::Result<Vec<IndexChunk>> {
             Some(head) if head.name.first == last + 1 => {
                 archives.push(IndexChunk {
                     standalone: false,
+                    damage: None,
                     path: open_path(dir, head.name.first),
                     name: head.name.clone(),
                     length: Some(head.length),

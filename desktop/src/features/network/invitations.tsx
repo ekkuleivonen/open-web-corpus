@@ -1,9 +1,10 @@
+import { useQuery } from "@tanstack/react-query";
 import { Copy, Mail } from "lucide-react";
 import { useEffect, useEffectEvent, useState } from "react";
 import { inviting } from "@/app/session";
 import { Button } from "@/components/ui/button";
 import { DialogFooter } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { NetworkName } from "@/features/network/network-name";
 import { Problem, Shell } from "@/features/computers/parts";
 import { useChangeConnection } from "@/features/network/queries";
 import { control } from "@/lib/control";
@@ -26,7 +27,14 @@ export function InviteDialog({ alone, generation }: { alone: boolean; generation
 const close = () => inviting.set(false);
 
 function NameNetwork({ generation }: { generation: number }) {
-  const [name, setName] = useState("");
+  const suggestion = useQuery({
+    queryKey: ["suggested-network-name"],
+    queryFn: control.suggestedNetworkName,
+    networkMode: "always",
+    retry: false,
+  });
+  const [edited, setName] = useState<string>();
+  const name = edited ?? suggestion.data ?? "";
   const change = useChangeConnection();
   function start() {
     change.mutate(async () => {
@@ -41,21 +49,10 @@ function NameNetwork({ generation }: { generation: number }) {
         className="space-y-3 text-[13px]"
         onSubmit={(event) => {
           event.preventDefault();
-          start();
+          if (name.trim()) start();
         }}
       >
-        <label className="block space-y-1.5">
-          <span>Name your network</span>
-          <Input
-            autoFocus
-            required
-            autoComplete="off"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            placeholder="Alice’s network"
-          />
-        </label>
-        <p className="text-muted-foreground">People you invite see this name.</p>
+        <NetworkName name={name} setName={setName} />
         <Problem error={change.error} />
         <DialogFooter>
           <Button type="button" variant="outline" onClick={close}>

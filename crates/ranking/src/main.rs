@@ -18,6 +18,7 @@ fn main() -> io::Result<()> {
                 return Err(invalid("invalid offer"));
             };
             offers.push(Offer {
+                no_answer: false,
                 id: id.to_string(),
                 fleet: fleet.to_string(),
                 storage: storage.parse().map_err(invalid)?,

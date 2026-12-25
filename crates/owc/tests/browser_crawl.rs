@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use owc::daemon::{DaemonOptions, serve_with_options};
-use owc::network::{Network, Protection};
+use owc::network::Network;
 use owc_control::{Client, CrawlArgs, Value};
 use owc_fetcher::{AddressCheck, Fetcher, Limits, Pace, SystemLookup};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -133,12 +133,9 @@ struct RunningPeer {
 }
 
 impl RunningPeer {
-    async fn start_new(protection: Protection) -> Self {
+    async fn start_new() -> Self {
         let dir = temp_peer_dir();
-        Network::create(None, protection)
-            .unwrap()
-            .initialise(dir.path())
-            .unwrap();
+        Network::new(None).unwrap().initialise(dir.path()).unwrap();
         Self::spawn(dir).await
     }
 
@@ -282,7 +279,7 @@ fn spa_server_handler() -> Handler {
 #[tokio::test]
 async fn spa_crawl_archives_rendered_html_follows_links_and_serves_sql() {
     let server = LocalServer::start(spa_server_handler()).await;
-    let peer = RunningPeer::start_new(Protection::default()).await;
+    let peer = RunningPeer::start_new().await;
 
     let report = Client::connect(peer.path())
         .await
@@ -389,7 +386,7 @@ async fn spa_crawl_archives_rendered_html_follows_links_and_serves_sql() {
 #[tokio::test]
 async fn two_peer_spa_crawl_renders_and_queries_across_peers() {
     let server = LocalServer::start(spa_server_handler()).await;
-    let alpha = RunningPeer::start_new(Protection::default()).await;
+    let alpha = RunningPeer::start_new().await;
     let invite = Client::connect(alpha.path())
         .await
         .unwrap()
@@ -538,7 +535,7 @@ async fn server_rendered_site_with_cookie_banner_caches_http_method() {
     }))
     .await;
 
-    let peer = RunningPeer::start_new(Protection::default()).await;
+    let peer = RunningPeer::start_new().await;
     let expected_pages = (1 + total_posts) as u64;
     let report = Client::connect(peer.path())
         .await
@@ -633,7 +630,7 @@ async fn browser_challenge_on_unverified_js_page_flags_blocked_without_http_fall
     }))
     .await;
 
-    let peer = RunningPeer::start_new(Protection::default()).await;
+    let peer = RunningPeer::start_new().await;
     let report = Client::connect(peer.path())
         .await
         .unwrap()

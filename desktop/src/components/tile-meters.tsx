@@ -1,5 +1,5 @@
 import { cn } from "cn";
-import { count, formatNumber } from "@/lib/text";
+import { count, coverageWarnings, formatNumber } from "@/lib/text";
 import { litTiles } from "@/lib/tiles";
 
 export type CrawlTileMeterProps = {
@@ -116,31 +116,6 @@ export function CrawlTileMeter({
   );
 }
 
-export function CrawlTileSwatch({
-  kind,
-  pulsing = false,
-}: {
-  kind: "indexed" | "awaiting" | "remaining";
-  pulsing?: boolean;
-}) {
-  if (kind === "indexed") {
-    return <span aria-hidden="true" className="inline-block size-[6px] shrink-0 rounded-[1px] bg-foreground/90" />;
-  }
-  if (kind === "remaining") {
-    return <span aria-hidden="true" className="inline-block size-[6px] shrink-0 rounded-[1px] bg-foreground/[0.14]" />;
-  }
-  return (
-    <span aria-hidden="true" className="relative inline-block size-[6px] shrink-0 overflow-hidden rounded-[1px] bg-foreground/34">
-      {pulsing && (
-        <span
-          className="absolute inset-0 bg-foreground/95 animate-[owc-cell_2.4s_ease-in-out_infinite_backwards] motion-reduce:animate-none motion-reduce:opacity-50"
-          style={{ animationDelay: "-0.6s" }}
-        />
-      )}
-    </span>
-  );
-}
-
 export function TileBar({ share }: { share: number }) {
   const lit = litTiles(share, 0.05, 20);
   return (
@@ -208,10 +183,7 @@ export function parseCoverageMetrics(rawCoverage: string, indexingUncertain: boo
   };
 }
 
-function computeCoverageTiles(
-  metrics: CoverageMetrics,
-  totalTiles: number,
-): { solidTiles: number; pulsingTiles: number; emptyTiles: number } {
+function coverageState(metrics: CoverageMetrics) {
   const hasMissingPeers =
     (metrics.expectedPeers !== null &&
       metrics.expectedPeers > 0 &&
@@ -224,6 +196,15 @@ function computeCoverageTiles(
       metrics.readyCaptures !== null &&
       metrics.readyCaptures < metrics.archivedCaptures);
 
+  const warningTone = hasMissingPeers || (metrics.uncertain && (!hasIndexingGap || coverageWarnings(metrics.detail) !== null));
+  return { hasIndexingGap, warningTone };
+}
+
+function computeCoverageTiles(
+  metrics: CoverageMetrics,
+  totalTiles: number,
+): { solidTiles: number; pulsingTiles: number; emptyTiles: number } {
+  const { hasIndexingGap, warningTone } = coverageState(metrics);
   if (metrics.archivedCaptures !== null && metrics.archivedCaptures > 0 && metrics.readyCaptures !== null) {
     const captureRatio = Math.min(1, Math.max(0, metrics.readyCaptures / metrics.archivedCaptures));
     const peerRatio =
@@ -233,7 +214,7 @@ function computeCoverageTiles(
     const effectiveRatio = Math.min(captureRatio, peerRatio);
 
     let solidTiles = metrics.readyCaptures > 0 ? Math.max(1, Math.round(effectiveRatio * totalTiles)) : 0;
-    const reservedMissing = hasMissingPeers ? 1 : 0;
+    const reservedMissing = warningTone ? 1 : 0;
     const reservedIndexing = hasIndexingGap ? 1 : 0;
     solidTiles = Math.min(solidTiles, Math.max(0, totalTiles - reservedMissing - reservedIndexing));
 
@@ -249,7 +230,7 @@ function computeCoverageTiles(
   if (metrics.expectedPeers !== null && metrics.expectedPeers > 0 && metrics.answeredPeers !== null) {
     const peerRatio = Math.min(1, Math.max(0, metrics.answeredPeers / metrics.expectedPeers));
     let solidTiles = metrics.answeredPeers > 0 ? Math.max(1, Math.round(peerRatio * totalTiles)) : 0;
-    if (hasMissingPeers) {
+    if (warningTone) {
       solidTiles = Math.min(solidTiles, totalTiles - 1);
     }
     const pulsingTiles = hasIndexingGap ? Math.min(1, totalTiles - solidTiles) : 0;
@@ -276,18 +257,7 @@ export function CoverageStamp({
   className?: string;
 }) {
   const { solidTiles, pulsingTiles } = computeCoverageTiles(metrics, tiles);
-  const hasMissingPeers =
-    (metrics.expectedPeers !== null &&
-      metrics.expectedPeers > 0 &&
-      metrics.answeredPeers !== null &&
-      metrics.answeredPeers < metrics.expectedPeers) ||
-    metrics.missingSites.length > 0;
-  const hasIndexingGap =
-    metrics.awaitingCaptures > 0 ||
-    (metrics.archivedCaptures !== null &&
-      metrics.readyCaptures !== null &&
-      metrics.readyCaptures < metrics.archivedCaptures);
-  const warningTone = hasMissingPeers || (metrics.uncertain && !hasIndexingGap);
+  const { hasIndexingGap, warningTone } = coverageState(metrics);
 
   const capturesLabel =
     metrics.readyCaptures !== null && metrics.archivedCaptures !== null && metrics.archivedCaptures > 0

@@ -99,7 +99,7 @@ class Comparison(unittest.TestCase):
         from testworld.comparison import ComparisonWorld, SCENARIOS
 
         world = ComparisonWorld(SCENARIOS['keep'], 'test', '/tmp/owc')
-        status = {'archives': {}, 'protection': {'copies': 3, 'max_age_seconds': 8}}
+        status = {'archives': {}}
         with patch.object(world, 'replace_file'), patch.object(world, 'start'), patch.object(world, 'status_of', return_value=status):
             with self.assertRaisesRegex(ValueError, 'placement'):
                 world.placement('holders', {p: p for p in world.peers}, ['http://sample.test/'])
@@ -138,6 +138,15 @@ class Comparison(unittest.TestCase):
                    for name in ('origin-main', 'holders')]
         self.assertEqual(len(table(reports).splitlines()[-1].split()), 7)
 
+    def test_an_older_baseline_cannot_share_the_eight_second_seal_age(self):
+        from unittest.mock import patch
+        from testworld.compare import builds
+
+        with patch('testworld.compare.release', return_value='/bin/owc'), patch(
+                'testworld.compare.run', return_value='owc 0.1.29\n'):
+            with self.assertRaisesRegex(SystemExit, '0.1.30'):
+                dict(builds(('origin-main',)))
+
     def test_one_trial_in_each_before_the_next_round(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -145,7 +154,8 @@ class Comparison(unittest.TestCase):
         from testworld.compare import builds, compare
 
         ways = ('origin-main', 'holders')
-        with patch('testworld.compare.release', return_value='/bin/owc') as release, patch('testworld.compare.run', return_value='digest'):
+        with patch('testworld.compare.release', return_value='/bin/owc') as release, patch(
+                'testworld.compare.run', side_effect=['owc 0.1.30\n', 'digest', 'digest']):
             releases = dict(builds(ways))
         self.assertEqual(release.call_count, 2)
         with TemporaryDirectory() as path, patch('testworld.compare.attempt') as attempt:

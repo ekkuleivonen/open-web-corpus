@@ -43,6 +43,8 @@ Install Rust through `rustup` using `rust-toolchain.toml`, plus `cargo-nextest`,
 
 `make test`, `make slow-test` and `make desktop-lint` set `OWC_DIRECT_ONLY=1` for peer tests so they don’t contact n0’s relays and address lookup services. Set it yourself when running those tests directly with Cargo. `make` also installs the pinned browser into `target/browser` and sets `OWC_BROWSER_HOME` to it. Set that too for direct Cargo runs, and `OWC_TEST_CHECK_PAGES` to a local address for desktop tests, so no test peer contacts the real check pages. The isolated Docker world tests the default settings.
 
+For short runs, set `OWC_TEST_SETTINGS` on each test peer before it starts. It takes a JSON object such as `{"max_age_seconds":8,"report_stay_up_seconds":24,"site_requests_per_second":1,"segment_archive_bytes":16384}`. Omitted values keep the release settings. The site request limit can only go down. The values do not travel in invitations or change network membership.
+
 To run one crate’s tests between `make test` runs, filter the workspace with nextest. For example:
 
 ```sh

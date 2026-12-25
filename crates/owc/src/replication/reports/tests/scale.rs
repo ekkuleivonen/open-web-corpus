@@ -40,6 +40,7 @@ impl Peer {
                 .await
                 .unwrap(),
         );
+        discovery.replication.clock.lock().unwrap().checked(0);
         let peer = discovery.clone();
         let task = tokio::spawn(async move {
             tokio::select! { result = peer.exchange(peer.replication.dir()) => result.unwrap(), _ = peer.replicate() => unreachable!() }

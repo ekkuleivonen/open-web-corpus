@@ -8,13 +8,19 @@
 
 **Move** — What happens when a computer changes network. It gets a new peer ID, and the captures its fleet fetched are signed again and delivered through the new network’s ranking. Captures other fleets fetched stay in the network it leaves. In the desktop app all your computers move together.
 
-**Leaving peer** — A peer that reports it offers no storage. Every ranking leaves it out. It hands its sites to the current holders, and lets go when they have confirmed every capture. Removing a computer waits for this before resetting it.
+**Leaving peer** — A peer that offers no storage while a command hands its pages over for deletion. Every ranking leaves it out. Its files stay in place until deletion. If the command stops before the peer marks itself for deletion, it offers storage again with its previous limits. If deletion stops after the peer marks itself, it waits for the person to decide whether to finish deleting it or keep a restored folder.
+
+**Handover** — Passing each segment to its current archivers. A displaced holder waits for every current archiver to confirm all its sealed chunks by hash. When deleting a peer, one freshly confirmed copy elsewhere for each segment is enough. A leaving peer cannot confirm a copy. Until the leaving peer reports that every holder has confirmed, answers about the collection can be incomplete.
 
 **Network ID** — The public identifier of one network. It doesn’t grant access to the network.
 
 **Peer** — One running copy of Open Web Corpus.
 
-**Complete peer** — A peer whose browser for its release is installed and has rendered a real page since the peer started. Only a complete peer fetches, dispatches, requests crawls or runs SQL. Any peer can hold and answer. Its peer report says whether it renders pages.
+**Complete peer** — A peer whose browser for its release has rendered a real page since it started and whose clock has not been found to be more than five minutes out. Only a complete peer fetches, dispatches, requests crawls or runs SQL or searches. Any peer can hold and answer. Its peer report says whether it renders pages. The peer is locked while it checks again after a clock jump.
+
+**Site clock** — The newest date the dispatcher uses for a site. It keeps that date across a small backward correction and ignores any date more than five minutes ahead of the computer’s clock, including one in a saved checkpoint.
+
+**Clock difference** — How many seconds this computer is ahead of the web’s time, negative if it is behind. The browser reads the check page’s HTTP Date plus its Age in seconds, if present. If only one host gives a usable time, its reading counts. Otherwise two hosts must agree before a clock difference locks the peer. Hosts are counted after redirects.
 
 **Peer ID** — The public key of one peer. Each new peer gets a separate private key, the **peer key**.
 
@@ -24,7 +30,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**. The desktop app calls the computers in your fleet **your computers**.
 
-**Invitation** — A signed message that lets a new peer join a network. It includes the network settings and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
+**Invitation** — A signed message that lets a new peer join a network. It includes the network name, if any, and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
 
 **Network invitation** — A reusable invitation to join a network with your own fleet. It doesn’t contain the sender’s fleet secret. Anyone with a copy can join and invite others.
 
@@ -56,9 +62,11 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
-**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
 
-**Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports in memory, for three days by default.
+**Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, saved on disk, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports, for three days in this release.
+
+**No-answer note** — A line in a peer’s own report saying that another peer gave it no answer, and giving that peer’s renewal number. The **ranking** then names that peer last when choosing who to ask first. When every reply matters, it can leave the peer out and count it as unanswered. It doesn’t change who keeps data. The note stops counting when that peer starts again, clears the note or renews its report on schedule.
 
 **Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one.
 
@@ -71,6 +79,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 **Capture** — A snapshot recorded from one attempt to retrieve a URL, including a redirect, a failure or an attempt with no response. To **capture** a page is to record a fresh snapshot of it through the ranking. The site’s dispatcher supplies the clock, even when another peer performs the fetch. Copies share the same **capture ID**. Capturing the same URL again creates a new capture. The `captures` table contains indexed captures.
 
 **Chunk** — One `.warc.gz` file in a segment’s archive. A segment can accumulate many chunks. An **open chunk** can grow. To **seal** it, the writer fixes its end and records its hash. A **sealed chunk** never changes. The size target is at most 256 MiB; a chunk can also seal on age or at midnight UTC.
+
+**Damaged file** — A file that fails a check when the peer reads it. The peer keeps the file and does not count it as a copy. If an open chunk is damaged, the peer pauses writes to that site.
 
 **Holder** — A peer ranked to keep data for a site or segment: an archiver, indexer or dispatcher. A peer can do several [jobs](running-a-peer.md#how-holders-keep-a-site). A fetcher need not be a holder.
 
@@ -86,7 +96,15 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 ## Crawling
 
-**Crawl** — A request to collect pages, identified by an auto-generated `site/<id>` key. The dispatcher saves its ID, pattern, starting address, page limit and start time before lending the first address. Any peer can look it up by `site/<id>`. Your [fleet’s crawl list](running-a-peer.md#find-a-saved-crawl) shows crawls your fleet started or watches.
+**Crawl** — A request to collect pages, identified by an auto-generated `site/<id>` key. The dispatcher saves its ID, pattern, starting address, page limit and start time before lending the first address. The [crawl list](running-a-peer.md#find-a-saved-crawl) on this computer shows only crawls started here.
+
+**Collected** — The number of captures reported by the dispatcher for a crawl, including redirects and failed attempts. After an interruption the starting peer catches up from the saved checkpoint when someone next asks for progress.
+
+**Ready to query** — How many of those captures are in the tables an indexer can answer from. A **last known** count is the most recent one the starting peer could confirm.
+
+**Gone** — The state of a crawl when all dispatchers in the same non-empty ranking have confirmed in checks spanning at least a minute that they have no copy. A missing reply starts the minute again. The starting peer shows the last known counts.
+
+**Status lost** — This computer had to set aside a damaged crawl list and can no longer tell what happened to a crawl. The crawl may still be running.
 
 **Place** — One unit of a crawl’s page limit. Each address the crawl picks up uses one, and a redirect passes its place on to the address it points to.
 
@@ -117,6 +135,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 ## Reading and desktop
 
 **Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
+
+**Coverage** — How many of the archived captures counted by the answering indexers were ready for the question. A capture missing from those indexers is absent from both counts. Filters and limits on the result leave coverage unchanged.
 
 **Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. In the desktop app that is the peer on **this computer**, the one running the app.
 

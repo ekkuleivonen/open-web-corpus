@@ -18,6 +18,8 @@ The tests of single parts, such as the fetcher and the crawl, do not use it. The
 
 Use `world.join(peer, ticket, "--no-start")` in tests. It redirects the invitation to `owc join --stdin --yes --no-start`, not into command arguments or the command log.
 
+For shorter runs, set `world.test_settings` before creating or joining the network, for example `world.test_settings = {"max_age_seconds": 8}`. The test world passes this as `OWC_TEST_SETTINGS` to every peer command, including restarts. See [Contributing](../CONTRIBUTING.md#choose-checks) for the available values.
+
 The running world's networks are isolated from the real internet and your machine. Building the image and `owc` can download dependencies. The archive test queries two captures before sealing, then uses `warcio` to seek to both responses independently and check their gzip bodies, record links and repeated headers without fetching again.
 
 `make world-test TEST=test_board` compares boards as the network grows to one, four and ten peers, including a laptop behind the router. Add `PEERS=50` to grow to fifty. It checks a newcomer’s board, changes an offer, cuts a peer off, reconnects it without new contacts and kills and restarts it. To check expiry it stops the peer and advances the peers’ wall clocks together with `libfaketime`. It does not change the host clock, the monotonic clock or the two-second comparison interval.
@@ -73,7 +75,7 @@ Good to know:
 
 - **Commands print what they ran underneath,** each line starting with `$`. Invitations are omitted from the logs. `world-owc` and `world-requests` also print the line a test would use for the same thing.
 - **Test names work as written,** such as `http://big.test/`. They need `http://` in front, because a pattern without a scheme means `https` and the test server speaks only `http`.
-- **The dispatcher sets the pace.** By default it allows up to 100 requests a second for each site.
+- **The dispatcher sets the pace.** This release allows up to 100 requests a second for each site.
 - **`world-kill`, `world-start`, `world-cut` and `world-mend` print the line a test would use** for the same thing.
 - **The first `make world-up` is slow.** It builds an image for the containers, which takes a minute or two, and on a Mac it builds `owc`, which takes a few minutes. After that a world is up in a few seconds.
 
@@ -89,6 +91,8 @@ make world-compare SCENARIO=count WAY=holders WORLD=evening OWC_BIN=/absolute/pa
 
 `WAY=all` runs one trial of each column in order, then repeats that round four more times. Each release is built once per invocation, before timing any trials. The report gives the commit and executable digest for each build. Pick one to run it alone. The defaults are `SCENARIO=count` and `WAY=holders`.
 
+The `origin-main` baseline must be OWC 0.1.30 or later. Earlier versions ignore the setting to seal chunks after eight seconds, so the comparison stops before the first trial.
+
 | `WAY` | Program and placement |
 |---|---|
 | `origin-main` | Build the local Git reference `origin/main` with Cargo in a temporary source directory. This doesn’t fetch or change your checkout. Refresh the reference first if necessary. Requires a Linux build host. |
@@ -100,7 +104,7 @@ Use `make world-compare SCENARIO=all DRY=1 WORLD=evening` to check every scenari
 
 `SCENARIO=all` without `DRY=1` runs full sizes, **including 50 peers**. It runs the shorter workloads before `fetch`, `small` and `big`. Check available memory first. To stop starting trials at a deadline, pass an ISO timestamp with its offset, for example `STOP_AT=2026-12-18T03:00:00+00:00`. The current trial runs to completion. Failed trials stay in the report, and the command finishes the remaining scenarios before returning a failure. Trial wall time includes starting and removing the world, unlike the crawl and question times.
 
-Keep `WORLD` the same for a comparison. Each run gets fresh containers and empty stores. The first run saves just the network settings, peer and fleet keys and the inviter’s ports under `target/test-world/_members/<WORLD>/`, by network size and layout. **Keep this directory private.** Delete it after finishing both builds. If the saved subnet is busy the trial fails rather than changing the invitation. Concurrent builders should each set a different `WORLD`, `WORLD_IMAGE` (Docker tag) and `WORLD_PREFIX` (prefix for `make world-test` names). Don’t run other worlds while measuring. Check available memory and per-peer use before trying 50 peers. Each comparison peer has a 3 GiB Docker ceiling. A peer offers at most half of its available memory and needs to offer 1,152 MiB to help fetch. Lowering this ceiling can silently change which peers can fetch.
+Keep `WORLD` the same for a comparison. Each run gets fresh containers and empty stores. The first run saves just the network record, peer and fleet keys and the inviter’s ports under `target/test-world/_members/<WORLD>/`, by network size and layout. **Keep this directory private.** Delete it after finishing both builds. If the saved subnet is busy the trial fails rather than changing the invitation. Concurrent builders should each set a different `WORLD`, `WORLD_IMAGE` (Docker tag) and `WORLD_PREFIX` (prefix for `make world-test` names). Don’t run other worlds while measuring. Check available memory and per-peer use before trying 50 peers. Each comparison peer has a 3 GiB Docker ceiling. A peer offers at most half of its available memory and needs to offer 768 MiB to help fetch. Lowering this ceiling can silently change which peers can fetch.
 
 Docker containers do not inherit the build’s memory limit. On a systemd Docker host, `WORLD_CGROUP_PARENT` can name a separately capped system slice for all the world’s services. Arrange the slice and check its limit before starting. To check the full peer count on a short workload, `make world-compare SCENARIO=fetch DRY=pages WORLD=evening` runs both ordinary builds once with **50 peers** and 12 pages. This is not evidence of peak memory on the full workload.
 

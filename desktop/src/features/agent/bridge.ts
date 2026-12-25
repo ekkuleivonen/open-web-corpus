@@ -52,16 +52,15 @@ export type AgentEventEnvelope = {
 export type CrawlWakeupPromptContext = {
   kind: "crawlWakeup";
   crawlKey: string;
-  outcome: "finished" | "limitReached";
-  captures: number;
+  outcome: "finished" | "limitReached" | "leftList" | "gone" | "statusLost";
+  captures?: number;
   redirects?: number;
   flagged?: number;
-  readyCaptures: number;
-  awaitingIndexing: number;
+  readyCaptures?: number;
+  readyLastKnown: boolean;
+  stalledIndexing: boolean;
   moved?: string | null;
   lost?: boolean;
-  stalledIndexing?: boolean;
-  partial?: boolean;
 };
 
 export type AgentPromptContext =

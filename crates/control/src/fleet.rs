@@ -75,6 +75,23 @@ pub enum Operation {
     Leave,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Handover {
+    #[n(0)]
+    pub without_copy: u64,
+    #[n(1)]
+    pub without_copy_sites: Vec<String>,
+    #[n(2)]
+    pub one_copy: u64,
+    #[n(3)]
+    pub one_copy_sites: Vec<String>,
+    #[n(4)]
+    pub waiting: u64,
+    #[n(5)]
+    pub alone: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Details {
@@ -104,6 +121,8 @@ pub struct Details {
     pub stored_bytes: u64,
     #[n(12)]
     pub sites_held: Option<u64>,
+    #[n(13)]
+    pub handover: Option<Handover>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
@@ -118,4 +137,18 @@ pub enum Reply {
     Failed(#[n(0)] String),
     #[n(4)]
     UnsupportedProtocol,
+    #[n(5)]
+    Deleting(#[n(0)] Box<Handover>, #[n(1)] bool),
+    #[n(6)]
+    Unconfirmed(#[n(0)] Box<Handover>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum HandoverRequest {
+    #[n(0)]
+    Progress,
+    #[n(1)]
+    Delete,
+    #[n(2)]
+    Discard,
 }

@@ -4,18 +4,52 @@ use super::{Hash, Replication, Reply, Request, dispatcher::Running};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, Signature};
 use owc_crawl::frontier::Tally;
+use owc_ranking::{Job, Purpose};
 use owc_store::{EndNote, SavedCrawl};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     time::Duration,
 };
-pub(super) use store::{Store, inventory};
+pub(super) use store::Store;
 pub(super) use transfer::SNAPSHOT;
 use url::Url;
 
 const FIRST_RETRY: Duration = Duration::from_secs(3);
 const ROUND: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub(super) enum Activity {
+    #[default]
+    Idle,
+    Collecting,
+    Waiting(owc_crawl::Waiting),
+}
+
+impl Activity {
+    fn priority(self) -> u8 {
+        use owc_crawl::Waiting;
+        match self {
+            Self::Idle => 0,
+            Self::Waiting(Waiting::Dispatcher) => 1,
+            Self::Waiting(Waiting::Fetcher) => 2,
+            Self::Waiting(Waiting::Memory { .. }) => 3,
+            Self::Waiting(Waiting::DamagedFile) => 4,
+            Self::Collecting => 5,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct DamagedCheckpoint;
+
+impl std::fmt::Display for DamagedCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("damaged crawl checkpoint")
+    }
+}
+
+impl std::error::Error for DamagedCheckpoint {}
 
 #[derive(Debug)]
 pub(super) struct RankingChanged;
@@ -198,7 +232,8 @@ impl Replication {
         match message {
             Message::Available(site, bytes) => {
                 ensure!(
-                    self.keep.dispatchers(&site).contains(&self.endpoint.id())
+                    self.renders_pages()
+                        && self.keep.dispatchers(&site).contains(&self.endpoint.id())
                         && self.admits(bytes)
                 );
                 Ok(Reply::Ready)
@@ -254,7 +289,7 @@ impl Replication {
         ensure!(ranks.contains(&own));
         let displaced = !ranks.contains(&state.author);
         let handback = displaced || !ranks.contains(&peer);
-        if displaced && !tokio::fs::try_exists(store::path(&self.dir, &site, name)).await? {
+        if displaced && self.local_dispatch(&site, name).await?.is_none() {
             for &id in ranks.iter().take_while(|&&id| id != own) {
                 if let Ok(Reply::DispatchHead(author, ..)) =
                     self.dispatch_head(id, &site, name).await
@@ -298,13 +333,14 @@ impl Replication {
         &self,
         site: &str,
         bytes: u64,
-    ) -> Result<(Vec<EndpointId>, usize)> {
-        let ranks = self.keep.dispatchers(site);
-        let rank = ranks
+    ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
+        ensure!(self.renders_pages(), self.browser_check().refusal());
+        let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
+        let rank = order
             .iter()
             .position(|id| *id == self.endpoint.id())
             .context("not a dispatcher")?;
-        for &id in &ranks[..rank] {
+        for &id in &order[..rank] {
             ensure!(
                 !matches!(
                     self.dispatch_request(id, Message::Available(site.into(), bytes))
@@ -314,7 +350,26 @@ impl Replication {
                 "higher dispatcher available"
             );
         }
-        Ok((ranks, rank))
+        ensure!(self.keep.dispatchers(site) == ranks, RankingChanged);
+        Ok((ranks, order[rank + 1..].to_vec()))
+    }
+
+    pub(super) async fn earlier_dispatcher_available(
+        &self,
+        site: &str,
+        bytes: u64,
+        peers: Vec<EndpointId>,
+    ) -> Option<EndpointId> {
+        for id in peers {
+            if matches!(
+                self.dispatch_request(id, Message::Available(site.into(), bytes))
+                    .await,
+                Ok(Reply::Ready)
+            ) {
+                return Some(id);
+            }
+        }
+        None
     }
 
     pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
@@ -341,7 +396,10 @@ impl Replication {
                 "stale checkpoint"
             );
         } else {
-            ensure!(state.revision == 0, "missing crawl");
+            ensure!(
+                state.revision == 0 || self.dispatch.damaged(&store::path(&self.dir, &site, name)),
+                "missing crawl"
+            );
         }
         let mut next = state.clone();
         next.revision = state
@@ -365,7 +423,9 @@ impl Replication {
         let saved = self.commit_dispatch(state, ranks).await?;
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
-        for &id in ranks.iter().take_while(|&&id| id != self.endpoint.id()) {
+        let board = self.keep.board();
+        let [_, earlier] = board.repair_order(Job::Dispatch, &site, self.endpoint.id());
+        for id in earlier {
             if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {
                 break;
             }
@@ -373,65 +433,100 @@ impl Replication {
         Ok(saved)
     }
 
+    pub(super) async fn first_dispatch(
+        &self,
+        site: &str,
+        name: &str,
+        accepts: impl Fn(&Crawl) -> bool,
+    ) -> Result<Option<(Crawl, Activity)>> {
+        let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
+        let mut newest: Option<(Crawl, Activity)> = None;
+        let mut missing = 0;
+        for id in order {
+            let (state, activity) = match self.fetch_dispatch(id, site, name).await {
+                Ok(Some(pair)) if accepts(&pair.0) => pair,
+                Ok(None) => {
+                    missing += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            if state.end.is_some() || matches!(activity, Activity::Collecting) {
+                newest = Some((state, activity));
+                break;
+            }
+            if newest.as_ref().is_none_or(|(old, previous)| {
+                state.priority(&ranks) > old.priority(&ranks)
+                    || (state == *old && activity.priority() > previous.priority())
+            }) {
+                newest = Some((state, activity));
+            }
+        }
+        let board = self.keep.board();
+        let everyone = missing > 0 && missing == ranks.len() && board.dispatchers(site) == ranks;
+        let gone = self
+            .crawls
+            .missing_for_a_minute(site, name, everyone.then_some(board));
+        ensure!(newest.is_some() || gone, owc_crawl::Waiting::Dispatcher);
+        Ok(newest)
+    }
+
     async fn fetch_dispatch(
         &self,
         id: EndpointId,
         site: &str,
         name: &str,
-    ) -> Result<Option<Crawl>> {
+    ) -> Result<Option<(Crawl, Activity)>> {
         if id == self.endpoint.id() {
-            return self.local_dispatch(site, name).await;
+            let state = self.local_dispatch(site, name).await?;
+            ensure!(
+                state.is_some() || !self.dispatch.damaged(&store::path(&self.dir, site, name)),
+                DamagedCheckpoint
+            );
+            return Ok(
+                state.map(|state| (state, self.dispatch.activity((site.into(), name.into()))))
+            );
         }
-        Ok(self
-            .read_snapshot(id, site, name)
-            .await?
-            .map(|(state, _)| state))
+        self.read_progress(id, site, name).await
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
-        let (state, answered, _, _) = self.dispatch_coverage(site, name).await?;
-        ensure!(answered > 0, "no dispatcher answered");
-        Ok(state)
-    }
-
-    pub(super) async fn dispatch_coverage(
-        &self,
-        site: &str,
-        name: &str,
-    ) -> Result<(Option<Crawl>, usize, usize, usize)> {
+        let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let mut found: Option<Crawl> = None;
         let mut answered = 0;
-        let mut notes = Vec::new();
-        let ranks = self.keep.dispatchers(site);
-        for &id in &ranks {
-            if let Ok(reply) = self.fetch_dispatch(id, site, name).await {
-                answered += 1;
-                if let Some(state) = reply {
-                    notes.push(state.end.clone());
-                    if let Some(old) = &found {
-                        ensure!(
-                            old.crawl == state.crawl
-                                && (old.priority(&ranks) != state.priority(&ranks)
-                                    || old == &state),
-                            "conflicting dispatcher checkpoints"
-                        );
-                        if old.priority(&ranks) >= state.priority(&ranks) {
-                            continue;
-                        }
-                    }
-                    found = Some(state);
+        for id in order {
+            let reply = match self.fetch_dispatch(id, site, name).await {
+                Err(error)
+                    if error.is::<super::protocol::NoAnswer>()
+                        || error.is::<DamagedCheckpoint>() =>
+                {
+                    continue;
                 }
+                Err(_) => self.fetch_dispatch(id, site, name).await,
+                reply => reply,
+            };
+            let Ok(reply) = reply else { continue };
+            answered += 1;
+            if let Some((state, _)) = reply {
+                if let Some(old) = &found {
+                    ensure!(
+                        old.crawl == state.crawl
+                            && (old.priority(&ranks) != state.priority(&ranks) || old == &state),
+                        "conflicting dispatcher checkpoints"
+                    );
+                    if old.priority(&ranks) >= state.priority(&ranks) {
+                        continue;
+                    }
+                }
+                found = Some(state);
             }
         }
         #[cfg(test)]
         if answered == 0 {
             self.reached_gate.notify_one();
         }
-        let ended = notes
-            .iter()
-            .filter(|n| n.is_some() && found.as_ref().is_some_and(|s| s.end == **n))
-            .count();
-        Ok((found, answered, notes.len(), ended))
+        ensure!(answered > 0, "no dispatcher answered");
+        Ok(found)
     }
 
     pub(super) async fn resume_dispatch(
@@ -442,21 +537,38 @@ impl Replication {
         let size = tokio::fs::metadata(store::path(&self.dir, site, name))
             .await
             .map_or(1, |info| info.len());
-        let (ranks, rank) = self.dispatch_job(site, size).await?;
-        let Some(running) = self.claim(site, name) else {
-            return Ok(None);
+        let (ranks, later) = self.dispatch_job(site, size).await?;
+        let earlier = self.keep.earlier_dispatchers(site, self.endpoint.id());
+        let running = if earlier.is_empty() {
+            let Some(running) = self.claim(site, name) else {
+                return Ok(None);
+            };
+            Some(running)
+        } else {
+            None
         };
         #[cfg(test)]
         {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        for &id in &ranks[rank + 1..] {
-            if self.dispatch_running(id, site, name).await {
-                return Ok(None);
-            }
+        let active = futures::future::join_all(
+            later
+                .into_iter()
+                .map(|id| self.dispatch_running(id, site, name)),
+        );
+        let (running_elsewhere, latest, available) = tokio::join!(
+            active,
+            self.dispatch_status(site, name),
+            self.earlier_dispatcher_available(site, size, earlier)
+        );
+        if running_elsewhere.contains(&true) {
+            return Ok(None);
         }
-        let Some(mut state) = self.dispatch_status(site, name).await? else {
+        let Some(mut state) = latest? else {
+            return Ok(None);
+        };
+        let Some(running) = running.or_else(|| self.claim(site, name)) else {
             return Ok(None);
         };
         if state.end.is_none() && state.author != self.endpoint.id() {
@@ -487,11 +599,17 @@ impl Replication {
         } else {
             ensure!(self.keep.dispatchers(site) == ranks, RankingChanged);
         }
+        if let Some(id) = available {
+            let file = store::path(&self.dir, site, name);
+            self.pass_dispatch(site, &file, id).await?;
+            return Ok(None);
+        }
         Ok(state.end.is_none().then_some((state, running)))
     }
 
     pub(super) async fn repair_dispatch(&self, site: &str, name: &str, scan: bool) -> Result<()> {
-        let ranks = self.keep.dispatchers(site);
+        let board = self.keep.board();
+        let ranks = board.dispatchers(site);
         ensure!(scan || !ranks.is_empty());
         let state = self.local_dispatch(site, name).await?;
         if scan {
@@ -521,11 +639,12 @@ impl Replication {
                 return Ok(());
             }
             let path = store::path(&self.dir, site, name);
-            let mut confirmed = true;
-            for &id in &ranks {
+            let (ask, unanswered) = board.try_now(Job::Dispatch, site, Purpose::Handover);
+            let mut confirmed = unanswered.is_empty() && ask == ranks;
+            for id in ask {
                 confirmed &= match self.fetch_dispatch(id, site, name).await {
-                    Ok(Some(copy)) if copy == state || copy.supersedes(&state, &ranks) => true,
-                    Ok(Some(copy))
+                    Ok(Some((copy, _))) if copy == state || copy.supersedes(&state, &ranks) => true,
+                    Ok(Some((copy, _)))
                         if copy.author != state.author || !state.supersedes(&copy, &ranks) =>
                     {
                         false
@@ -545,8 +664,8 @@ impl Replication {
             return Ok(());
         };
         let mut higher_has_it = rank == 0;
-        for neighbours in [&ranks[rank + 1..], &ranks[..rank]] {
-            for &id in neighbours {
+        for neighbours in board.repair_order(Job::Dispatch, site, own) {
+            for id in neighbours {
                 match self.dispatch_head(id, site, name).await {
                     Ok(Reply::DispatchHead(author, revision, hash))
                         if (ranks.contains(&author), revision) >= state.priority(&ranks) =>
@@ -617,7 +736,7 @@ impl Replication {
                     }
                 }
             }
-            while active.len() < super::routes::MAX_ROOTS
+            while active.len() < super::routes::FANOUT
                 && let Some(key) = pending.pop_first()
             {
                 if !self.dispatch.active.lock().unwrap().contains_key(&key)

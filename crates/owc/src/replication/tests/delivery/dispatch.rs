@@ -555,9 +555,6 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
         ..Default::default()
     }
     .save(reader.dir.path())?;
-    assert!(reader.service.dispatch_status(SITE, NAME).await.is_err());
-    assert_eq!(reader.service.used(), used);
-    fs::remove_file(reader.dir.path().join("contribution.json"))?;
     assert!(reader.service.dispatch_status(SITE, NAME).await?.as_ref() == Some(&saved));
     assert_eq!(reader.service.used(), used);
     assert!(resume(&a).await?.as_ref() == Some(&saved));
@@ -850,12 +847,22 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
         .path();
     state.checkpoint.clock += 1;
     fs::write(&file, serde_json::to_vec(&state)?)?;
-    assert!(here(&b).await.is_err());
+    assert_eq!(here(&b).await?, None);
     assert!(b.service.pass_dispatch(SITE, &file, c.id()).await.is_err());
     assert_eq!(here(&c).await?, None);
-    let (found, answered, copies, _) = c.service.dispatch_coverage(SITE, NAME).await?;
-    assert_eq!(found, here(&a).await?);
-    assert_eq!((answered, copies), (2, 1));
+    for peer in [&b, &c] {
+        assert_eq!(
+            peer.service.dispatch_status(SITE, NAME).await?,
+            here(&a).await?
+        );
+    }
+    let readable = c
+        .service
+        .first_dispatch(SITE, NAME, |_| true)
+        .await?
+        .unwrap()
+        .0;
+    assert_eq!(Some(readable), here(&a).await?);
     Ok(())
 }
 
@@ -971,4 +978,764 @@ async fn a_first_dispatcher_that_missed_the_handover_gets_it_without_waiting_for
         _ = old.service.run_dispatch() => unreachable!(),
         result = timeout(Duration::from_secs(12), returns) => result?,
     }
+}
+
+#[tokio::test]
+async fn a_note_cannot_make_the_first_dispatcher_defer_or_hide_its_checkpoint() -> Result<()> {
+    let (_, _, mut peers) = ranked().await?;
+    for p in &peers {
+        p.service.post_for_test();
+    }
+    for p in &peers {
+        for other in &peers {
+            if p.id() != other.id() {
+                share_report(p, other)?;
+            }
+        }
+    }
+    let order = peers[0].service.keep.dispatchers(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [first, second, third] = &peers;
+    let mut state = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
+    first.service.repair_dispatch(SITE, NAME, false).await?;
+    second.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(third).await?, Some(state.clone()));
+    state.checkpoint = progress();
+    let newer = first.service.save_dispatch(&state).await?;
+    for p in [first, second] {
+        third
+            .service
+            .no_answer(p.id(), third.service.renewal_number(p.id()));
+    }
+    share_report(third, first)?;
+    first.service.dispatch_job(SITE, 1).await?;
+    assert_eq!(resume(third).await?, None);
+    assert_eq!(here(third).await?, Some(newer));
+    Ok(())
+}
+
+fn page(url: &str, id: [u8; 32]) -> owc_crawl::work::CaptureReport {
+    serde_json::from_value(serde_json::json!({
+        "crawl": NAME, "attempt": 0, "address": url, "observed_at_millis": 1,
+        "id": id, "archive": "NotKept", "count": 0, "truncated": false
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_page_on_another_site_arriving_during_a_check_is_still_unchecked() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    a.service.keep.refresh(offers(&[a.id()]));
+    let (store, _rows) = writer(&a.service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(&a.service, 1).await?;
+    let key = "example.com/terms";
+    a.service.start_following(key, &crawl()).await?;
+    a.service.crawls.page(key, &page(TERMS, capture.id()));
+    let gate = a.service.reply_gate.lock().await;
+    let check = a.service.follow_crawl(key);
+    tokio::pin!(check);
+    assert!(futures::poll!(&mut check).is_pending());
+    a.service
+        .crawls
+        .page(key, &page("https://other.test/", [2; 32]));
+    drop(gate);
+    check.await;
+    let status = a.service.saved_status(key)?;
+    assert_eq!((status.captures, status.ready_captures), (2, 1));
+    assert!(status.ready_last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn takeover_reads_every_checkpoint_before_reserving_space_for_the_newest() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(&c).await?, Some(state.clone()));
+    state.checkpoint = progress();
+    let newest = c
+        .service
+        .commit_dispatch(&state, &c.service.keep.dispatchers(SITE))
+        .await?;
+    let used = a.service.used.load(Ordering::Relaxed);
+    let space = newest.footprint()?.0;
+    let limit = |bytes| {
+        Limits {
+            disk_bytes: Some(used + bytes),
+            ..Default::default()
+        }
+        .replace(a.dir.path())
+    };
+    limit(space - 1)?;
+    assert_eq!(
+        a.service.dispatch_status(SITE, NAME).await?,
+        Some(newest.clone())
+    );
+    assert!(resume(&a).await.is_err());
+    assert_eq!(a.service.used.load(Ordering::Relaxed), used);
+    limit(space)?;
+    assert_eq!(resume(&a).await?, Some(newest.clone()));
+    assert_eq!(here(&a).await?, Some(newest));
+    Ok(())
+}
+
+#[tokio::test]
+async fn reading_progress_needs_no_space_for_a_copy() -> Result<()> {
+    let (_, _, [a, _b, c]) = ranked().await?;
+    let mut state = a.service.new_dispatch(crawl());
+    state.end = Some(end());
+    let saved = a.service.save_dispatch(&state).await?;
+    Limits {
+        disk_bytes: Some(1),
+        ..Default::default()
+    }
+    .save(c.dir.path())?;
+    assert!(c.service.reserve(2).is_err());
+    let (answer, _) = c
+        .service
+        .first_dispatch(SITE, NAME, |_| true)
+        .await?
+        .unwrap();
+    assert_eq!(answer, saved);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dispatchers_end_note_can_reduce_the_count_after_takeover() -> Result<()> {
+    let (_, _, [a, _b, c]) = ranked().await?;
+    let mut final_state = a.service.new_dispatch(crawl());
+    final_state.end = Some(end());
+    a.service.save_dispatch(&final_state).await?;
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.page(key, &page(TERMS, [1; 32]));
+    c.service.crawls.disconnected(key);
+    let status = c.service.crawl_status(key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert_eq!((status.captures, status.ready_captures), (0, 0));
+    assert!(!status.last_known && !status.ready_last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_idle_first_dispatcher_cannot_hide_the_next_dispatchers_end_note() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    a.service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    let mut final_state = b.service.new_dispatch(crawl());
+    final_state.end = Some(end());
+    b.service
+        .commit_dispatch(&final_state, &b.service.keep.dispatchers(SITE))
+        .await?;
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.disconnected(key);
+    let status = c.service.crawl_status(key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert!(!status.last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_waiting_for_one_dispatcher_does_not_delay_another_crawl() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let starter = Peer::new(&net, &lookup).await;
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let mut board = offers(&[silent, starter.id()]);
+    board[0].storage = 1;
+    let service = &starter.service;
+    service.keep.refresh(board);
+    let site_for = |prefix, first| {
+        (0..)
+            .map(|i| format!("{prefix}{i}.test"))
+            .find(|site| service.keep.dispatchers(site)[0] == first)
+            .unwrap()
+    };
+    let slow = site_for("a", silent);
+    let fast = site_for("z", starter.id());
+    let request = |site: &str, name| SavedCrawl {
+        name,
+        pattern: format!("https://{site}/*"),
+        from: format!("https://{site}/"),
+        ..crawl()
+    };
+    for i in 0..crate::replication::routes::FANOUT {
+        let crawl = request(&slow, format!("slow{i}"));
+        let key = format!("{slow}/{}", crawl.name);
+        service.start_following(&key, &crawl).await?;
+        service.crawls.disconnected(&key);
+    }
+    let fast_crawl = request(&fast, NAME.into());
+    let key = format!("{fast}/{NAME}");
+    service.start_following(&key, &fast_crawl).await?;
+    service.crawls.disconnected(&key);
+    let mut state = service.new_dispatch(fast_crawl);
+    state.end = Some(EndNote {
+        site: fast,
+        ..end()
+    });
+    service.save_dispatch(&state).await?;
+    let list = service.list_crawls().await?;
+    assert!(list.iter().any(|status| status.last_known));
+    let status = service.crawl_status(&key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert!(!status.last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_readers_check_progress_and_share_a_slow_answer() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    for peer in [&a, &c] {
+        peer.service.keep.refresh(offers(&[a.id()]));
+    }
+    let (store, _rows) = writer(&a.service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(&a.service, 1).await?;
+    let mut state = a.service.new_dispatch(crawl());
+    state.end = Some(end());
+    a.service.save_dispatch(&state).await?;
+    let starter = &c.service;
+    let key = "example.com/terms";
+    starter.start_following(key, &crawl()).await?;
+    starter.crawls.disconnected(key);
+    let live = "example.com/news";
+    starter.start_following(live, &unfinished_crawl()).await?;
+    starter.crawls.page(live, &page(TERMS, capture.id()));
+    let checks = || starter.crawls.checks.load(Ordering::Relaxed);
+    tokio::select! {
+        _ = starter.follow_crawls() => unreachable!(),
+        _ = tokio::time::sleep(Duration::from_millis(1200)) => {},
+    }
+    assert_eq!(checks(), 0);
+    let gate = a.service.reply_gate.lock().await;
+    let (list, slow) = timeout(Duration::from_secs(2), async {
+        tokio::join!(starter.list_crawls(), starter.crawl_status(key))
+    })
+    .await?;
+    let list = list?;
+    let slow = slow?;
+    assert!(slow.last_known && slow.ready_last_known);
+    assert!(list.contains(&slow));
+    assert_eq!(list[0].ready_captures, 1);
+    assert!(!list[0].ready_last_known);
+    assert_eq!(checks(), 2);
+    drop(gate);
+    let status = starter.crawl_status(key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert_eq!(starter.crawl_status(live).await?, list[0]);
+    assert_eq!(checks(), 2);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    starter.list_crawls().await?;
+    assert_eq!(checks(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_list_only_replaces_the_oldest_finished_crawl_ready_to_query() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    for (count, replace) in [(1024, true), (1024, false), (4, true), (4, false)] {
+        let peer = Peer::new(&net, &lookup).await;
+        peer.service
+            .start_following("example.com/terms", &crawl())
+            .await?;
+        let file = peer.dir.path().join("crawls.json");
+        let sample: Vec<serde_json::Value> = disk::read(&file)?;
+        let mut list = Vec::new();
+        for i in 0..count {
+            let mut entry = sample[0].clone();
+            entry["crawl"]["name"] = format!("old{i}").into();
+            entry["crawl"]["began"] = (count - i).into();
+            if i < 2 && replace || i == 2 {
+                entry["ended"] = (count + 1).into();
+            }
+            if i == 2 {
+                entry["tally"]["captured"] = 1.into();
+            }
+            list.push(entry);
+        }
+        if count == 4 {
+            let space = protocol::MAX_METADATA - serde_json::to_vec(&list)?.len();
+            list[1]["crawl"]["pattern"] =
+                format!("https://example.com/{}*", "x".repeat(space)).into();
+        }
+        disk::save(&file, &list)?;
+        let peer = peer.restart(&net, &lookup).await;
+        let service = &peer.service;
+        if replace {
+            service
+                .crawls
+                .reserve_place("example.com/news", &unfinished_crawl())?;
+            service
+                .start_following("example.com/news", &unfinished_crawl())
+                .await?;
+            let saved: Vec<serde_json::Value> = disk::read(&file)?;
+            assert_eq!(saved.len(), count);
+            for name in ["news", "old0", "old2", "old3"] {
+                assert!(saved.iter().any(|s| s["crawl"]["name"] == name));
+            }
+            assert!(service.saved_status("example.com/old1").is_err());
+        } else {
+            let request = CrawlRequest {
+                pattern: Pattern::parse(&crawl().pattern)?,
+                from: None,
+                limit: 1,
+            };
+            let error = service
+                .register(&request, tokio::sync::mpsc::channel(1).0)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().starts_with("Crawl list full"), "{error}");
+            assert_eq!(disk::read::<Vec<serde_json::Value>>(&file)?, list);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_late_indexer_reply_can_arrive_after_a_finished_crawl_leaves_the_list() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let service = &a.service;
+    service.keep.refresh(offers(&[a.id()]));
+    let (store, _rows) = writer(service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(service, 1).await?;
+    let key = "example.com/terms";
+    service.start_following(key, &crawl()).await?;
+    service.crawls.page(key, &page(TERMS, capture.id()));
+    service.follow_crawl(key).await;
+    assert_eq!(service.saved_status(key)?.ready_captures, 1);
+    let gate = service.reply_gate.lock().await;
+    let late = service.follow_crawl(key);
+    tokio::pin!(late);
+    assert!(futures::poll!(&mut late).is_pending());
+    let mut report = owc_crawl::Report::from(owc_crawl::frontier::Tally {
+        captured: 1,
+        matched: 1,
+        ..Default::default()
+    });
+    report.ended = Some(5);
+    service.crawls.finish(key, &report);
+    let mut next = unfinished_crawl();
+    let size = fs::metadata(a.dir.path().join("crawls.json"))?.len() as usize;
+    next.pattern = format!(
+        "https://example.com/{}*",
+        "x".repeat(protocol::MAX_METADATA - size - 100)
+    );
+    service.start_following("example.com/news", &next).await?;
+    assert!(service.saved_status(key).is_err());
+    drop(gate);
+    late.await;
+    assert!(service.saved_status("example.com/news").is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn equal_copies_prefer_a_waiting_dispatcher_and_losing_contact_clears_its_reason()
+-> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    let state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(&b).await?, Some(state));
+    b.service.dispatch.activity.lock().unwrap().insert(
+        (SITE.into(), NAME.into()),
+        crate::replication::dispatch::Activity::Waiting(owc_crawl::Waiting::Memory {
+            needed: 768 << 20,
+            available: 512 << 20,
+        }),
+    );
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.disconnected(key);
+    c.service.follow_crawl(key).await;
+    let status = c.service.saved_status(key)?;
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("waiting for memory (768 MiB needed, 512 MiB available to fetch)")
+    );
+    c.service.keep.refresh(Vec::new());
+    c.service.follow_crawl(key).await;
+    let status = c.service.saved_status(key)?;
+    assert_eq!(status.reason.as_deref(), Some("waiting for a dispatcher"));
+    assert!(status.last_known && status.ready_last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_checkpoint_reports_a_clock_lock_then_damage_before_a_memory_shortage()
+-> Result<()> {
+    use crate::replication::dispatch::Activity;
+    use owc_crawl::Waiting;
+    let (_, _, [a, b, c]) = ranked().await?;
+    a.service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.disconnected(key);
+    let memory = Waiting::Memory {
+        needed: 768 << 20,
+        available: 512 << 20,
+    };
+    for (first, second, expected) in [
+        (Waiting::Fetcher, memory, memory),
+        (memory, Waiting::DamagedFile, Waiting::DamagedFile),
+        (Waiting::DamagedFile, memory, Waiting::DamagedFile),
+    ] {
+        for (peer, reason) in [(&a, first), (&b, second)] {
+            peer.service
+                .dispatch
+                .activity
+                .lock()
+                .unwrap()
+                .insert((SITE.into(), NAME.into()), Activity::Waiting(reason));
+        }
+        c.service.follow_crawl(key).await;
+        assert_eq!(
+            c.service.saved_status(key)?.reason,
+            Some(expected.to_string())
+        );
+    }
+    let problem = "This computer's clock is 26 hours ahead. Set it to the right time.";
+    c.service.set_browser_check(owc_control::BrowserCheck {
+        clock_problem: Some(problem.into()),
+        ..c.service.browser_check()
+    });
+    c.service.keep.refresh(Vec::new());
+    assert_eq!(
+        c.service.saved_status(key)?.reason.as_deref(),
+        Some(problem)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_crawl_list_reservation_allows_another_count_to_grow_a_digit() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let current = SavedCrawl {
+        began: 1_000_000,
+        limit: 10,
+        ..crawl()
+    };
+    let key = "example.com/terms";
+    let service = &a.service;
+    service.start_following(key, &current).await?;
+    for i in 0..9 {
+        service.crawls.page(key, &page(TERMS, [i; 32]));
+    }
+    let mut next = SavedCrawl {
+        name: "books".into(),
+        ..current
+    };
+    let size = fs::metadata(a.dir.path().join("crawls.json"))?.len() as usize;
+    let room = protocol::MAX_METADATA - (size * 2 - 1);
+    next.pattern.push_str(&"x".repeat(room));
+    let new_key = "example.com/books";
+    assert!(service.crawls.reserve_place(new_key, &next).is_err());
+    next.pattern.truncate(next.pattern.len() - 256);
+    service.crawls.reserve_place(new_key, &next)?;
+    service.crawls.page(key, &page(TERMS, [9; 32]));
+    service.start_following(new_key, &next).await?;
+    let saved: Vec<serde_json::Value> = disk::read(&a.dir.path().join("crawls.json"))?;
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().any(|s| s["tally"]["captured"] == 10));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_read_must_not_hide_a_newer_checkpoint_at_takeover() -> Result<()> {
+    let (_, _, [first, second, _third]) = ranked().await?;
+    let mut state = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
+    first.service.repair_dispatch(SITE, NAME, false).await?;
+    state.checkpoint = progress();
+    let latest = second
+        .service
+        .commit_dispatch(&state, &second.service.keep.dispatchers(SITE))
+        .await?;
+    let path = second
+        .dir
+        .path()
+        .join("dispatch")
+        .read_dir()?
+        .next()
+        .unwrap()?
+        .path();
+    let saved = second.dir.path().join("readable");
+    fs::rename(&path, &saved)?;
+    fs::write(&path, b"{")?;
+    assert_eq!(
+        first.service.dispatch_status(SITE, NAME).await?,
+        here(&first).await?
+    );
+    second.service.reached_gate.notified().await;
+    let gate = second.service.reply_gate.lock().await;
+    let takeover = resume(&first);
+    tokio::pin!(takeover);
+    tokio::select! {
+        result = &mut takeover => panic!("early takeover: {result:?}"),
+        ready = timeout(protocol::HANDSHAKE, second.service.reached_gate.notified()) => ready?,
+    }
+    fs::remove_file(&path)?;
+    fs::rename(saved, path)?;
+    drop(gate);
+    assert_eq!(takeover.await?, Some(latest));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_dispatcher_does_not_stop_takeover() -> Result<()> {
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&Network::new(None).unwrap(), &lookup).await;
+    let silent = loop {
+        let id = SecretKey::generate().public();
+        peer.service.keep.refresh(offers(&[peer.id(), id]));
+        if peer.service.keep.dispatchers(SITE)[0] == peer.id() {
+            break id;
+        }
+    };
+    let saved = peer
+        .service
+        .save_dispatch(&peer.service.new_dispatch(crawl()))
+        .await?;
+    assert_eq!(resume(&peer).await?, Some(saved.clone()));
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    assert_eq!(
+        timeout(protocol::HANDSHAKE * 2, resume(&peer)).await??,
+        Some(saved)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restart_limits_how_many_checkpoints_are_read_together() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    service.keep.refresh(offers(&[peer.id()]));
+    let server = TestServer::start().await;
+    service.enable_crawling(Arc::new(server.fetcher()));
+    for i in 0..12 {
+        let mut request = crawl();
+        request.name = format!("waiting-{i}");
+        service
+            .save_dispatch(&service.new_dispatch(request))
+            .await?;
+    }
+    let _held = service.reply_gate.lock().await;
+    let active = || service.dispatch.active.lock().unwrap().len();
+    let check = async {
+        while active() < 4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(active(), 4);
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = service.run_dispatch() => unreachable!(),
+        result = timeout(Duration::from_secs(5), check) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_late_index_reply_cannot_confirm_a_replacement_capture() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    service.keep.refresh(offers(&[peer.id()]));
+    let (store, _rows) = writer(service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(service, 1).await?;
+    let key = "example.com/terms";
+    service.start_following(key, &crawl()).await?;
+    service.crawls.page(key, &page(TERMS, capture.id()));
+    let gate = service.reply_gate.lock().await;
+    let check = service.follow_crawl(key);
+    tokio::pin!(check);
+    assert!(futures::poll!(&mut check).is_pending());
+    let mut state = service.new_dispatch(crawl());
+    state.checkpoint = progress();
+    state.end = Some(end());
+    service.record_progress(key, Ok(Some((state, Default::default()))));
+    drop(gate);
+    check.await;
+    let status = service.saved_status(key)?;
+    assert!(status.ready_last_known);
+    assert_eq!(status.ready_captures, 0);
+    service.follow_crawl(key).await;
+    let status = service.saved_status(key)?;
+    assert!(!status.ready_last_known);
+    assert_eq!((status.captures, status.ready_captures), (1, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_quicker_dispatcher_cannot_take_the_first_dispatchers_turn() -> Result<()> {
+    let (_, _, [first, second, third]) = ranked().await?;
+    let slots = &first.service.requests.streams;
+    let held = slots.try_acquire_many(slots.available_permits() as u32)?;
+    let check = third
+        .service
+        .earlier_dispatcher_available(SITE, 1, vec![first.id(), second.id()]);
+    tokio::pin!(check);
+    assert!(
+        timeout(Duration::from_millis(400), &mut check)
+            .await
+            .is_err()
+    );
+    drop(held);
+    assert_eq!(check.await, Some(first.id()));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_list_starts_no_more_checks_after_the_reader_leaves() -> Result<()> {
+    let (_, _, [first, _, third]) = ranked().await?;
+    let starter = &third.service;
+    let count = routes::FANOUT;
+    for i in 0..count + 2 {
+        let name = format!("crawl-{i}");
+        let key = format!("{SITE}/{name}");
+        let request = SavedCrawl {
+            name: name.clone(),
+            ..crawl()
+        };
+        let mut state = first.service.new_dispatch(request.clone());
+        state.end = Some(EndNote { name, ..end() });
+        first.service.save_dispatch(&state).await?;
+        starter.start_following(&key, &request).await?;
+        starter.crawls.disconnected(&key);
+    }
+    let gate = first.service.reply_gate.lock().await;
+    let checks = || starter.crawls.checks.load(Ordering::Relaxed);
+    let list = starter.list_crawls().await?;
+    assert!(list.iter().all(|s| s.last_known && s.ready_last_known));
+    assert_eq!(checks(), count);
+    drop(gate);
+    timeout(Duration::from_secs(2), async {
+        while starter.saved_status("example.com/crawl-3")?.ended.is_none() {
+            tokio::task::yield_now().await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(checks(), count);
+    assert_eq!(
+        starter.crawl_status("example.com/crawl-4").await?.ended,
+        Some(5)
+    );
+    assert_eq!(checks(), count + 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_damaged_checkpoint_survives_restart_and_a_good_copy_replaces_it() -> Result<()> {
+    let (net, lookup, [first, second, third]) = ranked().await?;
+    let board = [first.id(), second.id(), third.id()];
+    let saved = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
+    first
+        .service
+        .start_following("example.com/terms", &crawl())
+        .await?;
+    first.service.repair_dispatch(SITE, NAME, false).await?;
+    let dir = first.dir.path().join("dispatch");
+    let file = fs::read_dir(&dir)?.next().unwrap()?.path();
+    let bytes = fs::metadata(&file)?.len();
+    fs::write(&file, vec![b'{'; bytes as usize])?;
+    let first = with_board(first, &board, &net, &lookup).await?;
+    let _store = first.attach()?;
+    let report = first.doctor().await?;
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p.what.contains("example.com/terms")
+                && p.detail.contains(file.to_str().unwrap()))
+    );
+    assert!(first.service.dispatch_keys().await?.is_empty());
+    assert_eq!(fs::read(&file)?, vec![b'{'; bytes as usize]);
+    second.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(&first).await?, Some(saved));
+    let kept = fs::read_dir(&dir)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "damaged"))
+        .unwrap();
+    assert_eq!(fs::read(&kept)?, vec![b'{'; bytes as usize]);
+    assert_eq!(
+        first.service.dispatch_keys().await?,
+        [(SITE.into(), NAME.into())]
+    );
+    assert!(first.doctor().await?.problems.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unanswered_check_restarts_the_minute_before_a_crawl_is_gone() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    let key = "example.com/terms";
+    service.start_following(key, &crawl()).await?;
+    service.crawls.disconnected(key);
+    let board = offers(&[peer.id()]);
+    service.keep.refresh(board.clone());
+    service.follow_crawl(key).await;
+    let state = || service.saved_status(key).unwrap().state;
+    assert_eq!(state(), owc_control::CrawlState::Waiting);
+    let advance = async |seconds| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    advance(59).await;
+    service.keep.refresh(Vec::new());
+    service.follow_crawl(key).await;
+    service.keep.refresh(board);
+    service.follow_crawl(key).await;
+    advance(59).await;
+    service.follow_crawl(key).await;
+    assert_eq!(state(), owc_control::CrawlState::Waiting);
+    advance(2).await;
+    assert_eq!(state(), owc_control::CrawlState::Waiting);
+    service.follow_crawl(key).await;
+    assert_eq!(state(), owc_control::CrawlState::Gone);
+    service
+        .save_dispatch(&service.new_dispatch(crawl()))
+        .await?;
+    service.follow_crawl(key).await;
+    assert_ne!(state(), owc_control::CrawlState::Gone);
+    Ok(())
 }

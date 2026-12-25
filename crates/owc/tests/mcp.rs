@@ -1,4 +1,6 @@
 #[allow(dead_code)]
+mod check_page;
+#[allow(dead_code)]
 #[path = "../../test_server.rs"]
 mod test_server;
 #[allow(dead_code)]
@@ -8,9 +10,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::serve;
+use owc::daemon::{DaemonOptions, serve_with_options};
 use owc::mcp::{MAX_OUTPUT_BYTES, SCHEMA_RESOURCE_URI};
-use owc::network::{Network, Protection};
+use owc::network::Network;
 use owc_control::{
     COMMAND_LOGS, COMMAND_SQL, COMMAND_STATUS, CaptureCoverage, ControlListener, ErrorCode,
     LogEntry, PROTOCOL_VERSION, QueryAnswer, QueryStatus, RecentLogs, Request, Response,
@@ -37,10 +39,7 @@ fn temp_data_dir() -> tempfile::TempDir {
         .unwrap();
     let peer = peer_dir(dir.path());
     std::fs::create_dir_all(&peer).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&peer)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&peer).unwrap();
     dir
 }
 
@@ -59,6 +58,13 @@ fn paced_fetcher(server: &TestServer) -> Fetcher<TestLookup, OnlyThis> {
             longest_wait: Duration::from_secs(2),
         },
     )
+}
+
+fn checked() -> DaemonOptions {
+    DaemonOptions {
+        browsers: Some(check_page::browsers()),
+        ..DaemonOptions::default()
+    }
 }
 
 fn result_text(result: &CallToolResult) -> String {
@@ -117,7 +123,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     let daemon_dir = peer_path.clone();
     let fetcher = paced_fetcher(&server);
     let daemon = tokio::spawn(async move {
-        serve(daemon_dir, fetcher, async {
+        serve_with_options(daemon_dir, fetcher, checked(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -204,8 +210,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
             let crawl = &body["crawls"][0];
             let done = matches!(crawl["state"].as_str(), Some("finished" | "limit_reached"));
             let ready = crawl["ready_captures"].as_u64().unwrap_or(0);
-            let awaiting = crawl["awaiting_indexing"].as_u64().unwrap_or(1);
-            (done && ready > 0 && awaiting == 0).then_some(())
+            (done && ready > 0 && crawl["captures"] == ready && crawl["ready_last_known"] == false)
+                .then_some(())
         }
     })
     .await;
@@ -221,6 +227,11 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         overview_json["network"]["connected_peer_active_crawls"].is_u64(),
         "{overview_json}"
     );
+    assert_eq!(overview_json["network"]["complete"], true);
+    assert_eq!(
+        overview_json["network"]["browser"]["problem"],
+        "This computer's clock could not be checked."
+    );
     assert!(overview_json.get("peer").is_none(), "{overview_json}");
     assert!(
         overview_json.get("recent_events").is_none(),
@@ -232,8 +243,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .iter()
         .find(|c| c["key"] == crawl_key)
         .unwrap();
-    assert_eq!(smoke["durability"]["crawl_copies"], 1, "{smoke}");
-    assert_eq!(smoke["durability"]["index_answered"], 1, "{smoke}");
+    assert_eq!(smoke["captures"], smoke["ready_captures"]);
+    assert!(smoke.get("durability").is_none());
     assert!(smoke.get("holders").is_none(), "{smoke}");
 
     let sql_res = client
@@ -465,6 +476,10 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         let _ = write_frame(
                             &mut stream,
                             &Response::answer_done(QueryStatus::Holders {
+                                handing_over: 1,
+                                unconfirmed_segments: false,
+                                different_indexers: false,
+                                damaged: None,
                                 answered: 1,
                                 expected: 1,
                                 missing: Vec::new(),
@@ -549,10 +564,12 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             fleet_ids: BTreeMap::new(),
                             removed: Vec::new(),
                             board_peers: 0,
+                            fetch_memory: None,
                             browser: Default::default(),
                             software_version: None,
                             solo: None,
                             moving: None,
+                            damaged_files: vec![],
                             connections: Default::default(),
                         }),
                     )
@@ -567,33 +584,23 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         &Response::crawl_status(owc_control::CrawlStatus {
                             site: "example.com".into(),
                             name: "news".into(),
-                            pattern: Some("example.com/news/*".into()),
-                            from: None,
-                            limit: Some(10),
-                            began: None,
-                            ended: None,
-                            updated: None,
+                            pattern: "example.com/news/*".into(),
+                            from: "https://example.com/news/".into(),
+                            limit: 10,
+                            began: 1,
+                            ended: Some(2),
+                            updated: 2,
                             state: owc_control::CrawlState::Finished,
-                            partial: false,
+                            last_known: false,
+                            ready_last_known: false,
+                            reason: None,
                             captures: 1,
                             places: 0,
                             redirects: 0,
                             flagged: 0,
                             moved: None,
                             lost: false,
-                            awaiting_indexing: 0,
                             ready_captures: 1,
-                            crawl_copies: 1,
-                            end_note_copies: 1,
-                            dispatchers: 1,
-                            dispatch_answered: 1,
-                            archive_copies: 1,
-                            archive_fleets: 1,
-                            archivers: 1,
-                            archive_answered: 1,
-                            indexers: 1,
-                            index_answered: 1,
-                            holders: Vec::new(),
                             text: String::new(),
                         }),
                     )
@@ -681,6 +688,14 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
     assert!(big_text.len() <= MAX_OUTPUT_BYTES, "len={}", big_text.len());
     assert!(!big_text.contains("secret-holder-peer-id"), "{big_text}");
     let big_json: Value = serde_json::from_str(&big_text).unwrap();
+    assert_eq!(big_json["coverage"]["complete"], false);
+    assert_eq!(big_json["coverage"]["handing_over"], 1);
+    assert!(
+        big_json["coverage"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("still handing over")
+    );
     assert_eq!(big_json["returned_rows"], 0);
     assert_eq!(big_json["total_rows"], 1);
     assert_eq!(big_json["truncated"], true);
@@ -1310,7 +1325,7 @@ async fn mcp_fleet_views_schema_and_save_delete_flow() {
     let daemon_dir = peer_path.clone();
     let fetcher = paced_fetcher(&server);
     let daemon = tokio::spawn(async move {
-        serve(daemon_dir, fetcher, async {
+        serve_with_options(daemon_dir, fetcher, checked(), async {
             let _ = shutdown_rx.await;
         })
         .await

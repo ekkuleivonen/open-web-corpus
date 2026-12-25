@@ -1,10 +1,11 @@
 mod capture;
 mod crawl;
+mod crawls;
 mod disk;
 mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
-mod fleet_crawls;
+mod fleet_sync;
 pub(crate) mod fleet_views;
 pub(crate) mod health;
 mod keep;
@@ -22,16 +23,16 @@ mod transfer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::AtomicBool;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
-use iroh::{Endpoint, EndpointAddr, EndpointId};
+#[cfg(test)]
+use iroh::EndpointId;
+use iroh::{Endpoint, EndpointAddr};
 use iroh_blobs::{Hash, store::fs::FsStore};
 use owc_crawl::CrawlStore;
 use serde::{Deserialize, Serialize};
@@ -39,7 +40,7 @@ use tokio::sync::{Notify, OnceCell, Semaphore};
 
 use crate::{
     contribution::{Capacity, Limits, Settings},
-    network::{Network, Protection},
+    network::Network,
 };
 use disk::Reservation;
 pub(crate) use protocol::ALPN;
@@ -55,11 +56,11 @@ struct SealedChunk {
 }
 
 pub(crate) struct Replication {
-    fleet_crawls: Arc<fleet_crawls::FleetCrawls>,
+    crawls: Arc<crawls::Crawls>,
     fleet_views: Arc<fleet_views::FleetViews>,
     keep: keep::Keep,
     segment_writes: Arc<Mutex<BTreeMap<String, u64>>>,
-    dispatch: dispatch::Store,
+    dispatch: Arc<dispatch::Store>,
     dir: PathBuf,
     endpoint: Endpoint,
     requests: protocol::Requests,
@@ -68,14 +69,16 @@ pub(crate) struct Replication {
     pub(crate) repair_board_now: Notify,
     pub(crate) board_changed: Notify,
     pub(crate) board_matched: Notify,
-    report_changed: Notify,
+    pub(crate) report_changed: Notify,
     pub(crate) peer_report_posted: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
+    leaving: AtomicBool,
+    pub(crate) deletion: Notify,
     pub(crate) settings: Settings,
     inspections: Arc<Semaphore>,
     pub fleets: Arc<fleet::Fleets>,
-    policy: Protection,
+    policy: crate::release::Settings,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
     helper: OnceLock<Box<dyn crawl::Helper>>,
@@ -85,11 +88,11 @@ pub(crate) struct Replication {
     dials: Arc<Semaphore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
-    browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
+    pub(crate) clock: Mutex<crate::browser::Clock>,
+    pub(crate) browser_recheck: Notify,
+    pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
-    unreachable: Mutex<BTreeSet<EndpointId>>,
-    silent_archivers: Mutex<BTreeMap<EndpointId, tokio::time::Instant>>,
     checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
@@ -119,7 +122,12 @@ impl fmt::Debug for Replication {
 }
 
 impl Replication {
+    pub(crate) fn archive_now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH + self.report_now().0
+    }
+
     pub(crate) fn browser_check(&self) -> owc_control::BrowserCheck {
+        drop(self.read_clock());
         self.browser.borrow().clone()
     }
 
@@ -129,7 +137,8 @@ impl Replication {
             .subscribe()
             .wait_for(|check| check.checked_at.is_some())
             .await;
-        while self.own_report_renders_pages() != self.renders_pages()
+        while self.renders_pages()
+            && !self.own_report_renders_pages()
             && !self.fleets.removed(self.endpoint.id())
         {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -137,9 +146,11 @@ impl Replication {
     }
 
     pub(crate) fn renders_pages(&self) -> bool {
+        drop(self.read_clock());
         self.browser.borrow().complete()
     }
 
+    #[cfg(test)]
     pub(crate) fn set_browser_check(&self, check: owc_control::BrowserCheck) {
         let changed = self.renders_pages() != check.complete();
         self.browser.send_replace(check);
@@ -157,19 +168,29 @@ impl Replication {
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
         let segments = segments::inventory(dir)?;
-        let (fleet_crawls, crawls_size) =
-            fleet_crawls::FleetCrawls::open(dir, fleets.own.binding.fleet_id)?;
+        let (crawls, size) = crawls::Crawls::open(dir)?;
         let (fleet_views, views_size) =
             fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
         let index_bytes = disk::index_bytes(dir)?;
+        let dispatch = Arc::new(dispatch::Store::default());
         let used = index_bytes
-            + crawls_size
+            + size
             + views_size
-            + disk::stored(dir, network.network_id())?
+            + disk::stored(dir)?
+            + dispatch.inventory(dir, true, network.network_id())?.0
             + segments.values().sum::<u64>();
+        if let Ok(mut limits) = Limits::read(dir)
+            && limits.disk_bytes == Some(0)
+        {
+            limits.disk_bytes = None;
+            disk::save(&dir.join("contribution.json"), &limits)?;
+            tracing::warn!(
+                "An earlier removal left storage at zero. This computer now offers the recommended storage."
+            );
+        }
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
-        Ok(Self {
-            fleet_crawls,
+        let replication = Self {
+            crawls,
             fleet_views,
             dir: dir.to_owned(),
             peer_reports: Mutex::default(),
@@ -179,21 +200,28 @@ impl Replication {
             board_matched: Notify::new(),
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
+            clock: Mutex::default(),
+            browser_recheck: Notify::new(),
             browser: tokio::sync::watch::Sender::new(owc_control::BrowserCheck {
                 version: owc_browser::pin().version.into(),
                 ..Default::default()
             }),
             keep: keep::Keep::new(),
             segment_writes: Arc::new(Mutex::new(segments)),
-            dispatch: Default::default(),
+            dispatch,
             requests: protocol::Requests::new(&endpoint, fleets.clone(), network.membership_key())?,
             endpoint,
             fleets,
             active_crawls: Default::default(),
             limits_changed: Notify::new(),
+            leaving: AtomicBool::new(false),
+            deletion: Notify::new(),
             settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
-            policy: network.protection,
+            #[cfg(test)]
+            policy: network.test_settings,
+            #[cfg(not(test))]
+            policy: crate::release::settings().map_err(anyhow::Error::msg)?,
             secret: network.membership_key(),
             cache: OnceCell::new(),
             helper: OnceLock::new(),
@@ -208,8 +236,6 @@ impl Replication {
                 .bootstrap
                 .as_ref()
                 .map(|ticket| ticket.endpoint_addr().clone()),
-            unreachable: Mutex::default(),
-            silent_archivers: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             used: Arc::new(AtomicU64::new(used)),
@@ -228,7 +254,9 @@ impl Replication {
             lookups: Mutex::default(),
             #[cfg(test)]
             traffic: Mutex::default(),
-        })
+        };
+        replication.load_board();
+        Ok(replication)
     }
 
     pub(crate) fn contribution_from(
@@ -265,7 +293,7 @@ impl Replication {
         tokio::join!(
             self.keep.run(self),
             self.run_dispatch(),
-            self.share_crawls(),
+            self.follow_crawls(),
             self.share_views(),
             self.keep_measuring_index()
         );
@@ -303,12 +331,26 @@ impl Replication {
     async fn local(&self, chunk: SealedChunk) -> Result<(PathBuf, u64)> {
         let path = chunk.path(&self.dir);
         let stamp = disk::Stamp::read(&path)?;
+        if let Ok(writer) = self.archive_writer() {
+            ensure!(
+                !writer.with_store(|s| s.file_damaged(&path)),
+                "damaged archive"
+            );
+        }
         if self.checked.lock().unwrap().get(&chunk) == Some(&stamp) {
             return Ok((path, stamp.size()));
         }
         let network_id = self.fleets.own.binding.network_id;
         let file = path.clone();
-        let checked = protocol::blocking(move || chunk.check(&file, network_id)).await??;
+        let checked = protocol::blocking(move || chunk.check(&file, network_id))
+            .await?
+            .inspect_err(|error| {
+                if disk::damaged_content(error)
+                    && let Ok(writer) = self.archive_writer()
+                {
+                    writer.with_store(|store| store.report_damage(&path, stamp.clone()));
+                }
+            })?;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
         self.checked.lock().unwrap().insert(chunk, checked);

@@ -126,13 +126,13 @@ class ComparisonWorld(World):
         with ThreadPoolExecutor(6) as pool:
             return dict(zip(self.peers, pool.map(action, self.peers)))
 
-    def membership(self, way):
+    def membership(self):
+        self.test_settings = {'max_age_seconds': 8}
         fixture = self.fixture
         directory = fixture.parent
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not fixture.exists():
-            options = ['--copies', '3'] if way == 'origin-main' else []
-            self.owc(self.writer, 'network', 'create', '--yes', *options, '--max-age-seconds', '8')
+            self.owc(self.writer, 'network', 'create', '--yes')
             ticket = self.owc(self.writer, 'network', 'invite').strip()
             for peer in self.others:
                 self.join(peer, ticket, '--no-start')
@@ -157,10 +157,6 @@ class ComparisonWorld(World):
         def identity(peer):
             path = f'{DATA}/network.json'
             member = json.loads(run('docker', 'exec', self.container(peer), 'cat', path))
-            settings = member['network']['protection']
-            if way == 'origin-main' and 'copies' not in settings:
-                settings.update(copies=3, offline_grace_seconds=86400)
-                self.replace_file(peer, path, json.dumps(member))
             return member['peer']
 
         return self.each(identity)
@@ -169,8 +165,6 @@ class ComparisonWorld(World):
         self.crawls = way == 'holders'
         self.start()
         status = self.status_of(self.writer)
-        if status['protection'].get('copies', 3) != 3 or status['protection']['max_age_seconds'] != 8:
-            raise ValueError('Expected three copies and an eight-second sealing age')
         if ('archives' in status) == self.crawls:
             raise ValueError('The peer did not start with the requested placement')
         if not self.crawls:

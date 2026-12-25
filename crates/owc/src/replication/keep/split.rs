@@ -70,11 +70,9 @@ impl Replication {
 
     pub(in crate::replication) async fn split_segment(&self, site: &str) -> Result<()> {
         let own = self.endpoint.id();
-        let ranks = self.keep.archivers(site);
-        let Some(rank) = ranks.iter().position(|id| *id == own) else {
-            return Ok(());
-        };
-        if ranks.len() == 1 {
+        let board = self.keep.board();
+        let ranks = holders(&board, site);
+        if !ranks.contains(&own) || ranks.len() == 1 {
             return Ok(());
         }
         let (root, p) = split_segment_key(site).context("invalid segment")?;
@@ -97,7 +95,8 @@ impl Replication {
         if !large && count == 1 {
             return Ok(());
         }
-        for &id in &ranks[..rank] {
+        let [_, earlier] = board.repair_order(Job::Archive, site, own);
+        for id in earlier {
             if self.follow(site, id, false).await.is_ok() {
                 return Ok(());
             }
@@ -184,7 +183,7 @@ impl Replication {
         .await?
     }
 
-    async fn deliver_moving(
+    pub(in crate::replication) async fn deliver_moving(
         &self,
         site: &str,
         target: u32,
@@ -193,7 +192,7 @@ impl Replication {
         let own = self.endpoint.id();
         let mut destinations = Vec::new();
         for (key, files) in &split.moving {
-            let destination = self.keep.archivers(key);
+            let (destination, order) = self.keep.holders_and_order(Job::Archive, key);
             for (file, path) in files {
                 let delivery = Delivery {
                     source: site.into(),
@@ -203,7 +202,7 @@ impl Replication {
                 };
                 let bytes = Bytes::from(tokio::fs::read(path).await?);
                 let mut saved = false;
-                for &id in &destination {
+                for &id in &order {
                     let result = if id == own {
                         self.save_split(own, &delivery, &bytes, None).await
                     } else {

@@ -178,6 +178,7 @@ impl Change {
             sites: head.sites,
             latest: head.latest.filter(|c| c.id != self.old.id),
             inputs: Some(inputs.finish()),
+            hash: None,
         }
         .publish(&out)
     }
@@ -242,7 +243,7 @@ impl Store {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        if self.historical_metadata(site)? {
+        if self.damaged(site) || self.historical_metadata(site)? {
             return Err(corrupt(
                 "cannot replace an archive with historical crawl metadata".into(),
             ));
@@ -259,7 +260,7 @@ impl Store {
         if old.end < file.end {
             return Err(corrupt("missing archive suffix".into()));
         }
-        let (_, mut input) = writer::resolve(&self.dir, file.id)?;
+        let (_, mut input) = writer::resolve(&self.dir, file.id, Some((&self.damage, site)))?;
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes)?;
         if old.end != bytes.len() as u64 {

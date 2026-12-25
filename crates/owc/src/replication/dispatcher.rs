@@ -1,25 +1,21 @@
 use super::{
     Replication, Request,
-    dispatch::{Crawl as DispatchState, Pending, RankingChanged},
+    dispatch::{Activity, Crawl as DispatchState, Pending, RankingChanged},
     protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::{
     EndpointId,
-    endpoint::{Connection, RecvStream, SendStream},
+    endpoint::{Connection, ReadExactError, RecvStream, SendStream},
 };
 use iroh_util::connection_pool::ConnectionRef;
 use owc_crawl::{
-    CrawlRequest, Pattern, Report, Update,
+    CrawlRequest, Pattern, Report, Update, Waiting,
     frontier::{Address, Frontier, Handoff, MAX_REDIRECTS, Tally},
     work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage},
 };
-use owc_fetcher::{
-    fetch::{CaptureClock, dispatcher_date},
-    rate::Outcome,
-    site,
-};
+use owc_fetcher::{fetch::CaptureClock, rate::Outcome, site};
 use owc_store::{SavedCrawl, SignedCapture};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -36,10 +32,23 @@ use url::Url;
 pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
 
 const LOAN_BUSY: u32 = 0;
+const LOAN_DAMAGED: u32 = u32::MAX - 2;
+const LOAN_MEMORY: u32 = u32::MAX - 1;
 const LOAN_REFUSED: u32 = u32::MAX;
 const MAX_ATTEMPTS: u64 = 16;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
+
+fn waiting_for_fetcher(count: usize, short: usize, available: u64) -> Waiting {
+    if count > 0 && short == count {
+        Waiting::Memory {
+            needed: super::crawl::FETCH_MEMORY,
+            available,
+        }
+    } else {
+        Waiting::Fetcher
+    }
+}
 
 enum Fetcher {
     Own(usize),
@@ -79,6 +88,7 @@ pub(super) enum LoanReply {
     Done(Box<ResultPage>, Outcome),
     Busy,
     Refused,
+    Memory(u64),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -111,11 +121,25 @@ impl Crawl {
 #[derive(Serialize, Deserialize)]
 enum Event {
     Update(Update),
-    End(Result<Report, String>),
+    Waiting(Waiting),
+    End(Result<Option<Report>, String>),
+}
+
+struct Starter<'a> {
+    peer: &'a Replication,
+    key: String,
+    crawl: SavedCrawl,
+    updates: mpsc::Sender<Update>,
+}
+
+impl Drop for Starter<'_> {
+    fn drop(&mut self) {
+        self.peer.crawls.disconnected(&self.key);
+    }
 }
 
 enum Progress<'a> {
-    Here(&'a Replication, SavedCrawl, mpsc::Sender<Update>),
+    Here(Starter<'a>),
     Observer(Option<mpsc::Sender<Update>>),
     Remote(&'a mut SendStream),
     Link(&'a mut Option<Box<CaptureReport>>),
@@ -132,26 +156,41 @@ async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
 impl Progress<'_> {
     async fn update(&mut self, update: Update) -> Result<()> {
         match self {
-            Self::Here(peer, crawl, tx) => {
-                if let Update::Saved { name, .. } = &update {
-                    let site = crawl.site()?;
-                    ensure!(*name == format!("{site}/{}", crawl.name));
-                    peer.remember_start(&site, crawl)
-                        .await
-                        .map_err(|error| {
-                            anyhow::anyhow!(
-                                "crawl {name} saved but could not add it to the fleet’s crawl list: {error}"
-                            )
-                        })?;
+            Self::Here(starter) => {
+                let Starter {
+                    peer,
+                    key,
+                    crawl,
+                    updates,
+                } = starter;
+                match &update {
+                    Update::Saved { name, copies, .. } => {
+                        ensure!(name == key.as_str());
+                        if *copies == 1 {
+                            peer.start_following(key, crawl).await.with_context(|| {
+                                format!("crawl {name} saved but could not add it to the crawl list")
+                            })?;
+                        }
+                    }
+                    Update::Waiting(reason) => peer.crawls.waiting(key, *reason),
+                    Update::Page(page) => peer.crawls.page(key, page),
+                    Update::CatchUp => {
+                        peer.crawls.disconnected(key);
+                        return Ok(());
+                    }
                 }
-                tx.send(update)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("observer disconnected"))
+                let _ = updates.try_send(update);
+                Ok(())
             }
             Self::Remote(tx) => send(tx, Event::Update(update)).await,
             Self::Observer(slot) => {
                 if let Some(tx) = slot {
-                    let _ = tx.try_send(update);
+                    if tx.capacity() <= 1 {
+                        let _ = tx.try_send(Update::CatchUp);
+                        *slot = None;
+                    } else {
+                        let _ = tx.try_send(update);
+                    }
                 }
                 Ok(())
             }
@@ -169,7 +208,7 @@ impl Progress<'_> {
 pub(super) struct Submission {
     crawl: SavedCrawl,
     updates: mpsc::Sender<Update>,
-    done: tokio::sync::oneshot::Sender<Result<Report>>,
+    done: tokio::sync::oneshot::Sender<Result<Option<Report>>>,
 }
 
 fn requested(crawl: &SavedCrawl) -> Result<CrawlRequest> {
@@ -183,6 +222,10 @@ fn requested(crawl: &SavedCrawl) -> Result<CrawlRequest> {
 pub(super) struct Running<'a>(&'a Replication, (String, String));
 impl Drop for Running<'_> {
     fn drop(&mut self) {
+        let mut activity = self.0.dispatch.activity.lock().unwrap();
+        if matches!(activity.get(&self.1), Some(Activity::Collecting)) {
+            activity.remove(&self.1);
+        }
         self.0.dispatch.active.lock().unwrap().remove(&self.1);
     }
 }
@@ -213,19 +256,46 @@ impl Replication {
             pattern: request.pattern.to_string(),
             from: from.to_string(),
             limit: request.limit,
-            began: dispatcher_date(&self.keep.clock(&site)),
+            began: self.keep.clock(&site).date(self.dispatcher_date()?, &[]),
         };
-        self.route_crawl(
-            &Crawl::Start(crawl.clone()),
-            &mut Progress::Here(self, crawl, progress),
-        )
-        .await
+        let key = format!("{site}/{}", crawl.name);
+        self.crawls.reserve_place(&key, &crawl)?;
+        let mut here = Progress::Here(Starter {
+            peer: self,
+            key: key.clone(),
+            crawl: crawl.clone(),
+            updates: progress.clone(),
+        });
+        let waiting = match self.route_crawl(&Crawl::Start(crawl), &mut here).await {
+            Ok(Some(report)) => {
+                self.crawls.finish(&key, &report);
+                return Ok(report);
+            }
+            Ok(None) => {
+                self.crawls.disconnected(&key);
+                let _ = progress.try_send(Update::Waiting(Waiting::Dispatcher));
+                Waiting::Dispatcher
+            }
+            Err(error) => match error.downcast_ref::<Waiting>() {
+                Some(reason @ Waiting::Memory { .. }) => *reason,
+                _ => return Err(error),
+            },
+        };
+        tokio::select! {
+            biased;
+            _ = progress.closed() => anyhow::bail!("stopped watching the crawl"),
+            report = self.wait_for_report(&key, &mut here, waiting) => report,
+        }
     }
 
-    async fn route_crawl(&self, crawl: &Crawl, progress: &mut Progress<'_>) -> Result<Report> {
+    async fn route_crawl(
+        &self,
+        crawl: &Crawl,
+        progress: &mut Progress<'_>,
+    ) -> Result<Option<Report>> {
         let name = crawl.site()?;
         let mut last = anyhow::anyhow!("no dispatcher for {name}");
-        for dispatcher in self.keep.dispatchers(&name) {
+        for dispatcher in self.keep.dispatch_order(&name, self.endpoint.id()).1 {
             let mut accepted = false;
             let result = if dispatcher == self.endpoint.id() {
                 self.dispatch(crawl, progress, &mut accepted).await
@@ -234,7 +304,19 @@ impl Replication {
                     .await
             };
             match result {
-                Err(error) if !accepted => last = error,
+                Err(error) if !accepted => {
+                    if !last.is::<Waiting>() {
+                        last = error;
+                    }
+                }
+                Err(error)
+                    if dispatcher != self.endpoint.id()
+                        && matches!(crawl, Crawl::Start(_))
+                        && (error.is::<ReadExactError>()
+                            || error.is::<tokio::time::error::Elapsed>()) =>
+                {
+                    return Ok(None);
+                }
                 result => return result,
             }
         }
@@ -247,7 +329,7 @@ impl Replication {
         crawl: &Crawl,
         progress: &mut Progress<'_>,
         accepted: &mut bool,
-    ) -> Result<Report> {
+    ) -> Result<Option<Report>> {
         let is_start = matches!(crawl, Crawl::Start(_));
         let place = if is_start { Place::Crawl } else { Place::Link };
         let limit = crawl.limit();
@@ -272,7 +354,7 @@ impl Replication {
             let mut size = [0; 4];
             rx.read_exact(&mut size)
                 .await
-                .context("dispatcher stopped; crawl incomplete")?;
+                .context("dispatcher connection closed")?;
             let size = u32::from_le_bytes(size) as usize;
             ensure!(size <= MAX_METADATA);
             let mut bytes = vec![0; size];
@@ -281,6 +363,7 @@ impl Replication {
                 Event::Update(mut update) => {
                     *accepted = true;
                     match &mut update {
+                        Update::CatchUp | Update::Waiting(_) => ensure!(is_start),
                         Update::Page(page) => {
                             count += 1;
                             finished += u64::from(page.redirect.is_none());
@@ -298,14 +381,18 @@ impl Replication {
                     }
                     progress.update(update).await?;
                 }
+                Event::Waiting(reason) => return Err(reason.into()),
                 Event::End(result) => {
-                    let report = result.map_err(anyhow::Error::msg)?;
+                    let Some(report) = result.map_err(anyhow::Error::msg)? else {
+                        ensure!(is_start && *accepted);
+                        return Ok(None);
+                    };
                     ensure!(
                         count <= report.captured
                             && report.captured <= most
                             && report.captured.saturating_sub(report.redirects) <= limit
                     );
-                    return Ok(report);
+                    return Ok(Some(report));
                 }
             }
         }
@@ -318,7 +405,14 @@ impl Replication {
                 .await
         }
         .await;
-        send(&mut tx, Event::End(result.map_err(|e| e.to_string()))).await?;
+        let event = match result {
+            Err(error) => match error.downcast::<Waiting>() {
+                Ok(reason) => Event::Waiting(reason),
+                Err(error) => Event::End(Err(error.to_string())),
+            },
+            Ok(report) => Event::End(Ok(report)),
+        };
+        send(&mut tx, event).await?;
         tx.finish()?;
         timeout(HANDSHAKE, tx.stopped()).await??;
         Ok(())
@@ -329,7 +423,7 @@ impl Replication {
         crawl: &Crawl,
         progress: &mut Progress<'_>,
         accepted: &mut bool,
-    ) -> Result<Report> {
+    ) -> Result<Option<Report>> {
         ensure!(self.helper.get().is_some(), "dispatcher unavailable");
         let saved = match crawl {
             Crawl::Start(saved) => saved,
@@ -348,13 +442,15 @@ impl Replication {
                 let redirects = u64::from(capture.redirect.is_some());
                 let flagged = u64::from(redirects == 0 && capture.flag.is_some());
                 progress.update(Update::Page(Box::new(capture))).await?;
-                return Ok(Tally {
-                    captured: 1,
-                    redirects,
-                    flagged,
-                    ..Default::default()
-                }
-                .into());
+                return Ok(Some(
+                    Tally {
+                        captured: 1,
+                        redirects,
+                        flagged,
+                        ..Default::default()
+                    }
+                    .into(),
+                ));
             }
         };
         let (updates, mut rx) = mpsc::channel(32);
@@ -384,7 +480,8 @@ impl Replication {
         let crawl = saved.name.clone();
         let result = self.save_and_collect(saved, updates).await;
         match &result {
-            Ok(report) => tracing::info!(
+            Ok(None) => tracing::info!(%crawl, "crawl handed over"),
+            Ok(Some(report)) => tracing::info!(
                 %crawl,
                 captured = report.captured,
                 redirects = report.redirects,
@@ -401,7 +498,7 @@ impl Replication {
         &self,
         saved: SavedCrawl,
         updates: mpsc::Sender<Update>,
-    ) -> Result<Report> {
+    ) -> Result<Option<Report>> {
         let request = requested(&saved)?;
         let site = saved.site()?;
         let name = saved.name.clone();
@@ -434,28 +531,73 @@ impl Replication {
             .lock()
             .unwrap()
             .insert(running.1.clone(), updates.clone().try_reserve_owned().ok());
-        let result = self
-            .collect_crawl(&request, &mut Progress::Observer(Some(updates)), state)
-            .await;
-        drop(running);
-        if let Some(report) = result? {
-            return Ok(report);
-        }
+        let mut progress = Progress::Observer(Some(updates));
+        self.collect_crawl(&request, &mut progress, state).await
+    }
+
+    async fn wait_for_report(
+        &self,
+        key: &str,
+        progress: &mut Progress<'_>,
+        waiting: Waiting,
+    ) -> Result<Report> {
+        let mut previous = Some(waiting);
+        let (site, name) = key.split_once('/').unwrap();
         loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let (state, answered, ..) = self.dispatch_coverage(&site, &name).await?;
-            ensure!(
-                answered > 0 || !self.keep.dispatchers(&site).is_empty(),
-                "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
-            );
-            if let Some(state) = state
-                && let Some(note) = state.end
-            {
-                return Ok(Tally {
-                    capped: note.capped,
-                    ..state.checkpoint.tally()
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let Progress::Here(starter) = progress else {
+                unreachable!()
+            };
+            let state = self
+                .first_dispatch(site, name, |state| state.crawl == starter.crawl)
+                .await;
+            #[cfg(test)]
+            if state.is_err() {
+                self.reached_gate.notify_one();
+            }
+            if state.is_err() && self.keep.dispatchers(site).is_empty() {
+                if let Some(problem) = self.browser_check().clock_problem {
+                    anyhow::bail!("Crawl paused. {problem}");
                 }
-                .into());
+                anyhow::bail!(
+                    "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
+                );
+            }
+            let reason = match state {
+                Ok(None) => {
+                    self.record_progress(key, Ok(None));
+                    anyhow::bail!(owc_control::CrawlState::Gone.to_string());
+                }
+                Err(_) => Waiting::Dispatcher,
+                Ok(Some((state, activity))) => {
+                    if let Some(note) = &state.end {
+                        let report = Report {
+                            ended: Some(note.ended),
+                            ..Tally {
+                                capped: note.capped,
+                                ..state.checkpoint.tally()
+                            }
+                            .into()
+                        };
+                        self.record_progress(key, Ok(Some((state, activity))));
+                        return Ok(report);
+                    }
+                    match activity {
+                        Activity::Waiting(reason) => reason,
+                        Activity::Idle => Waiting::Dispatcher,
+                        Activity::Collecting => {
+                            previous = None;
+                            continue;
+                        }
+                    }
+                }
+            };
+            if previous != Some(reason) {
+                progress.update(Update::Waiting(reason)).await?;
+                previous = Some(reason);
+            }
+            if reason == Waiting::Fetcher {
+                return Err(reason.into());
             }
         }
     }
@@ -504,6 +646,40 @@ impl Replication {
         &self,
         request: &CrawlRequest,
         progress: &mut Progress<'_>,
+        state: DispatchState,
+    ) -> Result<Option<Report>> {
+        let key = (state.crawl.site()?, state.crawl.name.clone());
+        self.dispatch
+            .activity
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Activity::Collecting);
+        let mut browser = self.browser.subscribe();
+        let result = tokio::select! {
+            biased;
+            _ = browser.wait_for(|check| !check.complete()) => return Ok(None),
+            result = self.collect(request, progress, state) => result,
+        };
+        if result.is_err() && !self.renders_pages() {
+            return Ok(None);
+        }
+        if let Err(error) = &result
+            && let Some(&reason) = error.downcast_ref::<Waiting>()
+        {
+            self.dispatch
+                .activity
+                .lock()
+                .unwrap()
+                .insert(key, Activity::Waiting(reason));
+            progress.update(Update::Waiting(reason)).await?;
+        }
+        result
+    }
+
+    async fn collect(
+        &self,
+        request: &CrawlRequest,
+        progress: &mut Progress<'_>,
         mut state: DispatchState,
     ) -> Result<Option<Report>> {
         let name = state.crawl.site()?;
@@ -514,9 +690,15 @@ impl Replication {
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let c = &state.checkpoint;
-        clock.fetch_max(c.clock.max(state.crawl.began), Ordering::Relaxed);
+        clock.date(self.dispatcher_date()?, &[state.crawl.began, c.clock]);
         if c.clock != 0 {
-            pace.restore(c.next_at, c.interval_micros, &c.recent, &c.releases);
+            pace.restore(
+                c.clock,
+                c.next_at,
+                c.interval_micros,
+                &c.recent,
+                &c.releases,
+            );
             links = registration
                 .restore(
                     request,
@@ -538,6 +720,22 @@ impl Replication {
         let parallel =
             super::routes::CONTACTS.min(self.policy.site_requests_per_second.get() as usize);
         let lending = Lending::default();
+        let starting = matches!(progress, Progress::Observer(Some(_)));
+        let bytes = state.footprint()?.0;
+        let earlier = async {
+            if starting {
+                let peers = self.keep.earlier_dispatchers(&name, self.endpoint.id());
+                if self
+                    .earlier_dispatcher_available(&name, bytes, peers)
+                    .await
+                    .is_some()
+                {
+                    return;
+                }
+            }
+            std::future::pending().await
+        };
+        tokio::pin!(earlier);
         let mut pending = FuturesUnordered::new();
         let mut dirty = false;
         let mut full = false;
@@ -568,7 +766,7 @@ impl Replication {
                 let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
                     let c = &mut dispatch.checkpoint;
                     c.count(&registration.tally);
-                    c.clock = dispatcher_date(&clock);
+                    c.clock = clock.date(self.dispatcher_date()?, &[]);
                     (c.next_at, c.interval_micros, c.recent, c.releases) = pace.snapshot();
                     c.pending = links
                         .iter()
@@ -588,7 +786,7 @@ impl Replication {
                             site: name.clone(),
                             name: dispatch.crawl.name.clone(),
                             began: dispatch.crawl.began,
-                            ended: c.clock,
+                            ended: c.clock.max(dispatch.crawl.began),
                             capped: c.capped,
                         });
                     }
@@ -605,9 +803,9 @@ impl Replication {
                     }
                 }
                 loop {
-                    let ranks = self.keep.dispatchers(&name);
+                    let (ranks, order) = self.keep.dispatch_order(&name, self.endpoint.id());
                     let leads = !lending.stopped()
-                        && (ranks.first() == Some(&self.endpoint.id())
+                        && (order.first() == Some(&self.endpoint.id())
                             || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
                     if !leads && (!lending.all_returned() || (full && !done)) {
                         lending.stopped.store(true, Ordering::Relaxed);
@@ -671,11 +869,13 @@ impl Replication {
             } else {
                 let page = tokio::select! {
                     biased;
+                    _ = &mut earlier, if !lending.stopped() => {
+                        lending.stopped.store(true, Ordering::Relaxed);
+                        continue;
+                    }
                     _ = tokio::time::sleep_until(flush), if !lending.stopped() => continue,
                     _ = board.changed(), if !lending.stopped() => {
-                        if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
-                            flush = Instant::now();
-                        }
+                        flush = Instant::now();
                         continue;
                     }
                     _ = changes.changed(), if pending.is_empty() => continue,
@@ -698,7 +898,9 @@ impl Replication {
                 progress.update(Update::Page(capture)).await?;
             }
         }
-        Ok(Some(registration.tally.clone().into()))
+        let mut report = Report::from(registration.tally.clone());
+        report.ended = state.end.map(|note| note.ended);
+        Ok(Some(report))
     }
 
     async fn collect_address(
@@ -725,19 +927,21 @@ impl Replication {
         self.visit(job, keep, lending).await.map(|v| v.0)
     }
 
-    async fn fetch(
+    pub(super) async fn fetch(
         &self,
         job: Job,
         clock: CaptureClock,
         keep: bool,
     ) -> Result<(ResultPage, Outcome)> {
         let store = self.archive_writer()?;
-        let (mut page, signed, outcome) = self
-            .helper
-            .get()
-            .context("fetcher not running")?
-            .borrow(&store, job, clock)
-            .await?;
+        let helper = self.helper.get().context("fetcher not running")?;
+        let mut browser = self.browser.subscribe();
+        let (mut page, signed, outcome) = tokio::select! {
+            biased;
+            check = browser.wait_for(|check| !check.complete()) => anyhow::bail!(check?.refusal()),
+            result = helper.borrow(&store, job, clock) => result?,
+        };
+        ensure!(self.renders_pages(), self.browser_check().refusal());
         if keep {
             let (holder, segments, copies) = self.deliver_capture(&signed).await?;
             page.capture.archive = Archive::Saved {
@@ -762,7 +966,9 @@ impl Replication {
         let own = self.endpoint.id();
         let dispatching = || -> Result<()> {
             ensure!(
-                !lending.stopped() && self.keep.dispatchers(&name).contains(&own),
+                self.renders_pages()
+                    && !lending.stopped()
+                    && self.keep.dispatchers(&name).contains(&own),
                 "dispatcher changed for {name}"
             );
             Ok(())
@@ -787,6 +993,9 @@ impl Replication {
             dispatching()?;
             let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
             let mut busy = false;
+            let mut short = 0;
+            let mut available = 0;
+            let count = ranking.len();
             for id in ranking {
                 if failed_peers.contains(&id) || refused_peers.contains(&id) {
                     continue;
@@ -794,7 +1003,12 @@ impl Replication {
                 dispatching()?;
                 let fetcher = if id == own {
                     let limit = if self.renders_pages() {
-                        super::crawl::fetch_concurrency(&self.capacity()?)
+                        let capacity = self.capacity()?;
+                        if let Some(bytes) = super::crawl::shortfall(&capacity) {
+                            short += 1;
+                            available = available.max(bytes);
+                        }
+                        super::crawl::fetch_concurrency(&capacity)
                     } else {
                         0
                     };
@@ -804,14 +1018,9 @@ impl Replication {
                     }
                     Fetcher::Own(limit)
                 } else {
-                    let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
-                        let place = self.requests.place(id, Place::Borrow).await;
-                        let (conn, tx, rx) = self.frontier_stream(self.address(id).await).await?;
-                        anyhow::Ok(Fetcher::Peer(place, conn, tx, rx))
-                    })
-                    .await;
-                    match opened.unwrap_or_else(|e| Err(e.into())) {
-                        Ok(fetcher) => fetcher,
+                    let place = self.requests.place(id, Place::Borrow).await;
+                    match self.frontier_stream(self.address(id).await).await {
+                        Ok((conn, tx, rx)) => Fetcher::Peer(place, conn, tx, rx),
                         Err(e) => {
                             last = e;
                             failed_peers.insert(id);
@@ -852,7 +1061,7 @@ impl Replication {
                     Fetcher::Peer(_place, _conn, mut tx, mut rx) => {
                         let until = Instant::now() + helper.fetch_timeout();
                         slot.lent(until);
-                        let lent = dispatcher_date(&clock);
+                        let lent = clock.date(self.dispatcher_date()?, &[]);
                         let started = Instant::now();
                         let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
                             Box::new(job.clone()),
@@ -874,10 +1083,9 @@ impl Replication {
                                         "missing archive receipt"
                                     );
                                 }
-                                clock.fetch_max(
-                                    lent.saturating_add(started.elapsed().as_nanos() as i64),
-                                    Ordering::Relaxed,
-                                );
+                                let received =
+                                    lent.saturating_add(started.elapsed().as_nanos().try_into()?);
+                                clock.date(self.dispatcher_date()?, &[received]);
                             }
                             anyhow::Ok(reply)
                         };
@@ -891,7 +1099,11 @@ impl Replication {
                                 busy = true;
                                 continue;
                             }
-                            Ok(LoanReply::Refused) => {
+                            Ok(reason @ (LoanReply::Refused | LoanReply::Memory(_))) => {
+                                if let LoanReply::Memory(bytes) = reason {
+                                    short += 1;
+                                    available = available.max(bytes);
+                                }
                                 slot.unused();
                                 refused_peers.insert(id);
                                 continue;
@@ -923,18 +1135,21 @@ impl Replication {
                             error = format!("{e:#}"),
                             "a loan failed"
                         );
-                        last = e;
                         slot.lost();
+                        if e.is::<Waiting>() {
+                            return Err(e);
+                        }
+                        last = e;
                         failed_peers.insert(id);
                         job.attempt += 1;
                         if job.attempt >= MAX_ATTEMPTS {
-                            return Err(last);
+                            return Err(last.context(waiting_for_fetcher(count, short, available)));
                         }
                     }
                 }
             }
             if !busy || visit_started.elapsed() >= max_busy_wait || job.attempt >= MAX_ATTEMPTS {
-                return Err(last);
+                return Err(last.context(waiting_for_fetcher(count, short, available)));
             }
             let remaining = max_busy_wait.saturating_sub(visit_started.elapsed());
             tokio::select! {
@@ -948,7 +1163,7 @@ impl Replication {
                 _ = tokio::time::sleep(backoff.min(remaining)) => {
                     backoff = (backoff * 2).min(MAX_BACKOFF);
                     if visit_started.elapsed() >= max_busy_wait {
-                        return Err(last);
+                        return Err(last.context(waiting_for_fetcher(count, short, available)));
                     }
                 }
             }
@@ -965,6 +1180,16 @@ impl Replication {
         let tag = u32::from_le_bytes(size);
         if tag == LOAN_BUSY {
             return Ok(LoanReply::Busy);
+        }
+        if tag == LOAN_DAMAGED {
+            return Err(Waiting::DamagedFile.into());
+        }
+        if tag == LOAN_MEMORY {
+            let mut bytes = [0; 8];
+            rx.read_exact(&mut bytes).await?;
+            let available = u64::from_le_bytes(bytes);
+            ensure!(available < super::crawl::FETCH_MEMORY);
+            return Ok(LoanReply::Memory(available));
         }
         if tag == LOAN_REFUSED {
             return Ok(LoanReply::Refused);
@@ -1001,13 +1226,15 @@ impl Replication {
         let permitted = self.renders_pages()
             && helper.ready(&name)
             && keep.dispatchers(&name).contains(&conn.remote_id());
-        let limit = if permitted {
-            super::crawl::fetch_concurrency(&self.capacity()?)
-        } else {
-            0
-        };
-        if !permitted || limit == 0 {
-            tx.write_all(&LOAN_REFUSED.to_le_bytes()).await?;
+        let capacity = permitted.then(|| self.capacity()).transpose()?;
+        let limit = capacity.as_ref().map_or(0, super::crawl::fetch_concurrency);
+        if limit == 0 {
+            if let Some(available) = capacity.as_ref().and_then(super::crawl::shortfall) {
+                tx.write_all(&LOAN_MEMORY.to_le_bytes()).await?;
+                tx.write_all(&available.to_le_bytes()).await?;
+            } else {
+                tx.write_all(&LOAN_REFUSED.to_le_bytes()).await?;
+            }
             tx.finish()?;
             timeout(HANDSHAKE, tx.stopped()).await??;
             return Ok(());
@@ -1031,10 +1258,19 @@ impl Replication {
             }
             anyhow::Ok(visit)
         };
-        let (page, outcome) = tokio::select! {
-            visit = fetch => visit?,
+        let visit = tokio::select! {
+            visit = fetch => visit,
             _ = tx.stopped() => return Ok(()),
         };
+        if let Err(error) = &visit
+            && error.downcast_ref::<Waiting>() == Some(&Waiting::DamagedFile)
+        {
+            tx.write_all(&LOAN_DAMAGED.to_le_bytes()).await?;
+            tx.finish()?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        }
+        let (page, outcome) = visit?;
         let report = page.encode()?;
         let outcome = serde_json::to_vec(&outcome)?;
         tx.write_all(&(report.len() as u32).to_le_bytes()).await?;
@@ -1047,20 +1283,32 @@ impl Replication {
     }
 }
 
-#[tokio::test]
-async fn a_full_observer_can_catch_up() -> Result<()> {
-    let (tx, mut rx) = mpsc::channel(1);
-    let mut observer = Progress::Observer(Some(tx));
-    let update = |copies| Update::Saved {
-        name: "site/news".into(),
-        copies,
-        holders: 3,
-        local: true,
-    };
-    observer.update(update(1)).await?;
-    observer.update(update(2)).await?;
-    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 1, .. }));
-    observer.update(update(3)).await?;
-    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 3, .. }));
+#[cfg(test)]
+pub(super) async fn collect_with_full_observer(
+    dispatcher: &Replication,
+    starter: &std::sync::Arc<Replication>,
+    crawl: SavedCrawl,
+) -> Result<()> {
+    let key = format!("{}/{}", crawl.site()?, crawl.name);
+    let (tx, mut rx) = mpsc::channel(3);
+    let report = dispatcher
+        .save_and_collect(crawl.clone(), tx)
+        .await?
+        .unwrap();
+    assert_eq!(report.captured, 2);
+    let mut here = Progress::Here(Starter {
+        peer: starter,
+        key: key.clone(),
+        crawl,
+        updates: mpsc::channel(1).0,
+    });
+    here.update(rx.try_recv()?).await?;
+    let update = rx.try_recv()?;
+    assert!(matches!(update, Update::CatchUp));
+    here.update(update).await?;
+    assert!(rx.recv().await.is_none());
+    let status = starter.crawl_status(&key).await?;
+    assert_eq!(status.captures, 2);
+    assert!(status.ended.is_some() && !status.last_known);
     Ok(())
 }

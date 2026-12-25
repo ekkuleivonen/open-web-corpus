@@ -356,7 +356,12 @@ fn a_lost_site_index_must_not_truncate_its_archive() {
         dir.path().join("missing"),
     )
     .unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("another.test")
+            .is_some()
+    );
     assert_eq!(fs::read(&file).unwrap(), bytes);
 }
 
@@ -436,32 +441,18 @@ fn damage_to_any_byte_before_the_last_capture_loses_nothing_silently() {
     let open = open_warc(dir.path()).unwrap();
     let last_starts = fs::metadata(&open).unwrap().len() as usize;
     record_pages(&mut store, &[("/c", 1)]);
-    let recorded = urls(&store);
     drop(store);
     let original = fs::read(&open).unwrap();
     let copy = tempfile::tempdir().unwrap();
     let damaged_path = copy_index(dir.path(), copy.path());
-    let mut refused = 0;
     for at in 0..last_starts {
         let mut damaged = original.clone();
         damaged[at] ^= 0x41;
         fs::write(&damaged_path, &damaged).unwrap();
-        match Store::open(copy.path()) {
-            Err(_) => {
-                refused += 1;
-                assert_eq!(
-                    fs::read(&damaged_path).unwrap(),
-                    damaged,
-                    "byte {at}: a refused file was changed"
-                );
-            }
-            Ok(store) => {
-                assert_eq!(urls(&store), recorded, "byte {at}: captures were lost");
-                store.verify().unwrap();
-            }
-        }
+        let store = Store::open(copy.path()).unwrap();
+        assert!(store.paused("example.com").is_some(), "byte {at}");
+        assert_eq!(fs::read(&damaged_path).unwrap(), damaged, "byte {at}");
     }
-    assert!(refused > 0);
 }
 
 #[test]
@@ -485,7 +476,11 @@ fn metadata_skips_response_members_but_verification_checks_them() {
         assert_eq!(store.records(&segment()).unwrap(), expected);
         assert!(store.verify().is_err());
         bytes[end - 8] ^= 1;
-        fs::write(&path, bytes).unwrap();
+        let replacement = dir.path().join("replacement");
+        fs::write(&replacement, bytes).unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(!store.damaged("example.com"));
+        assert_eq!(store.verify().unwrap(), 2);
     }
 }
 
@@ -502,7 +497,7 @@ fn verify_finds_captures_missing_from_the_end() {
 }
 
 #[test]
-fn two_different_captures_with_one_number_stop_the_store_from_opening() {
+fn two_different_captures_with_one_number_pause_the_site() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
@@ -521,7 +516,12 @@ fn two_different_captures_with_one_number_stop_the_store_from_opening() {
         segment_dir(dir.path()).join(rival_file.file_name().unwrap()),
     )
     .unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
 }
 
 #[test]
@@ -549,14 +549,16 @@ fn truncating_a_confirmed_capture_or_corrupting_the_checkpoint_does_not_look_lik
     ] {
         let bytes = fs::read(&file).unwrap();
         fs::write(&file, &bytes[..bytes.len() - 1]).unwrap();
-        assert!(Store::open(dir.path()).is_err());
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.paused("example.com").is_some());
+        assert!(store.segments().contains(&segment()));
         assert_eq!(fs::read(&file).unwrap(), &bytes[..bytes.len() - 1]);
         fs::write(&file, bytes).unwrap();
     }
 }
 
 #[test]
-fn a_missing_chunk_before_an_open_file_stops_the_store_from_opening() {
+fn a_missing_chunk_before_an_open_file_pauses_the_site() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
@@ -566,7 +568,12 @@ fn a_missing_chunk_before_an_open_file_stops_the_store_from_opening() {
     record_pages(&mut store, &[("/c", 2)]);
     drop(store);
     fs::remove_file(files(dir.path(), "segment-").pop().unwrap()).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
     assert_eq!(files(dir.path(), "open-").len(), 1);
 }
 
@@ -640,7 +647,12 @@ fn an_open_file_whose_captures_do_not_start_where_its_name_says_is_refused() {
     record_pages(&mut store, &[("/a", 1), ("/b", 1), ("/c", 1)]);
     drop(store);
     renumbered(dir.path(), "open-00000000000000000002");
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
 }
 
 #[test]
@@ -650,7 +662,12 @@ fn an_open_file_numbered_from_zero_is_refused_not_crashed_on() {
     record_pages(&mut store, &[("/a", 1)]);
     drop(store);
     renumbered(dir.path(), "open-00000000000000000000");
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
 }
 
 #[test]
@@ -865,7 +882,10 @@ fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
     damaged[1] ^= 1;
     fs::write(&path, damaged).unwrap();
     assert!(holder.seal_followed(site, end).is_err());
-    fs::write(&path, &bytes).unwrap();
+    assert!(holder.paused(site).is_some());
+    let replacement = b.path().join("replacement");
+    fs::write(&replacement, &bytes).unwrap();
+    fs::rename(replacement, &path).unwrap();
     let copy = holder.seal_followed(site, end).unwrap();
     assert_eq!(sealed.file_name(), copy.file_name());
     assert_eq!(fs::read(copy).unwrap(), bytes);
@@ -1238,4 +1258,396 @@ fn invalid_fetch_method_and_browser_combinations_are_rejected() -> std::io::Resu
         );
     }
     Ok(())
+}
+
+fn damage_file(path: &Path, tail: &[u8]) -> Vec<u8> {
+    let mut bytes = fs::read(path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    bytes.extend_from_slice(tail);
+    fs::write(path, &bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn a_damaged_sealed_warc_does_not_block_startup_or_the_next_capture() {
+    for built in [false, true] {
+        let dir = test_peer::folder().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        record_pages(&mut store, &[("/a", 12)]);
+        let file = store.seal().unwrap().unwrap();
+        drop(store);
+        if built {
+            owc_store::build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
+        }
+        let damaged = damage_file(&file, &[]);
+        let mut store = Store::open(dir.path()).unwrap();
+        record_pages(&mut store, &[("/b", 12)]);
+        assert_eq!(fs::read(&file).unwrap(), damaged);
+    }
+}
+
+#[test]
+fn a_damaged_open_warc_with_a_torn_tail_pauses_only_its_own_site() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    drop(store);
+    let file = open_warc(dir.path()).unwrap();
+    let damaged = damage_file(&file, b"torn");
+    let mut store = Store::open(dir.path()).unwrap();
+    assert!(
+        store
+            .record_response(
+                &segment(),
+                CaptureRecord::new("https://example.com/b", 2, "r1"),
+                None,
+                None
+            )
+            .is_err()
+    );
+    let other = Segment::from_key("other.test");
+    store
+        .record_response(
+            &other,
+            CaptureRecord::new("https://other.test/", 2, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.seal_site("other.test").unwrap();
+    drop(store);
+    assert_eq!(
+        Store::open(dir.path())
+            .unwrap()
+            .records(&other)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(&file).unwrap(), damaged);
+}
+
+#[test]
+fn confirming_the_readable_files_cannot_retire_a_site_with_a_damaged_copy() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let site = "example.com";
+    record_pages(&mut store, &[("/a", 12)]);
+    let file = store.seal().unwrap().unwrap();
+    let original = fs::read(&file).unwrap();
+    record_pages(&mut store, &[("/b", 12)]);
+    let good = store.seal().unwrap().unwrap();
+    let damaged = damage_file(&file, &[]);
+    assert!(store.verify().is_err());
+    let confirmed = store.sealed_chunks(site).unwrap();
+    assert_eq!(confirmed.len(), 1);
+    assert_eq!(store.sealed_files(site).unwrap(), [good]);
+    assert_eq!(store.let_go(site, &confirmed).unwrap(), 0);
+    assert!(store.delete_sealed_files(site).is_err());
+    assert_eq!(fs::read(&file).unwrap(), damaged);
+    let replacement = dir.path().join("replacement");
+    fs::write(&replacement, b"also damaged").unwrap();
+    fs::rename(&replacement, &file).unwrap();
+    assert_eq!(store.sealed_chunks(site).unwrap(), confirmed);
+    fs::write(&replacement, original).unwrap();
+    fs::rename(replacement, file).unwrap();
+    assert_eq!(store.sealed_chunks(site).unwrap().len(), 2);
+}
+
+#[test]
+fn a_replay_check_keeps_published_ids_and_continues_past_a_damaged_original() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let capture = |n| {
+        store
+            .prepare(
+                CaptureRecord::new(&format!("https://example.com/{n}"), n, "r1"),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let captures = (0..4).map(capture).collect::<Vec<_>>();
+    store.archive_group(&captures[..1]).unwrap();
+    let published = store.seal().unwrap().unwrap();
+    owc_store::build_missing_rows(dir.path(), &AtomicBool::new(false)).unwrap();
+    store.archive_group(&captures[1..2]).unwrap();
+    let unpublished = store.seal().unwrap().unwrap();
+    store.archive_group(&captures[2..3]).unwrap();
+    store.seal().unwrap();
+    drop(store);
+    let first = damage_file(&published, &[]);
+    let second = damage_file(&unpublished, &[]);
+    let mut store = Store::open(dir.path()).unwrap();
+    let saved = store
+        .archive_group(&[
+            captures[0].clone(),
+            captures[2].clone(),
+            captures[3].clone(),
+        ])
+        .unwrap();
+    assert_eq!(
+        saved.iter().map(|s| s.sequence).collect::<Vec<_>>(),
+        [0, 0, 4]
+    );
+    assert_eq!(fs::read(published).unwrap(), first);
+    assert_eq!(fs::read(unpublished).unwrap(), second);
+}
+
+#[test]
+fn finding_damage_while_writing_stops_appends_and_sealing_for_that_site_only() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    let file = open_warc(dir.path()).unwrap();
+    let damaged = damage_file(&file, &[]);
+    assert!(store.verify().is_err());
+    assert!(store.open_bytes("example.com").unwrap().is_none());
+    assert!(
+        store
+            .record_response(
+                &segment(),
+                CaptureRecord::new("https://example.com/b", 2, "r1"),
+                None,
+                None
+            )
+            .is_err()
+    );
+    store
+        .record_response(
+            &Segment::from_key("other.test"),
+            CaptureRecord::new("https://other.test/", 2, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store.seal().unwrap().is_some());
+    assert!(store.seal().unwrap().is_none());
+    assert_eq!(store.sealed_chunks("other.test").unwrap().len(), 1);
+    assert_eq!(fs::read(file).unwrap(), damaged);
+}
+
+#[test]
+fn a_damaged_writer_record_pauses_the_site_named_by_its_checkpoint() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    let chunk = store.open_chunk("example.com").unwrap();
+    drop(store);
+    let file = dir.path().join(format!("archive/writer-{}", chunk.id));
+    let damaged = damage_file(&file, &[]);
+    let store = Store::open(dir.path()).unwrap();
+    assert!(
+        store
+            .paused("example.com")
+            .unwrap()
+            .contains(&format!("writer-{}", chunk.id))
+    );
+    assert!(store.open_bytes("example.com").unwrap().is_none());
+    assert_eq!(fs::read(file).unwrap(), damaged);
+}
+
+#[test]
+fn a_missing_site_folder_does_not_stop_building_other_sites_rows_or_text() {
+    let dir = test_peer::folder().unwrap();
+    let root = dir.path();
+    let mut store = Store::open(root).unwrap();
+    let stop = AtomicBool::new(false);
+    record_pages(&mut store, &[("/a", 12)]);
+    store.seal().unwrap();
+    owc_store::build_missing_rows(root, &stop).unwrap();
+    let missing = segment_dir(root);
+    fs::remove_dir_all(&missing).unwrap();
+    let other = Segment::from_key("other.test");
+    let mut record = CaptureRecord::new("https://other.test/", 2, "r1");
+    record.format = Some("html".into());
+    record.http_status = Some(200);
+    store
+        .record_response(&other, record, Some(b"hello"), Some(b"hello"))
+        .unwrap();
+    drop(store);
+    let mut store = Store::open(root).unwrap();
+    let readers = owc_store::Readers::new();
+    store.track_publications(readers.clone());
+    assert!(owc_store::build_missing_rows(root, &stop).is_err());
+    assert_eq!(
+        owc_store::ReadView::open(root, other.clone(), None)
+            .unwrap()
+            .0
+            .ready,
+        1
+    );
+    assert!(owc_store::build_missing_text(root, &readers, &stop).is_err());
+    assert_eq!(readers.enter().text_processed(&other).unwrap(), 1);
+    assert!(store.damaged("example.com"));
+    assert!(!store.damaged("other.test"));
+    assert!(owc_store::snapshot(root).is_err());
+}
+
+#[test]
+fn a_wrong_offset_does_not_disqualify_a_good_sealed_warc() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    let file = store.seal().unwrap().unwrap();
+    let offsets = &files(dir.path(), "open-")[0];
+    let mut bytes = fs::read(offsets).unwrap();
+    bytes[8] ^= 1;
+    fs::write(offsets, bytes).unwrap();
+    assert!(store.verify().is_err());
+    assert_eq!(
+        store.damaged_files(),
+        [("example.com".into(), offsets.display().to_string())]
+    );
+    assert_eq!(store.sealed_files("example.com").unwrap(), [file]);
+}
+
+#[test]
+fn an_open_warc_path_that_is_a_directory_pauses_only_its_site() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    drop(store);
+    let path = open_warc(dir.path()).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    assert!(
+        store
+            .paused("example.com")
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
+    assert!(!store.is_broken());
+    assert!(path.is_dir());
+}
+
+#[test]
+fn a_broken_site_folder_cannot_stop_another_sites_overdue_warc_from_sealing() {
+    for restart in [true, false] {
+        let dir = test_peer::folder().unwrap();
+        let now = Arc::new(AtomicU64::new(1234));
+        let open = || {
+            let clock = now.clone();
+            Store::open_with(
+                dir.path(),
+                ArchivePolicy {
+                    now: Box::new(move || {
+                        UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::Relaxed))
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let mut store = open();
+        record_pages(&mut store, &[("/a", 12)]);
+        let file = open_warc(dir.path()).unwrap();
+        let before = fs::read(&file).unwrap();
+        let other = Segment::from_key("other.test");
+        store
+            .record_response(
+                &other,
+                CaptureRecord::new("https://other.test/", 2, "r1"),
+                None,
+                None,
+            )
+            .unwrap();
+        let pieces = dir.path().join("locations/pieces");
+        fs::create_dir_all(&pieces).unwrap();
+        let path = pieces.join(blake3::hash(b"example.com").to_hex().as_str());
+        fs::write(&path, b"broken").unwrap();
+        now.store(3600, Ordering::Relaxed);
+        if restart {
+            drop(store);
+            store = open();
+        } else {
+            store.seal_due().unwrap();
+        }
+        assert_eq!(store.sealed_chunks("other.test").unwrap().len(), 1);
+        assert!(
+            store
+                .paused("example.com")
+                .unwrap()
+                .contains(path.to_str().unwrap())
+        );
+        assert!(!store.is_broken());
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(fs::read(path).unwrap(), b"broken");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn failure_to_open_an_existing_warc_only_affects_its_site() {
+    use std::os::unix::fs::PermissionsExt;
+    for missing in [true, false] {
+        let dir = test_peer::folder().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        record_pages(&mut store, &[("/a", 1)]);
+        let path = open_warc(dir.path()).unwrap();
+        if missing {
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        }
+        let record = CaptureRecord::new("https://example.com/b", 2, "r1");
+        assert!(
+            store
+                .record_response(&segment(), record, None, None)
+                .is_err()
+        );
+        assert!(!store.is_broken());
+        assert_eq!(store.paused("example.com").is_some(), missing);
+        let record = CaptureRecord::new("https://other.test/c", 3, "r1");
+        store
+            .record_response(&Segment::from_key("other.test"), record, None, None)
+            .unwrap();
+        if !missing {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            record_pages(&mut store, &[("/d", 1)]);
+            assert_eq!(urls(&store).len(), 2);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn temporary_read_errors_leave_no_damage_warning() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    let id = store.open_chunk("example.com").unwrap().id;
+    let warc = store.seal().unwrap().unwrap();
+    for file in [dir.path().join("locations").join(id.to_string()), warc] {
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(store.captures(&segment()).is_err());
+        assert!(!store.damaged("example.com"));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(urls(&store).len(), 1);
+    }
+}
+
+#[test]
+fn a_missing_open_warc_cannot_publish_a_location_or_stop_other_sites_sealing() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    let id = store.open_chunk("example.com").unwrap().id;
+    fs::remove_file(open_warc(dir.path()).unwrap()).unwrap();
+    assert!(store.seal().is_err());
+    assert!(!store.is_broken());
+    assert!(store.paused("example.com").is_some());
+    assert!(!dir.path().join("locations").join(id.to_string()).exists());
+    store
+        .record_response(
+            &Segment::from_key("other.test"),
+            CaptureRecord::new("https://other.test/", 1, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store.seal().unwrap().is_some());
 }

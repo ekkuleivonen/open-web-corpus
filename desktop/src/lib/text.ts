@@ -1,4 +1,4 @@
-import type { Amounts } from "@/lib/control";
+import type { Amounts, FetchMemory } from "@/lib/control";
 
 const numberFormat = new Intl.NumberFormat("en");
 
@@ -20,10 +20,21 @@ export function amount(field: keyof Amounts, n: number | null) {
   return `${(n / 1024 ** scale).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"][scale]}`;
 }
 
+export function fetchMemoryText(memory: FetchMemory) {
+  const state = memory.enough ? "Enough memory" : "Waiting for memory";
+  const mib = (bytes: number) => formatNumber(Math.floor(bytes / 2 ** 20));
+  return `${state} (${mib(memory.neededBytes)} MiB needed, ${mib(memory.availableBytes)} MiB offered)`;
+}
+
 export function elapsed(ms: number) {
   return ms < 1000 ? `${Math.max(1, Math.round(ms))} ms` : `${(ms / 1000).toFixed(1)} s`;
 }
 
 export function networkLabel(name: string, id: string) {
   return name === id.slice(0, 12) ? "Unnamed network" : name;
+}
+
+export function coverageWarnings(coverage: string): string | null {
+  const warnings = coverage.match(/A file for \S+ is damaged\. Some pages may be missing\. Unreadable text is NULL\.|\d+ computers? (?:is|are) still handing over [^.]+\.|Some computers that keep this site didn’t answer[^.]*\./g);
+  return warnings ? [...new Set(warnings)].join(" ") : null;
 }

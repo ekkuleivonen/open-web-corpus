@@ -17,9 +17,9 @@ use owc::daemon::{DaemonOptions, FleetAutoUpdate, ServeOutcome, serve_with_updat
 use owc::display::{Theme, short_id, write_stderr, write_stdout};
 use owc::format::{
     answer_delimited, answer_json, answer_jsonl, answer_table, crawl_file, crawl_summary,
-    doctor_report, format_client_error, is_complete_status, log_line, parse_crawl_request,
+    doctor_report, format_client_error, log_line, parse_crawl_request,
 };
-use owc::network::{Membership, Network, Protection, SOLO_REFUSAL};
+use owc::network::{Membership, Network, SOLO_REFUSAL};
 use owc_control::{
     Client, ClientError, CrawlArgs, DeleteViewRequest, PROTOCOL_VERSION, QueryAnswer,
     SaveViewRequest, StatusInfo, peer_dir, prepare_run_dir, resolve_data_dir,
@@ -302,15 +302,10 @@ enum BrowserCommand {
 
 #[derive(Subcommand)]
 enum CrawlCommand {
-    #[command(about = "List crawls started or watched by my fleet")]
+    #[command(about = "List crawls started on this computer")]
     List {
         #[arg(long)]
         json: bool,
-    },
-    #[command(about = "Add a crawl to my fleet’s crawl list without fetching pages")]
-    Watch {
-        #[arg(value_name = "SITE/NAME")]
-        name: String,
     },
     #[command(about = "Check a saved crawl without fetching pages")]
     Status {
@@ -329,8 +324,14 @@ enum PeerCommand {
     Run,
     /// Stop a running peer cleanly, keeping its data.
     Stop,
-    #[command(about = "Stop this computer’s peer and delete it with its captures")]
+    #[command(about = "Hand over this computer’s pages and delete its peer")]
     Delete {
+        #[arg(long, hide = true, conflicts_with_all = ["review", "reviewed", "yes"])]
+        finish: Option<String>,
+        #[arg(long, help = "Confirm without interactive review")]
+        yes: bool,
+        #[arg(long, help = "Delete even if pages would be lost")]
+        discard: bool,
         #[arg(long, hide = true, conflicts_with = "reviewed")]
         review: bool,
         #[arg(long, hide = true)]
@@ -342,8 +343,6 @@ enum PeerCommand {
 enum NetworkCommand {
     #[command(about = "Start a new network and its first peer")]
     Create {
-        #[command(flatten)]
-        protection: Protection,
         /// Optional display label, not an invitation or folder name.
         #[arg(long)]
         name: Option<String>,
@@ -684,14 +683,15 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
         }
         Command::Board { json, full, all } => {
-            let board = Client::connect(&peer_dir)
+            let (board, browser) = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .reports()
+                .reports_with_browser()
                 .await
                 .map_err(client_error)?;
             Ok(Some(reads::board(
                 board,
+                browser.as_ref(),
                 json,
                 full,
                 all,
@@ -807,7 +807,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     answer_delimited(&answer, '\t')
                 }
             };
-            if require_complete && !is_complete_status(&status) {
+            if require_complete && !status.is_complete() {
                 write_stdout(&format!("{output}\n"));
                 return Err(format!("incomplete coverage: {status}"));
             }
@@ -827,13 +827,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                         status.text
                     }))
                 }
-                CrawlCommand::Watch { name } => {
-                    let status = client.watch_crawl(name).await.map_err(client_error)?;
-                    Ok(Some(format!("Watching {}/{}", status.site, status.name)))
-                }
-                CrawlCommand::List { json } => {
-                    reads::crawls(client, &peer_dir, json).await.map(Some)
-                }
+                CrawlCommand::List { json } => reads::crawls(client, json).await.map(Some),
             }
         }
         Command::Crawl {
@@ -891,6 +885,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Peer { command } => match command {
             PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
+                owc::network::check_deletion(&peer_dir)?;
                 ignore_hangup();
                 let logs = owc_logs::subscriber(&peer_dir)
                     .map_err(|error| format!("cannot open the logs: {error}"))?;
@@ -931,9 +926,18 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 }
             }
             PeerCommand::Stop => replace::stop(&peer_dir, data_flag.as_deref()).await,
-            PeerCommand::Delete { review, reviewed } => {
-                replace::delete(&data, review, reviewed).await
-            }
+            PeerCommand::Delete {
+                finish: Some(id),
+                discard,
+                ..
+            } => replace::finish_deletion(&data, &id, discard).await,
+            PeerCommand::Delete {
+                finish: None,
+                review,
+                reviewed,
+                yes,
+                discard,
+            } => replace::delete(&data, review, reviewed, yes, discard).await,
         },
         Command::Fleet { command } => match command {
             FleetCommand::Backup(output) => {
@@ -1004,15 +1008,8 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Ok(None)
         }
         Command::Network { command } => match command {
-            NetworkCommand::Create {
-                name,
-                solo,
-                protection,
-                start,
-            } => {
-                start
-                    .create(&data, data_flag.as_deref(), name, protection, solo)
-                    .await
+            NetworkCommand::Create { name, solo, start } => {
+                start.create(&data, data_flag.as_deref(), name, solo).await
             }
             NetworkCommand::Invite => {
                 let (saved, _) = Membership::load(&peer_dir)?;

@@ -266,18 +266,22 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     let run = start(&archive.peer, "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='formats.test' AND d.name='h1'").await?;
     assert!(run.status.to_string().contains(&nodes[3].id().to_string()));
     assert_eq!(collect(run).await?.0, [vec![Value::Text("Formats".into())]]);
-    let status = dispatch
-        .crawl_status(&format!("{site}/{}", first.unwrap()))
-        .await?
-        .text;
-    for expected in [
-        "crawl on 3 of 3 dispatchers",
-        "captures on 3 of 3 archivers",
-        "3 of 3 indexers answered",
-        "0 awaiting indexing",
-    ] {
-        assert!(status.contains(expected), "{status}");
-    }
+    let key = format!("{site}/{}", first.unwrap());
+    assert!(dispatch.crawl_status(&key).await.is_err());
+    timeout(Duration::from_secs(10), async {
+        while archive
+            .peer
+            .service
+            .crawl_status(&key)
+            .await
+            .unwrap()
+            .ready_captures
+            != 1
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -391,7 +395,6 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .acquire_many_owned(LIVE_BYTES as u32)
         .await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
-    save_listed(&d.peer.service, std::slice::from_ref(&capture)).await?;
     assert_eq!(
         d.peer.service.deliver_capture(&capture).await?,
         (a.id(), 1, 1)
@@ -414,23 +417,6 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         node.doctor(rank < 3, (3..6).contains(&rank)).await?;
     }
     d.query(SITE, i.id(), 1).await?;
-    let status = d.peer.service.crawl_status("example.com/news").await?;
-    assert_eq!(status.ready_captures, 1);
-    assert_eq!(status.holders.len(), 6);
-    for holder in &status.holders {
-        match holder.job {
-            owc_control::HolderJob::Archiver => assert_eq!((holder.archived, holder.ready), (1, 0)),
-            owc_control::HolderJob::Indexer => assert_eq!((holder.archived, holder.ready), (0, 1)),
-            owc_control::HolderJob::Both => panic!("separate archive and index ranks"),
-        }
-    }
-    let status = status.text;
-    assert!(
-        status.contains("0 awaiting indexing")
-            && status.contains("captures on 3 of 3 archivers")
-            && status.contains("3 of 3 indexers answered"),
-        "{status}"
-    );
     let reader = i.store.readers().enter();
     let mut changed = board.clone();
     changed
@@ -520,20 +506,21 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     node.store.with_store(|s| s.seal_site("size.test"))?;
     ready(&node.peer.service, 1).await?;
     node.query("size.test", node.id(), 1).await?;
-    let status = node
-        .peer
-        .service
-        .crawl_status(&format!("size.test/{name}"))
-        .await?
-        .text;
-    for expected in [
-        "crawl on 1 of 1 dispatchers",
-        "captures on 1 of 1 archivers",
-        "1 of 1 indexers answered",
-        "0 awaiting indexing",
-    ] {
-        assert!(status.contains(expected), "{status}");
-    }
+    let key = format!("size.test/{name}");
+    timeout(Duration::from_secs(10), async {
+        while node
+            .peer
+            .service
+            .crawl_status(&key)
+            .await
+            .unwrap()
+            .ready_captures
+            != 1
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
     node.doctor(true, true).await
 }
 
@@ -770,6 +757,7 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
         let newcomer = Peer::new(&network, &lookup).await;
         let mut updated = board.clone();
         updated.push(Offer {
+            no_answer: false,
             id: newcomer.id().to_string(),
             fleet: newcomer.id().to_string(),
             ..template
@@ -834,6 +822,87 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
 }
 
 #[tokio::test]
+async fn publication_on_the_last_index_waits_for_an_archive_copy_before_dropping_the_input()
+-> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let a = &peers[0];
+    let i = &peers[5];
+    let archive = a.attach()?;
+    let _second = peers[1].attach()?;
+    let _third = peers[2].attach()?;
+    let (input, _rows) = writer(&i.service, None)?;
+    let capture = prepare_capture(&archive, TERMS, 1);
+    archive.with_store(|s| s.archive_group(&[capture]))?;
+    let path = archive.with_store(|s| s.seal())?.unwrap();
+    i.service.follow(SITE, a.id(), false).await?;
+    ready(&i.service, 1).await?;
+    let backup = a.dir.path().join("stored-elsewhere");
+    fs::rename(&path, &backup)?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    fs::rename(&backup, path)?;
+    let (file, original) = damage_copy(&archive, SITE)?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    fs::write(&backup, original)?;
+    fs::rename(backup, file)?;
+    assert!(!archive.with_store(|s| s.damaged(SITE)));
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert!(input.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
+    assert_eq!(input.with_store(|s| s.known_inputs(SITE))?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_indexer_restores_a_lost_archive_before_dropping_its_input() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    let a = &peers[0];
+    let i = &peers[3];
+    for peer in [a, i] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let archive = a.attach()?;
+    let input = i.attach()?;
+    let capture = prepare_capture(&archive, TERMS, 1);
+    archive.with_store(|s| s.archive_group(&[capture]))?;
+    archive.with_store(|s| s.seal())?;
+    i.service.follow(SITE, a.id(), false).await?;
+    assert!(input.with_store(|s| s.transient(SITE)));
+    let files = input.with_store(|s| s.sealed_chunks(SITE))?;
+    assert_eq!(files.len(), 1);
+    assert!(archive.with_store(|s| s.let_go(SITE, &files))? > 0);
+    for peer in [a, i] {
+        peer.service.keep.refresh(offers(&[a.id()]));
+    }
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?, files);
+    tokio::select! {
+        _ = i.service.keep.run(&i.service) => unreachable!(),
+        result = ends::wait_for(&input, |s| !s.has_site(SITE)) => result?,
+    }
+    assert_eq!(archive.with_store(|s| s.sealed_chunks(SITE))?, files);
+    assert_eq!(archive.with_store(|s| s.verify())?, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()> {
     let network = Network::new(None).unwrap();
     let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
@@ -848,8 +917,11 @@ async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()
     }
     let _next = peers[4].attach()?;
     peers[4].service.follow(SITE, i.id(), false).await?;
+    let _archives = peers[..3]
+        .iter()
+        .map(Peer::attach)
+        .collect::<Result<Vec<_>>>()?;
     for peer in &peers[..3] {
-        let _archive = peer.attach()?;
         peer.service.follow(SITE, i.id(), false).await?;
     }
     ends::wait_for(&store, |s| s.transient(SITE)).await?;
@@ -859,113 +931,6 @@ async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()
         .await?;
     assert!(store.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
     assert_eq!(store.with_store(|s| s.known_inputs(SITE))?.len(), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()> {
-    let network = Network::new(None).unwrap();
-    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
-    let a = &peers[0];
-    let i = &peers[3];
-    for peer in [a, i] {
-        peer.service.keep.refresh(board.clone());
-    }
-    let source = a.attach()?;
-    let (store, _rows) = writer(&i.service, None)?;
-    let pages = [11, 12, 1].map(|at| prepare_capture(&source, TERMS, at));
-    for page in &pages {
-        source.with_store(|s| s.archive_group(std::slice::from_ref(page)))?;
-        source.with_store(|s| s.seal_site(SITE))?;
-    }
-    i.service.follow(SITE, a.id(), false).await?;
-    ready(&i.service, 3).await?;
-    let first = store.with_store(|s| s.sealed_chunks(SITE))?[0];
-    assert!(store.with_store(|s| s.drop_inputs(SITE, |file| *file == first))? > 0);
-    for peer in [a, i] {
-        peer.service.keep.refresh(offers(&[a.id(), i.id()]));
-    }
-    store.with_store(|s| s.select_storage(SITE, true))?;
-    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
-        a
-    } else {
-        i
-    };
-    save_listed(&primary.service, &pages[..2]).await?;
-    #[cfg(target_os = "linux")]
-    let watch = {
-        use rustix::fs::inotify;
-        let watch = inotify::init(inotify::CreateFlags::NONBLOCK)?;
-        for path in store.with_store(|s| s.sealed_files(SITE))? {
-            inotify::add_watch(&watch, path, inotify::WatchFlags::OPEN)?;
-        }
-        watch
-    };
-    let status = a.service.crawl_status("example.com/news").await?;
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        rustix::io::read(watch, &mut [0; 512]),
-        Err(rustix::io::Errno::WOULDBLOCK)
-    );
-    let promoted = status
-        .holders
-        .iter()
-        .find(|h| h.peer_id == i.id().to_string())
-        .unwrap();
-    assert_eq!((promoted.archived, promoted.ready), (1, 2));
-    assert_eq!((status.captures, status.archive_copies), (2, 1));
-    assert!(
-        status
-            .text
-            .contains("captures on 1 of 2 archivers, not durable yet")
-    );
-    i.service.follow(SITE, a.id(), false).await?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.captures, status.archive_copies), (2, 2));
-    assert_eq!(status.archive_fleets, 2);
-    assert!(status.text.contains("captures on 2 of 2 archivers;"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn status_names_captures_with_every_copy_in_one_fleet_beside_a_single_copy() -> Result<()> {
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&network, &lookup).await;
-    let b = a.in_fleet(&network, &lookup).await?;
-    for peer in [&a, &b] {
-        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
-    }
-    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
-        &a
-    } else {
-        &b
-    };
-    let (source, copy) = (a.attach()?, b.attach()?);
-    let pages = [11, 12].map(|at| prepare_capture(&source, TERMS, at));
-    source.with_store(|s| s.archive_group(&pages[..1]))?;
-    save_listed(&primary.service, &pages[..1]).await?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
-    assert!(status.text.contains("1 of 2 archivers, not durable yet;"));
-    source.with_store(|s| s.archive_group(&pages[1..]))?;
-    copy.with_store(|s| s.archive_group(&pages[1..]))?;
-    save_listed(&primary.service, &pages[1..]).await?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
-    assert!(
-        status
-            .text
-            .contains("1 of 2 archivers, not durable yet, some with every copy in one fleet;")
-    );
-    copy.with_store(|s| s.archive_group(&pages[..1]))?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.archive_copies, status.archive_fleets), (2, 1));
-    assert!(
-        status
-            .text
-            .contains("2 of 2 archivers, some with every copy in one fleet;")
-    );
     Ok(())
 }
 
@@ -1072,6 +1037,76 @@ async fn a_silent_archiver_does_not_make_a_displaced_indexer_flood_a_healthy_one
     assert_eq!(
         displaced.store.with_store(|s| s.sealed_chunks(SITE))?.len(),
         1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn index_cleanup_keeps_only_hashes_missing_from_every_archiver() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let i = &peers[5];
+    let (input, _rows) = writer(&i.service, None)?;
+    let mut archives = Vec::new();
+    for (n, peer) in peers[..3].iter().enumerate() {
+        let archive = peer.attach()?;
+        let capture = prepare_capture(&archive, TERMS, n as i64 + 1);
+        archive.with_store(|s| s.archive_group(&[capture]))?;
+        archive.with_store(|s| s.seal())?;
+        i.service.follow(SITE, peer.id(), false).await?;
+        archives.push(archive);
+    }
+    ready(&i.service, 3).await?;
+    let missing = archives[2].with_store(|s| s.sealed_chunks(SITE))?;
+    archives[2].with_store(|s| s.let_go(SITE, &missing))?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?, missing);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_leaving_archiver_cannot_confirm_a_copy_even_before_its_report_changes() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (store, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    a.service.keep.refresh(offers(&[a.id()]));
+    let files = store.with_store(|s| s.sealed_chunks(site))?;
+    let _leaving = a.service.leave(a.id()).await.unwrap();
+    assert!(matches!(
+        a.service
+            .archived(site.clone(), vec![files[0].hash.into()])
+            .await?,
+        Reply::Refused
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_confirmation_batches_include_the_hash_beyond_the_message_limit() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (store, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    a.service.keep.refresh(offers(&[a.id()]));
+    let file = store.with_store(|s| s.sealed_chunks(site))?[0];
+    let mut hashes = vec![Hash::from([0; 32]); 9000];
+    hashes.push(file.hash.into());
+    assert!(
+        serde_json::to_vec(&Request::Archived(site.clone(), hashes.clone()))?.len()
+            > protocol::MAX_METADATA
+    );
+    assert_eq!(
+        b.service.confirmed_hashes(a.id(), site, &hashes).await,
+        [Hash::from(file.hash)].into()
     );
     Ok(())
 }

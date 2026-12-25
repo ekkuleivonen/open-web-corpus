@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { addressName, type Computer, nameOf, openDialog, parseAddress } from "@/features/computers/list";
 import { Problem, Row, Shell, Working } from "@/features/computers/parts";
 import { useStep } from "@/features/computers/steps";
+import { NetworkName } from "@/features/network/network-name";
 import { useChangeConnection } from "@/features/network/queries";
 import { control, type ComputerReview, type SignIn } from "@/lib/control";
 import { formatNumber } from "@/lib/text";
@@ -13,6 +14,7 @@ import { formatNumber } from "@/lib/text";
 type Props = { address: string | null; network: string; others: Computer[]; close: () => void };
 
 export function AddComputer({ address, network, others, close }: Props) {
+  const [edited, setName] = useState<string>();
   const [text, setText] = useState(address ?? "");
   const [ssh, setSsh] = useState<string | null>(null);
   const [trusted, trust] = useState<string | null>(null);
@@ -51,6 +53,7 @@ export function AddComputer({ address, network, others, close }: Props) {
     const next = parseAddress(address);
     if (!next) return;
     add.reset();
+    setName(undefined);
     trust(null);
     setSsh(next);
     look.mutate({ ssh: next, key: null, password: null });
@@ -59,6 +62,7 @@ export function AddComputer({ address, network, others, close }: Props) {
     if (address) start(address);
   }, [address]);
   const review = look.data?.review ?? null;
+  const networkName = edited ?? review?.suggestedName;
   const signIn = look.data?.signIn;
   const name = ssh ? nameOf(ssh, undefined, "") : "";
   const title = review ? displayName(ssh!, review) : name;
@@ -133,12 +137,17 @@ export function AddComputer({ address, network, others, close }: Props) {
             <Row label={review.direction === "there" ? "Your pages" : "Its pages"}>Come along</Row>
           )}
         </dl>
+        {networkName !== undefined && <NetworkName name={networkName} setName={setName} />}
         <Problem error={error} />
         <DialogFooter>
           <Button variant="outline" onClick={close}>
             Cancel
           </Button>
-          <Button variant="outline" onClick={() => add.mutate(review)}>
+          <Button
+            variant="outline"
+            disabled={networkName !== undefined && !networkName.trim()}
+            onClick={() => add.mutate(networkName === undefined ? review : { ...review, networkName: networkName.trim() })}
+          >
             {review.direction === "ask" ? "Continue" : "Add"}
           </Button>
         </DialogFooter>

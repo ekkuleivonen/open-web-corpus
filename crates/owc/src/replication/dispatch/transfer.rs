@@ -1,5 +1,5 @@
-use super::{Crawl, Replication, Reply, store};
-use crate::replication::protocol::{HANDSHAKE, MAX_METADATA, TRANSFER, blocking, send};
+use super::{Activity, Crawl, Replication, Reply, store};
+use crate::replication::protocol::{HANDSHAKE, MAX_METADATA, Place, TRANSFER, blocking, send};
 use anyhow::{Result, ensure};
 use iroh::{
     EndpointId,
@@ -12,6 +12,15 @@ use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, copy},
     time::timeout,
 };
+
+const DAMAGED: u8 = u8::MAX;
+
+struct Snapshot {
+    _connection: iroh_util::connection_pool::ConnectionRef,
+    stream: RecvStream,
+    size: u64,
+    activity: Activity,
+}
 
 pub(in crate::replication) const SNAPSHOT: u8 = 2;
 
@@ -92,20 +101,30 @@ impl Replication {
             Transfer::Read(site, name) => {
                 ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
                 ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
-                match File::open(store::path(&self.dir, &site, &name)).await {
-                    Ok(file) => {
-                        #[cfg(test)]
-                        {
-                            self.reached_gate.notify_one();
-                            drop(self.reply_gate.lock().await);
+                let path = store::path(&self.dir, &site, &name);
+                if self.dispatch.damaged(&path) {
+                    tx.write_u8(DAMAGED).await?;
+                    tx.finish()?;
+                } else {
+                    match File::open(path).await {
+                        Ok(file) => {
+                            #[cfg(test)]
+                            {
+                                self.reached_gate.notify_one();
+                                drop(self.reply_gate.lock().await);
+                            }
+                            let bytes = serde_json::to_vec(&self.dispatch.activity((site, name)))?;
+                            ensure!(bytes.len() < usize::from(DAMAGED));
+                            tx.write_u8(bytes.len().try_into()?).await?;
+                            tx.write_all(&bytes).await?;
+                            timeout(TRANSFER, send_file(tx, file)).await??;
                         }
-                        timeout(TRANSFER, send_file(tx, file)).await??;
+                        Err(e) if e.kind() == ErrorKind::NotFound => {
+                            tx.write_u8(0).await?;
+                            tx.finish()?;
+                        }
+                        Err(e) => return Err(e.into()),
                     }
-                    Err(e) if e.kind() == ErrorKind::NotFound => {
-                        tx.write_u64_le(0).await?;
-                        tx.finish()?;
-                    }
-                    Err(e) => return Err(e.into()),
                 }
             }
         }
@@ -119,8 +138,9 @@ impl Replication {
         path: &Path,
         id: EndpointId,
     ) -> Result<Reply> {
-        let (_conn, mut tx, mut rx) =
-            timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
+        let (conn, mut tx, mut rx) = self
+            .open_frontier(self.address(id).await, Place::Checkpoint)
+            .await?;
         timeout(TRANSFER, async {
             header(
                 &mut tx,
@@ -136,8 +156,50 @@ impl Replication {
             }
             send_file(&mut tx, file).await?;
             Ok(serde_json::from_slice(
-                &timeout(HANDSHAKE * 2, rx.read_to_end(MAX_METADATA)).await??,
+                &self
+                    .wait_for_answer(&conn, &tx, HANDSHAKE * 2, rx.read_to_end(MAX_METADATA))
+                    .await??,
             )?)
+        })
+        .await?
+    }
+
+    async fn snapshot_stream(
+        &self,
+        id: EndpointId,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<Snapshot>> {
+        let (connection, mut tx, mut rx) = self
+            .open_frontier(self.address(id).await, Place::Checkpoint)
+            .await?;
+        timeout(TRANSFER, async {
+            header(
+                &mut tx,
+                self.requests.version(),
+                Transfer::Read(site.into(), name.into()),
+            )
+            .await?;
+            tx.finish()?;
+            let length = self
+                .wait_for_answer(&connection, &tx, HANDSHAKE, rx.read_u8())
+                .await??;
+            ensure!(length != DAMAGED, super::DamagedCheckpoint);
+            if length == 0 {
+                ensure!(rx.read_to_end(0).await?.is_empty());
+                return Ok(None);
+            }
+            let mut bytes = vec![0; length.into()];
+            timeout(HANDSHAKE, rx.read_exact(&mut bytes)).await??;
+            let activity = serde_json::from_slice(&bytes)?;
+            let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
+            ensure!((1..=store::MAX_SNAPSHOT).contains(&size));
+            Ok(Some(Snapshot {
+                _connection: connection,
+                stream: rx,
+                size,
+                activity,
+            }))
         })
         .await?
     }
@@ -148,25 +210,37 @@ impl Replication {
         site: &str,
         name: &str,
     ) -> Result<Option<(Crawl, store::Staged)>> {
-        timeout(TRANSFER, async {
-            let (_conn, mut tx, mut rx) =
-                timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
-            header(
-                &mut tx,
-                self.requests.version(),
-                Transfer::Read(site.into(), name.into()),
-            )
-            .await?;
-            tx.finish()?;
-            let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
-            if size == 0 {
-                ensure!(rx.read_to_end(0).await?.is_empty());
-                return Ok(None);
-            }
-            let (state, staged) = self.receive_file(&mut rx, size).await?;
-            ensure!(state.validate()? == site && state.crawl.name == name);
-            Ok(Some((state, staged)))
-        })
-        .await?
+        let Some(mut snapshot) = self.snapshot_stream(id, site, name).await? else {
+            return Ok(None);
+        };
+        let (state, staged) = timeout(
+            TRANSFER,
+            self.receive_file(&mut snapshot.stream, snapshot.size),
+        )
+        .await??;
+        ensure!(state.validate()? == site && state.crawl.name == name);
+        Ok(Some((state, staged)))
+    }
+
+    pub(super) async fn read_progress(
+        &self,
+        id: EndpointId,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<(Crawl, Activity)>> {
+        let Some(mut snapshot) = self.snapshot_stream(id, site, name).await? else {
+            return Ok(None);
+        };
+        let bytes = timeout(
+            TRANSFER,
+            snapshot.stream.read_to_end(snapshot.size as usize),
+        )
+        .await??;
+        ensure!(bytes.len() as u64 == snapshot.size);
+        let network = self.fleets.own.binding.network_id;
+        let state =
+            blocking(move || store::verify(serde_json::from_slice(&bytes)?, network)).await??;
+        ensure!(state.validate()? == site && state.crawl.name == name);
+        Ok(Some((state, snapshot.activity)))
     }
 }

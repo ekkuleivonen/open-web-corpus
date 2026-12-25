@@ -80,19 +80,31 @@ impl Default for Fetcher {
     }
 }
 
-pub fn dispatcher_date(clock: &AtomicI64) -> i64 {
-    let now = SystemTime::UNIX_EPOCH
-        .elapsed()
-        .unwrap_or_default()
-        .as_nanos()
-        .try_into()
-        .unwrap_or(i64::MAX);
-    clock.fetch_max(now, Ordering::Relaxed).max(now)
+#[derive(Default)]
+pub struct SiteClock(AtomicI64);
+
+impl SiteClock {
+    pub fn date(&self, now: i64, saved: &[i64]) -> i64 {
+        let limit = now.saturating_add(owc_browser::CLOCK_LIMIT as i64 * 1_000_000_000);
+        let newest = saved
+            .iter()
+            .copied()
+            .filter(|&t| t <= limit)
+            .fold(now, i64::max);
+        let advance = |last: i64| {
+            if last > limit {
+                newest
+            } else {
+                last.max(newest)
+            }
+        };
+        advance(self.0.update(Ordering::Relaxed, Ordering::Relaxed, advance))
+    }
 }
 
 #[derive(Clone)]
 pub enum CaptureClock {
-    Dispatcher(Arc<AtomicI64>),
+    Dispatcher(Arc<SiteClock>),
     Local,
     Loan { lent: SystemTime, received: Instant },
 }
@@ -102,7 +114,12 @@ impl CaptureClock {
         match self {
             Self::Local => SystemTime::now(),
             Self::Dispatcher(clock) => {
-                SystemTime::UNIX_EPOCH + Duration::from_nanos(dispatcher_date(clock) as u64)
+                let now = SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_nanos();
+                let date = clock.date(now.try_into().unwrap_or(i64::MAX), &[]);
+                SystemTime::UNIX_EPOCH + Duration::from_nanos(date as u64)
             }
             Self::Loan { lent, received } => *lent + received.elapsed(),
         }
@@ -722,6 +739,18 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
 
     use super::*;
+
+    #[test]
+    fn the_site_clock_forgets_a_date_more_than_five_minutes_ahead() {
+        let clock = SiteClock::default();
+        let now = 1_800_000_000_000_000_000;
+        let ahead = now + 300_000_000_000;
+        assert_eq!(clock.date(ahead, &[]), ahead);
+        assert_eq!(clock.date(now, &[]), ahead);
+        assert_eq!(clock.date(now - 1, &[]), now - 1);
+        assert_eq!(clock.date(now, &[ahead + 1, now + 10]), now + 10);
+        assert_eq!(clock.date(now, &[]), now + 10);
+    }
 
     struct Answers(Vec<IpAddr>);
 

@@ -44,6 +44,8 @@ pub(super) enum Work {
     },
     All {
         peers: Arc<BTreeMap<EndpointId, u64>>,
+        #[serde(default)]
+        retry_read: bool,
     },
 }
 
@@ -167,6 +169,7 @@ impl Running {
         limits: QueryLimits,
         error: String,
     ) -> Result<Self, String> {
+        let retry = !self.report.retry_read && self.answer.unreadable().is_some();
         let failed = self.remotes.iter().filter_map(|remote| {
             let id = remote.conn.remote_id();
             let disconnected = remote
@@ -180,12 +183,16 @@ impl Running {
             (disconnected || unreadable).then_some(id)
         });
         let before = self.report.unavailable.len();
-        self.report.unavailable.extend(failed);
-        if self.answer.unreadable() == Some(&Unreadable::Here) {
-            self.report.unavailable.insert(peer.endpoint.id());
+        if retry {
+            self.report.retry_read = true;
+        } else {
+            self.report.unavailable.extend(failed);
+            if self.answer.unreadable() == Some(&Unreadable::Here) {
+                self.report.unavailable.insert(peer.endpoint.id());
+            }
         }
         if !matches!(self.status, QueryStatus::Holders { .. })
-            || self.report.unavailable.len() == before
+            || (!retry && self.report.unavailable.len() == before)
             || self.report.budget.traffic().exhausted
         {
             self.report.failed(&error);

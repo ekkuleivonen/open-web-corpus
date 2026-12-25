@@ -102,7 +102,7 @@ impl Client {
         Ok(response)
     }
 
-    pub async fn list_crawls(self) -> Result<Vec<crate::FleetCrawl>, ClientError> {
+    pub async fn list_crawls(self) -> Result<Vec<crate::CrawlStatus>, ClientError> {
         self.crawl_response(Request::list_crawls(), crate::protocol::RESPONSE_CRAWLS)
             .await?
             .crawls
@@ -110,19 +110,14 @@ impl Client {
     }
 
     pub async fn crawl_status(self, name: String) -> Result<crate::CrawlStatus, ClientError> {
-        self.read_crawl(Request::crawl_status(name)).await
-    }
-
-    pub async fn watch_crawl(self, name: String) -> Result<crate::CrawlStatus, ClientError> {
-        self.read_crawl(Request::watch_crawl(name)).await
-    }
-
-    async fn read_crawl(self, request: Request) -> Result<crate::CrawlStatus, ClientError> {
-        self.crawl_response(request, crate::protocol::RESPONSE_CRAWL_STATUS)
-            .await?
-            .crawl_status
-            .map(|s| *s)
-            .ok_or_else(|| ClientError::Protocol("missing crawl status".into()))
+        self.crawl_response(
+            Request::crawl_status(name),
+            crate::protocol::RESPONSE_CRAWL_STATUS,
+        )
+        .await?
+        .crawl_status
+        .map(|s| *s)
+        .ok_or_else(|| ClientError::Protocol("missing crawl status".into()))
     }
 
     async fn crawl_response(
@@ -133,7 +128,7 @@ impl Client {
         write_frame(&mut self.stream, &request).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
-            RESPONSE_ERROR => Err(remote_error(response)),
+            RESPONSE_ERROR => Err(update_or_error(response)),
             kind if kind == expected => Ok(response),
             _ => Err(ClientError::Protocol("unexpected crawl response".into())),
         }
@@ -167,12 +162,19 @@ impl Client {
         }
     }
 
-    pub async fn reports(mut self) -> Result<crate::reports::NetworkView, ClientError> {
+    pub async fn reports(self) -> Result<crate::reports::NetworkView, ClientError> {
+        self.reports_with_browser().await.map(|(view, _)| view)
+    }
+
+    pub async fn reports_with_browser(
+        mut self,
+    ) -> Result<(crate::reports::NetworkView, Option<BrowserCheck>), ClientError> {
         write_frame(&mut self.stream, &Request::reports()).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             crate::protocol::RESPONSE_REPORTS => response
                 .reports
+                .map(|view| (view, response.browser))
                 .ok_or_else(|| ClientError::Protocol("missing peer reports".into())),
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(
@@ -187,6 +189,30 @@ impl Client {
         operation: crate::fleet::Operation,
     ) -> Result<crate::fleet::Reply, ClientError> {
         write_frame(&mut self.stream, &Request::fleet(peer_id, operation)).await?;
+        self.fleet_reply().await
+    }
+
+    pub async fn leave(&mut self, peer_id: String) -> Result<(), ClientError> {
+        let mut request = Request::fleet(peer_id, crate::fleet::Operation::Leave);
+        request.command = crate::protocol::COMMAND_HANDOVER;
+        write_frame(&mut self.stream, &request).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            crate::protocol::RESPONSE_HANDOVER => Ok(()),
+            RESPONSE_ERROR => Err(update_or_error(response)),
+            _ => Err(ClientError::Protocol("unexpected handover response".into())),
+        }
+    }
+
+    pub async fn handover(
+        &mut self,
+        request: crate::fleet::HandoverRequest,
+    ) -> Result<crate::fleet::Reply, ClientError> {
+        write_frame(&mut self.stream, &request).await?;
+        self.fleet_reply().await
+    }
+
+    async fn fleet_reply(&mut self) -> Result<crate::fleet::Reply, ClientError> {
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             crate::protocol::RESPONSE_FLEET => response
@@ -523,6 +549,15 @@ impl Client {
             )));
         }
         Ok(())
+    }
+}
+
+fn update_or_error(response: Response) -> ClientError {
+    match remote_error(response) {
+        ClientError::Remote(error) if error.error_code() == crate::ErrorCode::UnknownCommand => {
+            ClientError::Protocol("Update owc on the peer computer and restart the peer.".into())
+        }
+        error => error,
     }
 }
 

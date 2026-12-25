@@ -35,6 +35,81 @@ async fn details(from: &Peer, to: &Peer, op: Operation) -> Box<Details> {
 }
 
 #[tokio::test]
+async fn leaving_ends_with_the_connection_and_preserves_the_owners_storage_limit() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&net, &lookup).await;
+    let server = laptop.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(server.id(), server.service.fleets.own)?;
+    let settings = server.dir.path().join("contribution.json");
+    let limits = r#"{"cpu_millicores":1,"disk_bytes":123456}"#;
+    fs::write(&settings, limits)?;
+    for from in [&laptop, &server] {
+        let mut leaving = from.service.leave(server.id()).await.unwrap();
+        let reply = leaving.progress().await;
+        let Reply::Details(current) = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(current.contribution.disk_bytes, Some(0));
+        assert_eq!(current.limits.unwrap().disk_bytes, Some(123456));
+        assert_eq!(fs::read_to_string(&settings)?, limits);
+        server.service.post_for_test();
+        assert!(server.service.keep.archivers("example.com").is_empty());
+        drop(leaving);
+        timeout(Duration::from_secs(2), async {
+            while server.service.leaving.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        server.service.post_for_test();
+        assert_eq!(server.service.keep.archivers("example.com"), [server.id()]);
+        assert_eq!(fs::read_to_string(&settings)?, limits);
+        assert_eq!(
+            details(from, &server, Operation::Inspect)
+                .await
+                .contribution
+                .disk_bytes,
+            Some(123456)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn restarting_after_an_old_removal_restores_storage_and_keeps_the_other_limits() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    fs::write(
+        peer.dir.path().join("contribution.json"),
+        r#"{"cpu_millicores":17,"memory_bytes":42,"disk_bytes":0}"#,
+    )?;
+    let peer = peer.restart(&net, &lookup).await;
+    let limits = peer.service.settings.read()?;
+    assert_eq!(
+        (
+            limits.cpu_millicores,
+            limits.memory_bytes,
+            limits.disk_bytes
+        ),
+        (Some(17), Some(42), None)
+    );
+    assert!(
+        peer.service
+            .settings
+            .write_limits()?
+            .disk_bytes
+            .is_some_and(|n| n > 0)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     let net = Network::new(Some("Nordic news".into())).unwrap();
     let lookup = MemoryLookup::new();
@@ -288,99 +363,6 @@ async fn a_missing_fleet_protocol_is_not_a_rejected_identity() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn fleet_startup_unites_offline_watches_and_refuses_an_outsiders_direct_request() -> Result<()>
-{
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    a.service.watch_crawl("one.test/a").await?;
-    let b = a.in_fleet(&net, &lookup).await?;
-    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
-    b.service.watch_crawl("two.test/b").await?;
-    let b = b.restart(&net, &lookup).await;
-    let synced = async {
-        while b.service.list_crawls().unwrap().len() != 2 {
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::select! { _=b.service.share_crawls()=>unreachable!(),result=timeout(Duration::from_secs(5),synced)=>result? }
-    let b = b.restart(&net, &lookup).await;
-    assert_eq!(b.service.list_crawls()?, a.service.list_crawls()?);
-    let c = Peer::new(&net, &lookup).await;
-    let request = async {
-        let (_conn, mut tx, mut rx) = open(&c, &a).await?;
-        tx.write_all(b"C").await?;
-        protocol::send(&mut tx, &Vec::<owc_control::FleetCrawl>::new()).await?;
-        anyhow::Ok(rx.read_to_end(protocol::MAX_METADATA).await?)
-    };
-    assert!(request.await.is_err());
-    assert!(c.service.list_crawls()?.is_empty());
-    Ok(())
-}
-
-#[tokio::test]
-async fn invalid_or_full_fleet_crawl_merges_preserve_the_previous_file() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&net, &lookup).await;
-    let service = &a.service;
-    service.watch_crawl("one.test/first").await?;
-    let file = a.dir.path().join("fleet-crawls.json");
-    let before = fs::read(&file)?;
-    let first = service.list_crawls()?.remove(0);
-    let mut wrong = first.clone();
-    wrong.fleet_id = "another fleet".into();
-    assert!(service.merge_crawls(a.id(), vec![wrong]).await.is_err());
-    let full = (0..1024)
-        .map(|i| owc_control::FleetCrawl {
-            name: i.to_string(),
-            ..first.clone()
-        })
-        .collect();
-    assert!(service.merge_crawls(a.id(), full).await.is_err());
-    assert_eq!(fs::read(&file)?, before);
-    assert_eq!(service.list_crawls()?, [first]);
-    fs::write(&file, b"[")?;
-    assert!(
-        fleet_crawls::FleetCrawls::open(a.dir.path(), service.fleets.own.binding.fleet_id).is_err()
-    );
-    assert_eq!(fs::read(&file)?, b"[");
-    Ok(())
-}
-
-#[tokio::test]
-async fn fleet_crawl_exchange_retries_a_lost_reply_without_another_change() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let starter = Peer::new(&net, &lookup).await;
-    starter.service.watch_crawl("one.test/a").await?;
-    let laptop = starter.in_fleet(&net, &lookup).await?;
-    laptop
-        .service
-        .fleets
-        .admit(starter.id(), starter.service.fleets.own)?;
-    starter
-        .service
-        .lose_acceptance
-        .store(true, Ordering::Relaxed);
-    let synced = async {
-        while laptop.service.list_crawls()?.is_empty() {
-            tokio::task::yield_now().await;
-        }
-        assert!(!starter.service.lose_acceptance.load(Ordering::Relaxed));
-        assert_eq!(
-            laptop.service.list_crawls()?,
-            starter.service.list_crawls()?
-        );
-        anyhow::Ok(())
-    };
-    tokio::select! {
-        _ = laptop.service.share_crawls() => unreachable!(),
-        result = timeout(Duration::from_secs(6), synced) => result?,
-    }
-}
-
 fn save_view_request(name: &str, sql: &str) -> owc_control::SaveViewRequest {
     owc_control::SaveViewRequest {
         name: name.into(),
@@ -625,11 +607,6 @@ async fn invalid_or_full_fleet_view_merges_preserve_the_previous_file_and_disk_a
     assert_eq!(service.used(), used_before);
     assert_eq!(service.raw_views()?, [first]);
 
-    fs::write(&file, b"[")?;
-    assert!(
-        fleet_views::FleetViews::open(a.dir.path(), service.fleets.own.binding.fleet_id).is_err()
-    );
-    assert_eq!(fs::read(&file)?, b"[");
     Ok(())
 }
 
@@ -900,5 +877,49 @@ async fn learning_a_fleet_member_via_membership_update_wakes_idle_view_sync() ->
     .await?;
 
     sync_task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_damaged_list_of_views_recovers_from_the_fleet_without_deleting_its_views() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = a.in_fleet(&net, &lookup).await?;
+    a.service.fleets.admit(b.id(), b.service.fleets.own)?;
+    b.service.fleets.admit(a.id(), a.service.fleets.own)?;
+    a.service
+        .save_view(save_view_request("shared", "SELECT url FROM captures"))
+        .await?;
+    b.service.sync_views(a.id()).await?;
+    let expected = a.service.raw_views()?;
+    let file = b.dir.path().join("fleet-views.json");
+    let mut bytes = fs::read(&file)?;
+    bytes[0] = b'!';
+    fs::write(&file, &bytes)?;
+    let b = b.restart(&net, &lookup).await;
+    let _store = b.attach()?;
+    assert!(b.service.raw_views()?.is_empty());
+    let kept = fs::read_dir(b.dir.path())?
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("fleet-views.damaged-")
+        })
+        .unwrap()
+        .path();
+    let report = b.doctor().await?;
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p.detail.contains(kept.to_str().unwrap()) && p.detail.contains("saved views"))
+    );
+    b.service.sync_views(a.id()).await?;
+    assert_eq!(a.service.raw_views()?, expected);
+    assert_eq!(b.service.raw_views()?, expected);
+    assert_eq!(fs::read(kept)?, bytes);
     Ok(())
 }

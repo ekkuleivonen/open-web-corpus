@@ -15,13 +15,14 @@ anstream = "1.0.1"
 anstyle = "1.0.15"
 comfy-table = { version = "8.0.1", default-features = false }
 inquire = "0.9"
-rustix = { version = "1", features = ["fs", "system"] }
+rustix = { version = "1", features = ["fs", "system", "time"] }
 rpassword = "7.5.5"
 textwrap = { version = "0.16", features = ["terminal_size"] }
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "fallible_uint"] }
 tempfile = "3.27.0"
 anyhow = "1"
 blake3 = "1"
+base64 = "0.22.1"
 bytes = "1.12.2"
 futures = "0.3"
 hyper-util = { version = "0.1", features = ["tokio"] }

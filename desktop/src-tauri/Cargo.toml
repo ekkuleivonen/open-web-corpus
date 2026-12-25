@@ -2,7 +2,7 @@
 
 [package]
 name = "owc-desktop"
-version = "0.1.29"
+version = "0.1.30"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -38,6 +38,7 @@ tempfile = "3"
 zeroize = "1"
 
 [dev-dependencies]
+tauri = { version = "2", features = ["test"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 
 [profile.release]

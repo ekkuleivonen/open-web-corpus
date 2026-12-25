@@ -130,6 +130,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             fleet_ids: Default::default(),
             removed: Vec::new(),
             board_peers: 0,
+            fetch_memory: None,
             browser: None,
             software_version: None,
             name: None,
@@ -138,6 +139,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             neighbours: Default::default(),
             solo: None,
             moving: None,
+            damaged_files: vec![],
             connections: Default::default(),
         })
     );
@@ -369,6 +371,10 @@ async fn stale_socket_is_replaced_when_unbound() {
 async fn an_empty_answer_only_succeeds_with_its_coverage() {
     use owc_control::{CaptureCoverage, QueryStatus};
     let status = QueryStatus::Holders {
+        handing_over: 0,
+        unconfirmed_segments: false,
+        different_indexers: false,
+        damaged: None,
         answered: 1,
         expected: 1,
         missing: vec![],
@@ -422,6 +428,10 @@ async fn query_request_and_reply_round_trip_over_the_wire() {
             snippet: Some("A Light in the Attic".into()),
         }],
         status: QueryStatus::Holders {
+            handing_over: 0,
+            unconfirmed_segments: false,
+            different_indexers: false,
+            damaged: None,
             answered: 1,
             expected: 1,
             missing: vec![],
@@ -463,6 +473,8 @@ async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
         checked_at: Some(1_800_000_000),
         sandbox_blocked: true,
         allow_no_sandbox: true,
+        clock_problem: None,
+        clock_difference: None,
     };
     let encoded_json = serde_json::to_string(&check).unwrap();
     assert!(encoded_json.contains("\"sandboxBlocked\":true"));
@@ -615,4 +627,75 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
         .unwrap();
     handle.await.unwrap();
     assert_eq!(received, deleted);
+}
+
+#[test]
+fn all_three_warnings_apply_once_to_an_otherwise_complete_answer() {
+    use owc_control::{CaptureCoverage, QueryStatus};
+    let status = QueryStatus::Holders {
+        answered: 1,
+        expected: 1,
+        holders: Default::default(),
+        missing: vec![],
+        captures: CaptureCoverage {
+            ready: 1,
+            archived: 1,
+        },
+        handing_over: 1,
+        unconfirmed_segments: true,
+        different_indexers: false,
+        damaged: Some("example.com".into()),
+    };
+    assert!(!status.is_complete());
+    let text = status.to_string();
+    for warning in [
+        "still handing over",
+        "didn’t answer",
+        "A file for example.com is damaged",
+    ] {
+        assert_eq!(text.matches(warning).count(), 1, "{text}");
+    }
+}
+
+#[test]
+fn the_published_0_1_29_sql_reply_keeps_its_coverage_after_an_update() {
+    let bytes = [
+        0xa3, 0, 0x18, 0x1e, 1, 7, 10, 0x82, 1, 0x85, 1, 0x80, 0xa2, 0, 1, 1, 1, 0xa0, 1,
+    ];
+    let reply: Response = minicbor::decode(&bytes).unwrap();
+    let status = reply.query_status.unwrap();
+    assert!(status.is_complete());
+    assert_eq!(
+        status.to_string(),
+        "1 of 1 peers answered. Coverage: 1 of 1 archived capture."
+    );
+}
+
+#[tokio::test]
+async fn unsupported_crawl_reads_and_handover_ask_for_a_peer_restart() {
+    for request in 0..3 {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        let mut client = Client::from_stream(client);
+        let answer = async {
+            let _: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            write_frame(
+                &mut peer,
+                &Response::error(ErrorCode::UnknownCommand, "unknown command"),
+            )
+            .await
+            .unwrap();
+        };
+        let ask = async {
+            match request {
+                0 => client.list_crawls().await.unwrap_err(),
+                1 => client
+                    .crawl_status("example.com/a".into())
+                    .await
+                    .unwrap_err(),
+                _ => client.leave("peer".into()).await.unwrap_err(),
+            }
+        };
+        let (error, ()) = tokio::join!(ask, answer);
+        assert!(error.to_string().contains("restart the peer"), "{error}");
+    }
 }

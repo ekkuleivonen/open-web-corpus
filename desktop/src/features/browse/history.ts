@@ -1,6 +1,6 @@
 import type { CoverageMetrics } from "@/components/tile-meters";
 import type { OmniboxReply, QueryResult } from "@/lib/control";
-import { count, formatNumber } from "@/lib/text";
+import { count, coverageWarnings, formatNumber } from "@/lib/text";
 
 export type PageTab = "content" | "links" | "rows";
 
@@ -277,7 +277,9 @@ export function formatCoverage(reply: OmniboxReply): CoverageSummary {
   const awaiting = pending > 0 ? `${count(pending, "capture")} awaiting indexing` : null;
   const missing = reply.missing.length > 0 ? `Missing sites: ${reply.missing.join(", ")}` : null;
 
-  const parts = [indexers, captures, awaiting, missing].filter((part): part is string => part !== null);
+  const parts = [indexers, captures, awaiting, missing, coverageWarnings(reply.coverage)].filter(
+    (part): part is string => part !== null,
+  );
   const text = parts.join(" · ");
 
   return {
@@ -310,6 +312,7 @@ type ParsedSqlCoverage = {
   awaiting: number | null;
   missing: string[];
   fallback: string | null;
+  coverage: string;
   uncertain: boolean;
 };
 
@@ -349,6 +352,7 @@ function parseSqlCoverageEntry(reply: Pick<QueryResult, "coverage" | "indexingUn
     awaiting,
     missing,
     fallback: !matchedAny && raw ? raw : null,
+    coverage: matchedAny ? raw : "",
     uncertain,
   };
 }
@@ -426,7 +430,8 @@ export function formatSqlCoverage(
   const awaiting = maxAwaiting > 0 ? `${count(maxAwaiting, "capture")} awaiting indexing` : null;
   const missing = missingSites.length > 0 ? `Missing sites: ${missingSites.join(", ")}` : null;
 
-  const parts = [indexers, captures, awaiting, missing, ...fallbacks].filter(
+  const warnings = coverageWarnings(relevant.map((entry) => entry.coverage).join(" "));
+  const parts = [indexers, captures, awaiting, missing, warnings, ...fallbacks].filter(
     (part): part is string => part !== null && part.length > 0,
   );
   if (parts.length === 0 && !uncertain) return null;

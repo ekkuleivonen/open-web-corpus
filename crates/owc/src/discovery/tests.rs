@@ -76,7 +76,6 @@ async fn status_lists_only_neighbours_even_when_the_board_has_all_three_reports(
             serde_json::to_value(&invite).unwrap(),
             serde_json::json!({
                 "topic": hub.network.topic,
-                "protection": hub.network.protection,
                 "name": hub.network.name,
                 "bootstrap": invite.bootstrap,
             })
@@ -524,8 +523,7 @@ impl EndpointHooks for Side {
 
 #[tokio::test]
 async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
-    let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 4.try_into().unwrap();
+    let network = Network::new(None).unwrap();
     let dirs = [(); 5].map(|()| tempfile::tempdir().unwrap());
     let keys: Vec<_> = dirs
         .iter()
@@ -536,7 +534,8 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
         .collect();
     let cut = Cut::default();
     *cut.0.lock().unwrap() = Some((1..5).map(|n| (keys[n], (n - 1) / 2)).collect());
-    let start = async |n: usize, network| {
+    let start = async |n: usize, mut network: Network| {
+        network.test_settings.report_stay_up_seconds = 4.try_into().unwrap();
         let builder = Endpoint::builder(presets::Minimal).hooks(Side(keys[n], cut.clone()));
         Arc::new(
             Discovery::with_builder(dirs[n].path(), network, builder)
@@ -545,6 +544,7 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
         )
     };
     let run = |peer: &Arc<Discovery>| {
+        peer.replication.clock.lock().unwrap().checked(0);
         let peer = peer.clone();
         tokio::spawn(async move {
             tokio::join!(peer.exchange(peer.replication.dir()), peer.reporting()).0
@@ -586,5 +586,50 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
     boards(4).await;
     for task in tasks {
         task.abort();
+    }
+}
+
+#[tokio::test]
+async fn startup_names_unusable_shared_files_and_says_how_to_protect_the_data() {
+    for name in [
+        "retiring",
+        "dropping-input",
+        "takeover",
+        "compacting",
+        "parts",
+        "archive",
+        "archive/writer-123",
+        "pieces",
+        "dispatch",
+        "index",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let saved = Network::new(None).unwrap().initialise(root).unwrap();
+        let file = root.join(name);
+        if name.contains('/') {
+            fs::create_dir_all(root.join("archive")).unwrap();
+            fs::write(root.join("archive/open-123.warc.gz"), []).unwrap();
+        }
+        fs::write(&file, b"broken").unwrap();
+        let reason = if matches!(name, "pieces" | "dispatch" | "index") {
+            Discovery::start(
+                root,
+                saved.network,
+                owc_keys::load(root).unwrap(),
+                saved.solo,
+            )
+            .await
+            .err()
+            .unwrap()
+        } else {
+            crate::network::Membership::open_store(root).err().unwrap()
+        };
+        assert!(
+            reason.contains(file.to_str().unwrap())
+                && reason.contains("Keep the data folder")
+                && reason.contains("backup"),
+            "{reason}"
+        );
     }
 }

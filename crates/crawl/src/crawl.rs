@@ -43,6 +43,8 @@ pub enum Ending {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report {
+    pub ended: Option<i64>,
+    pub places: u64,
     pub captured: u64,
     pub redirects: u64,
     pub flagged: u64,
@@ -62,6 +64,8 @@ impl Report {
 impl From<Tally> for Report {
     fn from(tally: Tally) -> Self {
         Self {
+            ended: None,
+            places: tally.matched,
             captured: tally.captured,
             redirects: tally.redirects,
             flagged: tally.flagged,
@@ -76,8 +80,38 @@ impl From<Tally> for Report {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Waiting {
+    Dispatcher,
+    Fetcher,
+    DamagedFile,
+    Memory { needed: u64, available: u64 },
+}
+
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dispatcher => f.write_str("waiting for a dispatcher"),
+            Self::Fetcher => f.write_str("waiting for a fetcher"),
+            Self::DamagedFile => f.write_str(
+                "waiting for an archiver because a file is damaged (run owc status on the archiver)",
+            ),
+            Self::Memory { needed, available } => write!(
+                f,
+                "waiting for memory ({} MiB needed, {} MiB available to fetch)",
+                needed >> 20,
+                available >> 20
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Waiting {}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Update {
+    Waiting(Waiting),
+    CatchUp,
     Page(Box<CaptureReport>),
     Saved {
         name: String,
@@ -268,6 +302,8 @@ impl CrawlStore {
     }
 
     pub fn with_store<R>(&self, action: impl FnOnce(&mut Store) -> R) -> R {
+        self.readers
+            .check_replacements(|id| self.lock().open_hash(id));
         action(&mut self.lock())
     }
 
@@ -433,6 +469,7 @@ pub async fn crawl_shared(
     store: &CrawlStore,
     request: &CrawlRequest,
     cancel: watch::Receiver<Signal>,
+    disconnected: impl Future<Output = ()>,
     log: impl FnMut(&Update),
 ) -> io::Result<CrawlOutcome> {
     let network = store
@@ -443,6 +480,7 @@ pub async fn crawl_shared(
     let mut log = log;
     let mut cancel = Some(cancel);
     let mut result = network.register(request, tx);
+    tokio::pin!(disconnected);
     loop {
         tokio::select! {
             report=&mut result=>{
@@ -450,6 +488,7 @@ pub async fn crawl_shared(
                 return report.map(CrawlOutcome::Finished).map_err(io::Error::other);
             }
             Some(page)=rx.recv()=>log(&page),
+            _=&mut disconnected, if !rx.is_closed()=>rx.close(),
             _=wait_cancelled(&mut cancel)=>return Ok(CrawlOutcome::Cancelled),
         }
     }

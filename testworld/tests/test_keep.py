@@ -1,5 +1,4 @@
 import json
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -12,9 +11,10 @@ class RankedWorld(WorldTest):
 
     def prepare(self, age, stay_up=None, first_fleet=()):
         first = self.world.peers[0]
-        options = ['--report-stay-up-seconds', str(stay_up)] if stay_up else []
-        self.world.owc(first, 'network', 'create', '--yes', '--max-age-seconds', str(age),
-                       '--site-requests-per-second', '1', *options)
+        self.world.test_settings = {'max_age_seconds': age, 'site_requests_per_second': 1}
+        if stay_up:
+            self.world.test_settings['report_stay_up_seconds'] = stay_up
+        self.world.owc(first, 'network', 'create', '--yes')
         ticket = self.world.owc(first, 'network', 'invite').strip()
         if first_fleet:
             self.world.owc(first, 'fleet', 'invite', '/tmp/fleet.invitation')
@@ -99,7 +99,9 @@ print(max((json.loads(p.read_text())['checkpoint']['matched'] for p in pathlib.P
             self.world.kill_peer(dispatcher)
             holders = [peers[id] for id in after['big.test']]
             code, result = crawl.result(timeout=90)
-            self.assertNotEqual(code, 0, result)
+            self.assertEqual(code, 0, result)
+            self.assertIn('waiting for a dispatcher', result)
+            self.assertIn('40 pages captured', result)
         deadline = time.monotonic() + 120
         while True:
             files = [self.files(p) for p in holders]
@@ -355,7 +357,6 @@ class FourPeers(RankedWorld):
 
 class TwoFleets(RankedWorld):
     world = World(peers=0, open_peers=4, auto_start=False)
-    one_fleet = 'some with every copy in one fleet'
 
     def start(self, **settings):
         *mine, other = self.world.peers
@@ -370,22 +371,20 @@ class TwoFleets(RankedWorld):
     def crawl(self, peer, address, limit):
         printed = self.world.owc(peer, 'crawl', address, '--limit', str(limit))
         self.assertEqual(len(self.world.captured(printed)), limit)
-        return re.search(r'^crawl (\S+): saved on', printed, re.MULTILINE)[1]
 
-    def wait_for_status(self, peer, name, wanted):
+    def wait_for_copies(self, mine, other):
         deadline = time.monotonic() + 60
         while True:
-            answer = self.world.owc(peer, 'crawl', 'status', name)
-            if wanted(answer):
+            files = self.files(other)
+            if files and not any('open-' in f for f in files) and any(self.files(p) == files for p in mine):
                 return
-            self.assertLess(time.monotonic(), deadline, answer)
+            self.assertLess(time.monotonic(), deadline, files)
             time.sleep(0.5)
 
     def test_losing_every_peer_in_one_fleet_loses_no_confirmed_capture(self):
         ids, mine, other = self.start(age=3, stay_up=24)
-        name = self.crawl(mine[0], 'http://big.test/*', 20)
-        self.wait_for_status(mine[0], name, lambda answer: self.one_fleet not in answer and re.search(
-            r'captures on [23] of 3 archivers;', answer))
+        self.crawl(mine[0], 'http://big.test/*', 20)
+        self.wait_for_copies(mine, other)
         for peer in mine:
             self.world.kill_peer(peer)
         deadline = time.monotonic() + 90
@@ -396,22 +395,20 @@ class TwoFleets(RankedWorld):
                 break
             self.assertLess(time.monotonic(), deadline, answer)
             time.sleep(0.5)
-        self.wait_for_status(other, name, lambda answer: '20 captures' in answer)
+        self.assertEqual(json.loads(self.world.owc(other, 'crawl', 'list', '--json')), [])
 
-    def test_collection_carries_on_and_says_so_while_the_other_fleet_is_full_or_off(self):
+    def test_collection_carries_on_while_the_other_fleet_is_full_or_off(self):
         ids, mine, other = self.start(age=3)
         contribution = f'{self.root}/contribution.json'
         saved = run('docker', 'exec', self.world.container(other), 'cat', contribution)
         self.world.replace_file(other, contribution, json.dumps(json.loads(saved) | {'disk_bytes': 1}))
         self.board(ids, (ids[other], 1))
-        name = self.crawl(mine[0], 'http://big.test/*', 4)
-        self.wait_for_status(mine[0], name, lambda answer: self.one_fleet in answer)
+        self.crawl(mine[0], 'http://big.test/*', 4)
         self.assertEqual(self.files(other), [])
         self.world.replace_file(other, contribution, saved)
-        self.wait_for_status(mine[0], name, lambda answer: 'captures on 3 of 3 archivers;' in answer)
+        self.wait_for_copies(mine, other)
         self.world.owc(other, 'peer', 'stop')
-        name = self.crawl(mine[0], 'http://big.test/*', 3)
-        self.wait_for_status(mine[0], name, lambda answer: self.one_fleet in answer)
+        self.crawl(mine[0], 'http://big.test/*', 3)
 
 
 class TenPeers(RankedWorld):

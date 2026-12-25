@@ -298,7 +298,11 @@ impl Store {
         transient: bool,
     ) -> io::Result<(u64, u64)> {
         let (_, p) = split_segment_number(site, count)?;
-        if self.broken || self.historical_metadata(site)? || self.compacted_count(site)? > count {
+        if self.broken
+            || self.damaged(site)
+            || self.historical_metadata(site)?
+            || self.compacted_count(site)? > count
+        {
             return Err(corrupt("cannot replace this segment".into()));
         }
         self.seal_site(site)?;

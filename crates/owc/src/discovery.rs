@@ -196,7 +196,7 @@ impl Discovery {
     ) -> Result<Self, String> {
         let replication = Arc::new(
             Replication::open(dir, &network, endpoint.clone(), fleets)
-                .map_err(|e| e.to_string())?,
+                .map_err(|e| crate::network::startup_error(format!("{e:#}")))?,
         );
         admission.attach(&replication);
         let limits = replication.settings.read().map_err(|e| e.to_string())?;
@@ -276,9 +276,11 @@ impl Discovery {
             sql: Some(self.replication.sql_status()),
             neighbours: self.replication.neighbour_contributions(),
             browser: Some(self.replication.browser_check()),
+            fetch_memory: self.replication.fetch_memory(),
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
             moving: self.moving.lock().unwrap().clone(),
+            damaged_files: vec![],
             connections: BTreeMap::new(),
         }
     }
@@ -294,6 +296,7 @@ impl Discovery {
     pub async fn shutdown(&self) {
         self.replication.live_bytes.close();
         let _ = self.router.shutdown().await;
+        self.replication.save_board(true);
         self.save_contacts(self.replication.dir(), Vec::new()).await;
     }
 

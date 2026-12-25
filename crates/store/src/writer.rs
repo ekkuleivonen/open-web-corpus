@@ -19,10 +19,14 @@ pub struct ArchivePolicy {
     pub now: Box<dyn Fn() -> SystemTime + Send>,
 }
 
+impl ArchivePolicy {
+    pub const MAX_AGE_SECONDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(900).unwrap();
+}
+
 impl Default for ArchivePolicy {
     fn default() -> Self {
         Self {
-            max_age: Duration::from_secs(900),
+            max_age: Duration::from_secs(Self::MAX_AGE_SECONDS.get().into()),
             resources: Box::new(|| (None, None)),
             now: Box::new(SystemTime::now),
         }
@@ -136,13 +140,6 @@ pub(crate) fn segment_dir(root: &Path, segment_key: &str) -> PathBuf {
         .join(blake3::hash(segment_key.as_bytes()).to_hex().as_str())
 }
 
-pub(crate) fn save_ids(path: &Path, end: u64, ids: &[[u8; 32]]) -> io::Result<()> {
-    let bytes: &minicbor::bytes::ByteSlice = ids.as_flattened().into();
-    let tmp = path.with_file_name("captures.tmp");
-    crate::parsed::write(&tmp, (end, bytes))?;
-    fs::rename(tmp, path)
-}
-
 pub(crate) struct SegmentFile {
     pub path: PathBuf,
     pub location: PathBuf,
@@ -176,19 +173,37 @@ pub(crate) fn segment_files(root: &Path, segment_key: &str) -> io::Result<Vec<Se
     Ok(files)
 }
 
-pub(crate) fn resolve(root: &Path, id: u64) -> io::Result<(PathBuf, File)> {
+pub(crate) fn resolve(
+    root: &Path,
+    id: u64,
+    damage: Option<(&crate::readers::Damage, &str)>,
+) -> io::Result<(PathBuf, File)> {
+    let failed = |path: &Path, error: io::Error| {
+        if !crate::store::damaged_file(&error) {
+            return crate::store::at_path(path, error);
+        }
+        if let Some((damage, site)) = damage {
+            damage.record_file(site, path, crate::Stamp::read(path).ok());
+        }
+        corrupt(format!("{}: {error}", path.display()))
+    };
     let open = opened(root, id);
     match File::open(&open) {
         Ok(file) => Ok((open, file)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let bytes: [u8; 32] = fs::read(manifest(root, id))?
-                .try_into()
-                .map_err(|_| corrupt("invalid WARC location".into()))?;
+            let location = manifest(root, id);
+            let bytes: [u8; 32] = fs::read(&location)
+                .and_then(|bytes| {
+                    bytes
+                        .try_into()
+                        .map_err(|_| corrupt("invalid WARC location".into()))
+                })
+                .map_err(|error| failed(&location, error))?;
             let path = sealed(root, id, bytes.into());
-            let file = File::open(&path)?;
+            let file = File::open(&path).map_err(|error| failed(&path, error))?;
             Ok((path, file))
         }
-        Err(error) => Err(error),
+        Err(error) => Err(failed(&open, error)),
     }
 }
 
@@ -247,13 +262,7 @@ impl Active {
             && let Ok(active) = minicbor::decode::<Self>(bytes)
             && active.id == id
         {
-            let segment = Segment {
-                site: active.site.clone(),
-                prefix: active.prefix.clone(),
-            };
-            if Checkpoint::read(&root.join("parts").join(segment.dir()))?.is_some() {
-                return Ok(active);
-            }
+            return Ok(active);
         }
         Err(corrupt(
             "open WARC does not match its writer or site checkpoint".into(),
@@ -353,12 +362,13 @@ impl Writer {
     pub fn recover(
         root: &Path,
         policy: &ArchivePolicy,
-        commits: &BTreeMap<u64, Commit>,
+        commits: &BTreeMap<u64, (Commit, Segment)>,
+        paused: &mut BTreeMap<Segment, Option<String>>,
     ) -> io::Result<BTreeMap<u64, Self>> {
         let dir = root.join("archive");
         let mut writers = BTreeMap::new();
         if dir.try_exists()? {
-            for entry in fs::read_dir(&dir)? {
+            for entry in fs::read_dir(&dir).map_err(|e| crate::store::at_path(&dir, e))? {
                 let entry = entry?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
@@ -370,18 +380,55 @@ impl Writer {
                     .and_then(|s| s.strip_suffix(".warc.gz"))
                     .and_then(|s| s.parse::<u64>().ok())
                     .filter(|n| *n <= i64::MAX as u64 && opened(root, *n) == entry.path())
-                    .ok_or_else(|| corrupt("invalid open WARC name".into()))?;
-                if !entry.file_type()?.is_file() {
-                    return Err(corrupt("invalid open WARC file".into()));
+                    .ok_or_else(|| {
+                        corrupt(format!(
+                            "{}: invalid open WARC name",
+                            entry.path().display()
+                        ))
+                    })?;
+                let active = match Active::load(root, id) {
+                    Ok(active) => active,
+                    Err(error) => {
+                        let path = dir.join(format!("writer-{id}"));
+                        let Some((_, segment)) = commits.get(&id) else {
+                            return Err(crate::store::at_path(&path, error));
+                        };
+                        paused.insert(
+                            segment.clone(),
+                            Some(format!("{}: {error}", path.display())),
+                        );
+                        continue;
+                    }
+                };
+                let mut writer = Self::new(active, policy);
+                let segment = Segment {
+                    site: writer.active.site.clone(),
+                    prefix: writer.active.prefix.clone(),
+                };
+                if paused.keys().any(|s| s.site == segment.site) {
+                    continue;
                 }
-                let mut writer = Self::new(Active::load(root, id)?, policy);
                 let latest = commits
                     .get(&id)
-                    .copied()
+                    .map(|(commit, _)| *commit)
                     .into_iter()
                     .chain(writer.active.saved)
                     .max_by_key(|c| c.end);
-                writer.resume(root, latest)?;
+                let head = root.join("parts").join(segment.dir());
+                let result = Checkpoint::read(&head).and_then(|head| {
+                    if !entry.file_type()?.is_file() {
+                        return Err(corrupt("expected an open WARC file".into()));
+                    }
+                    head.ok_or_else(|| corrupt("missing site checkpoint".into()))?;
+                    writer.resume(root, latest)
+                });
+                if let Err(error) = result {
+                    paused.insert(
+                        segment,
+                        Some(format!("{}: {error}", entry.path().display())),
+                    );
+                    continue;
+                }
                 if writer.length == 0 {
                     fs::remove_file(entry.path())?;
                     writer.remove_state(root)?;
@@ -389,7 +436,12 @@ impl Writer {
                     || manifest(root, id).try_exists()?
                     || writer.due((policy.now)())
                 {
-                    writer.seal(root, true)?;
+                    if let Err(error) = writer.seal(root, true) {
+                        if error.kind() != io::ErrorKind::InvalidData {
+                            return Err(error);
+                        }
+                        paused.insert(segment, Some(error.to_string()));
+                    }
                 } else {
                     writers.insert(id, writer);
                 }
@@ -491,6 +543,19 @@ impl Writer {
     }
 
     pub fn seal(&self, root: &Path, recovered: bool) -> io::Result<PathBuf> {
+        let open = opened(root, self.id);
+        match open.symlink_metadata() {
+            Ok(meta) if meta.is_file() => (),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(crate::store::at_path(&open, error));
+            }
+            _ => {
+                return Err(corrupt(format!(
+                    "expected an open WARC at {}",
+                    open.display()
+                )));
+            }
+        }
         let hash = self.hash.finalize();
         let path = sealed(root, self.id, hash);
         let day = path.parent().unwrap();
@@ -499,6 +564,21 @@ impl Writer {
             return Err(corrupt(format!("refusing to overwrite {}", path.display())));
         }
         make_dirs(&root.join("locations"))?;
+        let folder = self
+            .active
+            .segment_key
+            .as_ref()
+            .map(|key| segment_dir(root, key));
+        if let Some(dir) = &folder
+            && let Err(error) = make_dirs(dir)
+        {
+            return Err(match error.kind() {
+                io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => {
+                    corrupt(format!("{}: {error}", dir.display()))
+                }
+                _ => error,
+            });
+        }
         let location = manifest(root, self.id);
         if !self.following() {
             let mut mark = File::create(written(root, self.id))?;
@@ -511,16 +591,7 @@ impl Writer {
         map.write_all(hash.as_bytes())?;
         map.sync_all()?;
         sync_dir(location.parent().unwrap())?;
-        if let Some(segment_key) = &self.active.segment_key {
-            let parts = root
-                .join("parts")
-                .join(Segment::from_key(segment_key).dir());
-            if parts.is_dir() {
-                let ids = self.pending.iter().copied().collect::<Vec<_>>();
-                save_ids(&parts.join(format!("captures-{hash}")), self.length, &ids)?;
-            }
-            let dir = segment_dir(root, segment_key);
-            make_dirs(&dir)?;
+        if let Some(dir) = folder {
             let mut offsets = File::create(dir.join(format!("{}-{hash}", self.id)))?;
             for offset in &self.crawls {
                 offsets.write_all(&offset.to_le_bytes())?;
@@ -528,7 +599,7 @@ impl Writer {
             offsets.sync_all()?;
             sync_dir(&dir)?;
         }
-        fs::rename(opened(root, self.id), &path)?;
+        fs::rename(&open, &path)?;
         sync_dir(day)?;
         self.remove_state(root)?;
         sync_dir(&root.join("archive"))?;

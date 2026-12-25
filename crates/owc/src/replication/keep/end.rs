@@ -8,7 +8,8 @@ impl Replication {
         stream::iter(due)
             .map(Ok)
             .try_for_each_concurrent(8, |(site, file)| async move {
-                let ranks = self.keep.archivers(&site);
+                let board = self.keep.board();
+                let ranks = holders(&board, &site);
                 let ready = || {
                     let view = self.network_view();
                     !view.catching_up && (ranks.len() > 1 || view.last_board_match.is_some())
@@ -17,10 +18,8 @@ impl Replication {
                     return Ok(());
                 }
                 let mut takeover = ranks.contains(&self.endpoint.id());
-                for &id in &ranks {
-                    if id == self.endpoint.id() {
-                        break;
-                    }
+                let [_, earlier] = board.repair_order(Job::Archive, &site, self.endpoint.id());
+                for id in earlier {
                     if self.follow(&site, id, true).await.is_ok() {
                         takeover = false;
                         break;
@@ -39,11 +38,15 @@ impl Replication {
                     }
                     store.with_store(|s| {
                         if s.open_chunk(&site) == Some(file) && s.following(&site) {
-                            if takeover {
-                                s.seal_site(&site)?;
+                            let sealed = if takeover {
+                                s.seal_site(&site)
                             } else {
-                                s.seal_followed(&site, file)?;
+                                s.seal_followed(&site, file).map(drop)
+                            };
+                            if sealed.is_err() && s.paused(&site).is_some() {
+                                return Ok(());
                             }
+                            sealed?;
                             announcements.committed(&site, false);
                         }
                         Ok(())

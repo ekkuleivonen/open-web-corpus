@@ -3,30 +3,32 @@ mod feed;
 mod index;
 mod split;
 use super::{
-    Replication, Reservation, SealedChunk, Session,
+    Replication, Reply, Request, Reservation, SealedChunk, Session,
     capture::Receipt,
     protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     segments,
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
-use futures::{StreamExt, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use iroh::{
     EndpointId,
     endpoint::{Connection, SendStream},
 };
 use iroh_blobs::Hash;
-use owc_ranking::{Job, Offer, ranking_for, segment_key, segment_of_address, split_segment_key};
+use owc_ranking::{
+    Job, Offer, Purpose, job_order, segment_key, segment_of_address, split_segment_key,
+};
 use owc_store::{ArchiveChunk, SignedCapture};
 pub(super) use split::Delivery;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     io,
     sync::{Arc, Mutex, Weak, atomic::AtomicU64},
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{OwnedSemaphorePermit, mpsc, oneshot, watch},
     time::{Instant, timeout, timeout_at},
 };
 
@@ -37,12 +39,70 @@ type Opening = (EndpointId, Arc<feed::Feed>);
 type Board = Vec<Offer<String>>;
 type SiteMethodCache = (Arc<Mutex<owc_crawl::MethodCache>>, Instant);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct View {
-    board: Board,
+    board: Arc<[Offer<String>]>,
+    pub(super) handing_over: u64,
+    pub(super) leaving: bool,
 }
 
 impl View {
+    pub(super) fn ask_first(&self, job: Job, key: &[u8]) -> Vec<EndpointId> {
+        let order = job_order(&self.board, job, key);
+        ids(owc_ranking::ask_first(order))
+    }
+
+    pub(super) fn try_now(
+        &self,
+        job: Job,
+        site: &str,
+        purpose: Purpose,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        let order = job_order(&self.board, job, site.as_bytes());
+        let now = owc_ranking::try_now(order, purpose);
+        (ids(now.ask), ids(now.unanswered))
+    }
+
+    pub(super) fn read_archivers(&self, site: &str) -> [(Vec<EndpointId>, Vec<EndpointId>); 2] {
+        owc_ranking::root_archivers(&self.board, site.as_bytes())
+            .map(|now| (ids(now.ask), ids(now.unanswered)))
+    }
+
+    pub(super) fn repair_order(
+        &self,
+        job: Job,
+        site: &str,
+        own: EndpointId,
+    ) -> [Vec<EndpointId>; 2] {
+        let ranks = job_order(&self.board, job, site.as_bytes());
+        owc_ranking::repair_order(ranks, &own.to_string()).map(ids)
+    }
+
+    pub(super) fn has_holders(&self) -> bool {
+        self.board.iter().any(|offer| offer.weight(Job::Index) > 0)
+    }
+
+    pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, u64>) -> bool {
+        let offers = owc_ranking::peers_for_everything(&self.board, Job::Index);
+        peers.len() == offers.len()
+            && offers.into_iter().all(|offer| {
+                peers.get(&offer.id.parse::<EndpointId>().unwrap())
+                    == Some(&offer.weight(Job::Index))
+            })
+    }
+
+    pub(super) fn peers_for_everything(&self) -> (BTreeMap<EndpointId, u64>, usize) {
+        let peers = owc_ranking::peers_for_everything(&self.board, Job::Index);
+        let expected = peers.len();
+        let now = owc_ranking::try_now(peers, Purpose::Read);
+        let weights = now
+            .ask
+            .into_iter()
+            .map(|p| (p.id.parse().unwrap(), p.weight(Job::Index)))
+            .collect();
+        (weights, expected)
+    }
+
     pub(super) fn dispatchers(&self, site: &str) -> Vec<EndpointId> {
         ranks(&self.board, Job::Dispatch, site)
     }
@@ -53,13 +113,13 @@ pub(super) fn holders(view: &View, site: &str) -> Vec<EndpointId> {
 }
 
 fn ranks(board: &[Offer<String>], job: Job, site: &str) -> Vec<EndpointId> {
-    first_three(&ranking_for(board, job, site.as_bytes()))
+    ids(job_order(board, job, site.as_bytes()))
 }
 
-fn first_three(order: &[impl AsRef<str> + Clone]) -> Vec<EndpointId> {
-    owc_ranking::choose(order, |taken| taken.len() >= 3, |_| true)
+fn ids(order: Vec<&Offer<String>>) -> Vec<EndpointId> {
+    order
         .into_iter()
-        .map(|id| id.as_ref().parse().unwrap())
+        .map(|offer| offer.id.parse().unwrap())
         .collect()
 }
 
@@ -76,6 +136,7 @@ pub(super) fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId)
 fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     let mut board: Board = (1..=6)
         .map(|i| Offer {
+            no_answer: false,
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
             fleet: "fleet".into(),
             storage: u64::from(i),
@@ -92,7 +153,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 
 #[derive(Default)]
 struct SegmentState {
-    clock: Arc<std::sync::atomic::AtomicI64>,
+    clock: Arc<owc_fetcher::fetch::SiteClock>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveChunk>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
@@ -227,9 +288,9 @@ pub(super) struct Keep {
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
-    unconfirmed: Mutex<BTreeSet<(EndpointId, String)>>,
+    unconfirmed: Mutex<BTreeMap<EndpointId, BTreeSet<String>>>,
+    waiting: Queue<BTreeMap<Option<EndpointId>, BTreeSet<String>>>,
     warned: Mutex<BTreeSet<(EndpointId, String)>>,
-    unanswered: Mutex<BTreeMap<EndpointId, Instant>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
 }
@@ -243,11 +304,46 @@ impl Keep {
         self.holders_for(Job::Archive, site)
     }
 
-    pub(super) fn archive_ranking(&self, site: &str) -> Vec<EndpointId> {
-        ranking_for(&self.view.borrow().board, Job::Archive, site.as_bytes())
-            .into_iter()
-            .map(|id| id.parse().unwrap())
-            .collect()
+    pub(super) fn dispatch_order(
+        &self,
+        site: &str,
+        own: EndpointId,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        let view = self.view.borrow();
+        let ranks = job_order(&view.board, Job::Dispatch, site.as_bytes());
+        (
+            ids(ranks.clone()),
+            ids(owc_ranking::dispatch_order(ranks, &own.to_string())),
+        )
+    }
+
+    pub(super) fn earlier_dispatchers(&self, site: &str, own: EndpointId) -> Vec<EndpointId> {
+        let view = self.view.borrow();
+        let ranks = job_order(&view.board, Job::Dispatch, site.as_bytes());
+        ids(owc_ranking::earlier_dispatchers(ranks, &own.to_string()).unanswered)
+    }
+
+    pub(super) fn holders_and_order(
+        &self,
+        job: Job,
+        site: &str,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        let view = self.view.borrow();
+        let holders = job_order(&view.board, job, site.as_bytes());
+        (ids(holders.clone()), ids(owc_ranking::ask_first(holders)))
+    }
+
+    pub(super) fn ask_first(&self, job: Job, key: &[u8]) -> Vec<EndpointId> {
+        self.view.borrow().ask_first(job, key)
+    }
+
+    pub(super) fn try_now(
+        &self,
+        job: Job,
+        site: &str,
+        purpose: Purpose,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        self.view.borrow().try_now(job, site, purpose)
     }
 
     pub(super) fn indexers(&self, site: &str) -> Vec<EndpointId> {
@@ -259,10 +355,7 @@ impl Keep {
     }
 
     pub(super) fn fetch_ranking(&self, key: &[u8]) -> Vec<EndpointId> {
-        ranking_for(&self.view.borrow().board, Job::Fetch, key)
-            .into_iter()
-            .map(|id| id.parse().unwrap())
-            .collect()
+        self.ask_first(Job::Fetch, key)
     }
 }
 
@@ -298,8 +391,8 @@ impl Keep {
             submissions: Mutex::new(Some(submissions)),
             announcements: Arc::default(),
             unconfirmed: Mutex::default(),
+            waiting: Queue::default(),
             warned: Mutex::default(),
-            unanswered: Mutex::default(),
             send,
             receive: Mutex::new(Some(receive)),
         }
@@ -316,22 +409,18 @@ impl Keep {
         self.view.subscribe()
     }
 
-    pub(super) fn has_holders(&self) -> bool {
-        self.view
-            .borrow()
-            .board
-            .iter()
-            .any(|offer| offer.weight(Job::Index) > 0)
+    pub(super) fn board(&self) -> View {
+        self.view.borrow().clone()
     }
 
-    pub(super) fn peers_for_everything(&self) -> BTreeMap<EndpointId, u64> {
-        owc_ranking::peers_for_everything(&owc_ranking::weighted_peers(
-            &self.view.borrow().board,
-            Job::Index,
-        ))
-        .into_iter()
-        .map(|peer| (peer.id.parse().unwrap(), peer.weight))
-        .collect()
+    pub(super) fn clock(&self, site: &str) -> Arc<owc_fetcher::fetch::SiteClock> {
+        self.segments
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
+            .clock
+            .clone()
     }
 
     pub(super) fn pace(
@@ -360,9 +449,16 @@ impl Keep {
         Ok(frontier)
     }
 
+    #[cfg(test)]
     pub(super) fn refresh(&self, view: Board) {
+        self.refresh_board(view, 0, false);
+    }
+
+    pub(super) fn refresh_board(&self, view: Board, handing_over: u64, leaving: bool) {
         if self.view.send_if_modified(|old| {
-            if old.board == view {
+            old.handing_over = handing_over;
+            old.leaving = leaving;
+            if old.board.as_ref() == view {
                 return false;
             }
             for (site, segment) in self.segments.lock().unwrap().iter_mut() {
@@ -374,7 +470,7 @@ impl Keep {
                     segment.receipts.send_replace(BTreeMap::new());
                 }
             }
-            old.board = view;
+            old.board = view.into();
             true
         }) {
             self.warned.lock().unwrap().clear();
@@ -402,16 +498,6 @@ impl Keep {
             .or_default()
             .receipts
             .subscribe()
-    }
-
-    pub(super) fn clock(&self, site: &str) -> Arc<std::sync::atomic::AtomicI64> {
-        self.segments
-            .lock()
-            .unwrap()
-            .entry(site.into())
-            .or_default()
-            .clock
-            .clone()
     }
 
     pub(super) fn method_cache(&self, site: &str) -> Arc<Mutex<owc_crawl::MethodCache>> {
@@ -453,11 +539,15 @@ impl Keep {
                 return;
             }
             if failed.is_none() {
+                let mut unconfirmed = self.unconfirmed.lock().unwrap();
+                let mut waiting = self.waiting.pending.lock().unwrap();
                 for id in ranks {
                     if only.is_none_or(|other| other == id) {
-                        let _ = self.offer_sealed(peer, id, site).await;
+                        unconfirmed.entry(id).or_default().insert(site.to_owned());
+                        waiting.entry(Some(id)).or_default().insert(site.to_owned());
                     }
                 }
+                self.waiting.ready.notify_one();
             }
             return;
         };
@@ -476,7 +566,12 @@ impl Keep {
         }
     }
 
-    async fn offer_sealed(&self, peer: &Replication, id: EndpointId, site: &str) -> Result<()> {
+    pub(super) async fn offer_sealed(
+        &self,
+        peer: &Replication,
+        id: EndpointId,
+        site: &str,
+    ) -> Result<()> {
         self.offer_files(
             peer,
             id,
@@ -486,6 +581,7 @@ impl Keep {
             } else {
                 FrontierRequest::ArchiveOffer(site.to_owned())
             },
+            None,
         )
         .await
     }
@@ -496,36 +592,28 @@ impl Keep {
         id: EndpointId,
         site: &str,
         request: FrontierRequest,
+        turn: Option<OwnedSemaphorePermit>,
     ) -> Result<()> {
         let displaced = !self.archivers(site).contains(&peer.endpoint.id());
         let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
+        let turn = match turn {
+            None if handover => Some(peer.requests.place(id, Place::Handover).await),
+            other => other,
+        };
         let _place = peer.requests.place(id, Place::Offer).await;
         let reply = async {
-            let opened = async {
-                let _turn = if handover {
-                    Some(peer.requests.place(id, Place::Handover).await)
-                } else {
-                    None
-                };
-                ensure!(
-                    !handover || !self.unanswered(id),
-                    "holder did not answer another offer"
-                );
-                let opened = peer.frontier_request(peer.address(id).await, request).await;
-                if handover && opened.is_err() {
-                    self.unanswered.lock().unwrap().insert(id, Instant::now());
-                }
-                opened
-            };
-            let (_conn, mut rx) = opened.await?;
+            if handover {
+                let (ask, _) = self.try_now(Job::Archive, site, Purpose::Handover);
+                ensure!(ask.contains(&id), "holder has not answered");
+            }
+            let (conn, tx, mut rx) = peer.send_frontier(peer.address(id).await, request).await?;
             let mut answer = [0];
-            timeout(HANDSHAKE, rx.read_exact(&mut answer))
-                .await
-                .inspect_err(|_| {
-                    if handover {
-                        self.unanswered.lock().unwrap().insert(id, Instant::now());
-                    }
-                })??;
+            peer.wait_for_answer(&conn, &tx, HANDSHAKE, rx.read_exact(&mut answer))
+                .await??;
+            if let Some(turn) = turn {
+                drop(turn);
+                self.waiting.ready.notify_one();
+            }
             ensure!(answer[0] != 0, "holder refused offer");
             timeout(TRANSFER, rx.read_to_end(0)).await??;
             Ok::<_, anyhow::Error>(())
@@ -533,10 +621,14 @@ impl Keep {
         .await;
         let offer = (id, site.to_owned());
         if reply.is_ok() {
-            self.unconfirmed.lock().unwrap().remove(&offer);
             self.warned.lock().unwrap().remove(&offer);
         } else if handover {
-            self.unconfirmed.lock().unwrap().insert(offer.clone());
+            self.unconfirmed
+                .lock()
+                .unwrap()
+                .entry(id)
+                .or_default()
+                .insert(site.to_owned());
         }
         if let Err(error) = &reply
             && displaced
@@ -552,13 +644,13 @@ impl Keep {
         reply
     }
 
-    fn unanswered(&self, id: EndpointId) -> bool {
-        let mut unanswered = self.unanswered.lock().unwrap();
-        unanswered.retain(|_, failed| failed.elapsed() < HANDSHAKE);
-        unanswered.contains_key(&id)
-    }
-
-    async fn repeat_offer(&self, peer: &Replication, id: Option<EndpointId>, site: &str) {
+    async fn repeat_offer(
+        &self,
+        peer: &Replication,
+        id: Option<EndpointId>,
+        site: &str,
+        turn: Option<OwnedSemaphorePermit>,
+    ) {
         let Some(id) = id else {
             let waiting = self
                 .announcements
@@ -571,9 +663,17 @@ impl Keep {
             }
             return;
         };
-        let offer = (id, site.to_owned());
-        if !self.unconfirmed.lock().unwrap().contains(&offer) {
-            return;
+        {
+            let mut unconfirmed = self.unconfirmed.lock().unwrap();
+            let Some(sites) = unconfirmed.get_mut(&id) else {
+                return;
+            };
+            if !sites.remove(site) {
+                return;
+            }
+            if sites.is_empty() {
+                unconfirmed.remove(&id);
+            }
         }
         let ranks = self.archivers(site);
         if !ranks.contains(&id)
@@ -582,43 +682,54 @@ impl Keep {
                 .archive_writer()
                 .is_ok_and(|w| w.with_store(|s| s.has_site(site) && !s.transient(site)))
         {
-            self.unconfirmed.lock().unwrap().remove(&offer);
             return;
         }
         let request = FrontierRequest::ArchiveOffer(site.to_owned());
-        let _ = self.offer_files(peer, id, site, request).await;
+        let _ = self.offer_files(peer, id, site, request, turn).await;
     }
 
-    async fn repeat_offers(&self, peer: &Replication) {
+    fn refill_offers(&self) {
+        let unconfirmed = self.unconfirmed.lock().unwrap();
+        let unforwarded = self.announcements.unforwarded.lock().unwrap();
+        let mut waiting = self.waiting.pending.lock().unwrap();
+        for (id, sites) in unconfirmed.iter() {
+            waiting.entry(Some(*id)).or_insert_with(|| sites.clone());
+        }
+        waiting.entry(None).or_insert_with(|| unforwarded.clone());
+    }
+
+    pub(super) async fn repeat_offers(&self, peer: &Replication, limit: usize) {
         let mut retry = tokio::time::interval(Duration::from_secs(10));
         let mut active = stream::FuturesUnordered::new();
-        let mut waiting = VecDeque::new();
-        let mut repeating = BTreeSet::new();
+        let mut repeating = BTreeSet::<(Option<EndpointId>, String)>::new();
         loop {
             tokio::select! {
                 Some(offer) = active.next() => { repeating.remove(&offer); }
-                _ = retry.tick() => {
-                    let unconfirmed = self.unconfirmed.lock().unwrap().clone();
-                    let unforwarded = self.announcements.unforwarded.lock().unwrap().clone();
-                    let offers = unconfirmed
-                        .into_iter()
-                        .map(|(id, site)| (Some(id), site))
-                        .chain(unforwarded.into_iter().map(|site| (None, site)));
-                    for offer in offers {
-                        if repeating.insert(offer.clone()) {
-                            waiting.push_back(offer);
-                        }
-                    }
-                }
+                _ = self.waiting.ready.notified() => {}
+                _ = retry.tick() => self.refill_offers(),
             }
-            while active.len() < super::routes::MAX_ROOTS
-                && let Some(offer) = waiting.pop_front()
-            {
+            let mut waiting = self.waiting.pending.lock().unwrap();
+            while active.len() < limit {
+                let next = waiting.iter_mut().find_map(|(&id, sites)| {
+                    let turn = match id {
+                        Some(id) => Some(peer.requests.place(id, Place::Handover).now_or_never()?),
+                        None => None,
+                    };
+                    let site = sites
+                        .iter()
+                        .find(|site| !repeating.contains(&(id, (*site).clone())))?;
+                    let offer = (id, site.clone());
+                    sites.remove(&offer.1);
+                    repeating.insert(offer.clone());
+                    Some((offer, turn))
+                });
+                let Some((offer, turn)) = next else { break };
                 active.push(async move {
-                    self.repeat_offer(peer, offer.0, &offer.1).await;
+                    self.repeat_offer(peer, offer.0, &offer.1, turn).await;
                     offer
                 });
             }
+            waiting.retain(|_, sites| !sites.is_empty());
         }
     }
 
@@ -669,6 +780,7 @@ impl Keep {
                     .count();
                 Ok(Receipt::Saved(1 + copies as u8))
             }
+            Receipt::DamagedFile => Ok(Receipt::DamagedFile),
             Receipt::WrongSegment(actual) => Ok(Receipt::WrongSegment(actual)),
         }
     }
@@ -716,6 +828,12 @@ impl Keep {
                                 .sum();
                             let space = Reservation::new(&used, &settings, bytes)?;
                             ensure!(space.fits_capture(&settings), "insufficient contribution");
+                            if store.paused(&site).is_some() {
+                                for item in group.drain(..) {
+                                    let _ = item.reply.send(Ok(Receipt::DamagedFile));
+                                }
+                                return Ok(Vec::new());
+                            }
                             store.select_storage(&site, true)?;
                             let actual = count.max(store.compacted_count(&site)?);
                             for item in group.extract_if(.., |item| {
@@ -866,8 +984,6 @@ impl Keep {
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().ids().collect();
                     for id in current.difference(&connected) {
-                        self.unanswered.lock().unwrap().remove(id);
-                        peer.silent_archivers.lock().unwrap().remove(id);
                         self.dispatch_changed.notify_one();
                         work.push(self.reconcile(peer,Some(*id)));
                     }
@@ -879,11 +995,11 @@ impl Keep {
 
     pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
-        let ranks = self.archivers(site);
+        let (ranks, order) = self.holders_and_order(Job::Archive, site);
         if !ranks.contains(&own) {
             return;
         }
-        for other in ranks {
+        for other in order {
             if other == own {
                 continue;
             }
@@ -957,6 +1073,11 @@ impl Keep {
     }
 
     pub(super) async fn run(&self, peer: &Replication) {
+        self.run_with_offer_limit(peer, super::routes::MAX_ROOTS)
+            .await;
+    }
+
+    pub(super) async fn run_with_offer_limit(&self, peer: &Replication, limit: usize) {
         let mut submissions = self.submissions.lock().unwrap().take().unwrap();
         let collecting = async {
             let mut active = stream::FuturesUnordered::new();
@@ -974,10 +1095,241 @@ impl Keep {
             self.splits(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
-            self.repeat_offers(peer),
+            self.repeat_offers(peer, limit),
             self.repair_segment_counts(peer),
             self.cleanup_indexes(peer),
         );
+    }
+
+    pub(super) fn handover(&self, peer: &Replication) -> Result<owc_control::fleet::Handover> {
+        let writer = peer.archive_writer()?;
+        let board = self.view.borrow();
+        writer.with_store(|store| {
+            Self::count_copies(peer, &board, store, |site, id, file| {
+                self.segments
+                    .lock()
+                    .unwrap()
+                    .get(site)
+                    .and_then(|s| s.confirmed.get(&id))
+                    .is_some_and(|hashes| hashes.contains(&Hash::from_bytes(*file)))
+            })
+        })
+    }
+
+    pub(super) async fn check_deletion<T>(
+        &self,
+        peer: &Replication,
+        requester: EndpointId,
+        discard: bool,
+        closed: impl Future<Output = T>,
+    ) -> Result<owc_control::fleet::Handover> {
+        let writer = peer.archive_writer()?;
+        let own = peer.endpoint.id();
+        let id = own.to_string();
+        let mut changes = self.board_view();
+        let stopped = |view: &View| {
+            !view
+                .board
+                .iter()
+                .any(|offer| offer.id == id && offer.storage > 0)
+        };
+        let mut check = async || {
+            let before = timeout(HANDSHAKE, changes.wait_for(stopped))
+                .await
+                .context("This computer is still accepting pages.")??
+                .clone();
+            let mut confirmed = BTreeMap::<String, BTreeMap<EndpointId, BTreeSet<Hash>>>::new();
+            if !discard {
+                let source = writer.clone();
+                let sites = blocking(move || source.with_store(|store| store.segments())).await?;
+                confirmed = stream::iter(sites)
+                    .map(|part| {
+                        let site = part.site;
+                        let board = &before;
+                        let writer = writer.clone();
+                        async move {
+                            let key = site.clone();
+                            let hashes = blocking(move || {
+                                writer.with_store(|store| {
+                                    Ok::<Vec<_>, io::Error>(
+                                        store
+                                            .hashes_to_keep(&key)?
+                                            .into_iter()
+                                            .map(Hash::from_bytes)
+                                            .collect(),
+                                    )
+                                })
+                            })
+                            .await??;
+                            let mut copies = BTreeMap::new();
+                            for id in board.try_now(Job::Archive, &site, Purpose::Handover).0 {
+                                if id != own && !hashes.is_empty() {
+                                    let found = peer.confirmed_hashes(id, &site, &hashes).await;
+                                    if !found.is_empty() {
+                                        copies.insert(id, found);
+                                    }
+                                }
+                            }
+                            Ok::<_, anyhow::Error>((site, copies))
+                        }
+                    })
+                    .buffer_unordered(8)
+                    .try_collect()
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>((before, confirmed))
+        };
+        let mut closed = std::pin::pin!(closed);
+        let mut retry = true;
+        let (before, mut confirmed) = loop {
+            let (before, mut confirmed) = tokio::select! {
+                biased;
+                _ = &mut closed => anyhow::bail!("The connection was lost."),
+                result = check() => result?,
+            };
+            let mut relied_on = BTreeMap::<EndpointId, Vec<_>>::new();
+            for (site, copies) in &confirmed {
+                for (&holder, files) in copies {
+                    relied_on
+                        .entry(holder)
+                        .or_default()
+                        .push((site.clone(), files.iter().copied().collect()));
+                }
+            }
+            if relied_on.is_empty() {
+                break (before, confirmed);
+            }
+            let staying = futures::future::join_all(relied_on.into_iter().map(
+                |(holder, sites)| async move {
+                    let held = peer.check_staying(holder, sites).await.unwrap_or_default();
+                    (holder, held)
+                },
+            ));
+            let replies = tokio::select! {
+                biased;
+                _ = &mut closed => anyhow::bail!("The connection was lost."),
+                result = staying => result,
+            };
+            let held: BTreeMap<_, _> = replies.into_iter().collect();
+            let mut refused = false;
+            for (site, copies) in &mut confirmed {
+                for (id, files) in copies {
+                    let before = files.len();
+                    let current = held[id].get(site);
+                    files.retain(|hash| current.is_some_and(|set| set.contains(hash)));
+                    refused |= before != files.len();
+                }
+            }
+            if !refused || !retry {
+                break (before, confirmed);
+            }
+            retry = false;
+        };
+        let board = self.view.borrow();
+        ensure!(stopped(&board), "This computer is still accepting pages.");
+        writer.with_store(|store| {
+            let result = if discard {
+                Default::default()
+            } else {
+                confirmed.retain(|site, _| holders(&before, site) == holders(&board, site));
+                Self::count_copies(peer, &board, store, |site, id, file| {
+                    confirmed
+                        .get(site)
+                        .and_then(|copies| copies.get(&id))
+                        .is_some_and(|hashes| hashes.contains(&Hash::from_bytes(*file)))
+                })?
+            };
+            if result.without_copy == 0 {
+                peer.fleets
+                    .while_member(requester, || {
+                        owc_keys::replace_private_if(
+                            &peer.dir.join(crate::network::DELETING),
+                            id.as_bytes(),
+                            || {
+                                if closed.now_or_never().is_some() {
+                                    return Err(io::Error::other("The connection was lost."));
+                                }
+                                Ok(())
+                            },
+                        )
+                        .map_err(|e| format!("Could not save the deletion. {e}"))
+                    })
+                    .map_err(anyhow::Error::msg)?;
+            }
+            Ok(result)
+        })
+    }
+
+    fn count_copies(
+        peer: &Replication,
+        board: &View,
+        store: &owc_store::Store,
+        confirmed: impl Fn(&str, EndpointId, &[u8; 32]) -> bool,
+    ) -> Result<owc_control::fleet::Handover> {
+        let own = peer.endpoint.id();
+        let mut result = owc_control::fleet::Handover {
+            alone: peer
+                .fleets
+                .known_peers()
+                .iter()
+                .all(|(id, _, removed)| *id == own || *removed),
+            ..Default::default()
+        };
+        ensure!(!store.is_broken(), "The store needs to be opened again.");
+        let mut sites = store.segments();
+        sites.sort_unstable_by(|a, b| {
+            owc_ranking::root_site(&a.site).cmp(owc_ranking::root_site(&b.site))
+        });
+        for group in sites
+            .chunk_by(|a, b| owc_ranking::root_site(&a.site) == owc_ranking::root_site(&b.site))
+        {
+            let mut copies = usize::MAX;
+            let mut waiting = false;
+            for part in group {
+                let key = &part.site;
+                let files = store.hashes_to_keep(key)?;
+                let open = store.open_chunk(key).is_some() || store.paused(key).is_some();
+                if files.is_empty() && !open && !store.damaged(key) {
+                    continue;
+                }
+                let (ask, unanswered) = board.try_now(Job::Archive, key, Purpose::Handover);
+                let confirmed = if files.is_empty() || open || store.transient(key) {
+                    0
+                } else {
+                    files
+                        .iter()
+                        .map(|file| {
+                            ask.iter()
+                                .filter(|&&id| id != own && confirmed(key, id, file))
+                                .count()
+                        })
+                        .min()
+                        .unwrap_or_default()
+                };
+                copies = copies.min(confirmed);
+                waiting |= confirmed == 0 || confirmed < ask.len() + unanswered.len();
+            }
+            result.waiting += u64::from(waiting);
+            let (count, names) = match copies {
+                0 => (&mut result.without_copy, &mut result.without_copy_sites),
+                1 => (&mut result.one_copy, &mut result.one_copy_sites),
+                _ => continue,
+            };
+            *count += 1;
+            if names.len() < 20 {
+                names.push(owc_ranking::root_site(&group[0].site).to_owned());
+            }
+        }
+        Ok(result)
+    }
+
+    #[cfg(test)]
+    pub(super) fn confirmed_by(&self, site: &str, holder: EndpointId) -> bool {
+        self.segments
+            .lock()
+            .unwrap()
+            .get(site)
+            .is_some_and(|s| s.confirmed.contains_key(&holder))
     }
 
     pub(super) async fn confirm(
@@ -994,6 +1346,9 @@ impl Keep {
             return Ok(());
         }
         let writer = peer.archive_writer()?;
+        if writer.with_store(|s| s.damaged(site)) {
+            return Ok(());
+        }
         if downstream(&self.indexers(site), own, holder) {
             self.forwarded(&writer, site, count, holder, &files);
         }
@@ -1002,9 +1357,17 @@ impl Keep {
         }
         let hashes: BTreeSet<_> = files.iter().map(|f| chunk(*f).hash).collect();
         {
+            let current = self.view.borrow();
+            if self::holders(&current, site) != holders {
+                return Ok(());
+            }
             let mut segments = self.segments.lock().unwrap();
             let segment = segments.entry(site.to_owned()).or_default();
             segment.confirmed.insert(holder, hashes.clone());
+            if peer.leaving.load(super::Ordering::Acquire) {
+                peer.report_changed.notify_one();
+                return Ok(());
+            }
             if !holders
                 .iter()
                 .all(|id| segment.confirmed.get(id) == Some(&hashes))
@@ -1037,6 +1400,7 @@ impl Keep {
             })
         })
         .await??;
+        peer.report_changed.notify_one();
         Ok(())
     }
 }
@@ -1317,6 +1681,23 @@ impl Replication {
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if self.leaving.load(super::Ordering::Acquire)
+            && holders.contains(&conn.remote_id())
+            && self.archive_writer()?.with_store(|s| s.damaged(&site))
+        {
+            let view = keep.view.borrow();
+            if self::holders(&view, &site) == holders {
+                keep.segments
+                    .lock()
+                    .unwrap()
+                    .entry(site)
+                    .or_default()
+                    .confirmed
+                    .insert(conn.remote_id(), known);
+                self.report_changed.notify_one();
+            }
+            return Ok(());
+        }
         keep.confirm(self, &site, conn.remote_id(), count, files)
             .await
     }
@@ -1522,4 +1903,103 @@ async fn method_caches_stay_bounded_by_evicting_oldest_site() {
     assert!(Arc::ptr_eq(&caches["site-0.example"].0, &refreshed));
     assert!(!caches.contains_key("site-1.example"));
     assert!(caches.contains_key("extra.example"));
+}
+
+#[test]
+fn failed_handovers_wait_for_later_sites_before_the_next_round() {
+    let keep = Keep::new();
+    let slow = iroh::SecretKey::generate().public();
+    let other = iroh::SecretKey::generate().public();
+    let pending = &keep.waiting.pending;
+    keep.unconfirmed.lock().unwrap().extend([
+        (slow, BTreeSet::from(["a.test".into(), "b.test".into()])),
+        (other, BTreeSet::from(["c.test".into()])),
+    ]);
+    keep.refill_offers();
+    let next = |id| {
+        let mut waiting = pending.lock().unwrap();
+        let sites = waiting.get_mut(&Some(id)).unwrap();
+        let site = sites.pop_first().unwrap();
+        if sites.is_empty() {
+            waiting.remove(&Some(id));
+        }
+        site
+    };
+    assert_eq!(next(slow), "a.test");
+    assert_eq!(next(other), "c.test");
+    keep.refill_offers();
+    assert_eq!(next(slow), "b.test");
+    assert_eq!(next(other), "c.test");
+    keep.refill_offers();
+    assert_eq!(next(slow), "a.test");
+}
+
+impl Replication {
+    async fn check_staying(
+        &self,
+        holder: EndpointId,
+        sites: Vec<(String, Vec<Hash>)>,
+    ) -> Result<BTreeMap<String, BTreeSet<Hash>>> {
+        let addr = self.address(holder).await;
+        let mut held = BTreeMap::<String, BTreeSet<Hash>>::new();
+        let mut ask = async |batch| {
+            if let Reply::Staying(confirmed) =
+                self.ask(addr.clone(), Request::Staying(batch)).await?
+            {
+                for (site, hashes) in confirmed {
+                    held.entry(site).or_default().extend(hashes);
+                }
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let mut batch = Vec::new();
+        let overhead = serde_json::to_vec(&Request::Staying(Vec::new()))?.len();
+        let mut bytes = overhead;
+        for (site, hashes) in sites {
+            for files in hashes.chunks(super::protocol::MAX_METADATA / 128) {
+                let size = serde_json::to_vec(&(&site, files))?.len() + 1;
+                if bytes + size > super::protocol::MAX_METADATA {
+                    ask(std::mem::take(&mut batch)).await?;
+                    bytes = overhead;
+                }
+                batch.push((site.clone(), files.to_vec()));
+                bytes += size;
+            }
+        }
+        ask(batch).await?;
+        Ok(held)
+    }
+
+    pub(super) async fn staying(&self, mut sites: Vec<(String, Vec<Hash>)>) -> Result<Reply> {
+        let own = self.endpoint.id();
+        let view = self.keep.board_view();
+        let writer = self.archive_writer()?;
+        let held = blocking(move || {
+            let board = view.borrow();
+            writer.with_store(|store| {
+                sites.retain_mut(|(site, hashes)| {
+                    if store.is_broken()
+                        || !holders(&board, site).contains(&own)
+                        || store.transient(site)
+                    {
+                        return false;
+                    }
+                    let Ok(files) = store.archived_hashes(site) else {
+                        return false;
+                    };
+                    hashes.retain(|hash| files.contains(hash.as_bytes()));
+                    !hashes.is_empty()
+                });
+                sites
+            })
+        })
+        .await?;
+        Ok(
+            if !held.is_empty() && !self.leaving.load(super::Ordering::Acquire) {
+                Reply::Staying(held)
+            } else {
+                Reply::Refused
+            },
+        )
+    }
 }

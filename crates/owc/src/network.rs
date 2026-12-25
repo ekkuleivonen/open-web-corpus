@@ -1,6 +1,5 @@
 use std::fs;
 use std::io;
-use std::num::{NonZeroU32, NonZeroU64};
 use std::path::Path;
 
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
@@ -11,6 +10,23 @@ use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
+pub const DELETING: &str = "deleting";
+
+pub fn interrupted_deletion(dir: &Path) -> String {
+    format!(
+        "This peer was being deleted when OWC stopped. To finish, run `owc peer delete`. If you restored this folder and want to keep it, remove only the file {} and start the peer again.",
+        dir.join(DELETING).display()
+    )
+}
+
+pub fn check_deletion(dir: &Path) -> Result<(), String> {
+    let marker = dir.join(DELETING);
+    if marker.try_exists().map_err(|e| e.to_string())? || marker.is_symlink() {
+        return Err(interrupted_deletion(dir));
+    }
+    Ok(())
+}
+
 const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
 const LABEL: &[u8] = b"owc:invitation:v3:";
 pub const SOLO_REFUSAL: &str = "this peer is in solo mode; start a network with `owc network create --name <name>` or join one with `owc join`";
@@ -24,82 +40,22 @@ pub struct Membership {
     pub solo: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::Args)]
-pub struct Protection {
-    #[arg(
-        long,
-        default_value_t = Protection::default().max_age_seconds,
-        help = "Seal each open WARC or parsed table stream by this age in seconds"
-    )]
-    pub max_age_seconds: NonZeroU32,
-    #[arg(long, default_value_t = default_stay_up(), help = "How many seconds a peer report stays on the board")]
-    #[serde(
-        default = "default_stay_up",
-        skip_serializing_if = "is_default_stay_up"
-    )]
-    pub report_stay_up_seconds: NonZeroU32,
-    #[arg(long, default_value_t = default_site_requests(), help = "Maximum requests per site in any second, per dispatcher")]
-    #[serde(
-        default = "default_site_requests",
-        skip_serializing_if = "is_default_site_requests"
-    )]
-    pub site_requests_per_second: NonZeroU32,
-    #[arg(long, default_value_t = default_segment_archive_bytes(), help = "Target size of each site segment in sealed chunk bytes (256 MiB by default)")]
-    #[serde(
-        rename = "piece_archive_bytes",
-        default = "default_segment_archive_bytes",
-        skip_serializing_if = "is_default_segment_archive_bytes"
-    )]
-    pub segment_archive_bytes: NonZeroU64,
-}
-
-fn default_segment_archive_bytes() -> NonZeroU64 {
-    NonZeroU64::new(256 * 1024 * 1024).unwrap()
-}
-
-fn is_default_segment_archive_bytes(bytes: &NonZeroU64) -> bool {
-    *bytes == default_segment_archive_bytes()
-}
-
-fn default_site_requests() -> NonZeroU32 {
-    NonZeroU32::new(100).unwrap()
-}
-
-fn is_default_site_requests(limit: &NonZeroU32) -> bool {
-    *limit == default_site_requests()
-}
-
-fn default_stay_up() -> NonZeroU32 {
-    NonZeroU32::new(3 * 86400).unwrap()
-}
-
-fn is_default_stay_up(seconds: &NonZeroU32) -> bool {
-    *seconds == default_stay_up()
-}
-
-impl Protection {
-    pub fn max_age(self) -> std::time::Duration {
-        std::time::Duration::from_secs(self.max_age_seconds.get().into())
-    }
-}
-
-impl Default for Protection {
-    fn default() -> Self {
-        Self {
-            max_age_seconds: 900.try_into().unwrap(),
-            report_stay_up_seconds: default_stay_up(),
-            site_requests_per_second: default_site_requests(),
-            segment_archive_bytes: default_segment_archive_bytes(),
-        }
-    }
-}
+const DEFAULT_SETTINGS_0_1_29: &[u8] = br#"{"max_age_seconds":900}"#;
 
 #[derive(Serialize, Deserialize)]
 pub struct Network {
-    pub protection: Protection,
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) test_settings: crate::release::Settings,
     pub(crate) topic: [u8; 32],
     pub name: Option<String>,
     pub(crate) bootstrap: Option<EndpointTicket>,
+}
+
+pub(crate) fn startup_error(error: impl std::fmt::Display) -> String {
+    format!(
+        "{error}. Keep the data folder as it is and check your backup before changing any file."
+    )
 }
 
 impl Membership {
@@ -130,13 +86,29 @@ impl Membership {
     }
 
     pub fn open_store(dir: &Path) -> Result<(Self, SecretKey, Store), String> {
+        Self::open_store_with_clock(dir, std::time::SystemTime::now)
+    }
+
+    pub fn open_store_with_clock(
+        dir: &Path,
+        now: impl Fn() -> std::time::SystemTime + Send + 'static,
+    ) -> Result<(Self, SecretKey, Store), String> {
+        check_deletion(dir)?;
         let (saved, key) = Self::load(dir)?;
         let policy = ArchivePolicy {
-            max_age: saved.network.protection.max_age(),
+            now: Box::new(now),
+            max_age: crate::release::settings()?.max_age(),
             ..Default::default()
         };
-        let store =
-            Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
+        let store = Store::open_with(dir, policy).map_err(|error| {
+            let message = format!("{}: {error}", dir.display());
+            if error.kind() == io::ErrorKind::WouldBlock {
+                message
+            } else {
+                startup_error(message)
+            }
+        })?;
+        check_deletion(dir)?;
         if saved.peer != store.peer() {
             return Err("the peer key changed while opening the store".into());
         }
@@ -163,15 +135,12 @@ impl Membership {
 
 impl Network {
     pub fn new(name: Option<String>) -> Result<Self, String> {
-        Self::create(name, Protection::default())
-    }
-
-    pub fn create(name: Option<String>, protection: Protection) -> Result<Self, String> {
         if let Some(label) = &name {
             check_network_name(label)?;
         }
         Ok(Self {
-            protection,
+            #[cfg(test)]
+            test_settings: Default::default(),
             topic: rand::random(),
             name,
             bootstrap: None,
@@ -189,7 +158,19 @@ impl Network {
         if invitation.encode_string() != ticket {
             return Err(INVALID.into());
         }
-        let Contents { network, fleet } = invitation.contents;
+        let Contents {
+            network: invited,
+            fleet,
+        } = invitation.contents;
+        if let Some(old) = invited.protection
+            && serde_json::to_vec(&old).unwrap() != DEFAULT_SETTINGS_0_1_29
+        {
+            return Err(
+                "This invitation uses different network settings. Please ask for a new invitation."
+                    .into(),
+            );
+        }
+        let network = invited.record;
         let fleet = fleet.map(|seed| FleetSecret {
             network_id: network.network_id(),
             key: SecretKey::from_bytes(&seed),
@@ -206,7 +187,7 @@ impl Network {
     }
 
     pub(crate) fn membership_key(&self) -> [u8; 32] {
-        *blake3::keyed_hash(&self.topic, &serde_json::to_vec(&self.protection).unwrap()).as_bytes()
+        *blake3::keyed_hash(&self.topic, DEFAULT_SETTINGS_0_1_29).as_bytes()
     }
 
     pub fn initialise(self, dir: &Path) -> io::Result<Membership> {
@@ -280,7 +261,8 @@ impl Network {
 
     pub(crate) fn invite(&self, endpoint: &Endpoint) -> String {
         let network = Network {
-            protection: self.protection,
+            #[cfg(test)]
+            test_settings: Default::default(),
             topic: self.topic,
             name: self.name.clone(),
             bootstrap: Some(EndpointTicket::new(endpoint.addr())),
@@ -295,8 +277,16 @@ pub struct Joined {
 }
 
 #[derive(Serialize, Deserialize)]
+struct InvitedNetwork {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    protection: Option<serde_json::Value>,
+    #[serde(flatten)]
+    record: Network,
+}
+
+#[derive(Serialize, Deserialize)]
 struct Contents {
-    network: Network,
+    network: InvitedNetwork,
     fleet: Option<[u8; 32]>,
 }
 
@@ -315,7 +305,13 @@ struct Invitation {
 
 impl Invitation {
     fn sign(network: Network, fleet: Option<[u8; 32]>, peer: &SecretKey) -> String {
-        let contents = Contents { network, fleet };
+        let contents = Contents {
+            network: InvitedNetwork {
+                protection: None,
+                record: network,
+            },
+            fleet,
+        };
         let signature = peer.sign(&contents.message());
         Self {
             contents,
@@ -341,7 +337,7 @@ impl Ticket for Invitation {
         let contents: Contents =
             serde_json::from_slice(message.strip_prefix(LABEL).ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
-        let network = &contents.network;
+        let network = &contents.network.record;
         let inviter = network
             .bootstrap
             .as_ref()
@@ -357,5 +353,34 @@ impl Ticket for Invitation {
             contents,
             signature,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_invitations_and_membership_keys_from_0_1_29_still_work() {
+        let mut joined = Network::join("owc3n53wgotjnz3gs5dboruw63r2oyztu6zcnzsxi53pojvseot3ejyhe33umvrxi2lpnyrdu6zcnvqxqx3bm5sv643fmnxw4zdtei5dsmbqpuwce5dpobuwgir2lm2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugjosyitomfwwkir2ejhgk53teiwceytpn52hg5dsmfyceorcmvxgi4dpnfxhiyleozsxkm3emq2gw33gmvrxmnrwozuwq53fpjxxs6bupjvxem3xoyzdo3bugy2hg2ljobxxkmtjovutg2tdpfqwcit5fqrgm3dfmv2ceotoovwgy7nmlulpg6cizabbm7gdarlzytg7uu6wkgprmtwwldm3wdvvfvwzb23tlok5ov5wepdngrvnyfejtu6hc7zwjrnhn6d5dpqozixhrwvai").unwrap();
+        assert_eq!(joined.network.name.as_deref(), Some("News"));
+        assert_eq!(joined.network.topic, [42; 32]);
+        joined.network.test_settings.max_age_seconds = 5.try_into().unwrap();
+        assert_eq!(
+            blake3::Hash::from(joined.network.membership_key()).to_string(),
+            "de69c1b9b3052a8e7e967776a27fabb4ec7246c3aa319365458512393663fbc2"
+        );
+        assert!(
+            serde_json::to_value(&joined.network)
+                .unwrap()
+                .get("protection")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_invitation_with_different_settings_needs_replacing() {
+        let error = Network::join("owc3n53wgotjnz3gs5dboruw63r2oyztu6zcnzsxi53pojvseot3ejyhe33umvrxi2lpnyrdu6zcnvqxqx3bm5sv643fmnxw4zdtei5dsmbqfqrhezlqn5zhix3torqxsx3vobpxgzldn5xgi4zchi2h2lbcorxxa2ldei5fwnbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2dexjmejxgc3lfei5cettfo5zselbcmjxw65dtorzgc4bchirgk3teobxws3tumfshmzlvgnsgindln5tgky3wgy3hm2lio5sxu33zpa2hu23sgn3xmmrxnq2dmndtnfuxa33vgjuxk2jtnjrxsylbej6syitgnrswk5bchjxhk3dmpuefixa46rds36d5uwf2kewtie7nb74vkdhcrl4esvbbo77e7x4wxxgley2vgriml5ywmvixyjpgv656rsyqxh3egsh3eebblqe7a6ah").err().unwrap();
+        assert!(error.contains("ask for a new"), "{error}");
     }
 }

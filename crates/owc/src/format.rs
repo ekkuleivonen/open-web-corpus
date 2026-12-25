@@ -338,19 +338,6 @@ fn value_json(value: &Value) -> serde_json::Value {
     }
 }
 
-pub fn is_complete_status(status: &owc_control::QueryStatus) -> bool {
-    match status {
-        owc_control::QueryStatus::Local => true,
-        owc_control::QueryStatus::Holders {
-            answered,
-            expected,
-            missing,
-            captures,
-            ..
-        } => *answered >= *expected && missing.is_empty() && captures.ready >= captures.archived,
-    }
-}
-
 fn status_json(status: &owc_control::QueryStatus) -> serde_json::Value {
     match status {
         owc_control::QueryStatus::Local => serde_json::json!({
@@ -364,9 +351,17 @@ fn status_json(status: &owc_control::QueryStatus) -> serde_json::Value {
             missing,
             captures,
             holders,
+            handing_over,
+            unconfirmed_segments,
+            different_indexers,
+            damaged,
         } => serde_json::json!({
             "kind": "holders",
-            "complete": is_complete_status(status),
+            "complete": status.is_complete(),
+            "handingOver": handing_over,
+            "unconfirmedSegments": unconfirmed_segments,
+            "differentIndexers": different_indexers,
+            "damaged": damaged,
             "answered": answered,
             "expected": expected,
             "missing": missing,

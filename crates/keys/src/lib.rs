@@ -30,6 +30,14 @@ pub fn save_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_private_if(path, bytes, || Ok(()))
+}
+
+pub fn replace_private_if(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -37,6 +45,7 @@ pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
+    check()?;
     temp.persist(path).map_err(|error| error.error)?;
     File::open(dir)?.sync_all()
 }

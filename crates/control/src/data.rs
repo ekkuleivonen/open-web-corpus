@@ -2,6 +2,33 @@ use std::path::{Path, PathBuf};
 
 pub const MAX_INVITATION: usize = 8192;
 
+#[cfg(unix)]
+pub fn suggested_network_name() -> Option<String> {
+    use nix::unistd::{Uid, User};
+    let user = User::from_uid(Uid::current()).ok()??;
+    account_network_name(user.gecos.to_str().unwrap_or_default(), &user.name)
+}
+
+fn account_network_name(full: &str, login: &str) -> Option<String> {
+    let first = full
+        .split(',')
+        .next()?
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+    [first, login.trim()].into_iter().find_map(|part| {
+        if matches!(
+            part.to_ascii_lowercase().as_str(),
+            "" | "root" | "admin" | "user"
+        ) || !part.chars().any(char::is_alphabetic)
+        {
+            return None;
+        }
+        let name = format!("{part}’s network");
+        check_network_name(&name).ok().map(|_| name)
+    })
+}
+
 pub fn check_network_name(name: &str) -> Result<(), &'static str> {
     if name.len() > 128
         || name
@@ -48,6 +75,21 @@ pub fn peer_dir(data: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_suggestion_uses_only_a_personal_first_name_or_login() {
+        let name = |full, login| account_network_name(full, login);
+        assert_eq!(
+            name("  Alice Brown,Room 5,123", "ab").as_deref(),
+            Some("Alice’s network")
+        );
+        assert_eq!(name(",Room 5", "bob").as_deref(), Some("bob’s network"));
+        assert_eq!(name("User", "olivia").as_deref(), Some("olivia’s network"));
+        for generic in ["root", "Admin", "USER", "", "   "] {
+            assert_eq!(name(generic, generic), None);
+        }
+        assert_eq!(name(&"a".repeat(128), "root"), None);
+    }
 
     #[test]
     fn network_names_reject_direction_marks_but_allow_joiners_in_words_and_emoji() {

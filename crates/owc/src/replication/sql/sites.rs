@@ -1,5 +1,6 @@
 use super::*;
-use crate::replication::{Request, protocol::blocking, reports};
+use crate::replication::{Request, keep::View, protocol::blocking, reports};
+use owc_ranking::{Job, Purpose};
 use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles, WordCounts};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -7,13 +8,37 @@ use tokio::sync::OwnedSemaphorePermit;
 pub(in crate::replication) struct Progress {
     ready: u64,
     archived: u64,
+    #[serde(default)]
+    damaged: Option<String>,
+    #[serde(default)]
+    handing_over: bool,
+    #[serde(default)]
+    different_indexers: bool,
 }
 
 impl Progress {
     pub(super) fn add_to(&self, status: &mut QueryStatus) -> Result<()> {
-        let QueryStatus::Holders { captures, .. } = status else {
+        let QueryStatus::Holders {
+            captures,
+            damaged,
+            handing_over,
+            expected,
+            answered,
+            different_indexers,
+            ..
+        } = status
+        else {
             anyhow::bail!("unexpected site coverage")
         };
+        *handing_over += u64::from(self.handing_over);
+        *different_indexers |= self.different_indexers && answered == expected;
+        if let Some(site) = &self.damaged {
+            ensure!(
+                owc_ranking::split_segment_key(site).is_some(),
+                "invalid site"
+            );
+            damaged.get_or_insert_with(|| site.clone());
+        }
         ensure!(self.ready <= self.archived, "invalid site coverage");
         captures.ready = captures
             .ready
@@ -75,8 +100,11 @@ impl Replication {
         }
     }
 
-    async fn confirmed_empty(&self, key: &str) -> bool {
-        let holders = self.keep.archivers(key);
+    async fn confirmed_empty(&self, key: &str, board: &View) -> bool {
+        let (holders, unanswered) = board.try_now(Job::Archive, key, Purpose::Read);
+        if !unanswered.is_empty() {
+            return false;
+        }
         for &id in &holders {
             let reply = if id == self.endpoint.id() {
                 Ok(self.empty_segment(key).await)
@@ -105,10 +133,25 @@ impl Replication {
             return Reply::Busy;
         }
         let own = self.endpoint.id();
+        let mut damaged = Vec::new();
         sites.retain(|site| {
-            self.keep.indexers(site).contains(&own) && writer.with_store(|s| s.indexed(site))
+            self.keep.indexers(site).contains(&own)
+                && writer.with_store(|s| {
+                    if !s.indexed(site) {
+                        return false;
+                    }
+                    if s.damaged(site) {
+                        damaged.push(site.clone());
+                        return false;
+                    }
+                    true
+                })
         });
-        Reply::Available(sites)
+        if damaged.is_empty() {
+            Reply::Available(sites)
+        } else {
+            Reply::Partial(sites, damaged)
+        }
     }
 
     pub(super) async fn site_inputs(
@@ -119,12 +162,33 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
     ) -> Result<(Vec<SegmentFiles>, Progress)> {
         let named = matches!(work, Work::Sites { .. });
-        let sites = self.assigned_sites(work).await?;
+        let retry = matches!(
+            work,
+            Work::All {
+                retry_read: true,
+                ..
+            }
+        );
+        let view = self.keep.board();
+        let handing_over = !named && view.leaving;
+        let different_indexers =
+            !handing_over && matches!(&work, Work::All { peers, .. } if !view.same_indexers(peers));
+        let sites = self.assigned_sites(work, view).await?;
         let expected = sites.len();
-        let (segments, progress) = self
+        let (mut segments, mut progress) = self
             .read_sites(sites, named, segment_counts.clone(), searches, guard)
             .await?;
+        progress.handing_over = handing_over;
+        progress.different_indexers = different_indexers;
         ensure!(!named || segments.len() == expected, "missing site files");
+        if retry || progress.damaged.is_some() {
+            for of in segments
+                .iter_mut()
+                .flat_map(|segment| &mut segment.archives)
+            {
+                of.allow_missing_text = true;
+            }
+        }
         Ok((segments, progress))
     }
 
@@ -145,7 +209,7 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
         working: Option<OwnedSemaphorePermit>,
     ) -> Result<Counted> {
-        let sites = self.assigned_sites(count.work).await?;
+        let sites = self.assigned_sites(count.work, self.keep.board()).await?;
         let split = sites
             .iter()
             .filter_map(|key| owc_store::least_segments(key))
@@ -274,7 +338,7 @@ impl Replication {
         Ok((totals, split))
     }
 
-    async fn assigned_sites(&self, work: Work) -> Result<BTreeSet<String>> {
+    async fn assigned_sites(&self, work: Work, view: View) -> Result<BTreeSet<String>> {
         match work {
             Work::Sites { sites } => {
                 ensure!(!sites.is_empty(), "empty SQL assignment");
@@ -287,7 +351,7 @@ impl Replication {
                 );
                 Ok(sites)
             }
-            Work::All { peers } => {
+            Work::All { peers, .. } => {
                 let own = self.endpoint.id();
                 ensure!(
                     peers.len() <= reports::LIMIT && peers.contains_key(&own),
@@ -300,11 +364,10 @@ impl Replication {
                         weight,
                     })
                     .collect();
-                let view = self.keep.board_view();
                 let local = own;
                 let own = own.to_string();
                 let include = move |site: &str| {
-                    view.borrow().indexes(site).contains(&local)
+                    view.indexes(site).contains(&local)
                         && owc_ranking::ranking(
                             &board,
                             &owc_ranking::Job::Index.key(site.as_bytes()),
@@ -351,10 +414,22 @@ impl Replication {
                     .then(|| guard.text_processed(&segment))
                     .transpose()
                     .map_err(anyhow::Error::msg)?;
-                let (view, read) = ReadView::open(&dir, segment, Some(&guard))?;
+                let damage = writer.with_store(|s| s.damaged(&site));
+                if damage {
+                    progress.damaged.get_or_insert_with(|| site.clone());
+                }
+                let opened =
+                    ReadView::open(&dir, segment, Some(&guard)).and_then(|(view, read)| {
+                        let files = read.ready_files(&guard)?;
+                        Ok((view, files))
+                    });
+                let (view, mut files) = match opened {
+                    Ok(ready) => ready,
+                    Err(_) if !named && damage => continue,
+                    Err(error) => return Err(error.into()),
+                };
                 progress.ready += searched.map_or(view.ready, |ready| ready.min(view.ready));
                 progress.archived += view.committed;
-                let mut files = read.ready_files(&guard)?;
                 files.segments_of_site = segments_of_site(&site, &segment_counts);
                 segments.push(files);
             }
@@ -389,45 +464,47 @@ impl Replication {
             return Ok((answer, vec![], QueryStatus::Local));
         }
         let own = self.endpoint.id();
+        self.expire_reports();
+        let board = self.keep.board();
         let mut segment_counts = SegmentCounts::new();
-        let (mut assigned, missing, expected) = match question.site_targets().await {
-            Some(targets) if !targets.is_empty() => {
-                ensure!(self.keep.has_holders(), "the board names no holder");
-                let (assigned, missing) = self
-                    .named_sites(targets, &mut segment_counts, report)
-                    .await?;
-                let expected = assigned.len() + missing.len();
-                (assigned, missing, expected)
-            }
-            _ => {
-                self.expire_reports();
-                let mut peers = self.keep.peers_for_everything();
-                ensure!(!peers.is_empty(), "the board names no holder");
-                let expected = peers.len();
-                peers.retain(|id, _| !report.unavailable.contains(id));
-                let candidates = peers.keys().map(|&id| (id, vec![])).collect();
-                let mut replies = self.sql_availability(candidates);
-                while let Some((id, _, reply)) = replies.next().await {
-                    if !matches!(reply, Reply::Available(..)) {
-                        peers.remove(&id);
-                    }
+        let (mut assigned, missing, expected, unconfirmed_segments) =
+            match question.site_targets().await {
+                Some(targets) if !targets.is_empty() => {
+                    ensure!(board.has_holders(), "the board names no holder");
+                    let (assigned, missing, unconfirmed) = self
+                        .named_sites(&board, targets, &mut segment_counts, report)
+                        .await?;
+                    let expected = assigned.len() + missing.len();
+                    (assigned, missing, expected, unconfirmed)
                 }
-                ensure!(!peers.is_empty(), "0 of {expected} peers answered");
-                let peers = Arc::new(peers);
-                let assigned = peers
-                    .keys()
-                    .map(|&id| {
-                        (
-                            id,
-                            Work::All {
-                                peers: peers.clone(),
-                            },
-                        )
-                    })
-                    .collect();
-                (assigned, vec![], expected)
-            }
-        };
+                _ => {
+                    let (mut peers, expected) = board.peers_for_everything();
+                    ensure!(!peers.is_empty(), "the board names no holder");
+                    peers.retain(|id, _| !report.unavailable.contains(id));
+                    let candidates = peers.keys().map(|&id| (id, vec![])).collect();
+                    let mut replies = self.sql_availability(candidates);
+                    while let Some((id, _, reply)) = replies.next().await {
+                        if !matches!(reply, Reply::Available(..)) {
+                            peers.remove(&id);
+                        }
+                    }
+                    ensure!(!peers.is_empty(), "0 of {expected} peers answered");
+                    let peers = Arc::new(peers);
+                    let assigned = peers
+                        .keys()
+                        .map(|&id| {
+                            (
+                                id,
+                                Work::All {
+                                    peers: peers.clone(),
+                                    retry_read: report.retry_read,
+                                },
+                            )
+                        })
+                        .collect();
+                    (assigned, vec![], expected, false)
+                }
+            };
         let question = self
             .add_word_counts(
                 question,
@@ -446,6 +523,10 @@ impl Replication {
         }
         let mut status = QueryStatus::Holders {
             expected: expected as u64,
+            handing_over: board.handing_over,
+            unconfirmed_segments,
+            different_indexers: false,
+            damaged: None,
             answered: assigned.len() as u64,
             missing,
             captures: Default::default(),
@@ -515,21 +596,24 @@ impl Replication {
 
     async fn named_sites(
         &self,
+        board: &View,
         targets: distributed::SiteTargets,
         segment_counts: &mut SegmentCounts,
         report: &mut Report,
-    ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
+    ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>, bool)> {
         let mut counts = futures::stream::iter(targets)
             .map(|(site, scope)| async move {
-                self.segment_count_to_read(&site)
+                self.read_segments(&site, board)
                     .await
-                    .map(|count| (site, scope, count))
+                    .map(|(record, confirmed)| (site, scope, record.count, confirmed))
             })
             .buffer_unordered(CONTACTS);
+        let mut unconfirmed = false;
         let mut remaining = BTreeMap::new();
         let mut bytes = 0;
         while let Some(result) = counts.next().await {
-            let (site, scope, count) = result?;
+            let (site, scope, count, confirmed) = result?;
+            unconfirmed |= !confirmed;
             if count > 1 {
                 segment_counts.insert(site.clone(), count);
             }
@@ -546,14 +630,20 @@ impl Replication {
                 let key = owc_ranking::segment_key(&site, p);
                 bytes += key.len() + 3;
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
-                remaining.insert(key.clone(), self.keep.indexers(&key).into_iter());
+                remaining.insert(
+                    key.clone(),
+                    (
+                        board.ask_first(Job::Index, key.as_bytes()).into_iter(),
+                        None,
+                    ),
+                );
             }
         }
         let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();
         let mut missing = Vec::new();
         while !remaining.is_empty() {
             let mut candidates = BTreeMap::<_, Vec<_>>::new();
-            remaining.retain(|site, holders| {
+            remaining.retain(|site, (holders, partial)| {
                 let declined = report.declined.get(site);
                 if let Some(id) = holders.find(|id| {
                     !report.unavailable.contains(id)
@@ -562,18 +652,33 @@ impl Replication {
                     candidates.entry(id).or_default().push(site.clone());
                     true
                 } else {
-                    missing.push(site.clone());
+                    if let Some(id) = partial.filter(|id| !report.unavailable.contains(id)) {
+                        assigned.entry(id).or_default().insert(site.clone());
+                    } else {
+                        missing.push(site.clone());
+                    }
                     false
                 }
             });
             let mut replies = self.sql_availability(candidates);
             while let Some((id, names, reply)) = replies.next().await {
-                let Reply::Available(available) = reply else {
-                    if !assigned.contains_key(&id) {
-                        report.unavailable.insert(id);
+                let (available, mut damaged) = match reply {
+                    Reply::Available(sites) => (sites, Vec::new()),
+                    Reply::Partial(sites, damaged) => (sites, damaged),
+                    _ => {
+                        if !assigned.contains_key(&id) {
+                            report.unavailable.insert(id);
+                        }
+                        continue;
                     }
-                    continue;
                 };
+                damaged.sort_unstable();
+                for site in &damaged {
+                    ensure!(names.binary_search(site).is_ok(), "unassigned damaged site");
+                    if let Some((_, partial)) = remaining.get_mut(site) {
+                        partial.get_or_insert(id);
+                    }
+                }
                 for site in available {
                     ensure!(
                         names.binary_search(&site).is_ok(),
@@ -583,7 +688,7 @@ impl Replication {
                     assigned.entry(id).or_default().insert(site);
                 }
                 for site in names {
-                    if remaining.contains_key(&site) {
+                    if remaining.contains_key(&site) && damaged.binary_search(&site).is_err() {
                         report.declined.entry(site).or_default().insert(id);
                     }
                 }
@@ -592,7 +697,7 @@ impl Replication {
         let mut unknown = Vec::new();
         for key in missing {
             if !segment_counts.contains_key(owc_ranking::root_site(&key))
-                || !self.confirmed_empty(&key).await
+                || !self.confirmed_empty(&key, board).await
             {
                 unknown.push(key);
             }
@@ -610,6 +715,7 @@ impl Replication {
                 .map(|(id, sites)| (id, Work::Sites { sites }))
                 .collect(),
             missing,
+            unconfirmed,
         ))
     }
 }

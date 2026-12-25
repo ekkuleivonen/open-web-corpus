@@ -45,7 +45,7 @@ function screen(target, data, error, saved = []) {
     "./menu-commands": { MenuCommands: () => "workspace-shortcuts" },
     "./network-scope": { NetworkScope: () => null },
     "./status-bar": { StatusBar: () => null },
-    "@/lib/control": {},
+    "@/lib/control": { control: { reviewDelete: async () => null } },
   };
   const load = loader(modules);
   const html = renderToStaticMarkup(React.createElement(load("@/app/shell").Shell));
@@ -75,6 +75,7 @@ test("a stopped, failing or outdated peer closes the workspace and says what to 
   ];
   for (const page of seen) blocked(page);
   assert.equal(new Set(seen).size, seen.length);
+  assert.match(seen[0], /OWC is stopped.*Start it/);
   assert.match(seen[1], /It broke/);
 });
 

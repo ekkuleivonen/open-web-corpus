@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Result, ensure};
-use futures::{StreamExt, stream::FuturesUnordered};
+use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     address_lookup::MemoryLookup,
@@ -22,6 +22,15 @@ use tokio::{
 use super::{Replication, fleet::Fleets, routes};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/3";
+#[derive(Debug)]
+pub(super) struct NoAnswer;
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no answer")
+    }
+}
+
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 #[cfg(not(test))]
@@ -60,6 +69,8 @@ pub(super) enum Request {
     CanAnswer(Vec<String>),
     CountWords(Box<super::sql::Count>),
     EmptySegment(String),
+    Archived(String, Vec<super::Hash>),
+    Staying(Vec<(String, Vec<super::Hash>)>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
@@ -75,7 +86,10 @@ pub(super) enum Reply {
     Segments(super::segments::SegmentRecord),
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
+    Archived(Vec<bool>),
+    Staying(Vec<(String, Vec<super::Hash>)>),
     Available(Vec<String>),
+    Partial(Vec<String>, Vec<String>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
@@ -119,6 +133,7 @@ pub(super) fn blocking<T: Send + 'static>(
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 pub(super) enum Place {
     Opening,
+    Checkpoint,
     Crawl,
     Link,
     Borrow,
@@ -257,6 +272,7 @@ impl Requests {
             entry.upgrade().unwrap_or_else(|| {
                 let count = match kind {
                     Place::Opening | Place::Handover => 1,
+                    Place::Checkpoint => 2,
                     Place::Borrow => routes::CONTACTS,
                     Place::Crawl | Place::Link | Place::Offer => routes::FANOUT,
                 };
@@ -271,8 +287,9 @@ impl Requests {
     async fn opening(
         &self,
         id: EndpointId,
+        kind: Place,
     ) -> (OwnedSemaphorePermit, tokio::sync::SemaphorePermit<'_>) {
-        let peer = self.place(id, Place::Opening).await;
+        let peer = self.place(id, kind).await;
         (peer, self.openings.acquire().await.unwrap())
     }
 
@@ -376,6 +393,8 @@ impl Request {
                 | Self::CanAnswer(_)
                 | Self::CountWords(_)
                 | Self::EmptySegment(_)
+                | Self::Archived(..)
+                | Self::Staying(_)
         )
     }
 
@@ -411,9 +430,9 @@ impl Replication {
         &self,
         peer: EndpointAddr,
         deadline: Instant,
-        mut remember_failure: bool,
     ) -> Result<ConnectionRef> {
         let id = peer.id;
+        let counter = self.renewal_number(id);
         let fresh = self.requests.hint(peer);
         let mut refreshed = false;
         let mut backoff = Duration::from_millis(5);
@@ -421,7 +440,6 @@ impl Replication {
             let opening = timeout_at(deadline, self.requests.pool.get_or_connect(id)).await;
             match &opening {
                 Ok(Err(PoolConnectError::TooManyPendingConnections { .. })) => {
-                    remember_failure = false;
                     timeout_at(deadline, retry_opening(&mut backoff)).await?;
                     continue;
                 }
@@ -431,9 +449,6 @@ impl Replication {
                     refreshed = true;
                     continue;
                 }
-                Ok(Ok(_)) if refreshed => {
-                    self.unreachable.lock().unwrap().remove(&id);
-                }
                 Ok(Err(PoolConnectError::ConnectError { source, .. }))
                     if matches!(
                         source.as_ref(),
@@ -441,20 +456,16 @@ impl Replication {
                             source: ConnectWithOptsError::NoAddress { .. },
                             ..
                         }
-                    ) =>
+                    ) && !refreshed
+                        && self.requests.hints.get_endpoint_info(id).is_some() =>
                 {
-                    if !refreshed && self.requests.hints.get_endpoint_info(id).is_some() {
-                        refreshed = true;
-                        continue;
-                    }
-                }
-                Err(_)
-                | Ok(Err(
-                    PoolConnectError::ConnectError { .. } | PoolConnectError::Timeout { .. },
-                )) if remember_failure => {
-                    self.unreachable.lock().unwrap().insert(id);
+                    refreshed = true;
+                    continue;
                 }
                 _ => (),
+            }
+            if matches!(opening, Err(_) | Ok(Err(PoolConnectError::Timeout { .. }))) {
+                self.no_answer(id, counter);
             }
             return Ok(opening??);
         }
@@ -473,43 +484,18 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
-        let fleet = matches!(
+        #[cfg(test)]
+        if matches!(
             request,
             Request::CheckFleetUpdates(..) | Request::FleetUpdates(..)
-        );
-        #[cfg(test)]
-        if fleet {
+        ) {
             self.requests
                 .fleet_attempts
                 .fetch_add(1, super::Ordering::Relaxed);
         }
-        let discovery = fleet
-            || matches!(
-                request,
-                Request::Dispatch(_)
-                    | Request::Segments(..)
-                    | Request::CanAnswer(_)
-                    | Request::CountWords(_)
-                    | Request::EmptySegment(_)
-                    | Request::AdmitGossip
-                    | Request::ConfirmGossip(..)
-                    | Request::BoardDigest
-                    | Request::CompareBoard(..)
-                    | Request::PeerReports(..)
-            );
-        ensure!(
-            discovery || !self.unreachable.lock().unwrap().contains(&id),
-            "peer unreachable this round"
-        );
         let deadline = Instant::now() + HANDSHAKE;
-        let conn = self
-            .request_connection(
-                peer,
-                deadline,
-                !discovery && !matches!(request, Request::Recommend),
-            )
-            .await?;
-        let mut rx = timeout_at(deadline, async {
+        let conn = self.request_connection(peer, deadline).await?;
+        let (tx, mut rx) = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
             if matches!(
@@ -519,10 +505,17 @@ impl Replication {
                 ensure!(self.report_neighbour(id));
             }
             self.requests.send_request(&mut tx, &request).await?;
-            Ok::<_, anyhow::Error>(rx)
+            Ok::<_, anyhow::Error>((tx, rx))
         })
         .await??;
-        let bytes = timeout(request.reply_timeout(), read_reply(&mut rx, remaining)).await??;
+        let bytes = self
+            .wait_for_answer(
+                &conn,
+                &tx,
+                request.reply_timeout(),
+                read_reply(&mut rx, remaining),
+            )
+            .await??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
@@ -542,24 +535,61 @@ impl Replication {
                 super::Ordering::Relaxed,
             );
         }
-        let reply = request.decode_reply(&bytes)?;
-        self.silent_archivers.lock().unwrap().remove(&id);
-        Ok(reply)
+        request.decode_reply(&bytes)
+    }
+
+    pub(super) async fn wait_for_answer<T>(
+        &self,
+        conn: &Connection,
+        tx: &SendStream,
+        limit: Duration,
+        answer: impl Future<Output = T>,
+    ) -> Result<T> {
+        let id = conn.remote_id();
+        let counter = self.renewal_number(id);
+        let received = conn.stats().udp_rx.datagrams;
+        timeout(limit, answer).await.map_err(|error| {
+            if tx.stopped().now_or_never().is_none() && conn.stats().udp_rx.datagrams == received {
+                self.no_answer(id, counter);
+                conn.close(0u8.into(), b"no answer");
+                anyhow::Error::from(error).context(NoAnswer)
+            } else {
+                error.into()
+            }
+        })
     }
 
     pub(super) async fn frontier_stream(
         &self,
         peer: EndpointAddr,
     ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
+        self.open_frontier(peer, Place::Opening).await
+    }
+
+    pub(super) async fn open_frontier(
+        &self,
+        peer: EndpointAddr,
+        kind: Place,
+    ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
         let id = peer.id;
         self.requests.hint(peer);
         let mut backoff = Duration::from_millis(5);
         let mut searched = false;
         loop {
-            let opening = self.requests.opening(id).await;
+            let opening = self.requests.opening(id, kind).await;
             ensure!(!self.fleets.removed(id), "unavailable frontier peer");
             let deadline = Instant::now() + HANDSHAKE;
-            let conn = match timeout_at(deadline, self.requests.pool.get_or_connect(id)).await? {
+            let counter = self.renewal_number(id);
+            let conn = match timeout_at(deadline, self.requests.pool.get_or_connect(id))
+                .await
+                .map_err(|error| {
+                    self.no_answer(id, counter);
+                    anyhow::Error::from(error).context(NoAnswer)
+                })? {
+                Err(error @ PoolConnectError::Timeout { .. }) => {
+                    self.no_answer(id, counter);
+                    return Err(anyhow::Error::from(error).context(NoAnswer));
+                }
                 Err(
                     PoolConnectError::TooManyPendingConnections { .. }
                     | PoolConnectError::TooManyConnections { .. },
@@ -569,21 +599,23 @@ impl Replication {
                     continue;
                 }
                 Err(PoolConnectError::ConnectError { source, .. })
-                    if !searched
-                        && matches!(
-                            source.as_ref(),
-                            ConnectError::Connect {
-                                source: ConnectWithOptsError::NoAddress { .. },
-                                ..
-                            }
-                        ) =>
+                    if matches!(
+                        source.as_ref(),
+                        ConnectError::Connect {
+                            source: ConnectWithOptsError::NoAddress { .. },
+                            ..
+                        }
+                    ) =>
                 {
-                    searched = true;
-                    let Some(addr) = timeout_at(deadline, self.holder_address(id)).await? else {
-                        return Err(anyhow::anyhow!(source));
-                    };
-                    self.requests.hint(addr);
-                    continue;
+                    if !searched
+                        && let Ok(Some(addr)) = timeout_at(deadline, self.holder_address(id)).await
+                    {
+                        searched = true;
+                        self.requests.hint(addr);
+                        continue;
+                    }
+                    self.no_answer(id, counter);
+                    return Err(anyhow::anyhow!(source).context(NoAnswer));
                 }
                 result => result?,
             };
@@ -593,25 +625,34 @@ impl Replication {
         }
     }
 
+    pub(super) async fn send_frontier(
+        &self,
+        peer: EndpointAddr,
+        request: FrontierRequest,
+    ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
+        let (conn, mut tx, rx) = self.frontier_stream(peer).await?;
+        timeout(
+            HANDSHAKE,
+            self.requests
+                .send_request(&mut tx, &Request::Frontier(Box::new(request))),
+        )
+        .await??;
+        Ok((conn, tx, rx))
+    }
+
     pub(super) async fn frontier_request(
         &self,
         peer: EndpointAddr,
         request: FrontierRequest,
     ) -> Result<(ConnectionRef, RecvStream)> {
-        let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
         let crawl = matches!(request, FrontierRequest::Crawl(_));
-        timeout(HANDSHAKE, async {
-            self.requests
-                .send_request(&mut tx, &Request::Frontier(Box::new(request)))
-                .await?;
-            if crawl {
-                let mut ready = [0];
-                rx.read_exact(&mut ready).await?;
-                ensure!(ready == [1], "dispatcher refused crawl");
-            }
-            Ok::<_, anyhow::Error>(())
-        })
-        .await??;
+        let (conn, tx, mut rx) = self.send_frontier(peer, request).await?;
+        if crawl {
+            let mut ready = [0];
+            self.wait_for_answer(&conn, &tx, HANDSHAKE, rx.read_exact(&mut ready))
+                .await??;
+            ensure!(ready == [1], "dispatcher refused crawl");
+        }
         Ok((conn, rx))
     }
 
@@ -633,14 +674,16 @@ impl Replication {
             request,
             Session::Feed | Session::Follow(..) | Session::Split(_)
         ) {
-            Some(self.requests.opening(peer.id).await)
+            Some(self.requests.opening(peer.id, Place::Opening).await)
         } else {
             None
         };
-        timeout(HANDSHAKE, async {
-            ensure!(!self.fleets.removed(peer.id), "removed peer ID");
-            let id = peer.id;
-            let conn = match self.endpoint.connect(peer, ALPN).await {
+        let id = peer.id;
+        let counter = self.renewal_number(id);
+        let deadline = Instant::now() + HANDSHAKE;
+        ensure!(!self.fleets.removed(id), "removed peer ID");
+        let conn = timeout_at(deadline, async {
+            match self.endpoint.connect(peer, ALPN).await {
                 Err(
                     error @ ConnectError::Connect {
                         source: ConnectWithOptsError::NoAddress { .. },
@@ -652,21 +695,32 @@ impl Replication {
                 ) =>
                 {
                     let addr = self.holder_address(id).await.ok_or(error)?;
-                    self.endpoint.connect(addr, ALPN).await?
+                    Ok::<_, anyhow::Error>(self.endpoint.connect(addr, ALPN).await?)
                 }
-                result => result?,
-            };
-            let (tx, rx) = start(
+                result => Ok(result?),
+            }
+        })
+        .await
+        .inspect_err(|_| self.no_answer(id, counter))??;
+        let received = conn.stats().udp_rx.datagrams;
+        let (tx, rx) = timeout_at(
+            deadline,
+            start(
                 &conn,
                 &self.fleets,
                 &self.secret,
                 request,
                 self.requests.version(),
-            )
-            .await?;
-            Ok((conn, tx, rx))
-        })
-        .await?
+            ),
+        )
+        .await
+        .inspect_err(|_| {
+            if conn.stats().udp_rx.datagrams == received && conn.close_reason().is_none() {
+                self.no_answer(id, counter);
+                conn.close(0u8.into(), b"no answer");
+            }
+        })??;
+        Ok((conn, tx, rx))
     }
 
     async fn serve_requests(&self, conn: Connection, mut tx: SendStream) -> Result<()> {
@@ -828,6 +882,8 @@ impl Replication {
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::CountWords(count) => self.answer_word_counts(*count).await?,
             Request::EmptySegment(key) => self.empty_segment(&key).await,
+            Request::Archived(site, hashes) => self.archived(site, hashes).await?,
+            Request::Staying(sites) => self.staying(sites).await?,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().contains(&peer));
@@ -853,7 +909,7 @@ impl Replication {
             conn.close(1u8.into(), b"lost acceptance");
             return reply;
         }
-        if matches!(reply, Reply::Recommendations(_)) {
+        if matches!(reply, Reply::Recommendations(_) | Reply::Archived(_)) {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }

@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod moving;
 pub mod network;
 pub mod query;
+mod release;
 mod replication;
 
 #[cfg(test)]

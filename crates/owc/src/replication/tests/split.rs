@@ -80,7 +80,7 @@ fn rebuild(peer: &Peer) -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 16384.try_into()?;
+    net.test_settings.segment_archive_bytes = 16384.try_into()?;
     let peers = network(&net, &MemoryLookup::new()).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     add(&stores[0], 4, 10)?;
@@ -147,7 +147,7 @@ async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() ->
 #[tokio::test]
 async fn one_oversized_address_does_not_double() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 1.try_into()?;
+    net.test_settings.segment_archive_bytes = 1.try_into()?;
     let peers = network(&net, &MemoryLookup::new()).await?;
     let first = &peers[0];
     let store = first.attach()?;
@@ -640,7 +640,7 @@ async fn root_dispatch_accepts_remote_fetches_saved_on_other_segment_holders() -
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sealed_higher_segment_redirects_without_a_local_root_record() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 1.try_into()?;
+    net.test_settings.segment_archive_bytes = 1.try_into()?;
     let (peers, site) = separate_archives(&net, &MemoryLookup::new()).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let fetcher = &peers[0].service;
@@ -687,7 +687,7 @@ async fn progress_and_empty_segment_reject_out_of_range_and_invalid_segments() -
     let peer_100 = &peers[rank(&peers, holder_100)].service;
     assert!(
         peer_100
-            .holder_progress(holder_100, &segment_key(SITE, 100), &[[1; 32]])
+            .index_progress(holder_100, &segment_key(SITE, 100), &[[1; 32]])
             .await
             .is_err()
     );
@@ -739,7 +739,7 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
         })
         .unwrap();
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 1.try_into()?;
+    net.test_settings.segment_archive_bytes = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let peers = if segments == 1 {
         let peer = Peer::new(&net, &lookup).await;
@@ -835,12 +835,12 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
                 segments
             );
         }
-        let status = service.crawl_status(&key).await?;
-        assert!(!status.partial, "{}", status.text);
-        assert_eq!((status.captures, status.ready_captures), (4, 4));
-        if segments == 4 {
-            assert!(status.text.contains("4 segments"), "{}", status.text);
+        while service.crawl_status(&key).await?.ready_captures != 4 {
+            tokio::task::yield_now().await;
         }
+        let status = service.crawl_status(&key).await?;
+        assert!(!status.ready_last_known);
+        assert_eq!(status.captures, 4);
         for peer in &peers {
             let report = peer.doctor().await?;
             assert!(report.problems.is_empty(), "{:?}", report.problems);
@@ -982,5 +982,31 @@ async fn a_promoted_indexer_can_complete_a_partial_archive_from_a_displaced_arch
     assert_eq!(store.with_store(|s| s.compacted_count(SITE))?, 2);
     assert!(store.with_store(|s| correct(s, SITE, 0, 2, 2)));
     assert_eq!(store.with_store(|s| s.verify())?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_split_requires_a_receipt_from_a_recorded_holder() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peers = network(&net, &MemoryLookup::new()).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    add(&stores[0], 2, 1)?;
+    let first = &peers[0].service;
+    first.raise_segment_count(SITE, 2).await?;
+    let dir = tempfile::tempdir()?;
+    let split = stores[0].with_store(|s| s.prepare_split(SITE, 2, dir.path()))?;
+    let mut current = offers(&first.keep.archivers(SITE));
+    for holder in &mut current {
+        holder.cpu_millicores = 0;
+        holder.storage = 1 << 50;
+    }
+    first.keep.refresh(offers(&[peers[3].id()]));
+    let mut moving = std::pin::pin!(first.deliver_moving(SITE, 2, &split));
+    assert!(futures::poll!(&mut moving).is_pending());
+    first.keep.refresh(current);
+    let result = moving.await;
+    first.keep.refresh(offers(&[peers[3].id()]));
+    assert!(result.is_err(), "{result:?}");
+    assert!(stores[0].with_store(|s| correct(s, SITE, 0, 1, 2)));
     Ok(())
 }

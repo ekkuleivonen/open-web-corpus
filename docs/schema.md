@@ -6,15 +6,23 @@ Every `site` column, including `captures.site`, gives the root site name. Even w
 
 ## Coverage and remote work
 
-`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per needed segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. Equality or `IN` on `url` routes only to the specific segment or segments that hash to those addresses. For each needed segment the asker tries one holder at a time in Index ranking order until one answers. A holder with none of the segment’s files cannot answer.
+`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per needed segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. Equality or `IN` on `url` routes only to the specific segment or segments that hash to those addresses. For each needed segment the asker tries one holder at a time in Index ranking order, with peers that have a no-answer note last, until one answers. A holder with none of the segment’s files cannot answer.
 
-Otherwise the asking peer checks which peers with positive Index weight on its board are available. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each segment’s Index ranking among those answering counts that segment.
+Otherwise the asking peer expects replies from all peers with positive Index weight on its board. The ranking leaves out peers with a [no-answer note](glossary.md) unless they all have one. Those left out count as unanswered. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Only the first peer in each segment’s Index ranking among those answering counts that segment.
 
 A stopped peer can still appear on the board until its report expires. Check the peer count and the coverage of archived captures. Neither proves every site was present.
 
+A [leaving peer](glossary.md) is outside the count of expected replies. While it may still hold pages, even a named-site answer is incomplete. `owc sql --json` reports `complete: false` and the number of computers still copying pages in `handingOver`. MCP calls that count `handing_over`.
+
+A named site may have more than one segment. Without a signed count, a question can read one segment but warn that pages may be missing. This happens if at least two current root archivers did not answer, or if one has nothing yet and a displaced archiver asked in its place did not answer. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
+
+When a question covers the whole collection, all the expected peers may answer but disagree about which peers index the sites or what their Index weights are. Some pages may be missing. In that case `owc sql --json` shows `differentIndexers: true` and `complete: false`. MCP calls the warning `different_indexers`.
+
 If the board names no holder or no holder answers, the question fails. The asking peer reads its own captures only in ranking order, even on a network of one.
 
-**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its parsed tables and open-chunk lengths against its local checkpoints, and checks open-chunk records when reading `documents.text`; `owc doctor` verifies every signed capture and body across open and sealed chunks. A capture not yet received by that indexer is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-crawl) for separate Archive and Index replies. A damaged index is an error.
+**Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its parsed tables and open-chunk lengths against its local checkpoints, and checks open-chunk records when reading `documents.text`; `owc doctor` verifies every signed capture and body across open and sealed chunks. A capture not yet received by that indexer is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-crawl) to see how many of a particular crawl’s captures are ready to query, including redirects and failed attempts.
+
+If a file is damaged, a question about a named site tries the next indexer in the ranking. A question about everything uses the readable tables and warns that some pages may be missing. Check the warning even if every peer answered and every capture has a row. In `owc sql --json`, `complete` is false and `damaged` names an affected site.
 
 For a question that uses [`search`](#search), the first number counts captures that are in both the tables and the [text index](glossary.md). The text index follows the tables, so it can be a little behind while a crawl runs.
 
@@ -40,7 +48,7 @@ The requester and each holder separately limit SQL traffic in both directions co
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by segment key in `holders`. `Local` means the question read no collection data.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures, how many computers are handing over pages, whether a segment count is unconfirmed and, for named sites, the answering peer ID by segment key in `holders`. `Local` means the question read no collection data.
 
 ## Reading the tables
 
@@ -211,7 +219,7 @@ One row per fetch. Dispatchers store crawls, checkpoints and end notes separatel
 | `requested_url` | text | The address as it was linked or named, before it was put in its normal form |
 | `redirect_url` | text | Where this response pointed, if it was a redirect (including a cross-document client-side redirect during a browser fetch, which records `redirect_url` without archiving the destination’s DOM under the starting address). If the crawl follows it, that address is a capture of its own |
 | `follows` | text | The `capture_id` of the capture whose redirect or refresh led to this one. Join it to `capture_id` to trace a page back to the address asked for. `NULL` when the address was asked for directly or found as an ordinary link, or when the crawl shared a fetch another crawl had already made |
-| `observed_at` | timestamp | Time on the site dispatcher’s clock. If it goes back, the dispatcher reuses the newest date for that site until its clock catches up. For a loan, its time at lending plus the fetcher’s elapsed time from receipt to response |
+| `observed_at` | timestamp | Time on the site dispatcher’s clock. If the clock goes back, the dispatcher reuses the newest date for the site unless it is more than five minutes ahead. For a loan, its time at lending plus the fetcher’s elapsed time from receipt to response |
 | `response_time` | integer | How long the answer took, in milliseconds, from sending the request to the end of the answer, or to where the fetcher stopped reading it, when it was cut off, too slow or too large. Empty when no answer came. |
 | `http_status` | integer | The status the server returned; for `browser` captures, the final document response’s status |
 | `flagged` | boolean | True when it has any flags |
@@ -236,8 +244,10 @@ One row per capture whose text was kept: every capture where `has_body` is true.
 | Column | Type | Meaning |
 |---|---|---|
 | `capture_id` | text | The capture the text came from |
-| `text` | text | The whole document, turned into characters; available once its rows have been built |
+| `text` | text | The whole document turned into characters, or `NULL` if the original cannot be read |
 | `parse_error` | text | Why the document has no rows, when a parser reads its format and made none: `parse_limit_exceeded`, `parse_crashed` or `document_malformed`. Empty otherwise. `document_malformed` and `parse_limit_exceeded` are the same on every machine; `parse_crashed` records an unexpected panic inside a parser and can vary across builds |
+
+If an original is damaged after its row has been built, the row keeps its `capture_id` and `parse_error`. In an incomplete answer, `COUNT(*)` still counts this row and `COUNT(text)` leaves it out. A filter such as `WHERE text LIKE '%lighthouse%'` also leaves it out. Use `WHERE text IS NULL` to find these rows.
 
 The characters come from a fixed rule for each format: a UTF-8 byte order mark if there is one, then the character set the server declared, then the one the document names itself (a `<meta>` in HTML, the declaration in XML), then UTF-8. JSON is always UTF-8. Bytes that do not decode are replaced. The document itself is kept as it came, so the text can be decoded again by a better rule. The parsers start from the same characters, and what they build can differ: where this text has `&amp;`, `dom` has `&`.
 

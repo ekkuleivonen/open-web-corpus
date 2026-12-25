@@ -17,15 +17,15 @@ pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
 pub const COMMAND_FLEET: u32 = 12;
-pub const COMMAND_CRAWL_STATUS: u32 = 14;
-pub const COMMAND_LIST_CRAWLS: u32 = 15;
-pub const COMMAND_WATCH_CRAWL: u32 = 16;
 pub const COMMAND_REPORTS: u32 = 13;
 pub const COMMAND_QUERY: u32 = 17;
 pub const COMMAND_BROWSER_SANDBOX: u32 = 18;
 pub const COMMAND_LIST_VIEWS: u32 = 19;
 pub const COMMAND_SAVE_VIEW: u32 = 20;
 pub const COMMAND_DELETE_VIEW: u32 = 21;
+pub const COMMAND_CRAWL_STATUS: u32 = 22;
+pub const COMMAND_LIST_CRAWLS: u32 = 23;
+pub const COMMAND_HANDOVER: u32 = 24;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -48,6 +48,7 @@ pub const RESPONSE_BROWSER_SANDBOX: u32 = 20;
 pub const RESPONSE_VIEWS: u32 = 21;
 pub const RESPONSE_VIEW: u32 = 22;
 pub const RESPONSE_VIEWS_DELETED: u32 = 23;
+pub const RESPONSE_HANDOVER: u32 = 24;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 pub const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
@@ -61,6 +62,8 @@ pub enum ErrorCode {
     Cancelled,
     Internal,
     Incomplete,
+    CrawlNotListed,
+    CrawlStatusLost,
     Unknown(u32),
 }
 
@@ -74,6 +77,8 @@ impl ErrorCode {
             ErrorCode::Cancelled => 5,
             ErrorCode::Internal => 6,
             ErrorCode::Incomplete => 7,
+            ErrorCode::CrawlNotListed => 8,
+            ErrorCode::CrawlStatusLost => 9,
             ErrorCode::Unknown(code) => code,
         }
     }
@@ -87,6 +92,8 @@ impl ErrorCode {
             5 => ErrorCode::Cancelled,
             6 => ErrorCode::Internal,
             7 => ErrorCode::Incomplete,
+            8 => ErrorCode::CrawlNotListed,
+            9 => ErrorCode::CrawlStatusLost,
             other => ErrorCode::Unknown(other),
         }
     }
@@ -162,6 +169,23 @@ pub struct StatusInfo {
     #[n(19)]
     #[cbor(default)]
     pub connections: std::collections::BTreeMap<String, crate::reports::Connection>,
+    #[n(20)]
+    pub fetch_memory: Option<FetchMemory>,
+    #[n(21)]
+    #[cbor(default)]
+    pub damaged_files: Vec<(String, String)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchMemory {
+    #[n(0)]
+    pub needed_bytes: u64,
+    #[n(1)]
+    pub available_bytes: u64,
+    #[n(2)]
+    pub enough: bool,
 }
 
 impl StatusInfo {
@@ -210,14 +234,21 @@ pub struct BrowserCheck {
     #[n(6)]
     #[serde(default)]
     pub allow_no_sandbox: bool,
+    #[n(7)]
+    pub clock_problem: Option<String>,
+    #[n(8)]
+    pub clock_difference: Option<i64>,
 }
 
 impl BrowserCheck {
     pub fn complete(&self) -> bool {
-        self.page.is_some()
+        self.page.is_some() && self.clock_problem.is_none()
     }
 
     pub fn refusal(&self) -> String {
+        if let Some(message) = &self.clock_problem {
+            return message.clone();
+        }
         let why = self
             .problem
             .as_deref()
@@ -324,85 +355,32 @@ pub struct Contribution {
 }
 
 #[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    Encode,
-    Decode,
-    serde::Serialize,
-    serde::Deserialize,
-    PartialOrd,
-    Ord,
-)]
-#[cbor(map)]
-pub struct FleetCrawl {
-    #[n(0)]
-    pub site: String,
-    #[n(1)]
-    pub name: String,
-    #[n(2)]
-    pub pattern: Option<String>,
-    #[n(3)]
-    pub from: Option<String>,
-    #[n(4)]
-    pub limit: Option<u64>,
-    #[n(5)]
-    pub began: Option<i64>,
-    #[n(6)]
-    pub starter: Option<String>,
-    #[n(7)]
-    pub fleet_id: String,
-}
-
-#[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
 )]
+#[serde(rename_all = "snake_case")]
 pub enum CrawlState {
     #[n(0)]
-    Unknown,
+    Waiting,
     #[n(1)]
-    StillCollecting,
+    Collecting,
     #[n(2)]
     LimitReached,
     #[n(3)]
     Finished,
+    #[n(4)]
+    Gone,
 }
 
 impl fmt::Display for CrawlState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Unknown => "progress unknown",
-            Self::StillCollecting => "still collecting",
+            Self::Waiting => "waiting",
+            Self::Collecting => "collecting",
             Self::LimitReached => "limit reached",
             Self::Finished => "finished",
+            Self::Gone => "No computer has this crawl any more.",
         })
     }
-}
-
-#[derive(
-    Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
-)]
-pub enum HolderJob {
-    #[n(0)]
-    Archiver,
-    #[n(1)]
-    Indexer,
-    #[n(2)]
-    Both,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
-#[cbor(map)]
-pub struct HolderReadiness {
-    #[n(0)]
-    pub peer_id: String,
-    #[n(1)]
-    pub job: HolderJob,
-    #[n(2)]
-    pub ready: u64,
-    #[n(3)]
-    pub archived: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
@@ -413,21 +391,21 @@ pub struct CrawlStatus {
     #[n(1)]
     pub name: String,
     #[n(2)]
-    pub pattern: Option<String>,
+    pub pattern: String,
     #[n(3)]
-    pub from: Option<String>,
+    pub from: String,
     #[n(4)]
-    pub limit: Option<u64>,
+    pub limit: u64,
     #[n(5)]
-    pub began: Option<i64>,
+    pub began: i64,
     #[n(6)]
     pub ended: Option<i64>,
     #[n(7)]
-    pub updated: Option<i64>,
+    pub updated: i64,
     #[n(8)]
     pub state: CrawlState,
     #[n(9)]
-    pub partial: bool,
+    pub last_known: bool,
     #[n(10)]
     pub captures: u64,
     #[n(30)]
@@ -440,32 +418,12 @@ pub struct CrawlStatus {
     pub moved: Option<String>,
     #[n(29)]
     pub lost: bool,
-    #[n(12)]
-    pub awaiting_indexing: u64,
     #[n(13)]
     pub ready_captures: u64,
     #[n(14)]
-    pub crawl_copies: u64,
+    pub ready_last_known: bool,
     #[n(15)]
-    pub end_note_copies: u64,
-    #[n(16)]
-    pub dispatchers: u64,
-    #[n(17)]
-    pub dispatch_answered: u64,
-    #[n(18)]
-    pub archive_copies: u64,
-    #[n(25)]
-    pub archive_fleets: u64,
-    #[n(19)]
-    pub archivers: u64,
-    #[n(20)]
-    pub archive_answered: u64,
-    #[n(21)]
-    pub indexers: u64,
-    #[n(22)]
-    pub index_answered: u64,
-    #[n(23)]
-    pub holders: Vec<HolderReadiness>,
+    pub reason: Option<String>,
     #[n(24)]
     pub text: String,
 }
@@ -627,7 +585,100 @@ pub enum QueryStatus {
         holders: std::collections::BTreeMap<String, String>,
         #[n(4)]
         expected: u64,
+        #[n(5)]
+        #[cbor(default)]
+        handing_over: u64,
+        #[n(6)]
+        #[cbor(default)]
+        unconfirmed_segments: bool,
+        #[n(7)]
+        damaged: Option<String>,
+        #[n(8)]
+        #[cbor(default)]
+        different_indexers: bool,
     },
+}
+
+impl QueryStatus {
+    pub fn is_complete(&self) -> bool {
+        match self {
+            Self::Local => true,
+            Self::Holders {
+                answered,
+                expected,
+                missing,
+                captures,
+                handing_over,
+                unconfirmed_segments,
+                different_indexers,
+                damaged,
+                ..
+            } => {
+                damaged.is_none()
+                    && !unconfirmed_segments
+                    && !different_indexers
+                    && *handing_over == 0
+                    && answered >= expected
+                    && missing.is_empty()
+                    && captures.ready >= captures.archived
+            }
+        }
+    }
+
+    pub fn handing_over(&self) -> u64 {
+        match self {
+            Self::Holders { handing_over, .. } => *handing_over,
+            Self::Local => 0,
+        }
+    }
+
+    pub fn damage_warning(&self) -> Option<String> {
+        match self {
+            Self::Holders {
+                damaged: Some(site),
+                ..
+            } => Some(format!(
+                "A file for {site} is damaged. Some pages may be missing. Unreadable text is NULL."
+            )),
+            _ => None,
+        }
+    }
+
+    pub fn indexer_warning(&self) -> Option<&'static str> {
+        matches!(
+            self,
+            Self::Holders {
+                different_indexers: true,
+                ..
+            }
+        )
+        .then_some(
+            "Computers disagree about which peers index the sites, so some pages may be missing.",
+        )
+    }
+
+    pub fn segment_warning(&self) -> Option<&'static str> {
+        matches!(
+            self,
+            Self::Holders {
+                unconfirmed_segments: true,
+                ..
+            }
+        )
+        .then_some(
+            "Some computers that keep this site didn’t answer, so some pages may be missing.",
+        )
+    }
+
+    pub fn handover_warning(&self) -> Option<String> {
+        match self.handing_over() {
+            0 => None,
+            1 => Some("1 computer is still handing over its pages, so some may be missing.".into()),
+            n => Some(format!(
+                "{n} computers are still handing over their pages, so some may be missing."
+            )),
+        }
+    }
 }
 
 impl fmt::Display for QueryStatus {
@@ -639,6 +690,7 @@ impl fmt::Display for QueryStatus {
                 captures,
                 holders,
                 expected,
+                ..
             } => {
                 write!(f, "{answered} of {expected} peers answered. ")?;
                 if !missing.is_empty() {
@@ -648,6 +700,18 @@ impl fmt::Display for QueryStatus {
                     f.write_str("No captures on the answering holders.")?;
                 } else {
                     captures.fmt(f)?;
+                }
+                if let Some(warning) = self.damage_warning() {
+                    write!(f, " {warning}")?;
+                }
+                if let Some(warning) = self.segment_warning() {
+                    write!(f, " {warning}")?;
+                }
+                if let Some(warning) = self.indexer_warning() {
+                    write!(f, " {warning}")?;
+                }
+                if let Some(warning) = self.handover_warning() {
+                    write!(f, " {warning}")?;
                 }
                 for (site, id) in holders {
                     write!(f, " Holder for {site}: {id}.")?;
@@ -837,11 +901,6 @@ impl Request {
     pub fn list_crawls() -> Request {
         Request::base(COMMAND_LIST_CRAWLS)
     }
-    pub fn watch_crawl(name: String) -> Request {
-        let mut req = Request::base(COMMAND_WATCH_CRAWL);
-        req.crawl = Some(name);
-        req
-    }
     pub fn crawl_status(name: String) -> Request {
         let mut req = Request::base(COMMAND_CRAWL_STATUS);
         req.crawl = Some(name);
@@ -955,7 +1014,7 @@ pub struct Response {
     #[n(16)]
     pub crawl_status: Option<Box<CrawlStatus>>,
     #[n(17)]
-    pub crawls: Option<Vec<FleetCrawl>>,
+    pub crawls: Option<Vec<CrawlStatus>>,
     #[n(15)]
     pub crawl: Option<String>,
     #[n(0)]
@@ -1058,7 +1117,7 @@ impl Response {
         resp.crawl_status = Some(Box::new(status));
         resp
     }
-    pub fn crawls(crawls: Vec<FleetCrawl>) -> Response {
+    pub fn crawls(crawls: Vec<CrawlStatus>) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWLS);
         resp.crawls = Some(crawls);
         resp
@@ -1085,6 +1144,10 @@ impl Response {
         let mut resp = Response::base(RESPONSE_INVITATION);
         resp.invitation = Some(ticket);
         resp
+    }
+
+    pub fn handover() -> Response {
+        Response::base(RESPONSE_HANDOVER)
     }
 
     pub fn fleet(reply: crate::fleet::Reply) -> Response {

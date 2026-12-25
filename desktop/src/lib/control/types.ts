@@ -29,6 +29,7 @@ export type NetworkView = {
 };
 
 export type BrowserCheck = {
+  clockProblem?: string | null;
   version: string;
   page: string | null;
   browser: string | null;
@@ -46,6 +47,12 @@ export type MoveStatus = {
   error: string | null;
 };
 
+export type FetchMemory = {
+  neededBytes: number;
+  availableBytes: number;
+  enough: boolean;
+};
+
 export type PeerStatus = {
   networkId: string;
   fleetId: string;
@@ -57,6 +64,7 @@ export type PeerStatus = {
   activeCrawls: number;
   boardPeers: number;
   browser: BrowserCheck | null;
+  fetchMemory?: FetchMemory | null;
   softwareVersion?: string | null;
   solo?: boolean;
   moving?: MoveStatus | null;
@@ -176,41 +184,26 @@ export type NewCrawl = {
   limit: number | null;
 };
 
-type Crawl = {
+export type CrawlStatus = {
   site: string;
   name: string;
-  pattern: string | null;
-  from: string | null;
-  limit: number | null;
-  began: string | null;
-};
-
-export type FleetCrawl = Crawl & { fleet_id: string; starter: string | null };
-
-export type CrawlStatus = Crawl & {
-  state: "Unknown" | "StillCollecting" | "LimitReached" | "Finished";
+  pattern: string;
+  from: string;
+  limit: number;
+  began: string;
+  state: "collecting" | "waiting" | "limit_reached" | "finished" | "gone";
+  reason: string | null;
   ended: string | null;
-  updated: string | null;
-  partial: boolean;
+  updated: string;
+  last_known: boolean;
+  ready_last_known: boolean;
   captures: number;
   ready_captures: number;
-  awaiting_indexing: number;
   places: number;
   redirects: number;
   flagged: number;
   moved: string | null;
   lost: boolean;
-  crawl_copies: number;
-  end_note_copies: number;
-  dispatchers: number;
-  dispatch_answered: number;
-  archive_copies: number;
-  archive_fleets: number;
-  archivers: number;
-  archive_answered: number;
-  indexers: number;
-  index_answered: number;
-  holders: { peer_id: string; job: "Archiver" | "Indexer" | "Both"; ready: number; archived: number }[];
   text: string;
 };
 
@@ -254,7 +247,7 @@ export type Replaces = {
   archiveFolder: string | null;
 };
 
-export type DeleteReview = Replaces & { fingerprint: string };
+export type DeleteReview = Replaces & { fingerprint: string; interrupted?: string | null };
 
 export type Member = Scope & { fleetId: string; peerId: string };
 export type PeerIcon = "Laptop" | "Desktop" | "Server" | "Cloud VM" | "Other";
@@ -308,6 +301,8 @@ export type SignIn =
   | { state: "password"; wrong: boolean }
   | { state: "passphrase"; wrong: boolean };
 export type ComputerReview = {
+  suggestedName?: string;
+  networkName?: string;
   computer: { ssh: string; hostname: string; installed: boolean };
   cores: number;
   storageMb: number;

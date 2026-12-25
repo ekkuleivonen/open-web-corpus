@@ -213,16 +213,15 @@ impl Connections {
         &self,
         generation: u64,
         fingerprint: &str,
+        discard: bool,
+        app: Option<&AppHandle>,
     ) -> Result<Choices, String> {
         self.check_setup_generation(generation)?;
-        let owc = bundled_owc()?;
-        let args = ["peer", "delete", "--reviewed", fingerprint];
-        timeout(
-            REPLACE_TIMEOUT,
-            crate::run_owc(&owc, &self.local_data, &args),
-        )
-        .await
-        .map_err(|_| LOST)??;
+        let mut args = vec!["peer", "delete", "--reviewed", fingerprint];
+        if discard {
+            args.push("--discard");
+        }
+        crate::computers::remove(app, &self.local_data, &args, fingerprint, "").await?;
         self.forget_local(generation).map_err(|_| LOST.into())
     }
 
@@ -316,11 +315,15 @@ pub async fn review_delete(
 
 #[tauri::command]
 pub async fn delete_peer(
+    app: AppHandle,
     state: State<'_, Connections>,
     generation: u64,
     fingerprint: String,
+    discard: bool,
 ) -> Result<Choices, String> {
-    state.delete_peer(generation, &fingerprint).await
+    state
+        .delete_peer(generation, &fingerprint, discard, Some(&app))
+        .await
 }
 
 #[tauri::command]
@@ -341,6 +344,11 @@ pub async fn finish_setup(
     confirmation: Confirmation,
 ) -> Result<Choices, String> {
     state.finish_setup(generation, input, confirmation).await
+}
+
+#[tauri::command]
+pub fn suggested_network_name() -> Option<String> {
+    owc_control::suggested_network_name()
 }
 
 #[tauri::command]

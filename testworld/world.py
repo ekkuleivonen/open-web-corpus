@@ -196,6 +196,7 @@ class World:
         self.router = modes[0]
         self.legacy_home = False
         self.auto_start = auto_start
+        self.test_settings = {}
         self.name = None
         self.number = None
 
@@ -544,7 +545,10 @@ class World:
 
     def run_owc(self, peer, arguments, show_invitation=False, ticket=None):
         self.known(peer)
-        prefix = ["docker", "exec", self.container(peer)]
+        prefix = ["docker", "exec"]
+        if self.test_settings:
+            prefix.extend(["--env", "OWC_TEST_SETTINGS=" + json.dumps(self.test_settings)])
+        prefix.append(self.container(peer))
         if arguments and arguments[0] in self.command_seconds:
             prefix.extend(["timeout", "--kill-after=5", str(self.command_seconds[arguments[0]])])
         prefix.append("owc")

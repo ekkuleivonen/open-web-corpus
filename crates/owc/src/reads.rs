@@ -13,8 +13,7 @@ use owc::format::start_command_hint;
 use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{
-    BrowserCheck, CrawlState, CrawlStatus, QueryMode, QueryReply, QueryStatus, RecentLogs,
-    StatusInfo, ViewInfo,
+    BrowserCheck, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, ViewInfo,
 };
 use serde_json::{Map, Value, json};
 
@@ -32,24 +31,23 @@ fn now_secs() -> u64 {
 }
 
 pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) -> String {
-    let (answered, expected, missing, captures_ready, captures_archived, indexing_uncertain) =
-        match &reply.status {
-            QueryStatus::Local => (0, 0, Vec::new(), 0, 0, false),
-            QueryStatus::Holders {
-                answered,
-                expected,
-                missing,
-                captures,
-                ..
-            } => (
-                *answered,
-                *expected,
-                missing.clone(),
-                captures.ready,
-                captures.archived,
-                answered < expected || captures.ready < captures.archived,
-            ),
-        };
+    let indexing_uncertain = !reply.status.is_complete();
+    let (answered, expected, missing, captures_ready, captures_archived) = match &reply.status {
+        QueryStatus::Local => (0, 0, Vec::new(), 0, 0),
+        QueryStatus::Holders {
+            answered,
+            expected,
+            missing,
+            captures,
+            ..
+        } => (
+            *answered,
+            *expected,
+            missing.clone(),
+            captures.ready,
+            captures.archived,
+        ),
+    };
     let status_text = reply.status.to_string();
     if json_output {
         return json!({
@@ -58,6 +56,10 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
             "results": reply.results,
             "coverage": {
                 "status": status_text,
+                "handingOver": reply.status.handing_over(),
+                "unconfirmedSegments": reply.status.segment_warning().is_some(),
+                "differentIndexers": reply.status.indexer_warning().is_some(),
+                "complete": !indexing_uncertain,
                 "answered": answered,
                 "expected": expected,
                 "missing": missing,
@@ -118,12 +120,14 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
 
 pub fn board(
     view: NetworkView,
+    check: Option<&BrowserCheck>,
     json: bool,
     full: bool,
     all: bool,
     is_tty: bool,
     theme: &Theme,
 ) -> String {
+    let clock = check.and_then(|check| check.clock_problem.as_deref());
     let caught_up = view.neighbours && !view.catching_up;
     if json {
         let board: Vec<_> = view
@@ -146,21 +150,31 @@ pub fn board(
             .collect();
         return json!({
             "version": 1,
+            "clockProblem": clock,
             "caughtUpWithNeighbour": caught_up,
             "lastMatchedNeighbourAtSeconds": view.last_board_match,
             "board": board,
         })
         .to_string();
     }
-    render_board(
+    let board = render_board(
         &view,
         full,
         all,
         is_tty,
         terminal_prose_width(is_tty),
-        now_secs(),
+        now_secs().saturating_add_signed(
+            check
+                .and_then(|check| check.clock_difference)
+                .unwrap_or_default()
+                .saturating_neg(),
+        ),
         theme,
-    )
+    );
+    match clock {
+        Some(problem) => format!("{board}\n\n{}", theme.warn(problem)),
+        None => board,
+    }
 }
 
 fn render_board(
@@ -418,17 +432,29 @@ fn render_board(
 fn complete_line(check: Option<&BrowserCheck>, theme: &Theme) -> String {
     match check {
         Some(check) => match (&check.page, &check.browser, &check.problem) {
-            (Some(page), browser, _) => {
+            (Some(page), browser, warning) => {
                 let sandbox = if check.allow_no_sandbox {
                     "; without-sandbox fallback allowed"
                 } else {
                     ""
                 };
                 format!(
-                    "{} ({} rendered {page}{sandbox})",
-                    theme.ok("yes"),
-                    browser.as_deref().unwrap_or("the browser")
+                    "{} ({} rendered {page}{sandbox}){}",
+                    if check.complete() {
+                        theme.ok("yes")
+                    } else {
+                        theme.warn("no")
+                    },
+                    browser.as_deref().unwrap_or("the browser"),
+                    check
+                        .clock_problem
+                        .as_ref()
+                        .or(warning.as_ref())
+                        .map_or_else(String::new, |warning| format!(" · {warning}"))
                 )
+            }
+            _ if let Some(problem) = &check.clock_problem => {
+                format!("{} · {problem}", theme.warn("no"))
             }
             (_, _, Some(problem)) => format!(
                 "{} (browser {} has not rendered a real page: {problem})",
@@ -474,6 +500,21 @@ fn describe_status(
         ))
     };
 
+    let fetching = match info.fetch_memory {
+        Some(memory) => {
+            let state = if memory.enough {
+                theme.ok("enough memory")
+            } else {
+                theme.warn("waiting for memory")
+            };
+            format!(
+                "{state} ({} MiB needed, {} MiB offered)",
+                memory.needed_bytes >> 20,
+                memory.available_bytes >> 20
+            )
+        }
+        None => theme.muted("memory unknown"),
+    };
     let mut peer_lines = vec![
         theme.heading("Peer"),
         format!("  Status:        {}", theme.ok("running")),
@@ -496,8 +537,16 @@ fn describe_status(
             "  Complete:      {}",
             complete_line(info.browser.as_ref(), theme)
         ),
+        format!("  Fetching:      {}", fetching),
         format!("  Active crawls: {}", info.active_crawls),
     ]);
+    for (site, file) in &info.damaged_files {
+        peer_lines.push(theme.warn(if site.is_empty() {
+            format!("  Damaged file: {file}")
+        } else {
+            format!("  Damaged file for {site}: {file}")
+        }));
+    }
     let peer_section = peer_lines.join("\n");
 
     let mut contribution_lines = vec![
@@ -836,14 +885,6 @@ pub async fn status(
             stderr_theme,
         )));
     }
-    let mut protection = json!(saved.network.protection);
-    if let Some(bytes) = protection
-        .as_object_mut()
-        .unwrap()
-        .remove("piece_archive_bytes")
-    {
-        protection["segment_archive_bytes"] = bytes;
-    }
     let moving = status
         .as_ref()
         .and_then(|s| s.moving.clone())
@@ -857,9 +898,10 @@ pub async fn status(
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
+        "damagedFiles": status.as_ref().map(|s| &s.damaged_files),
         "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
-        "protection": protection,
+        "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
@@ -934,53 +976,17 @@ fn readable(fields: &Map<String, Value>) -> String {
     line.trim_end().to_owned()
 }
 
-pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Result<String, String> {
-    use owc_control::Client;
+pub async fn crawls(client: owc_control::Client, json: bool) -> Result<String, String> {
     let entries = client.list_crawls().await.map_err(|e| e.to_string())?;
-    let mut lines = Vec::new();
-    let mut rows = Vec::new();
-    for entry in entries {
-        let key = format!("{}/{}", entry.site, entry.name);
-        let status = match Client::connect(dir).await {
-            Ok(client) => client.crawl_status(key.clone()).await.ok(),
-            Err(_) => None,
-        };
-        if json {
-            let mut row = json!(entry);
-            row["status"] = json!(status);
-            rows.push(row);
-        } else {
-            let summary = crawl_summary(status.as_ref());
-            let pattern = entry.pattern.as_deref().unwrap_or("");
-            lines.push(format!("{key}  {summary}  {pattern}").trim_end().to_owned());
-        }
-    }
     Ok(if json {
-        Value::Array(rows).to_string()
+        json!(entries).to_string()
     } else {
-        lines.join("\n")
+        entries
+            .into_iter()
+            .map(|entry| format!("{}/{}  {}", entry.site, entry.name, entry.text))
+            .collect::<Vec<_>>()
+            .join("\n")
     })
-}
-
-fn crawl_summary(status: Option<&CrawlStatus>) -> String {
-    let Some(s) = status else {
-        return "progress unavailable".into();
-    };
-    let state = s.state;
-    if state == CrawlState::Unknown {
-        return state.to_string();
-    }
-    let prefix = if s.partial { "partial: " } else { "" };
-    if s.archive_answered == 0 {
-        format!("{prefix}{state}, progress unknown")
-    } else if s.indexers > 0 && s.index_answered == 0 {
-        format!("{prefix}{state}, {} saved, indexing unknown", s.captures)
-    } else {
-        format!(
-            "{prefix}{state}, {} saved, {} indexed",
-            s.captures, s.ready_captures
-        )
-    }
 }
 
 fn sanitise_terminal(text: &str, preserve_newlines: bool) -> String {
@@ -1167,10 +1173,7 @@ mod tests {
     use owc_control::reports::{Connection, NetworkView, PeerReport, Usage};
     use owc_control::{BrowserCheck, Contribution, StatusInfo};
 
-    use super::{
-        CrawlState, CrawlStatus, OfflinePeer, Theme, crawl_summary, describe_offline,
-        describe_status, render_board,
-    };
+    use super::{OfflinePeer, Theme, describe_offline, describe_status, render_board};
 
     fn hex_id(seed: usize) -> String {
         format!("{seed:012x}{}", "a".repeat(52))
@@ -1237,6 +1240,7 @@ mod tests {
             removed: Vec::new(),
             board_peers: peer_count as u32,
             software_version: Some(env!("CARGO_PKG_VERSION").into()),
+            fetch_memory: None,
             browser: Some(BrowserCheck {
                 version: "145.0".into(),
                 page: Some("https://www.wikipedia.org/".into()),
@@ -1245,9 +1249,12 @@ mod tests {
                 checked_at: Some(1_800_000_000),
                 sandbox_blocked: false,
                 allow_no_sandbox: false,
+                clock_problem: None,
+                clock_difference: None,
             }),
             solo: Some(false),
             moving: None,
+            damaged_files: vec![],
             connections,
         }
     }
@@ -1297,6 +1304,31 @@ mod tests {
             reports,
             last_board_match: (count > 1).then_some(now - 12),
         }
+    }
+
+    #[test]
+    fn status_shows_rendering_clock_and_fetch_memory_separately() {
+        let mut info = sample_status(1, 0, 0);
+        info.fetch_memory = Some(owc_control::FetchMemory {
+            needed_bytes: 768 << 20,
+            available_bytes: 512 << 20,
+            enough: false,
+        });
+        let problem = "This computer's clock is 26 hours ahead. Set it to the right time.";
+        info.browser.as_mut().unwrap().clock_problem = Some(problem.into());
+        let text = describe_status(&info, None, false, &Theme::plain());
+        for message in [
+            "Complete:      no",
+            "chrome-headless-shell rendered https://www.wikipedia.org/",
+            problem,
+            "waiting for memory (768 MiB needed, 512 MiB offered)",
+        ] {
+            assert_eq!(text.matches(message).count(), 1, "{text}");
+        }
+        info.browser.as_mut().unwrap().clock_problem = None;
+        let text = describe_status(&info, None, false, &Theme::plain());
+        assert!(text.contains("Complete:      yes"));
+        assert!(text.contains("waiting for memory"));
     }
 
     #[test]
@@ -1444,113 +1476,16 @@ mod tests {
         assert!(full.contains(&hex_id(100 + 119)), "{full}");
     }
 
-    fn status() -> CrawlStatus {
-        CrawlStatus {
-            site: "example.org".into(),
-            name: "books".into(),
-            pattern: None,
-            from: None,
-            limit: None,
-            began: None,
-            ended: None,
-            updated: None,
-            state: CrawlState::StillCollecting,
-            partial: true,
-            captures: 0,
-            places: 0,
-            redirects: 0,
-            flagged: 0,
-            moved: None,
-            lost: false,
-            awaiting_indexing: 0,
-            ready_captures: 0,
-            crawl_copies: 1,
-            end_note_copies: 0,
-            dispatchers: 1,
-            dispatch_answered: 1,
-            archive_copies: 0,
-            archive_fleets: 0,
-            archivers: 1,
-            archive_answered: 0,
-            indexers: 1,
-            index_answered: 0,
-            holders: Vec::new(),
-            text: String::new(),
-        }
-    }
-
-    #[test]
-    fn crawl_summary_keeps_the_lifecycle_without_archive_replies() {
-        for state in [
-            CrawlState::StillCollecting,
-            CrawlState::LimitReached,
-            CrawlState::Finished,
-        ] {
-            let s = CrawlStatus { state, ..status() };
-            assert_eq!(
-                crawl_summary(Some(&s)),
-                format!("partial: {state}, progress unknown")
-            );
-        }
-    }
-
-    #[test]
-    fn crawl_summary_distinguishes_silent_indexers_from_no_indexers() {
-        let mut s = CrawlStatus {
-            archivers: 2,
-            archive_answered: 1,
-            captures: 7,
-            ..status()
-        };
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "partial: still collecting, 7 saved, indexing unknown"
-        );
-        s.indexers = 0;
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "partial: still collecting, 7 saved, 0 indexed"
-        );
-    }
-
-    #[test]
-    fn crawl_summary_shows_counts_when_both_jobs_answer() {
-        let mut s = CrawlStatus {
-            partial: false,
-            archive_answered: 1,
-            index_answered: 1,
-            captures: 7,
-            ready_captures: 5,
-            ..status()
-        };
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "still collecting, 7 saved, 5 indexed"
-        );
-        s.archivers = 2;
-        s.partial = true;
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "partial: still collecting, 7 saved, 5 indexed"
-        );
-    }
-
-    #[test]
-    fn crawl_summary_distinguishes_unknown_from_unavailable_status() {
-        let s = CrawlStatus {
-            state: CrawlState::Unknown,
-            ..status()
-        };
-        assert_eq!(crawl_summary(Some(&s)), "progress unknown");
-        assert_eq!(crawl_summary(None), "progress unavailable");
-    }
-
     #[test]
     fn query_renders_json_hits_empty_states_and_honest_coverage() {
         use owc_control::{CaptureCoverage, QueryHit, QueryMode, QueryReply, QueryStatus};
 
         let plain = Theme::plain();
         let status = QueryStatus::Holders {
+            handing_over: 2,
+            unconfirmed_segments: false,
+            different_indexers: false,
+            damaged: None,
             answered: 1,
             expected: 2,
             missing: vec!["other.test".into()],
@@ -1582,6 +1517,8 @@ mod tests {
         assert_eq!(parsed["results"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["results"][0]["title"], "A Light in the Attic");
         assert_eq!(parsed["results"][0]["captures"], 2);
+        assert_eq!(parsed["coverage"]["complete"], false);
+        assert_eq!(parsed["coverage"]["handingOver"], 2);
         assert_eq!(parsed["coverage"]["answered"], 1);
         assert_eq!(parsed["coverage"]["expected"], 2);
         assert_eq!(

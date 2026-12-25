@@ -6,7 +6,8 @@ import type {
 } from "@/features/agent/bridge";
 import { formatCrawlWakeupsSummary } from "@/features/agent/crawl-watch";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
-import type { Value } from "@/lib/control";
+import { following } from "@/features/crawls/history";
+import type { CrawlStatus, Value } from "@/lib/control";
 
 export type RowTableKind = "dom" | "json" | "csv";
 
@@ -131,7 +132,7 @@ export type AgentCrawlStatusItem = {
   from: string | null;
   limit: number | null;
   crawlKey: string | null;
-  state: "starting" | "accepted" | "finished" | "failed";
+  state: "starting" | "accepted" | "finished" | "failed" | "gone" | "statusLost";
   watch: CrawlWatchState;
   message?: string | null;
   captured?: number | null;
@@ -749,7 +750,6 @@ export function enqueueAgentCrawlWakeup(
   summary: string,
   context: CrawlWakeupPromptContext,
 ): AgentTab {
-  if (tab.queuedPrompts.some((entry) => entry.crawlWakeup?.crawlKey === crawlKey)) return tab;
   const triggered = tab.items.some(
     (item) => item.kind === "crawl-status" && item.crawlKey === crawlKey && item.watch === "triggered",
   );
@@ -758,7 +758,7 @@ export function enqueueAgentCrawlWakeup(
   return {
     ...tab,
     queuedPrompts: [
-      ...tab.queuedPrompts,
+      ...tab.queuedPrompts.filter((entry) => entry.crawlWakeup?.crawlKey !== crawlKey),
       {
         id: `agent-queue-${tab.id}-${seq}`,
         text: "",
@@ -832,7 +832,7 @@ export function toggleAgentCrawlWatch(tab: AgentTab, itemId: string): AgentTab {
   const items = tab.items.map((item) => {
     if (item.kind !== "crawl-status" || item.id !== itemId) return item;
     if (item.state !== "accepted" || !item.crawlKey) return item;
-    if (item.watch !== "watching" && item.watch !== "off") return item;
+    if (item.watch === "none") return item;
     changed = true;
     return { ...item, watch: item.watch === "watching" ? ("off" as const) : ("watching" as const) };
   });
@@ -842,8 +842,11 @@ export function toggleAgentCrawlWatch(tab: AgentTab, itemId: string): AgentTab {
 export function settleAgentCrawl(
   tab: AgentTab,
   itemId: string,
-  captured: number,
+  captured: number | null,
   capped: boolean,
+  stalled: boolean,
+  message?: string,
+  unavailable?: "gone" | "statusLost",
 ): AgentTab {
   let changed = false;
   const items = tab.items.map((item) => {
@@ -852,7 +855,8 @@ export function settleAgentCrawl(
     changed = true;
     return {
       ...item,
-      state: "finished" as const,
+      message: message ?? item.message,
+      state: stalled ? item.state : unavailable ?? ("finished" as const),
       captured,
       capped,
       watch: item.watch === "watching" ? ("triggered" as const) : ("none" as const),
@@ -1058,14 +1062,13 @@ function parseJsonObject(text: string | null | undefined): Record<string, unknow
   }
 }
 
-function indexedCrawlKeys(statusOutput: string | null | undefined): Set<string> {
+function settledCrawlKeys(statusOutput: string | null | undefined): Set<string> {
   const crawls = parseJsonObject(statusOutput)?.crawls;
   const keys = new Set<string>();
   if (!Array.isArray(crawls)) return keys;
   for (const crawl of crawls) {
-    if (!isRecord(crawl) || typeof crawl.key !== "string") continue;
-    const ended = crawl.state === "finished" || crawl.state === "limit_reached";
-    if (ended && crawl.awaiting_indexing === 0) keys.add(crawl.key);
+    if (!isRecord(crawl) || typeof crawl.key !== "string" || typeof crawl.captures !== "number") continue;
+    if (!following(crawl as unknown as CrawlStatus)) keys.add(crawl.key);
   }
   return keys;
 }
@@ -1081,7 +1084,7 @@ function coverageFromObject(value: unknown): { summary: string | null; uncertain
     const missing = Array.isArray(value.missing_sites) ? value.missing_sites.length : 0;
     return {
       summary,
-      uncertain: missing > 0 || awaiting > 0 || answered < expected,
+      uncertain: value.complete === false || missing > 0 || awaiting > 0 || answered < expected,
     };
   }
   return { summary, uncertain: false };
@@ -1097,6 +1100,7 @@ function visualCoverageInfo(coverage: VisualCoverage | string | undefined): {
   return {
     summary: coverage.summary,
     uncertain:
+      coverage.complete === false ||
       coverage.missing_sites.length > 0 ||
       coverage.awaiting_indexing > 0 ||
       coverage.answered < coverage.expected,
@@ -1498,6 +1502,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
 
           const crawlState = parsed.state === "finished" ? "finished" : "accepted";
           const crawlKey = stringField(parsed, "crawl");
+          if (existing?.kind === "crawl-status" && crawlKey && existing.crawlKey === crawlKey) return tab;
           const watch: CrawlWatchState =
             crawlState === "accepted" && crawlKey
               ? existing?.kind === "crawl-status" && existing.watch !== "none"
@@ -1515,7 +1520,6 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
             state: crawlState,
             watch,
             message: stringField(parsed, "message"),
-            captured: numberField(parsed, "pages"),
             capped: typeof parsed.capped === "boolean" ? parsed.capped : null,
           };
           if (existingIndex >= 0) {
@@ -1530,7 +1534,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
       }
 
       const seenCrawls =
-        isStatusTool(effectiveName) && status === "done" ? indexedCrawlKeys(event.outputText) : new Set<string>();
+        isStatusTool(effectiveName) && status === "done" ? settledCrawlKeys(event.outputText) : new Set<string>();
       const queuedPrompts = tab.queuedPrompts.filter(
         (entry) => !entry.crawlWakeup || !seenCrawls.has(entry.crawlWakeup.crawlKey),
       );
@@ -1676,6 +1680,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
         ...tab,
         sessionId: null,
         sessionStatus: "closed",
+        queuedPrompts: tab.queuedPrompts.filter((entry) => !entry.crawlWakeup),
         statusMessage: null,
         items,
         activeTurnStartedAt: null,

@@ -142,7 +142,7 @@ async fn a_version_change_preserves_holders_for_crawls_links_and_queries() -> Re
                 .crawl_status(&key)
                 .await?
                 .text
-                .contains("1 capture")
+                .contains("1 collected")
         );
         request.from = Some(server.url("status.test/redirect/other-site"));
         request.limit = 2;

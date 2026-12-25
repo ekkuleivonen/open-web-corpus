@@ -51,6 +51,7 @@ struct PeerStatus {
     active_crawls: u32,
     board_peers: u32,
     browser: Option<owc_control::BrowserCheck>,
+    fetch_memory: Option<owc_control::FetchMemory>,
     software_version: Option<String>,
     solo: bool,
     moving: Option<owc_control::MoveStatus>,
@@ -70,6 +71,7 @@ impl From<StatusInfo> for PeerStatus {
             active_crawls: info.active_crawls,
             board_peers: info.board_peers,
             browser: info.browser,
+            fetch_memory: info.fetch_memory,
             software_version: info.software_version,
             solo,
             moving: info.moving,
@@ -134,24 +136,23 @@ struct OmniboxReply {
 impl From<owc_control::QueryReply> for OmniboxReply {
     fn from(reply: owc_control::QueryReply) -> Self {
         let coverage = reply.status.to_string();
-        let (answered, expected, missing, captures_ready, captures_archived, indexing_uncertain) =
-            match reply.status {
-                owc_control::QueryStatus::Local => (0, 0, Vec::new(), 0, 0, false),
-                owc_control::QueryStatus::Holders {
-                    answered,
-                    expected,
-                    missing,
-                    captures,
-                    ..
-                } => (
-                    answered,
-                    expected,
-                    missing,
-                    captures.ready,
-                    captures.archived,
-                    answered < expected || captures.ready < captures.archived,
-                ),
-            };
+        let indexing_uncertain = !reply.status.is_complete();
+        let (answered, expected, missing, captures_ready, captures_archived) = match reply.status {
+            owc_control::QueryStatus::Local => (0, 0, Vec::new(), 0, 0),
+            owc_control::QueryStatus::Holders {
+                answered,
+                expected,
+                missing,
+                captures,
+                ..
+            } => (
+                answered,
+                expected,
+                missing,
+                captures.ready,
+                captures.archived,
+            ),
+        };
         Self {
             mode: reply.mode,
             target_url: reply.target_url,
@@ -198,15 +199,7 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
             );
         })
         .await?;
-    answer.indexing_uncertain = match status {
-        owc_control::QueryStatus::Local => false,
-        owc_control::QueryStatus::Holders {
-            captures,
-            answered,
-            expected,
-            ..
-        } => answered < expected || captures.ready < captures.archived,
-    };
+    answer.indexing_uncertain = !status.is_complete();
     answer.coverage = status.to_string();
     Ok(answer)
 }
@@ -596,6 +589,24 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Ok(menu)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn close_main_window<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
+    if let tauri::RunEvent::WindowEvent {
+        label,
+        event: tauri::WindowEvent::CloseRequested { api, .. },
+        ..
+    } = event
+        && label == "main"
+    {
+        let _ = app.emit(computers::MAIN_WINDOW_CLOSING, ());
+        if let Some(window) = app.get_webview_window(label)
+            && window.hide().is_ok()
+        {
+            api.prevent_close();
+        }
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -666,7 +677,6 @@ pub fn run() {
             crawls::pattern_start,
             crawls::list_crawls,
             crawls::crawl_status,
-            crawls::watch_crawl,
             views::list_views,
             views::save_view,
             views::delete_view,
@@ -681,6 +691,7 @@ pub fn run() {
             connection::local::quick_start,
             connection::local::review_delete,
             connection::local::delete_peer,
+            connection::local::suggested_network_name,
             connection::local::network_invitation,
             sql,
             cancel_sql,
@@ -710,24 +721,13 @@ pub fn run() {
         .expect("the desktop app failed to start")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
-            match &event {
-                tauri::RunEvent::WindowEvent {
-                    label,
-                    event: tauri::WindowEvent::CloseRequested { api, .. },
-                    ..
-                } if label == "main" => {
-                    if let Some(window) = app.get_webview_window(label)
-                        && window.hide().is_ok()
-                    {
-                        api.prevent_close();
-                    }
+            {
+                close_main_window(app, &event);
+                if matches!(event, tauri::RunEvent::Reopen { .. })
+                    && let Err(error) = menu_bar::open(app)
+                {
+                    eprintln!("Could not reopen window: {error}");
                 }
-                tauri::RunEvent::Reopen { .. } => {
-                    if let Err(error) = menu_bar::open(app) {
-                        eprintln!("Could not reopen window: {error}");
-                    }
-                }
-                _ => {}
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<agent::AgentSessions>().shutdown();

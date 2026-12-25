@@ -367,6 +367,7 @@ exec sh -c "$3""#,
         let reviewed = serde_json::json!({
             "computer": review["computer"],
             "peerId": review["peer"]["peerId"],
+            "networkName": review["networkName"],
         })
         .to_string();
         let args = [&["fleet", "add", "linux", "--reviewed", &reviewed], keep].concat();
@@ -391,9 +392,14 @@ async fn a_computer_on_its_own_adds_resets_and_adds_back_another_over_ssh() {
         .await;
     let before = pair.status(laptop).await;
 
-    let review = pair.review().await;
+    let mut review = pair.review().await;
     assert_eq!(review["direction"], "here");
     assert_eq!(review["computer"]["hostname"], "studio");
+    assert!(review["suggestedName"].is_string());
+    assert!(!pair.add(&review, &[]).await.status.success());
+    assert!(pair.status(laptop).await.is_solo());
+    assert!(!there.join("peer").exists());
+    review["networkName"] = "Nordic news".into();
     let mut changed = review.clone();
     changed["computer"]["boot"] = "changed".into();
     assert!(!pair.add(&changed, &[]).await.status.success());
@@ -405,6 +411,8 @@ async fn a_computer_on_its_own_adds_resets_and_adds_back_another_over_ssh() {
     let other = pair.status(there).await;
     assert_eq!(here.peer_id, before.peer_id);
     assert!(!here.is_solo());
+    assert_eq!(here.name.as_deref(), Some("Nordic news"));
+    assert_eq!(other.name, here.name);
     assert_eq!(other.network_id, here.network_id);
     assert_eq!(other.fleet_id, here.fleet_id);
     let commands = fs::read_to_string(pair.linux.0.path().join("commands")).unwrap();
@@ -444,6 +452,7 @@ async fn a_computer_on_its_own_goes_to_the_network_of_the_one_it_adds() {
     let theirs = pair.status(there).await;
     let review = pair.review().await;
     assert_eq!(review["direction"], "there");
+    assert!(review["suggestedName"].is_null());
     let added = pair.add(&review, &[]).await;
     assert!(added.status.success(), "{added:?}");
     let here = pair.status(laptop).await;

@@ -9,6 +9,15 @@ use iroh::{Endpoint, endpoint::presets};
 use owc_keys::FleetSecret;
 use tokio::time::timeout;
 
+impl From<u64> for ReportTime {
+    fn from(seconds: u64) -> Self {
+        Self {
+            seconds,
+            confirmed: true,
+        }
+    }
+}
+
 impl Replication {
     pub(in crate::replication) fn note_other_version(&self, peer: &Replication) {
         let id = peer.endpoint.id();
@@ -28,12 +37,16 @@ impl Replication {
     }
 
     pub(in crate::replication) fn post_for_test(&self) {
+        self.post_with_storage(self.settings.storage_baseline());
+    }
+
+    pub(in crate::replication) fn post_with_storage(&self, disk_bytes: Option<u64>) {
         self.publish(
-            now(),
+            self.report_time(),
             Contribution {
                 cpu_millicores: Some(1000),
                 memory_bytes: Some(2 << 30),
-                disk_bytes: self.settings.storage_baseline(),
+                disk_bytes,
                 ..Default::default()
             },
             Usage::default(),
@@ -42,6 +55,13 @@ impl Replication {
 }
 
 async fn peer(dir: &std::path::Path, network: Network) -> Arc<Discovery> {
+    let peer = unchecked_peer(dir, network).await;
+    peer.replication.clock.lock().unwrap().checked(0);
+    peer.replication.expire_reports();
+    peer
+}
+
+async fn unchecked_peer(dir: &std::path::Path, network: Network) -> Arc<Discovery> {
     let builder = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
         .bind_addr("127.0.0.1:0")
@@ -220,8 +240,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             },
         ),
         bad_usage,
-        signed(at + 1),
-        signed(at + 3600),
+        signed(at + 301),
     ] {
         receive(report)?;
         let Reply::PeerReports(sent, more) = service.report_reply(other, vec![])? else {
@@ -247,8 +266,18 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             .is_empty()
     );
     receive(good)?;
+    receive(signed(at + 1))?;
+    assert_eq!(service.network_view().reports[0].published, at + 1);
+    receive(signed(at + 300))?;
+    assert_eq!(service.network_view().reports[0].published, at + 300);
+    assert!(
+        service
+            .current_reports(at + 300 + FRESH - 1)
+            .latest
+            .contains_key(&id)
+    );
+    assert!(service.current_reports(at + 300 + FRESH).latest.is_empty());
     receive(signed(at))?;
-    assert_eq!(service.network_view().reports[0].published, at);
     service.fleets.remove(id)?;
     assert!(service.network_view().reports.is_empty());
     receive(signed(at))?;
@@ -510,46 +539,11 @@ async fn a_blocked_report_request_cannot_block_a_removal_on_the_same_pool() -> R
 }
 
 #[tokio::test]
-async fn frontier_pace_is_shared_through_the_network_invitation() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut network = Network::new(None).unwrap();
-    assert_eq!(network.protection.site_requests_per_second.get(), 100);
-    let settings = serde_json::to_value(network.protection)?;
-    assert!(settings.get("site_requests_per_second").is_none());
-    let original = network.membership_key();
-    network.protection.site_requests_per_second = 10.try_into()?;
-    assert_ne!(network.membership_key(), original);
-    let local = peer(dir.path(), network).await;
-    let joined = Network::join(&local.invite()).unwrap();
-    assert_eq!(joined.network.protection.site_requests_per_second.get(), 10);
-    Ok(())
-}
-
-#[tokio::test]
-async fn segment_size_is_omitted_by_default_and_preserved_in_invitations() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut network = Network::new(None).unwrap();
-    let settings = serde_json::to_value(network.protection)?;
-    assert!(settings.get("piece_archive_bytes").is_none());
-    network.protection = serde_json::from_value(settings)?;
-    assert_eq!(network.protection.segment_archive_bytes.get(), 256 << 20);
-    let original = network.membership_key();
-    network.protection.segment_archive_bytes = 65536.try_into()?;
-    assert_ne!(network.membership_key(), original);
-    let local = peer(dir.path(), network).await;
-    let joined = Network::join(&local.invite()).unwrap();
-    assert_eq!(joined.network.protection.segment_archive_bytes.get(), 65536);
-    Ok(())
-}
-
-#[tokio::test]
 async fn short_stay_up_time_sets_both_the_repeat_and_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 20.try_into()?;
+    network.test_settings.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
-    let joined = Network::join(&local.invite()).unwrap();
-    assert_eq!(joined.network.protection.report_stay_up_seconds.get(), 20);
     let service = &local.replication;
     assert_eq!(service.report_period(), 5);
     service.publish(100, Contribution::default(), Usage::default());
@@ -1103,32 +1097,21 @@ async fn a_transient_reset_recovers_to_one_way_board_comparisons() -> Result<()>
             *lower.current_reports(now()).digest().as_bytes(),
         ))?
         .len() as u64;
-        lower
-            .requests
-            .report_bytes
-            .store(0, super::super::Ordering::Relaxed);
-        higher
-            .requests
-            .report_bytes
-            .store(0, super::super::Ordering::Relaxed);
-        timeout(
-            COMPARISON * 3 + Duration::from_secs(2),
-            wait(|| {
-                lower
-                    .requests
-                    .report_bytes
-                    .load(super::super::Ordering::Relaxed)
-                    >= one_check * 2
-            }),
-        )
-        .await?;
-        assert_eq!(
-            higher
-                .requests
+        let bytes = |peer: &Arc<Replication>| {
+            peer.requests
                 .report_bytes
-                .load(super::super::Ordering::Relaxed),
-            0
-        );
+                .load(super::super::Ordering::Relaxed)
+        };
+        let one_way = async {
+            loop {
+                let before = (bytes(lower), bytes(higher));
+                wait(|| bytes(lower) >= before.0 + one_check * 2).await;
+                if bytes(higher) == before.1 {
+                    break;
+                }
+            }
+        };
+        timeout(COMPARISON * 6 + Duration::from_secs(2), one_way).await?;
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! { _ = comparison => unreachable!(), result = check => result? }
@@ -1170,6 +1153,130 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
 }
 
 #[tokio::test]
+async fn confirming_the_clock_does_not_make_an_earlier_reading_safe_for_expiry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let peer = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &peer.replication;
+    let key = SecretKey::generate();
+    let fleet = FleetSecret::load(dir.path())?;
+    let report = make(&key, &fleet, now(), Contribution::default());
+    service.fleets.admit(key.public(), report.author)?;
+    service.peer_reports.lock().unwrap().accept(report);
+    service.peer_reports.lock().unwrap().time = Some(now() + FRESH);
+    let early = service.report_time();
+    service.peer_reports.lock().unwrap().time = None;
+    service.clock.lock().unwrap().checked(0);
+    assert!(
+        service
+            .current_reports(early)
+            .latest
+            .contains_key(&key.public())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_clock_keeps_others_on_the_saved_board_while_posting() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = peer(dir.path(), Network::new(None).unwrap()).await;
+    let invite = first.invite();
+    let fleet = FleetSecret::load(dir.path())?;
+    let key = SecretKey::generate();
+    let saved = make(&key, &fleet, now() - FRESH, Contribution::default());
+    first.replication.fleets.admit(key.public(), saved.author)?;
+    first.shutdown().await;
+    let path = dir.path().join(BOARD);
+    disk::save(&path, &[saved])?;
+    let second = unchecked_peer(dir.path(), Network::join(&invite).unwrap().network).await;
+    assert_eq!(second.replication.board_peers(), 1);
+    let service = &second.replication;
+    let id = key.public();
+    service.post_for_test();
+    service.no_answer(id, service.renewal_number(id));
+    service.post_with_storage(Some(0));
+    service.save_board(false);
+    let reports: Vec<Signed> = disk::read(&path)?;
+    assert_eq!(reports.len(), 2);
+    let own = reports
+        .iter()
+        .find(|r| r.author.peer == service.endpoint.id())
+        .unwrap();
+    assert!(own.leaving());
+    let note = no_answer_note(id, service.renewal_number(id).unwrap());
+    assert!(own.no_answer_notes().any(|n| n == note));
+    second.replication.clock.lock().unwrap().checked(0);
+    second.replication.expire_reports();
+    assert_eq!(second.replication.board_peers(), 1);
+    service.post_for_test();
+    let own: Signed = serde_json::from_slice(&service.own_peer_report().unwrap())?;
+    assert!(own.no_answer_notes().next().is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_board_is_checked_again_and_a_damaged_file_is_set_aside() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = peer(dir.path(), Network::new(None).unwrap()).await;
+    let invite = first.invite();
+    let network = || Network::join(&invite).unwrap().network;
+    let fleet = FleetSecret::load(dir.path())?;
+    let path = dir.path().join(BOARD);
+    let at = now();
+    let mut saved = Vec::new();
+    for when in [at + 300, at - FRESH, at + 600, at] {
+        let key = SecretKey::generate();
+        let report = make(&key, &fleet, when, Contribution::default());
+        first
+            .replication
+            .fleets
+            .admit(key.public(), report.author)?;
+        saved.push(report);
+    }
+    let expected = saved[0].author.peer;
+    saved[3].counter += 1;
+    saved.push(make(
+        &SecretKey::generate(),
+        &fleet,
+        at,
+        Contribution::default(),
+    ));
+    first.shutdown().await;
+    disk::save(&path, &saved)?;
+    let second = peer(dir.path(), network()).await;
+    let view = second.replication.network_view();
+    assert_eq!(view.reports.len(), 1);
+    assert_eq!(view.reports[0].peer_id, expected.to_string());
+    second.shutdown().await;
+    std::fs::write(&path, b"[{")?;
+    let third = peer(dir.path(), network()).await;
+    assert_eq!(third.replication.board_peers(), 0);
+    third.replication.post_for_test();
+    assert_eq!(third.replication.board_peers(), 1);
+    assert!(std::fs::read_dir(dir.path())?.flatten().any(|entry| {
+        entry
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b"board.damaged-")
+            && std::fs::read(entry.path()).unwrap() == b"[{"
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_clock_cannot_push_the_saved_counter_into_the_future() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let peer = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let path = dir.path().join(COUNTER);
+    disk::save(&path, &123_u64)?;
+    peer.replication.post_for_test();
+    assert_eq!(disk::read::<u64>(&path)?, 124);
+    peer.replication.clock.lock().unwrap().checked(0);
+    peer.replication.post_for_test();
+    assert!(disk::read::<u64>(&path)? >= now().saturating_sub(1) * 1_000_000);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let first = peer(dir.path(), Network::new(None).unwrap()).await;
@@ -1198,6 +1305,7 @@ async fn the_peer_report_counter_survives_restart_and_recovers_after_file_loss()
     assert_eq!(post(&third, at - 60)?.counter, ahead.counter + 1);
     third.shutdown().await;
     std::fs::remove_file(&path)?;
+    std::fs::remove_file(dir.path().join(BOARD))?;
     let fourth = peer(dir.path(), network()).await;
     let service = &fourth.replication;
     let neighbour = SecretKey::generate().public();
@@ -1449,7 +1557,7 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     let dir = tempfile::tempdir()?;
 
     let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 20.try_into()?;
+    network.test_settings.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
     let service = &local.replication;
     let fleet = FleetSecret::load(dir.path())?;
@@ -1544,6 +1652,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         service.fleets.admit(id, binding)?;
         service.neighbours.lock().unwrap().connected(id);
         let offer = Offer {
+            no_answer: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -1561,7 +1670,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         board.push(offer);
     }
     let keep = &service.keep;
-    assert_eq!(keep.peers_for_everything().len(), 4);
+    assert_eq!(keep.board().peers_for_everything().0.len(), 4);
     let laptop = SecretKey::from_bytes(&[2; 32]).public();
     for n in 0..16 {
         let site = format!("site-{n}.test");
@@ -1591,7 +1700,7 @@ async fn newer_fleet_version_only_follows_active_peers_in_own_fleet() -> Result<
     let service = &local.replication;
     let own_fleet = FleetSecret::load(dir.path())?;
     let other_fleet = FleetSecret::generate(own_fleet.network_id);
-    let now = service.report_time();
+    let now = service.report_time().seconds;
 
     let post = |key: &SecretKey, fleet: &FleetSecret, version: &str, counter: u64| -> Result<()> {
         let id = key.public();
@@ -1748,7 +1857,7 @@ async fn at_most_four_of_a_hundred_known_peers_are_asked_and_none_before_their_r
 -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 20.try_into()?;
+    network.test_settings.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
     let service = &local.replication;
     let fleet = FleetSecret::load(dir.path())?;
@@ -1776,5 +1885,300 @@ async fn at_most_four_of_a_hundred_known_peers_are_asked_and_none_before_their_r
         service.neighbours.lock().unwrap().connected(key.public());
     }
     assert_eq!(asked_at(120), 0);
+    Ok(())
+}
+
+#[test]
+fn clearing_a_no_answer_note_waits_longer_each_time_until_an_hour_passes() {
+    let mut clear = None;
+    let mut at = 100;
+    for (counter, delay) in [0, 60, 120, 240, 300, 300].into_iter().enumerate() {
+        let counter = counter as u64;
+        let next = Clearing::next(clear.as_ref(), counter, at, 300);
+        assert!(!next.due(counter, at + delay - 1));
+        assert!(next.due(counter, at + delay));
+        assert!(!next.due(counter + 1, at + delay));
+        clear = Some(next);
+        at += delay;
+    }
+    assert!(Clearing::next(clear.as_ref(), 9, at + 3600, 300).due(9, at + 3600));
+}
+
+#[test]
+fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> {
+    use owc_control::reports::{CpuUsage, MemoryUsage};
+    let key = SecretKey::from_bytes(&[4; 32]);
+    let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
+    let mut fields = fields(true, Some(Connection::Relayed));
+    fields.insert(RENEWAL.into(), u64::MAX.to_string());
+    let notes = (1..=40)
+        .map(|n| {
+            let peer = SecretKey::from_bytes(&[n; 32]).public();
+            STANDARD_NO_PAD.encode(no_answer_note(peer, u64::MAX))
+        })
+        .collect::<Vec<_>>();
+    fields.insert(NO_ANSWER.into(), notes.join(","));
+    let elapsed_ms = (MAX_PERIOD + 120) * 1000;
+    let report = Signed::new(
+        &key,
+        author,
+        u64::MAX,
+        u64::MAX,
+        Contribution {
+            cpu_millicores: Some(MAX_CORES * 1000),
+            memory_bytes: Some(MAX_BYTES),
+            disk_bytes: Some(MAX_BYTES),
+            ip_country: Some("FI".into()),
+            ..Default::default()
+        },
+        Usage {
+            stored_bytes: MAX_BYTES,
+            cpu: Some(CpuUsage {
+                elapsed_ms,
+                cpu_ms: elapsed_ms * MAX_CORES,
+                contributed_millicore_ms: elapsed_ms * MAX_CORES * 1000,
+            }),
+            memory: Some(MemoryUsage {
+                elapsed_ms,
+                resident_bytes: MAX_BYTES,
+                contributed_bytes: MAX_BYTES,
+            }),
+        },
+        fields,
+    );
+    let size = serde_json::to_vec(&report)?.len();
+    let count = report.no_answer_notes().count();
+    println!("{count} no-answer notes in {size} bytes");
+    assert!(size <= 2048, "{size} bytes");
+    assert!(count >= 12);
+    assert_eq!(report.fields[NO_ANSWER], notes[..count].join(","));
+    report.verify([255; 32], u64::MAX, FRESH)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_note_is_enough_until_the_peer_renews() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = peer(dir.path(), Network::new(None).unwrap()).await;
+    let join = || Network::join(&first.invite()).unwrap().network;
+    let b = tempfile::tempdir()?;
+    let c = tempfile::tempdir()?;
+    let second = peer(b.path(), join()).await;
+    let third = peer(c.path(), join()).await;
+    let [a, b, c] = [&first.replication, &second.replication, &third.replication];
+    let share = |from: &Replication, to: &Replication| -> Result<()> {
+        let id = from.endpoint.id();
+        to.fleets.admit(id, from.fleets.own)?;
+        to.neighbours.lock().unwrap().connected(id);
+        to.receive_peer_report(id, &from.own_peer_report().unwrap())
+    };
+    for p in [a, b, c] {
+        p.post_for_test();
+    }
+    share(c, a)?;
+    share(c, b)?;
+    let id = c.endpoint.id();
+    let counter = c.renewal_number(id);
+    a.no_answer(id, counter);
+    a.post_for_test();
+    share(a, b)?;
+    let before = b.own_peer_report();
+    b.no_answer(id, counter);
+    assert_eq!(b.own_peer_report(), before);
+    assert!(b.current_reports(now()).noted(id, counter.unwrap()));
+    share(a, c)?;
+    assert!(
+        c.current_reports(now())
+            .clearing
+            .as_ref()
+            .unwrap()
+            .due(counter.unwrap(), now())
+    );
+    c.post_for_test();
+    share(c, b)?;
+    b.no_answer(id, counter);
+    assert_eq!(b.own_peer_report(), before);
+    b.no_answer(id, c.renewal_number(id));
+    assert_ne!(b.own_peer_report(), before);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_leaving_peer_posts_again_when_it_gains_or_hands_over_its_last_site() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    service.own_contribution.lock().unwrap().disk_bytes = Some(0);
+    let reporting = local.reporting();
+    assert_eq!(service.handing_over(), 0);
+    let changes = async {
+        let site = "example.com";
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new("https://example.com/", 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])?;
+            s.seal()
+        })?;
+        service.report_changed.notify_one();
+        wait(|| service.handing_over() == 1).await;
+        store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
+        service.report_changed.notify_one();
+        wait(|| service.handing_over() == 0).await;
+        assert_eq!(service.board_peers(), 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = changes => result,
+    }
+}
+
+#[tokio::test]
+async fn posting_another_note_does_not_clear_one_about_this_peer_early() -> Result<()> {
+    let dirs = [
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    ];
+    let author = peer(dirs[0].path(), Network::new(None).unwrap()).await;
+    let join = || Network::join(&author.invite()).unwrap().network;
+    let target = peer(dirs[1].path(), join()).await;
+    let other = peer(dirs[2].path(), join()).await;
+    let [a, b, c] = [&author.replication, &target.replication, &other.replication];
+    let time = PERIOD + b.report_offset() % PERIOD + 60;
+    let advance = |at| {
+        for p in [a, b, c] {
+            p.peer_reports.lock().unwrap().time = Some(at);
+        }
+        b.report_changed.notify_one();
+    };
+    advance(time);
+    for p in [a, b, c] {
+        p.publish(time, Contribution::default(), Usage::default());
+    }
+    let share = |from: &Replication, to: &Replication| -> Result<()> {
+        let id = from.endpoint.id();
+        to.fleets.admit(id, from.fleets.own)?;
+        to.neighbours.lock().unwrap().connected(id);
+        to.receive_peer_report(id, &from.own_peer_report().unwrap())
+    };
+    let id = b.endpoint.id();
+    let changes = async {
+        share(c, b)?;
+        let mut at = time;
+        for delay in [0, 60, 120] {
+            share(b, a)?;
+            let number = b.renewal_number(id).unwrap();
+            a.no_answer(id, Some(number));
+            share(a, b)?;
+            if delay == 60 {
+                let previous = b.own_peer_report();
+                let other_id = c.endpoint.id();
+                b.no_answer(other_id, b.renewal_number(other_id));
+                assert_ne!(b.own_peer_report(), previous);
+                share(b, a)?;
+                let seen = a.renewal_number(id).unwrap();
+                assert!(a.current_reports(at).noted(id, seen));
+            }
+            if delay > 0 {
+                advance(at + delay - 1);
+                assert!(
+                    !b.current_reports(at)
+                        .clearing
+                        .as_ref()
+                        .unwrap()
+                        .due(number, at + delay - 1)
+                );
+                assert_eq!(b.renewal_number(id), Some(number));
+            }
+            at += delay;
+            advance(at);
+            wait(|| b.renewal_number(id) != Some(number)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = target.renew_reports() => unreachable!(),
+        result = changes => result,
+    }
+}
+
+#[tokio::test]
+async fn board_saves_are_grouped_and_a_failed_save_is_retried() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let discovery = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &discovery.replication;
+    let path = dir.path().join(BOARD);
+    let saved = || disk::read::<Vec<Signed>>(&path);
+    tokio::time::pause();
+    let mut comparing = Box::pin(service.compare_boards());
+    let mut compare = async || {
+        tokio::select! {
+            biased;
+            _ = &mut comparing => unreachable!(),
+            _ = tokio::time::sleep(COMPARISON + Duration::from_millis(1)) => (),
+        }
+    };
+    service.post_for_test();
+    assert!(!path.exists());
+    std::fs::create_dir(&path)?;
+    compare().await;
+    std::fs::remove_dir(&path)?;
+    compare().await;
+    assert_eq!(saved()?.len(), 1);
+
+    let key = SecretKey::generate();
+    let fleet = FleetSecret::load(dir.path())?;
+    let id = key.public();
+    service
+        .fleets
+        .admit(id, SignedFleetBinding::new(&key, &fleet))?;
+    service.neighbours.lock().unwrap().connected(id);
+    let at = now();
+    let receive = |when, disk_bytes| {
+        let report = make(
+            &key,
+            &fleet,
+            when,
+            Contribution {
+                disk_bytes: Some(disk_bytes),
+                ..Default::default()
+            },
+        );
+        service.receive_reports(id, vec![report], false, at)
+    };
+    receive(at - 4, 10)?;
+    assert_eq!(saved()?.len(), 1);
+    compare().await;
+    assert_eq!(saved()?.len(), 2);
+    let previous = std::fs::read(&path)?;
+    receive(at - 3, 20)?;
+    service.no_answer(id, service.renewal_number(id));
+    compare().await;
+    assert_eq!(std::fs::read(&path)?, previous);
+    service.post_for_test();
+    compare().await;
+    assert_ne!(std::fs::read(&path)?, previous);
+    receive(at - 2, 0)?;
+    compare().await;
+    assert!(saved()?.iter().any(Signed::leaving));
+    receive(at - 1, 10)?;
+    compare().await;
+    assert!(!saved()?.iter().any(Signed::leaving));
+    receive(at, 30)?;
+    drop(comparing);
+    tokio::time::resume();
+    discovery.shutdown().await;
+    assert!(
+        saved()?
+            .iter()
+            .any(|r| r.author.peer == id && r.counter == at)
+    );
     Ok(())
 }

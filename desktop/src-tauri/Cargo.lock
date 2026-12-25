@@ -2992,6 +2992,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3310,14 +3322,14 @@ dependencies = [
 
 [[package]]
 name = "owc-address"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-ai"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "agent-client-protocol",
  "owc-control",
@@ -3329,19 +3341,20 @@ dependencies = [
 
 [[package]]
 name = "owc-body"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "flate2",
 ]
 
 [[package]]
 name = "owc-browser"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "anyhow",
  "chromiumoxide",
  "flate2",
  "futures",
+ "httpdate",
  "owc-address",
  "png",
  "reqwest",
@@ -3356,9 +3369,10 @@ dependencies = [
 
 [[package]]
 name = "owc-control"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "minicbor",
+ "nix",
  "serde",
  "serde_json",
  "tokio",
@@ -3366,7 +3380,7 @@ dependencies = [
 
 [[package]]
 name = "owc-crawl"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "anyhow",
  "blake3",
@@ -3387,7 +3401,7 @@ dependencies = [
 
 [[package]]
 name = "owc-desktop"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "blake3",
  "owc-ai",
@@ -3407,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "owc-fetcher"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "bytes",
  "html5ever",
@@ -3426,11 +3440,11 @@ dependencies = [
 
 [[package]]
 name = "owc-flagger"
-version = "0.1.29"
+version = "0.1.30"
 
 [[package]]
 name = "owc-keys"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "iroh-base",
  "serde",
@@ -3439,7 +3453,7 @@ dependencies = [
 
 [[package]]
 name = "owc-parse"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "encoding_rs",
  "html5ever",
@@ -3449,14 +3463,14 @@ dependencies = [
 
 [[package]]
 name = "owc-ranking"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "blake3",
 ]
 
 [[package]]
 name = "owc-store"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
@@ -3489,7 +3503,7 @@ dependencies = [
 
 [[package]]
 name = "owc-update"
-version = "0.1.29"
+version = "0.1.30"
 dependencies = [
  "anyhow",
  "flate2",

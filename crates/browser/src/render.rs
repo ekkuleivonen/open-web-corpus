@@ -893,7 +893,7 @@ async fn eval_bounded<T: serde::de::DeserializeOwned>(page: &Page, expression: &
     Ok(result.into_value()?)
 }
 
-fn parse_cdp_headers(
+pub(super) fn parse_cdp_headers(
     headers: &chromiumoxide::cdp::browser_protocol::network::Headers,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -1400,6 +1400,66 @@ async fn run_page_render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_browsers_own_transfers_do_not_count_towards_a_page() -> Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut lines = BufReader::new(&mut stream).lines();
+                    let request = lines.next_line().await?.unwrap_or_default();
+                    while lines
+                        .next_line()
+                        .await?
+                        .is_some_and(|line| !line.is_empty())
+                    {}
+                    let size = if request.starts_with("GET /browser ") {
+                        64 * 1024
+                    } else {
+                        2048
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n{}",
+                        "x".repeat(size)
+                    );
+                    stream.write_all(response.as_bytes()).await
+                });
+            }
+        });
+        let folder = tempfile::tempdir()?;
+        let runner = BrowserRunner::new(
+            Browsers::new(folder.path()),
+            RenderPolicy {
+                address_policy: AddressPolicy::custom(move |target| target == addr),
+                max_transfer_bytes: 16 * 1024,
+                ..Default::default()
+            },
+        );
+        let lease = runner.acquire().await?;
+        let page = lease
+            .instance
+            .browser
+            .read()
+            .await
+            .new_page("about:blank")
+            .await?;
+        page.goto(format!("http://{addr}/browser")).await?;
+        let own = lease.instance.proxy.bytes_transferred();
+        page.close().await?;
+        let rendered = runner.render(&format!("http://{addr}/page")).await?;
+        drop(lease);
+        runner.shutdown().await;
+        server.abort();
+        assert!(own >= 64 * 1024, "{own}");
+        assert_eq!(rendered.visible_text.len(), 2048);
+        assert!(!rendered.transfer_capped);
+        assert!((2048..16 * 1024).contains(&rendered.bytes_transferred));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn render_rejects_non_http_schemes_and_credentials() {

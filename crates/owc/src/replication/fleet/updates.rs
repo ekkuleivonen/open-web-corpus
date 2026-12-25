@@ -1,10 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Result, ensure};
-use iroh::EndpointId;
+use iroh::{EndpointId, endpoint::ConnectionError};
 use tokio::{
     sync::watch,
-    time::{Instant, sleep, timeout_at},
+    time::{Instant, sleep, timeout, timeout_at},
 };
 
 use super::{BATCH, FleetUpdate, Fleets};
@@ -29,7 +29,26 @@ pub(super) struct Cursor {
     removals: usize,
 }
 
+const TELL: Duration = Duration::from_secs(2);
+
 impl Fleets {
+    pub(in crate::replication) async fn announce_removal(&self) -> Result<bool> {
+        let neighbour = self
+            .state
+            .lock()
+            .unwrap()
+            .connections
+            .iter()
+            .filter_map(|c| c.upgrade())
+            .find(|c| c.alpn() == super::GOSSIP_ALPN && c.close_reason().is_none());
+        self.remove(self.own.peer)?;
+        let Some(conn) = neighbour else {
+            return Ok(false);
+        };
+        Ok(matches!(timeout(TELL, conn.closed()).await,
+            Ok(ConnectionError::ApplicationClosed(close)) if close.reason == b"removed peer ID"[..]))
+    }
+
     pub(super) fn next_batch(
         &self,
         neighbour: EndpointId,

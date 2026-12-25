@@ -18,6 +18,27 @@ struct Peer {
     dir: TempDir,
 }
 
+fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
+    peer.service.post_for_test();
+    share_report(peer, reader)
+}
+
+fn share_report(peer: &Peer, reader: &Peer) -> Result<()> {
+    reader
+        .service
+        .fleets
+        .admit(peer.id(), peer.service.fleets.own)?;
+    reader
+        .service
+        .neighbours
+        .lock()
+        .unwrap()
+        .connected(peer.id());
+    reader
+        .service
+        .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())
+}
+
 async fn with_board(
     peer: Peer,
     board: &[EndpointId],
@@ -33,6 +54,7 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
     board
         .iter()
         .map(|id| owc_ranking::Offer {
+            no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,
@@ -81,6 +103,8 @@ impl Peer {
         lookup.set_endpoint_info(endpoint.addr());
         let service =
             Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
+        service.clock.lock().unwrap().checked(0);
+        service.expire_reports();
         service.set_browser_check(owc_control::BrowserCheck {
             page: Some("http://127.0.0.1/".into()),
             ..service.browser_check()
@@ -126,6 +150,7 @@ impl Peer {
     async fn restart(self, network: &Network, lookup: &MemoryLookup) -> Self {
         let key = self.service.endpoint.secret_key().clone();
         self.router.shutdown().await.unwrap();
+        self.service.save_board(true);
         Self::open(network, lookup, self.dir, key).await
     }
 }

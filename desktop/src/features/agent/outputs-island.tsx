@@ -16,7 +16,8 @@ import { useEffect, useRef, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
-import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
+import { crawlCounts, crawlLabel } from "@/features/crawls/history";
+import { crawlStatusQueryKey, isCrawlActiveStatus, resumeTitle } from "@/features/agent/crawl-watch";
 import type { AgentOutputs, OutputCrawlEntry } from "@/features/agent/state";
 import type { VisualKind } from "@/features/agent/visual-spec";
 import { control, type Scope } from "@/lib/control";
@@ -55,18 +56,15 @@ function CrawlOutputRow({
   const statusQuery = useQuery({
     queryKey: crawlStatusQueryKey(scope, entry.crawlKey ?? ""),
     queryFn: () => control.crawlStatus(scope, entry.crawlKey!),
-    enabled: Boolean(entry.crawlKey && entry.state === "accepted"),
-    networkMode: "always",
-    retry: false,
-    refetchInterval: false,
+    enabled: false,
   });
 
-  const live = statusQuery.data;
+  const live = statusQuery.data === "statusLost" ? null : statusQuery.data;
   const isActive =
-    entry.state === "accepted" && (live !== undefined ? isCrawlActiveStatus(live) : true);
+    entry.state === "accepted" && (live === undefined || (live !== null && isCrawlActiveStatus(live)));
   const label = entry.crawlKey ?? entry.pattern;
   const canToggleWatch =
-    isActive && Boolean(entry.crawlKey) && (entry.watch === "watching" || entry.watch === "off");
+    isActive && Boolean(entry.crawlKey) && entry.watch !== "none";
   const watching = entry.watch === "watching";
 
   let tone: "info" | "success" | "error" = "info";
@@ -75,24 +73,21 @@ function CrawlOutputRow({
   if (entry.state === "failed") {
     tone = "error";
     metaText = "Failed";
+  } else if (entry.state === "statusLost") {
+    tone = "error";
+    metaText = entry.message ?? "Status lost";
+  } else if (entry.state === "gone") {
+    tone = "error";
+    metaText = entry.message ?? "No computer has this crawl any more.";
   } else if (live) {
-    if (isCrawlActiveStatus(live)) {
-      tone = "info";
-      const progress =
-        entry.limit !== null
-          ? `${formatNumber(live.places)} / ${formatNumber(entry.limit)}`
-          : `${formatNumber(live.captures)} captured`;
-      metaText = live.awaiting_indexing > 0 ? `${progress} · ${formatNumber(live.awaiting_indexing)} idx` : progress;
-    } else {
-      tone = "success";
-      metaText = `${formatNumber(live.ready_captures)} indexed`;
-    }
+    tone = isCrawlActiveStatus(live) ? "info" : "success";
+    metaText = `${crawlLabel(live)} · ${crawlCounts(live, statusQuery.isError)}`;
   } else if (entry.state === "finished") {
     tone = "success";
     metaText =
       entry.captured !== null && entry.captured !== undefined
-        ? `${formatNumber(entry.captured)} captured`
-        : "Finished";
+        ? `${entry.capped ? "Limit reached" : "Finished"} · ${formatNumber(entry.captured)} collected · ${formatNumber(entry.captured)} ready to query`
+        : entry.message ?? "Finished";
   } else {
     tone = "info";
     metaText = "Collecting";
@@ -119,7 +114,7 @@ function CrawlOutputRow({
           {entry.state !== "failed" && (live || (entry.state === "finished" && entry.captured !== null && entry.captured !== undefined)) && (
             <CrawlTileMeter
               indexed={live ? live.ready_captures : (entry.captured ?? 0)}
-              awaiting={live ? live.awaiting_indexing : 0}
+              awaiting={live ? live.captures - live.ready_captures : 0}
               captured={live ? live.captures : (entry.captured ?? 0)}
               places={live?.places}
               limit={live?.limit ?? entry.limit}
@@ -136,7 +131,7 @@ function CrawlOutputRow({
                 tone === "success" ? "bg-success" : tone === "error" ? "bg-destructive" : "bg-info"
               }`}
             />
-            <span className="truncate">{metaText}</span>
+            <span className="wrap-anywhere">{metaText}</span>
           </span>
         </span>
       </button>
@@ -148,16 +143,8 @@ function CrawlOutputRow({
             size="icon-xs"
             variant="ghost"
             aria-pressed={watching}
-            aria-label={
-              watching
-                ? `Stop watching crawl ${label}`
-                : `Watch crawl ${label} and wake agent when finished`
-            }
-            title={
-              watching
-                ? "Watching — wakes agent when indexed (click to stop)"
-                : "Not watching — click to wake agent when indexed"
-            }
+            aria-label={`Resume when done for ${label}`}
+            title={resumeTitle(watching)}
             onClick={onToggleWatch}
             className={
               watching

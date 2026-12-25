@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { formatDataType, quoteIdentifier } from "@/lib/sql";
 import type {
   AppUpdateStatus,
@@ -23,7 +24,6 @@ import type {
   PeerEntry,
   NetworkStatus,
   NetworkView,
-  FleetCrawl,
   CrawlStatus,
   NewCrawl,
   BadPattern,
@@ -181,7 +181,9 @@ export const control = {
     choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace } }),
   quickStart: (generation: number) => choices("quick_start", { generation }),
   reviewDelete: () => workspace<DeleteReview | null>("review_delete"),
-  deletePeer: (fingerprint: string) => choices("delete_peer", { fingerprint, generation }),
+  deletePeer: (fingerprint: string, discard: boolean) => choices("delete_peer", { fingerprint, discard, generation }),
+  cancelRemoval: (id: string) => emit(`cancel-removal-${id}`),
+  suggestedNetworkName: () => invoke<string | null>("suggested_network_name"),
   networkInvitation: () => workspace<string>("network_invitation"),
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target) => choices("select_connection", { target, generation }),
@@ -193,9 +195,8 @@ export const control = {
   tables,
   sql,
   query,
-  listCrawls: (scope: Scope) => invoke<FleetCrawl[]>("list_crawls", { ...scope }),
-  crawlStatus: (scope: Scope, key: string) => invoke<CrawlStatus>("crawl_status", { ...scope, key }),
-  watchCrawl: (scope: Scope, key: string) => invoke<CrawlStatus>("watch_crawl", { ...scope, key }),
+  listCrawls: (scope: Scope) => invoke<CrawlStatus[]>("list_crawls", { ...scope }),
+  crawlStatus: (scope: Scope, key: string) => invoke<CrawlStatus | null | "statusLost">("crawl_status", { ...scope, key }),
   checkPattern: (pattern: string) => invoke<BadPattern | null>("check_pattern", { pattern }),
   crawlChoices: (start: string) => invoke<CrawlChoice[]>("crawl_choices", { start }),
   patternStart: (pattern: string) => invoke<string | null>("pattern_start", { pattern }),

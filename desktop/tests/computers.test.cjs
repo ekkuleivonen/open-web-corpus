@@ -46,7 +46,8 @@ async function mount(t, choices, overrides = {}) {
     { ...quiet, ...Object.fromEntries(Object.entries(overrides).map(([name, next]) => [name, record(name, next)])) },
     { get: (known, name) => known[name] ?? record(name) },
   );
-  const session = { autoOpen: loader({})("@/lib/store").createStore(true) };
+  const { createStore } = loader({})("@/lib/store");
+  const session = { autoOpen: createStore(true), inviting: createStore(false) };
   const modules = {
     "./resizable": {},
     "@/app/session": session,
@@ -149,6 +150,44 @@ async function adding(t, overrides, props = {}) {
   return ui;
 }
 
+test("the first invitation uses the chosen name and shows who will see it", async (t) => {
+  const ui = await mount(t, { generation: 7, selected: here, saved: [saved(here)] }, {
+    suggestedNetworkName: () => "Alice’s network",
+    reviewSetup: () => ({ fingerprint: "reviewed" }),
+    finishSetup: () => added,
+  });
+  const { InviteDialog } = ui.load("@/features/network/invitations");
+  ui.session.inviting.set(true);
+  await ui.render(createElement(InviteDialog, { alone: true, generation: 7 }));
+  const field = document.querySelector("input");
+  assert.equal(field.value, "Alice’s network");
+  assert.match(ui.text(), /People you invite will see/);
+  assert.deepEqual(ui.calls.map(([name]) => name), ["suggestedNetworkName"]);
+  await ui.type(field, "Nordic news");
+  await ui.submit();
+  const input = { source: { create: "Nordic news" } };
+  assert.deepEqual(ui.calls.slice(-2), [["reviewSetup", input], ["finishSetup", input, "reviewed", {}, false, 7]]);
+});
+
+test("adding a computer from solo mode needs a visible, editable network name", async (t) => {
+  for (const suggestion of ["Alice’s network", ""]) {
+    const check = review({ suggestedName: suggestion });
+    const ui = await adding(t, {
+      signIn: () => ({ state: "ready" }),
+      reviewComputer: () => check,
+      addComputer: () => added,
+    });
+    const field = document.querySelector("input");
+    assert.equal(field.value, suggestion);
+    assert.match(ui.text(), /People you invite will see/);
+    assert.equal(ui.button("Add").disabled, !suggestion);
+    assert.equal(ui.calls.some(([name]) => name === "addComputer"), false);
+    await ui.type(field, "Nordic news");
+    await ui.click("Add");
+    assert.deepEqual(ui.calls.at(-1), ["addComputer", "studio", { ...check, networkName: "Nordic news" }, null]);
+  }
+});
+
 test("a new computer is trusted and signed in to by the person, and added only after a last look", async (t) => {
   const answers = [
     { state: "trust", key: "SHA256:abc" },
@@ -207,6 +246,21 @@ const computer = (changes = {}) => ({
   name: "studio", ssh: "studio", peerId: "studio-id", state: "running", mine: true, here: false, pending: null, ...changes,
 });
 
+test("only this computer shows the connected peer’s live memory for fetching", async (t) => {
+  const ui = await mount(t, added);
+  const { ComputerDialog } = ui.load("@/features/computers/details");
+  const fetchMemory = { availableBytes: (768 << 20) - 1, neededBytes: 768 << 20, enough: false };
+  const show = (here) => ui.render(createElement(ComputerDialog, {
+    computer: computer({ here }),
+    status: { peer: { fetchMemory } },
+    close() {},
+  }));
+  await show(true);
+  assert.match(ui.text(), /FetchingWaiting for memory \(768 MiB needed, 767 MiB offered\)/);
+  await show(false);
+  assert.doesNotMatch(ui.text(), /Waiting for memory/);
+});
+
 async function removing(t, changes, overrides = {}) {
   const ui = await mount(t, added, overrides);
   const { RemoveComputer } = ui.load("@/features/computers/details");
@@ -219,12 +273,16 @@ async function removing(t, changes, overrides = {}) {
 test("pages without another copy are deleted only after a second yes", async (t) => {
   const ui = await removing(t, {}, {
     removeComputer: (_peer, _ssh, discard) => {
-      if (!discard) throw "Pages have no other copy yet. Add --discard to delete them.";
+      if (!discard) throw "Pages from 1 site (news.test) have no confirmed copy elsewhere. Nothing was deleted. Add --discard to delete them.";
       return added;
     },
   });
   assert.deepEqual(ui.calls, [["removeComputer", "studio-id", "studio", false]]);
-  await ui.click("Remove anyway");
+  assert.match(ui.text(), /1 site \(news.test\)/);
+  assert.doesNotMatch(ui.text(), /--discard/);
+  await ui.click("Wait");
+  assert.deepEqual(ui.calls.at(-1), ["removeComputer", "studio-id", "studio", false]);
+  await ui.click("Delete anyway");
   assert.deepEqual(ui.calls.at(-1), ["removeComputer", "studio-id", "studio", true]);
 });
 
@@ -256,4 +314,50 @@ test("a computer that was off moves by itself once it answers, and stays waiting
     ["reviewComputer", "studio"],
     ["addComputer", "studio", review({ direction: "ask" }), "mine"],
   ]);
+});
+
+test("a stopped peer with an interrupted deletion waits for a fresh decision", async (t) => {
+  const choices = { generation: 7, selected: here, saved: [saved(here)] };
+  const interrupted = "This peer was being deleted when OWC stopped. To keep a restored copy, remove /peer/deleting. It holds 1 standard WARC file.";
+  const ui = await mount(t, choices, {
+    reviewDelete: () => ({ interrupted, fingerprint: "marked" }),
+  });
+  await ui.page("local-stopped");
+  assert.match(ui.text(), /restored copy.*1 standard WARC file/);
+  assert.deepEqual(ui.calls.map(([action]) => action), ["reviewDelete"]);
+  assert.ok(!ui.button("Start it"));
+  await ui.click("Finish deleting");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "marked", false]);
+});
+
+test("this computer hands over to another fleet before deletion and shows the sites at risk", async (t) => {
+  const choices = { generation: 7, selected: here, saved: [saved(here)] };
+  const ui = await mount(t, choices, {
+    deletePeer: (_fingerprint, discard) => {
+      if (!discard) throw "The only copies of pages from 21 sites (news.test and 20 more) are in /saved. Nothing was deleted. Add --discard to delete them.";
+      return choices;
+    },
+  });
+  const { DeletePeer } = ui.load("@/features/network/setup");
+  await ui.render(createElement(DeletePeer, { close() {} }));
+  assert.match(ui.text(), /crawls and saved views/);
+  await ui.click("Delete peer");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "reviewed", false]);
+  assert.match(ui.text(), /21 sites .*news.test and 20 more.*\/saved/);
+  assert.doesNotMatch(ui.text(), /--discard/);
+  await ui.click("Wait");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "reviewed", false]);
+  await ui.click("Delete anyway");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "reviewed", true]);
+});
+
+test("cancelling while pages are being copied stops the removal command", async (t) => {
+  let stop;
+  const ui = await removing(t, {}, {
+    removeComputer: () => new Promise((_, reject) => { stop = reject; }),
+    cancelRemoval: () => stop("Cancelled."),
+  });
+  await ui.click("Cancel");
+  assert.deepEqual(ui.calls.at(-1), ["cancelRemoval", "studio-id"]);
+  assert.ok(ui.button("Remove"));
 });

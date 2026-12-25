@@ -26,7 +26,7 @@ owc --data "$owc_data" status
 
 Review the recommended [contribution](glossary.md) to Nordic news. Choose **Edit contribution** in the menu to adjust CPU in cores or memory and storage in GiB, **Restore recommendations** to reset custom limits, or **Start peer** to confirm and start. Until you confirm, you can choose **Cancel** without creating a peer.
 
-In `status`, look for three different IDs (network, fleet and peer — add `--full` for full 64-character IDs), `Status: running`, `Complete: yes`, `no neighbours yet` and your CPU, memory and storage contribution. `Complete: yes` means the peer’s [browser](running-a-peer.md#the-browser-and-a-complete-peer) has rendered a page. On the first start the peer downloads the browser, about 130 MB, so this can take a minute. Until then `owc sql` and `owc crawl` wait or are refused. **no neighbours yet (looking for other peers)** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. An `unknown` reading (`null` in `--json`) means unknown, not zero. The peer runs in the background after the terminal closes. It needs a positive contribution of CPU, memory and storage. If it can’t read its [contribution settings](running-a-peer.md#limit-your-contribution) or a limit is zero, it won’t start, or stops if already running.
+In `status`, look for three different IDs (network, fleet and peer — add `--full` for full 64-character IDs), `Status: running`, `Complete: yes`, `no neighbours yet` and your CPU, memory and storage contribution. `Complete: yes` means the peer’s [browser](running-a-peer.md#the-browser-and-a-complete-peer) has rendered a page. Check **Fetching** to see whether it has enough [memory to fetch](running-a-peer.md#the-browser-and-a-complete-peer) a page now. On the first start the peer downloads the browser, about 130 MB, so this can take a minute. Until then `owc sql` and `owc crawl` wait or are refused. **no neighbours yet (looking for other peers)** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. An `unknown` reading (`null` in `--json`) means unknown, not zero. The peer runs in the background after the terminal closes. It needs a positive contribution of CPU, memory and storage. If it can’t read its [contribution settings](running-a-peer.md#limit-your-contribution) or a limit is zero, it won’t start, or stops if already running.
 
 If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 
@@ -42,9 +42,9 @@ owc --data "$owc_data" crawl 'https://example.com/*' --limit 3
 
 The [pattern](glossary.md#crawling) `https://example.com/*` follows links on `example.com`. Keep the quotes so your shell leaves `*` alone. If the pattern is wrong, `owc crawl` explains why and suggests fixes before it contacts the peer.
 
-If you’re using the desktop app instead, open [Crawls → New crawl](running-a-peer.md#start-a-crawl). Enter `https://example.com/` in **Start at**, choose the first **All of example.com**, the one that leaves out subdomains, set **Capture limit** to `3` and choose **Request crawl**. The crawl list opens when the dispatcher saves the crawl. You don’t have to wait for it to finish.
+If you’re using the desktop app instead, open [Crawls → New crawl](running-a-peer.md#start-a-crawl). Enter `https://example.com/` in **Start at**, choose the first **All of example.com**, the one that leaves out subdomains, set **Capture limit** to `3` and choose **Request crawl**. When the dispatcher saves the crawl, **Crawls** opens. Watch **Collected** and **Ready to query** rise as the peer works.
 
-The command prints requests and a final summary. The summary counts confirmed captures, not backups. Check the coverage below each SQL answer to see how many archived captures are ready. The limit is a target. A crawl can run out of matching links sooner. During a network split two dispatchers can go over the limit. [Check the saved crawl](running-a-peer.md#find-a-saved-crawl) to see by how much and which holders answered.
+The command prints requests and a final summary. The summary counts confirmed captures, not backups. Check the coverage below each SQL answer to see how many archived captures are ready. The limit is a target. A crawl can run out of matching links sooner. During a network split two dispatchers can go over the limit. Use `owc --data "$owc_data" crawl list` to [check the saved crawl](running-a-peer.md#find-a-saved-crawl) and see how many of its captures are ready to query.
 
 Use a public HTTP or HTTPS address. A peer can accept a crawl for localhost or a private network address, but the fetcher refuses to visit it and records a `refused` capture.
 
@@ -68,7 +68,7 @@ owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
 
-These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples ask every peer with a positive Index weight on its board. On a network of one, your own peer is the ranked holder. If the board names no holder, the question fails. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
+These examples also work without naming a site. `SHOW TABLES` and `DESCRIBE` stay on the peer you ask. The other examples expect a reply from every peer with a positive Index weight on the board. A peer with a [no-answer note](glossary.md) still counts even when the ranking leaves it out of this request. On a network of one, your own peer is the ranked holder. If the board names no holder, the question fails. Check [how many peers answered](running-a-peer.md#ask-from-any-peer) before interpreting the rows.
 
 The [schema](schema.md) explains the tables and columns. Queries are read-only. Their limits are half the memory the peer may use, two minutes and 80 MiB of answer; a query that exceeds a limit fails. See [running a peer](running-a-peer.md#use-the-command-line) for common commands.
 
@@ -84,7 +84,9 @@ Stopping keeps the key and captures. Run `owc --data "$owc_data" peer start` to 
 
 On first launch, the desktop app starts a local peer in [solo mode](glossary.md) in the default folder (`~/.local/share/owc`) so you can crawl, browse, query and save views without joining a network first. To work with others, choose **Join a network** in the status bar. [Your pages and saved views come along](running-a-peer.md#move-to-another-network). From the command line, run `owc network create --solo` for solo mode, `owc network create` to start a network (or promote a solo peer in place) and `owc peer start` to resume a stopped peer. Neither copies a separate `--data` trial folder’s key or captures.
 
-- To invite **another person**, open **Network** and choose **Invite someone → Copy invitation**, or use `owc network invite`. Send the invitation to someone you trust. They’ll get their own fleet.
+If inviting someone or adding a computer starts a network, OWC suggests a name from your account on this computer. Choose the name before you confirm. People you invite will see it and you can’t rename the network later.
+
+- To invite **another person**, open **Network** and choose **Invite someone → Copy invitation**, or use `owc network invite`. The command needs a network first. If you’re in solo mode, run `owc network create` to start one with your existing pages. Send the invitation to someone you trust. They’ll get their own fleet.
 - To add **your own computer**, open the menu at the bottom right and choose **Add a computer…**, or use `owc fleet add user@computer`. OWC installs itself there over SSH. See [add my computer](running-a-peer.md#add-my-computer) for Macs and computers without SSH.
 
 Check `owc status` on both computers: the network ID should match, the peer IDs should differ and only your own peers should share a fleet ID. See [running a peer](running-a-peer.md#invite-another-computer) for privacy, limits and troubleshooting.

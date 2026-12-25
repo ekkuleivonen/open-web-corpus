@@ -174,7 +174,9 @@ fn text_never_gets_ahead_of_the_tables_and_carries_on_where_it_stopped() {
         Builder::new(dir.path().into(), Readers::new(), ParseLimits::default()).unwrap();
     let segment = Segment::from_key(SITE);
     let mut batch = Batch::default();
-    builder.gather(&segment, &mut batch, &running()).unwrap();
+    builder
+        .gather(&segment, &mut batch, &running(), &mut |e| panic!("{e}"))
+        .unwrap();
     let read: Vec<_> = batch
         .rows
         .iter()
@@ -332,4 +334,83 @@ fn the_check_covers_files_merged_since_the_index_was_last_opened() {
     bytes[0] ^= 1;
     fs::write(file, bytes).unwrap();
     assert!(readers.check_text().is_err());
+}
+
+#[test]
+fn new_pages_of_a_damaged_site_get_rows_and_search_results_without_repeated_work() {
+    for (tables, text) in [(true, true), (false, false), (true, false)] {
+        let dir = crate::test_peer::folder().unwrap();
+        let mut store = Store::open(dir.path()).unwrap();
+        capture(&mut store, "old", 1, |_| ());
+        let file = store.seal().unwrap().unwrap();
+        drop(store);
+        if tables {
+            build_missing_rows(dir.path(), &running()).unwrap();
+        }
+        if text {
+            build_missing_text(dir.path(), &Readers::new(), &running()).unwrap();
+        }
+        let mut bytes = fs::read(&file).unwrap();
+        bytes[0] ^= 1;
+        fs::write(&file, &bytes).unwrap();
+        let readers = Readers::new();
+        let mut store = Store::open(dir.path()).unwrap();
+        store.track_publications(readers.clone());
+        assert!(store.verify().is_err());
+        capture(&mut store, "new", 2, |_| ());
+        capture(&mut store, "more", 3, |_| ());
+        let failures = Arc::new(AtomicUsize::new(0));
+        let failed = failures.clone();
+        let rows = crate::RowsBuilder::start(dir.path().into(), readers.clone(), move |_| {
+            failed.fetch_add(1, Ordering::Relaxed);
+        });
+        let started = std::time::Instant::now();
+        while !rows.is_waiting() {
+            assert!(started.elapsed().as_secs() < 10);
+            thread::yield_now();
+        }
+        let segment = Segment::from_key(SITE);
+        let (view, _) = crate::ReadView::open(dir.path(), segment.clone(), None).unwrap();
+        assert_eq!(
+            view.ready,
+            2 + u64::from(tables),
+            "tables {tables}, text {text}"
+        );
+        assert_eq!(failures.load(Ordering::Relaxed), usize::from(!tables));
+        let mut builder =
+            Builder::new(dir.path().into(), readers.clone(), ParseLimits::default()).unwrap();
+        assert!(!builder.pass(&running(), &mut |_| {}).unwrap());
+        assert_eq!(found(&builder.text, "new"), urls(&["new"]));
+        assert_eq!(found(&builder.text, "more"), urls(&["more"]));
+        assert_eq!(
+            readers.enter().text_processed(&segment).unwrap(),
+            2 + u64::from(text)
+        );
+        drop(builder);
+        let mut builder =
+            Builder::new(dir.path().into(), readers.clone(), ParseLimits::default()).unwrap();
+        assert!(!builder.pass(&running(), &mut |_| {}).unwrap());
+        assert_eq!(found(&builder.text, "new"), urls(&["new"]));
+        assert!(store.damaged(SITE));
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_incomplete_site_listing_cannot_delete_search_entries() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    capture(&mut store, "saved", 1, |_| ());
+    drop(store);
+    build(dir.path());
+    let folder = dir.path().join("parts/-example.com");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+    let readers = Readers::new();
+    let result = build_missing_text(dir.path(), &readers, &running());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(result.is_err());
+    assert_eq!(pages(dir.path(), "words"), urls(&["saved"]));
+    assert!(!readers.damage.at(SITE));
 }

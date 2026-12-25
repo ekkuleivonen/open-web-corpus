@@ -13,6 +13,66 @@ async fn wait_for_slots(peer: &Peer, expected: usize) -> Result<()> {
 }
 
 #[tokio::test]
+async fn an_unacknowledged_request_keeps_the_connection_while_another_reply_arrives() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let b = Peer::new(&net, &MemoryLookup::new()).await;
+    post_to(&a, &b)?;
+    post_to(&b, &a)?;
+    let before = a.service.own_peer_report().unwrap();
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await?;
+    let addr = EndpointAddr::new(b.id()).with_ip_addr(socket.local_addr()?);
+    let blocked = AtomicBool::new(false);
+    let forward = async {
+        let client = a.service.endpoint.bound_sockets()[0];
+        let server = b.service.endpoint.bound_sockets()[0];
+        let mut packet = vec![0; 65535];
+        loop {
+            let (len, from) = socket.recv_from(&mut packet).await.unwrap();
+            if from == server {
+                socket.send_to(&packet[..len], client).await.unwrap();
+            } else if !blocked.load(Ordering::Relaxed) {
+                socket.send_to(&packet[..len], server).await.unwrap();
+            }
+        }
+    };
+    let work = async {
+        let gate = b.service.reply_gate.lock().await;
+        let mut first = std::pin::pin!(a.service.ask(addr, Request::Recommend));
+        tokio::select! {
+            _ = &mut first => panic!("recommendation did not wait"),
+            _ = b.service.reached_gate.notified() => {}
+        }
+        let conn = a.service.requests.pool.get_or_connect(b.id()).await?;
+        blocked.store(true, Ordering::Relaxed);
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        a.service
+            .requests
+            .send_request(&mut tx, &Request::CanAnswer(vec![]))
+            .await?;
+        let mut second = std::pin::pin!(a.service.wait_for_answer(
+            &conn,
+            &tx,
+            protocol::HANDSHAKE,
+            rx.read_to_end(256)
+        ));
+        assert!(futures::poll!(&mut second).is_pending());
+        drop(gate);
+        assert!(matches!(first.await?, Reply::Recommendations(_)));
+        assert!(second.await.is_err());
+        assert!(conn.close_reason().is_none());
+        assert!(futures::poll!(std::pin::pin!(tx.stopped())).is_pending());
+        assert!(a.service.own_peer_report().unwrap() == before);
+        Ok(())
+    };
+    tokio::select! {
+        _ = forward => unreachable!(),
+        result = timeout(protocol::HANDSHAKE * 2, work) => result?,
+    }
+}
+
+#[tokio::test]
 async fn a_cancelled_lookup_and_bad_streams_leave_the_other_requests_running() -> Result<()> {
     let net = Network::new(None).unwrap();
     let a = Peer::new(&net, &MemoryLookup::new()).await;
@@ -219,7 +279,6 @@ async fn a_full_set_of_pending_dials_delays_only_new_connections() -> Result<()>
         timeout(Duration::from_secs(2), cold).await??,
         Reply::Busy
     ));
-    assert!(!a.service.unreachable.lock().unwrap().contains(&c.id()));
     Ok(())
 }
 
@@ -442,5 +501,76 @@ async fn an_idle_request_session_is_evicted_when_all_session_slots_are_full() ->
             .await?,
         Reply::Busy
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn queuing_to_open_a_checkpoint_transfer_is_not_a_silent_dispatcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    a.service.post_for_test();
+    post_to(&b, &a)?;
+    let before = a.service.own_peer_report();
+    let gate = a
+        .service
+        .requests
+        .openings
+        .acquire_many(routes::FANOUT as u32)
+        .await?;
+    let mut pass = std::pin::pin!(a.service.pass_dispatch("example.com", a.dir.path(), b.id()));
+    assert!(futures::poll!(&mut pass).is_pending());
+    tokio::time::pause();
+    tokio::time::advance(protocol::HANDSHAKE * 2).await;
+    let queued = futures::poll!(&mut pass);
+    tokio::time::resume();
+    assert_eq!(a.service.own_peer_report(), before);
+    assert!(queued.is_pending());
+    drop(gate);
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_checkpoint_streams_share_the_wait_for_a_silent_dispatcher() -> Result<()> {
+    let a = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let silent = SecretKey::generate().public();
+    a.service.keep.refresh(offers(&[silent]));
+    a.service
+        .requests
+        .hint(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let read = || a.service.first_dispatch("example.com", "terms", |_| true);
+    let both = async {
+        let (first, second) = tokio::join!(read(), read());
+        assert!(first.is_err() && second.is_err());
+    };
+    timeout(protocol::HANDSHAKE + Duration::from_secs(2), both).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_progress_check_expires_in_the_local_queue_without_reporting_silence() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    a.service.post_for_test();
+    post_to(&b, &a)?;
+    let before = a.service.own_peer_report();
+    let _held = a
+        .service
+        .requests
+        .openings
+        .acquire_many(routes::FANOUT as u32)
+        .await?;
+    let check = a.service.index_progress(b.id(), "example.com", &[[1; 32]]);
+    tokio::pin!(check);
+    assert!(futures::poll!(&mut check).is_pending());
+    tokio::time::pause();
+    let result = timeout(protocol::HANDSHAKE * 2, check).await;
+    tokio::time::resume();
+    assert!(result?.is_err());
+    assert_eq!(a.service.own_peer_report(), before);
     Ok(())
 }
