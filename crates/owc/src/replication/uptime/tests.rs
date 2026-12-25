@@ -772,6 +772,62 @@ fn a_step_is_saved_and_time_off_counts_when_the_peer_returns() {
 }
 
 #[test]
+fn fewer_than_24_known_hours_in_a_week_leave_the_connection_unknown() {
+    let on = |computer: &mut Computer, hours: u64| {
+        for _ in 0..hours * 60 {
+            computer.run(60, true);
+            computer.uptime.note_connection(Connection::Direct);
+        }
+    };
+    let mut seldom = Computer::new();
+    for _ in 0..14 {
+        on(&mut seldom, 3);
+        seldom.run(21 * HOUR, false);
+        assert_eq!(seldom.uptime.connection(), None);
+    }
+    let mut lonely = Computer::new();
+    on(&mut lonely, 7 * 24);
+    assert_eq!(lonely.uptime.connection(), Some(Connection::Direct));
+    lonely.run(7 * DAY, true);
+    assert_eq!(lonely.uptime.connection(), None);
+    let mut away = Computer::new();
+    on(&mut away, 7 * 24);
+    away.restart(8 * DAY);
+    away.check_clock();
+    away.run(60, true);
+    assert_eq!(away.uptime.connection(), None);
+}
+
+#[test]
+fn the_steady_connection_comes_from_the_hours_on_and_survives_a_restart() {
+    let mut computer = Computer::new();
+    let hours = |computer: &mut Computer, count: u64, connection| {
+        for _ in 0..count * 60 {
+            computer.run(60, true);
+            computer.uptime.note_connection(connection);
+        }
+    };
+    hours(&mut computer, 22, Connection::Relayed);
+    computer.run(3 * HOUR, true);
+    assert_eq!(computer.uptime.connection(), None);
+    hours(&mut computer, 24, Connection::Relayed);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Relayed));
+    computer.restart(HOUR);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Relayed));
+    hours(&mut computer, 30, Connection::Direct);
+    assert_eq!(
+        computer.uptime.connection(),
+        Some(Connection::Relayed),
+        "the clock is not checked"
+    );
+    computer.check_clock();
+    hours(&mut computer, 23, Connection::Direct);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Relayed));
+    hours(&mut computer, 7 * 24, Connection::Direct);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Direct));
+}
+
+#[test]
 fn a_step_is_left_out_after_a_day_without_a_checked_clock() {
     let mut computer = Computer::new();
     computer.days(8, 24);
@@ -870,13 +926,13 @@ async fn a_connected_home_relay_is_enough_and_a_lone_direct_peer_is_off() {
     )
     .await;
     let becomes = async |online| {
-        while peer.online().await != online {
+        while peer.online(&peer.connections().await) != online {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
     let limit = Duration::from_secs(20);
     tokio::time::timeout(limit, becomes(true)).await.unwrap();
-    assert!(!direct.online().await);
+    assert!(!direct.online(&direct.connections().await));
     relay.shutdown().await.unwrap();
     tokio::time::timeout(limit, becomes(false)).await.unwrap();
 }

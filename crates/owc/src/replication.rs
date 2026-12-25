@@ -2,6 +2,7 @@ mod capture;
 mod crawl;
 mod crawls;
 mod disk;
+mod disk_level;
 mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
@@ -92,6 +93,7 @@ pub(crate) struct Replication {
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
     pub(crate) clock: Mutex<crate::browser::Clock>,
     pub(crate) uptime: Mutex<uptime::Uptime>,
+    disk_level: Mutex<disk_level::DiskLevel>,
     held: Mutex<Option<owc_ranking::Held>>,
     pub(crate) browser_recheck: Notify,
     pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
@@ -212,6 +214,7 @@ impl Replication {
             peer_report_posted: Notify::new(),
             clock: Mutex::new(clock),
             uptime: Mutex::new(uptime),
+            disk_level: Mutex::new(disk_level::DiskLevel::open(dir)),
             held: Mutex::default(),
             browser_recheck: Notify::new(),
             browser: tokio::sync::watch::Sender::new(owc_control::BrowserCheck {

@@ -153,6 +153,7 @@ pub fn board(
                     "totalBytes": report.total_step.map(owc_ranking::total_bytes),
                     "connection": report.connection,
                     "dataCentre": report.data_centre,
+                    "slowDisk": report.slow_disk,
                 })
             })
             .collect();
@@ -296,6 +297,9 @@ fn render_board(
             if report.data_centre == Some(true) {
                 peer_cell.push('#');
             }
+            if report.slow_disk == Some(true) {
+                peer_cell.push('~');
+            }
             let connection = report
                 .connection
                 .map_or("—", |connection| connection.as_str());
@@ -359,6 +363,9 @@ fn render_board(
         ));
         if shown.iter().any(|report| report.data_centre == Some(true)) {
             sections.push(theme.muted("# known to be in a data centre"));
+        }
+        if shown.iter().any(|report| report.slow_disk == Some(true)) {
+            sections.push(theme.muted("~ slow disk, so it gets fewer tables"));
         }
 
         if !show_all {
@@ -1394,6 +1401,7 @@ mod tests {
                 reliability_step: [Some(3), Some(0), Some(1), None][i % 4],
                 total_step: [Some(262), None][i % 2],
                 data_centre: (i == 3).then_some(true),
+                slow_disk: Some(false),
             });
         }
         NetworkView {
@@ -1616,11 +1624,14 @@ mod tests {
         for report in &mut marked.reports {
             report.renders_pages = false;
             report.data_centre = Some(true);
+            report.slow_disk = Some(true);
             report.contribution.cpu_millicores = Some(19_500);
             report.connection = Some(Connection::Relayed);
         }
         let marked = render_board(&marked, false, false, true, 80, now, &plain);
-        assert!(marked.contains(" *!# "), "{marked}");
+        assert!(marked.contains(" *!#~ "), "{marked}");
+        assert!(marked.contains("~ slow disk"), "{marked}");
+        assert!(!four.contains("slow disk"), "{four}");
         for line in marked.lines() {
             assert!(line.chars().count() <= 80, "{marked}");
         }

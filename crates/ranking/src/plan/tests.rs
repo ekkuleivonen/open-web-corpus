@@ -18,6 +18,8 @@ fn peer(id: &'static str, disk: u64, cores: u64, memory: u64, step: u8) -> Offer
         not_ready: Vec::new(),
         no_answer: false,
         data_centre: false,
+        connection: None,
+        slow_disk: false,
     }
 }
 
@@ -41,6 +43,15 @@ fn odd_hardware() -> [Offer<&'static str>; 6] {
     ]
 }
 
+fn odd_links_and_disks() -> [Offer<&'static str>; 6] {
+    let mut offers = odd_hardware();
+    for (offer, connection) in offers.iter_mut().zip([2, 0, 1, 2, 0, 0]) {
+        offer.connection = Some(connection);
+        offer.slow_disk = connection == 0;
+    }
+    offers
+}
+
 fn planned(offers: &[Offer<&'static str>], total: u16) -> Vec<[Weight; 2]> {
     let mut offers = offers.to_vec();
     for offer in &mut offers {
@@ -54,8 +65,11 @@ fn plans_are_pinned() {
     assert_eq!(
         planned(&family(), 0),
         [
-            [(FULL_COPY, 798_863_917_056), (FULL_COPY, 274_877_906_944)],
-            [(FULL_COPY, 85_899_345_920), (FULL_COPY, 343_597_383_680)],
+            [
+                (FULL_COPY, 1_073_741_824_000),
+                (FULL_COPY, 9_895_604_649_984)
+            ],
+            [(FULL_COPY, 429_496_729_600), (FULL_COPY, 6_184_752_906_240)],
             [(PART, 131_071), (PART, 524_288)],
             [(PART, 78_643), (PART, 314_572)],
         ]
@@ -63,21 +77,30 @@ fn plans_are_pinned() {
     assert_eq!(
         planned(&family(), 262),
         [
-            [(FULL_COPY, 798_863_917_056), (FULL_COPY, 274_877_906_944)],
+            [
+                (FULL_COPY, 1_073_741_824_000),
+                (FULL_COPY, 9_895_604_649_984)
+            ],
             [(PART, 68_719_476_736), (PART, 274_877_906_944)],
             [(PART, 34_359_738_368), (PART, 137_438_953_472)],
             [(PART, 20_615_843_021), (PART, 82_463_372_083)],
         ]
     );
     assert_eq!(
-        planned(&odd_hardware(), 262),
+        planned(&odd_hardware(), 264),
         [
-            [(FULL_COPY, 2_010_044_694_528), (FULL_COPY, 137_438_953_472)],
-            [(FULL_COPY, 468_151_435_264), (PART, 219_902_325_555)],
-            [(FULL_COPY, 4_226_247_819_264), (PART, 219_902_325_555)],
-            [(REST, 82_678_120_448), (PART, 204_239_985_808)],
-            [(REST, 16_535_624_089), (PART, 49_145_246_585)],
-            [(REST, 12_884_901_888), (REST, 51_539_607_552)],
+            [
+                (FULL_COPY, 2_147_483_648_000),
+                (FULL_COPY, 4_947_802_324_992)
+            ],
+            [(PART, 42_949_672_960), (PART, 386_547_056_640)],
+            [
+                (FULL_COPY, 4_294_967_296_000),
+                (FULL_COPY, 2_473_901_162_496)
+            ],
+            [(PART, 50_271_058_229), (PART, 26_666_658_583)],
+            [(PART, 11_624_238_690), (PART, 6_166_164_296)],
+            [(REST, 231_928_233_984), (REST, 927_712_935_936)],
         ]
     );
     assert_eq!(
@@ -86,11 +109,165 @@ fn plans_are_pinned() {
             [(PART, 386_547_056_640), (PART, 1_331_439_861_760)],
             [(PART, 42_949_672_960), (PART, 386_547_056_640)],
             [(PART, 687_194_767_360), (PART, 2_748_779_069_440)],
-            [(PART, 58_941_664_540), (PART, 227_103_157_373)],
-            [(PART, 11_495_799_115), (PART, 54_646_697_243)],
+            [(PART, 57_208_964_383), (PART, 228_835_857_530)],
+            [(PART, 13_228_499_272), (PART, 52_913_997_086)],
             [(PART, 10_307_921_511), (PART, 41_231_686_041)],
         ]
     );
+    assert_eq!(
+        planned(&odd_links_and_disks(), 285),
+        [
+            [(PART, 171_798_691_840), (PART, 1_546_188_226_560)],
+            [(PART, 257_698_037_760), (PART, 171_798_691_840)],
+            [(PART, 687_194_767_360), (PART, 2_748_779_069_440)],
+            [(PART, 28_604_482_192), (PART, 257_440_339_721)],
+            [(PART, 41_832_981_462), (PART, 24_309_514_896)],
+            [(PART, 10_307_921_511), (PART, 41_231_686_041)],
+        ]
+    );
+}
+
+fn shares(offers: &[Offer<&'static str>], total: u16) -> [Vec<u64>; 2] {
+    let plan = planned(offers, total);
+    assert!(plan.iter().flatten().all(|&(turn, _)| turn == PART));
+    [0, 1].map(|job| plan.iter().map(|peer| peer[job].1).collect())
+}
+
+fn equal(step: u8) -> [Offer<&'static str>; 8] {
+    ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| peer(id, 500, 4, 8, step))
+}
+
+#[test]
+fn equal_peers_share_by_their_connection_and_a_relayed_one_still_gets_some() {
+    let mut offers = equal(3);
+    offers[0].connection = Some(2);
+    offers[1].connection = Some(0);
+    for shares in shares(&offers, 262) {
+        let one = shares[2] / 18;
+        assert!(shares[3..].iter().all(|&share| share == shares[2]));
+        assert!(shares[0].abs_diff(20 * one) < 20, "{shares:?}");
+        assert!(shares[1].abs_diff(16 * one) < 20, "{shares:?}");
+    }
+}
+
+#[test]
+fn a_connection_changes_neither_the_most_a_peer_gets_nor_the_order_of_the_steps() {
+    let mut offers = equal(3);
+    let full = |offers: &[_]| planned(offers, 290);
+    let before = full(&offers);
+    offers[0].connection = Some(2);
+    offers[1].connection = Some(0);
+    assert_eq!(full(&offers), before);
+    let mut offers = equal(1).to_vec();
+    for offer in &mut offers {
+        offer.connection = Some(2);
+    }
+    for id in ["x", "y", "z"] {
+        let mut steady = peer(id, 1000, 4, 8, 3);
+        steady.connection = Some(0);
+        offers.push(steady);
+    }
+    let plan = planned(&offers, 255);
+    assert!(plan[..8].iter().flatten().all(|&(turn, _)| turn == REST));
+    assert!(
+        plan[8..]
+            .iter()
+            .flatten()
+            .all(|&(turn, _)| turn == FULL_COPY)
+    );
+}
+
+#[test]
+fn a_slow_disk_gets_far_fewer_tables_and_more_of_the_archive() {
+    let mut offers = equal(3);
+    offers[0].slow_disk = true;
+    let plan = planned(&offers, 262);
+    let [(slow, few), (fast, many)] = [plan[0][1], plan[1][1]];
+    assert_eq!((slow, fast), (PART, PART));
+    assert_eq!(many / few, 8 * 8, "an eighth of the room and of the pull");
+    assert!(plan[0][0] > plan[1][0], "{plan:?}");
+    let all_slow = equal(3).map(|offer| Offer {
+        slow_disk: true,
+        ..offer
+    });
+    assert_eq!(planned(&all_slow, 262), planned(&equal(3), 262));
+}
+
+#[test]
+fn among_full_copies_a_slow_disk_answers_seldom_and_keeps_the_same_data() {
+    for (count, total) in [(2, 0), (3, 0), (3, 240), (8, 0)] {
+        let board = |slow_disk| {
+            let mut offers = [0; 8].map(|_| peer("", 1000, 4, 8, 1));
+            for (offer, id) in offers
+                .iter_mut()
+                .zip(["a", "b", "c", "d", "e", "f", "g", "h"])
+            {
+                offer.id = id;
+                offer.fleet = id;
+                offer.total_step = Some(total);
+                offer.reliability_step = Some(if id < "d" { 3 } else { 1 });
+            }
+            offers[0].slow_disk = slow_disk;
+            Board::from(offers[..count].to_vec())
+        };
+        let (before, after) = (board(false), board(true));
+        assert_eq!(after.plan.weights[0][1].0, FULL_COPY);
+        let mut first = [0; 2];
+        for site in 0..2000 {
+            let key = format!("site-{site}.test");
+            let order = |board, job| ranking_for(board, job, key.as_bytes());
+            assert_eq!(order(&before, Job::Archive), order(&after, Job::Archive));
+            let orders = [&before, &after].map(|board| order(board, Job::Index));
+            let holders = orders.each_ref().map(|order| {
+                let mut holders = order[..count.min(3)].to_vec();
+                holders.sort_unstable();
+                holders
+            });
+            assert_eq!(holders[0], holders[1]);
+            for (first, order) in first.iter_mut().zip(&orders) {
+                *first += usize::from(order[0] == "a");
+            }
+        }
+        let full = count.min(3);
+        assert!(first[0].abs_diff(2000 / full) < 100, "{first:?}");
+        assert!(first[1].abs_diff(2000 / (8 * full - 7)) < 60, "{first:?}");
+    }
+}
+
+#[test]
+fn facts_that_order_full_copies_never_change_who_keeps_the_archive() {
+    let holders = |connection, slow_disk| {
+        let mut offers = ["a", "b", "c", "d"].map(|id| peer(id, 1000, 4, 8, 3));
+        for offer in &mut offers[..3] {
+            offer.fleet = "one";
+        }
+        for offer in &mut offers {
+            offer.total_step = Some(0);
+        }
+        offers[3].reliability_step = Some(1);
+        offers[0].connection = Some(connection);
+        offers[0].slow_disk = slow_disk;
+        let board = Board::from(offers.to_vec());
+        let named = |site| {
+            let key = format!("site-{site}.test");
+            let mut order = ranking_for(&board, Job::Archive, key.as_bytes());
+            order.truncate(3);
+            order.sort_unstable();
+            order
+        };
+        (0..2000).map(named).collect::<Vec<_>>()
+    };
+    let before = holders(0, false);
+    assert_eq!(before, holders(2, false));
+    assert_eq!(before, holders(0, true));
+}
+
+#[test]
+fn cores_beyond_four_bring_no_more_tables() {
+    let mut offers = equal(3);
+    let before = planned(&offers, 262);
+    offers[0].cpu_millicores = 64_000;
+    assert_eq!(planned(&offers, 262), before);
 }
 
 #[test]
@@ -124,17 +301,21 @@ fn one_two_and_three_peers_each_get_a_full_copy_if_they_have_room() {
 fn the_ranking_names_full_copies_then_parts_then_the_rest() {
     let mut offers = odd_hardware();
     offers.reverse();
-    let board = Board::from(offers.to_vec());
-    let mut parts = std::collections::BTreeSet::new();
-    for site in 0..200 {
-        let key = format!("site-{site}.test");
-        let order = ranking_for(&board, Job::Index, key.as_bytes());
-        assert_eq!((order[0], order[5]), ("nas", "c"));
-        parts.insert(order[1]);
-        let order = ranking_for(&board, Job::Archive, key.as_bytes());
-        assert!(!order[..3].iter().any(|id| ["a", "b", "c"].contains(id)));
+    for offer in &mut offers {
+        offer.total_step = Some(264);
     }
-    assert_eq!(parts.len(), 4);
+    let board = Board::from(offers.to_vec());
+    for job in [Job::Archive, Job::Index] {
+        let mut parts = std::collections::BTreeSet::new();
+        for site in 0..200 {
+            let key = format!("site-{site}.test");
+            let mut order = ranking_for(&board, job, key.as_bytes());
+            order[..2].sort_unstable();
+            assert_eq!((&order[..2], order[5]), (&["nas", "server"][..], "c"));
+            parts.insert(order[2]);
+        }
+        assert_eq!(parts.len(), 3);
+    }
 }
 
 #[test]
@@ -205,6 +386,20 @@ fn the_plan_stays_until_the_middle_total_moves() {
     let before = board([240, 240, 240, 240]);
     assert!(before.same_for_keeping(&board([241, 240, 241, 240])));
     assert!(!before.same_for_keeping(&board([241, 241, 241, 240])));
+}
+
+#[test]
+fn the_plan_stays_until_a_connection_or_a_disk_level_changes_a_weight() {
+    let board = |connection, slow_disk| {
+        let mut offers = family().to_vec();
+        offers[1].connection = connection;
+        offers[1].slow_disk = slow_disk;
+        Board::from(offers)
+    };
+    let before = board(None, false);
+    assert!(before.same_for_keeping(&board(Some(1), false)));
+    assert!(!before.same_for_keeping(&board(Some(2), false)));
+    assert!(!before.same_for_keeping(&board(None, true)));
 }
 
 #[test]

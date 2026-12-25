@@ -530,9 +530,7 @@ impl Discovery {
                 }
                 _ = sleep_until(refresh) => {
                     refresh = next_refresh();
-                    let active = self.active_neighbours().await;
-                    self.replication.check_connections(&active);
-                    self.save_contacts(dir, active).await;
+                    self.refresh_contacts(dir).await;
                 }
             }
             let mut own = self

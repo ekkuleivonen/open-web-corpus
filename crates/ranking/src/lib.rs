@@ -1,9 +1,11 @@
+mod disk_level;
 mod held;
 mod plan;
 mod sketch;
 
 use std::cmp::Ordering;
 
+pub use disk_level::next_disk_level;
 pub use held::{Held, Posted, renews, vote};
 use plan::{Plan, REST};
 pub use plan::{next_total_step, total_bytes};
@@ -55,13 +57,16 @@ pub fn segment_of_address(address: &str, count: u32) -> u32 {
 const FRACTION_BITS: u32 = 32;
 
 const GIB: u64 = 1 << 30;
-const TABLE_BYTES_PER_CORE: u64 = 64 * GIB;
-const TABLE_BYTES_PER_MEMORY_BYTE: u64 = 32;
+const TABLE_BYTES_PER_CORE: u64 = 128 * GIB;
+const TABLE_CORES: u64 = 4;
+const TABLE_BYTES_PER_MEMORY_BYTE: u64 = 64;
 const MEMORY_PER_CORE: u64 = 2 * GIB;
 const ARCHIVE_SHARE: u64 = 5;
 pub const MAX_BYTES: u64 = (1 << 53) - 1;
 pub const MAX_MILLICORES: u64 = 8192 * 1000;
 const DISPATCHERS: usize = 3;
+const LINK: [u64; 3] = [16, 18, 20];
+const MIXED: u8 = 1;
 const NEWCOMER: u8 = 1;
 const HIGHEST_STEP: u8 = 3;
 
@@ -100,6 +105,8 @@ pub struct Offer<I> {
     pub not_ready: Vec<Job>,
     pub no_answer: bool,
     pub data_centre: bool,
+    pub connection: Option<u8>,
+    pub slow_disk: bool,
 }
 
 impl<I> Offer<I> {
@@ -135,20 +142,24 @@ impl<I> Offer<I> {
         }
     }
 
+    fn link(&self) -> u64 {
+        let connection = self.connection.filter(|&c| usize::from(c) < LINK.len());
+        LINK[usize::from(connection.unwrap_or(MIXED))]
+    }
+
+    fn table_speed(&self) -> u64 {
+        let cpu = self.cpu_millicores.min(TABLE_CORES * 1000) * TABLE_BYTES_PER_CORE / 1000;
+        let memory = self
+            .memory_bytes
+            .saturating_mul(TABLE_BYTES_PER_MEMORY_BYTE);
+        let storage = self.storage - self.storage / ARCHIVE_SHARE;
+        cpu.min(memory).min(storage)
+    }
+
     pub fn weight(&self, job: Job) -> u64 {
-        match job {
-            Job::Archive => self
-                .storage
-                .saturating_sub(self.weight(Job::Index))
-                .max(u64::from(self.storage > 0)),
-            Job::Index => {
-                let cpu = u128::from(self.cpu_millicores) * u128::from(TABLE_BYTES_PER_CORE) / 1000;
-                let memory = self
-                    .memory_bytes
-                    .saturating_mul(TABLE_BYTES_PER_MEMORY_BYTE);
-                let storage = self.storage - self.storage / ARCHIVE_SHARE;
-                cpu.min(u128::from(memory.min(storage))) as u64
-            }
+        let weight = match job {
+            Job::Archive => (self.storage - self.table_speed()).max(u64::from(self.storage > 0)),
+            Job::Index => self.table_speed(),
             Job::Dispatch | Job::Fetch => {
                 if self.memory_bytes == 0 || self.cpu_millicores == 0 {
                     return 0;
@@ -157,7 +168,8 @@ impl<I> Offer<I> {
                 let twice = job == Job::Dispatch && self.step() == HIGHEST_STEP;
                 self.cpu_millicores.min((memory as u64).max(1)) << u32::from(twice)
             }
-        }
+        };
+        weight * self.link()
     }
 }
 
@@ -610,6 +622,8 @@ mod tests {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            connection: None,
+            slow_disk: false,
         }
     }
 
@@ -1040,17 +1054,17 @@ mod tests {
     }
 
     #[test]
-    fn disk_beyond_table_capacity_counts_for_the_archive() {
+    fn disk_beyond_the_table_speed_counts_for_the_archive() {
         let disk = offer("disk", 8192, 1, 8);
         let laptop = offer("laptop", 128, 16, 32);
         let server = offer("server", 4096, 32, 64);
-        let weights = |peer: &Offer<_>| JOBS.map(|job| peer.weight(job));
-        assert_eq!(weights(&disk), [8128 * GIB, 64 * GIB, 1000, 1000]);
+        let weights = |peer: &Offer<_>| JOBS.map(|job| peer.weight(job) / LINK[1]);
+        assert_eq!(weights(&disk), [8064 * GIB, 128 * GIB, 1000, 1000]);
         let fifth = 128 * GIB / 5;
         assert_eq!(weights(&laptop), [fifth, 128 * GIB - fifth, 16000, 16000]);
-        assert_eq!(weights(&server), [2048 * GIB, 2048 * GIB, 32000, 32000]);
+        assert_eq!(weights(&server), [3584 * GIB, 512 * GIB, 32000, 32000]);
         let limited = offer("limited", 1024, 32, 1);
-        assert_eq!(weights(&limited), [992 * GIB, 32 * GIB, 500, 500]);
+        assert_eq!(weights(&limited), [960 * GIB, 64 * GIB, 500, 500]);
     }
 
     #[test]
@@ -1058,8 +1072,45 @@ mod tests {
         let mut peer = offer("a", 64, 4, 8);
         for (step, dispatch) in [(0, 4000), (1, 4000), (2, 4000), (3, 8000)] {
             peer.reliability_step = Some(step);
-            assert_eq!(peer.weight(Job::Dispatch), dispatch);
-            assert_eq!(peer.weight(Job::Fetch), 4000);
+            assert_eq!(peer.weight(Job::Dispatch) / LINK[1], dispatch);
+            assert_eq!(peer.weight(Job::Fetch) / LINK[1], 4000);
+        }
+    }
+
+    #[test]
+    fn a_direct_connection_weighs_a_quarter_more_than_a_relayed_one_in_every_ranking() {
+        let mut peer = offer("a", 64, 1, 2);
+        for job in JOBS {
+            let weight = |peer: &Offer<_>| peer.weight(job);
+            peer.connection = Some(0);
+            let one = weight(&peer) / 16;
+            assert_eq!(weight(&peer), 16 * one);
+            for (connection, link) in [(None, 18), (Some(1), 18), (Some(2), 20), (Some(3), 18)] {
+                peer.connection = connection;
+                assert_eq!(weight(&peer), link * one, "{job:?} {connection:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_direct_peer_gets_more_dispatch_and_fetch_and_a_relayed_one_still_some() {
+        let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 4, 8));
+        board[0].connection = Some(2);
+        board[1].connection = Some(0);
+        for job in [Job::Dispatch, Job::Fetch] {
+            let mut first = [0; 2];
+            for key in keys(4000) {
+                let order = ranking_for(on(&board), job, key.as_bytes());
+                first[0] += usize::from(order[0] == "a");
+                first[1] += usize::from(order[0] == "b");
+            }
+            assert!((1030..1190).contains(&first[0]), "{job:?} {first:?}");
+            assert!((810..970).contains(&first[1]), "{job:?} {first:?}");
+        }
+        board[0].data_centre = true;
+        for key in keys(50) {
+            let order = fetchers(on(&board), key.as_bytes()).ask;
+            assert_eq!(order[3].id, "a");
         }
     }
 
@@ -1079,10 +1130,12 @@ mod tests {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            connection: None,
+            slow_disk: false,
         }];
         let empty = offer("empty", 0, 0, 0);
         for job in JOBS {
-            assert_eq!(board[0].weight(job), 1);
+            assert_eq!(board[0].weight(job), LINK[1]);
             assert_eq!(ranking_for(on(&board), job, b"example.com"), ["alone"]);
             assert_eq!(empty.weight(job), 0);
         }

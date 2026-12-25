@@ -736,6 +736,9 @@ def offer_line(row):
              row.get("cpuMillicores") or 0, row.get("memoryBytes") or 0]
     words += ["renders"] if row.get("rendersPages") else []
     words += ["data-centre"] if row.get("dataCentre") else []
+    words += ["slow-disk"] if row.get("slowDisk") else []
+    if row.get("connection"):
+        words.append(f"connection={('relayed', 'mixed', 'direct').index(row['connection'])}")
     words += [f"{name}={row[key]}" for name, key in (("step", "reliabilityStep"), ("total", "totalStep"))
               if row.get(key) is not None]
     return " ".join(map(str, words))
