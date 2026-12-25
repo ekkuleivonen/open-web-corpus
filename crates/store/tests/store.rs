@@ -1629,3 +1629,25 @@ fn temporary_read_errors_leave_no_damage_warning() {
         assert_eq!(urls(&store).len(), 1);
     }
 }
+
+#[test]
+fn a_missing_open_warc_cannot_publish_a_location_or_stop_other_sites_sealing() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 1)]);
+    let id = store.open_chunk("example.com").unwrap().id;
+    fs::remove_file(open_warc(dir.path()).unwrap()).unwrap();
+    assert!(store.seal().is_err());
+    assert!(!store.is_broken());
+    assert!(store.paused("example.com").is_some());
+    assert!(!dir.path().join("locations").join(id.to_string()).exists());
+    store
+        .record_response(
+            &Segment::from_key("other.test"),
+            CaptureRecord::new("https://other.test/", 1, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store.seal().unwrap().is_some());
+}

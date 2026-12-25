@@ -539,6 +539,19 @@ impl Writer {
     }
 
     pub fn seal(&self, root: &Path, recovered: bool) -> io::Result<PathBuf> {
+        let open = opened(root, self.id);
+        match open.symlink_metadata() {
+            Ok(meta) if meta.is_file() => (),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(crate::store::at_path(&open, error));
+            }
+            _ => {
+                return Err(corrupt(format!(
+                    "expected an open WARC at {}",
+                    open.display()
+                )));
+            }
+        }
         let hash = self.hash.finalize();
         let path = sealed(root, self.id, hash);
         let day = path.parent().unwrap();
@@ -582,7 +595,7 @@ impl Writer {
             offsets.sync_all()?;
             sync_dir(&dir)?;
         }
-        fs::rename(opened(root, self.id), &path)?;
+        fs::rename(&open, &path)?;
         sync_dir(day)?;
         self.remove_state(root)?;
         sync_dir(&root.join("archive"))?;
