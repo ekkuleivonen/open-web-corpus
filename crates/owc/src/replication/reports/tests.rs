@@ -2736,6 +2736,8 @@ async fn a_segment_that_cannot_be_read_counts_as_last_known_beside_the_rest() ->
     store.with_store(|s| s.report_damage(&damaged, stamp));
     assert!(store.with_store(|s| s.damaged("damaged.com")));
     assert_eq!(service.archive_sketch().unwrap(), whole);
+    service.peer_reports.lock().unwrap().time = Some(now() + 2 * FRESH);
+    assert_eq!(service.archive_sketch().unwrap(), whole);
 
     std::fs::remove_file(dir.path().join(HELD))?;
     *service.held.lock().unwrap() = None;
