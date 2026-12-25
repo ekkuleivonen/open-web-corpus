@@ -1153,13 +1153,8 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
     build(index1, store1, RowsPolicy::default()).await?;
     let open = store1.with_store(|s| s.open_chunk("books.test")).unwrap();
     let day = chrono::DateTime::from_timestamp_nanos(open.id as i64).date_naive();
-    let target = index1
-        .dir
-        .path()
-        .join("archive")
-        .join(day.to_string())
-        .join(format!("{}.warc.gz", blake3::Hash::from_bytes(open.hash)));
-    fs::create_dir_all(&target)?;
+    let day = index1.dir.path().join("archive").join(day.to_string());
+    fs::write(day, b"the shared archive folder is unavailable")?;
     assert!(store1.with_store(|s| s.seal()).is_err());
     assert!(store1.is_broken());
 
