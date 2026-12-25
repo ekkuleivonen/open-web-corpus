@@ -184,7 +184,7 @@ impl Replication {
         .await?
     }
 
-    async fn deliver_moving(
+    pub(in crate::replication) async fn deliver_moving(
         &self,
         site: &str,
         target: u32,
@@ -193,7 +193,7 @@ impl Replication {
         let own = self.endpoint.id();
         let mut destinations = Vec::new();
         for (key, files) in &split.moving {
-            let destination = self.keep.archivers(key);
+            let (destination, order) = self.keep.holders_and_order(Job::Archive, key);
             for (file, path) in files {
                 let delivery = Delivery {
                     source: site.into(),
@@ -203,7 +203,7 @@ impl Replication {
                 };
                 let bytes = Bytes::from(tokio::fs::read(path).await?);
                 let mut saved = false;
-                for id in self.keep.ask_first(Job::Archive, key.as_bytes()) {
+                for &id in &order {
                     let result = if id == own {
                         self.save_split(own, &delivery, &bytes, None).await
                     } else {

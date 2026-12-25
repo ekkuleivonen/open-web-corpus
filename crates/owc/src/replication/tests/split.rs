@@ -984,3 +984,29 @@ async fn a_promoted_indexer_can_complete_a_partial_archive_from_a_displaced_arch
     assert_eq!(store.with_store(|s| s.verify())?, 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_split_requires_a_receipt_from_a_recorded_holder() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peers = network(&net, &MemoryLookup::new()).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    add(&stores[0], 2, 1)?;
+    let first = &peers[0].service;
+    first.raise_segment_count(SITE, 2).await?;
+    let dir = tempfile::tempdir()?;
+    let split = stores[0].with_store(|s| s.prepare_split(SITE, 2, dir.path()))?;
+    let mut current = offers(&first.keep.archivers(SITE));
+    for holder in &mut current {
+        holder.cpu_millicores = 0;
+        holder.storage = 1 << 50;
+    }
+    first.keep.refresh(offers(&[peers[3].id()]));
+    let mut moving = std::pin::pin!(first.deliver_moving(SITE, 2, &split));
+    assert!(futures::poll!(&mut moving).is_pending());
+    first.keep.refresh(current);
+    let result = moving.await;
+    first.keep.refresh(offers(&[peers[3].id()]));
+    assert!(result.is_err(), "{result:?}");
+    assert!(stores[0].with_store(|s| correct(s, SITE, 0, 1, 2)));
+    Ok(())
+}

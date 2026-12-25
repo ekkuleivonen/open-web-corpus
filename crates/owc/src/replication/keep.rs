@@ -255,6 +255,16 @@ impl Keep {
         self.holders_for(Job::Archive, site)
     }
 
+    pub(super) fn holders_and_order(
+        &self,
+        job: Job,
+        site: &str,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        let view = self.view.borrow();
+        let holders = order(&view.board, job, site.as_bytes());
+        (ids(holders.clone()), ids(owc_ranking::ask_first(holders)))
+    }
+
     pub(super) fn ask_first(&self, job: Job, key: &[u8]) -> Vec<EndpointId> {
         let view = self.view.borrow();
         let order = order(&view.board, job, key);

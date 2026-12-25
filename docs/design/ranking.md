@@ -207,7 +207,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
                                                     the note was about 41, so it no longer counts
 ```
 
-- **Who keeps this?** The ranking ignores notes. A note moves no data and changes no holder, the order of the chain or when a holder can let go.
+- **Who keeps this?** The ranking ignores notes. A note moves no data and changes no holder, the order of the chain or when a holder can let go. For a split, a peer takes the destination holders and the order to ask from one reading of the board. Only a receipt from one of those holders counts.
 - **Who to ask first?** For work that stops at the first good reply, the ranking names the same peers, with those that have a note last. This includes starting a crawl, lending an address, delivering a capture and asking an indexer. A dispatcher taking over a crawl still checks whether a later dispatcher is running it, even one with a note.
 - **Who to try now?** For work that needs every reply, the ranking names the peers without a note and says which it left out. Each left out counts as unanswered. It has confirmed nothing, even that a segment is empty.
 - **When reading,** if every peer has a note, the ranking names them all. This applies to segment counts, saved crawls and questions about everything. For a question about everything a peer left out still counts in the number expected, so the answer says "2 of 3 peers answered".

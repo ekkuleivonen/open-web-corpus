@@ -608,13 +608,11 @@ impl Replication {
                     }
                 }
                 loop {
-                    let ranks = self.keep.dispatchers(&name);
+                    let (ranks, order) = self
+                        .keep
+                        .holders_and_order(owc_ranking::Job::Dispatch, &name);
                     let leads = !lending.stopped()
-                        && (self
-                            .keep
-                            .ask_first(owc_ranking::Job::Dispatch, name.as_bytes())
-                            .first()
-                            == Some(&self.endpoint.id())
+                        && (order.first() == Some(&self.endpoint.id())
                             || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
                     if !leads && (!lending.all_returned() || (full && !done)) {
                         lending.stopped.store(true, Ordering::Relaxed);

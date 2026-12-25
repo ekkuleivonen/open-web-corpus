@@ -300,8 +300,7 @@ impl Replication {
         site: &str,
         bytes: u64,
     ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
-        let ranks = self.keep.dispatchers(site);
-        let order = self.keep.ask_first(Job::Dispatch, site.as_bytes());
+        let (ranks, order) = self.keep.holders_and_order(Job::Dispatch, site);
         let rank = order
             .iter()
             .position(|id| *id == self.endpoint.id())
@@ -368,12 +367,9 @@ impl Replication {
         let saved = self.commit_dispatch(state, ranks).await?;
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
-        for id in self
-            .keep
-            .ask_first(Job::Dispatch, site.as_bytes())
-            .into_iter()
-            .take_while(|&id| id != self.endpoint.id())
-        {
+        let (holders, order) = self.keep.holders_and_order(Job::Dispatch, &site);
+        ensure!(holders == ranks, RankingChanged);
+        for id in order.into_iter().take_while(|&id| id != self.endpoint.id()) {
             if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {
                 break;
             }
