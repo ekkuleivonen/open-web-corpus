@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { OwcLogo } from "@/components/brand/owc-logo";
 
 export const columns = 31;
-export const rows = 9;
+export const rows = 7;
 const step = 11;
 const tile = 3.5;
 const width = (columns - 1) * step + tile;
