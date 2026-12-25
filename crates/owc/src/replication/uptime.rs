@@ -12,11 +12,16 @@ use crate::{browser::Clock, discovery::Discovery};
 const FILE: &str = "uptime.json";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const HOUR: u64 = 3600;
+const DAY: u64 = 24 * HOUR;
 const KEPT_HOURS: usize = 720;
 const SAMPLED_EVERY: Duration = Duration::from_secs(60);
 const SAMPLES_PER_SAVE: u32 = 5;
 const LONGEST_SAMPLE: u64 = 120;
 const LONGEST_UPDATE: u64 = 120;
+const NEWCOMER: u8 = 1;
+const UP: [u64; 4] = [0, 25, 55, 95];
+const DOWN: [u64; 4] = [0, 15, 45, 85];
+const POOR_DAYS: usize = 5;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Hours {
@@ -76,14 +81,70 @@ impl Hours {
             off_seconds: self.span(hours).saturating_sub(on_seconds),
         }
     }
+
+    fn next_step(&self, step: u8) -> u8 {
+        let week = self.last(7);
+        let month = self.last(30);
+        let highest = |lines: [u64; 4], earned: bool| {
+            let reached = |&step: &u8| {
+                let line = lines[usize::from(step)];
+                [week, month]
+                    .iter()
+                    .all(|t| t.on_seconds * 100 >= line * (t.on_seconds + t.off_seconds))
+                    && (!earned || week.on_seconds * 100 >= line * 7 * DAY)
+            };
+            (0..=3).rev().find(reached).unwrap_or(0)
+        };
+        let up = highest(UP, true);
+        if up > step {
+            return up;
+        }
+        let line = DOWN[usize::from(step)];
+        let whole = &self.on[..self.on.len() - usize::from(!self.seconds.is_multiple_of(HOUR))];
+        let poor = |day: &&[u16]| {
+            let on: u64 = day.iter().map(|&on| u64::from(on)).sum();
+            on * 100 < line * day.len() as u64 * HOUR
+        };
+        if whole.rchunks(24).filter(poor).count() >= POOR_DAYS {
+            step.min(highest(DOWN, false))
+        } else {
+            step
+        }
+    }
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
 struct Record {
     version: String,
     until: Option<u64>,
     hours: Hours,
     waiting: Hours,
+    step: u8,
+    step_day: u64,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            version: String::new(),
+            until: None,
+            hours: Hours::default(),
+            waiting: Hours::default(),
+            step: NEWCOMER,
+            step_day: 0,
+        }
+    }
+}
+
+impl Record {
+    fn update_step(&mut self) {
+        let day = self.hours.seconds / DAY;
+        if day > self.step_day {
+            self.step = self.hours.next_step(self.step);
+            self.step_day = day;
+        }
+    }
 }
 
 pub(crate) struct Uptime {
@@ -95,12 +156,12 @@ pub(crate) struct Uptime {
 }
 
 impl Uptime {
-    pub(super) fn open(dir: &Path, clock: &Clock) -> Self {
+    pub(super) fn open(dir: &Path, clock: &Clock, days: Option<[u8; 30]>) -> Self {
         let path = dir.join(FILE);
         let mut record = disk::read_list(&path, |bytes| {
             let record: Record = serde_json::from_slice(bytes)?;
             ensure!(
-                record.hours.valid() && record.waiting.valid(),
+                record.hours.valid() && record.waiting.valid() && record.step <= 3,
                 "the hours do not add up"
             );
             Ok(record)
@@ -113,6 +174,14 @@ impl Uptime {
             Default::default()
         })
         .0;
+        if let Some(days) = days {
+            record.hours = Hours::default();
+            for hours in days {
+                record.hours.add(DAY, u64::from(hours.min(24)) * HOUR);
+            }
+            (record.until, record.step_day) = (None, 0);
+            record.update_step();
+        }
         let updated = std::mem::replace(&mut record.version, VERSION.into()) != VERSION;
         Self {
             path,
@@ -144,6 +213,7 @@ impl Uptime {
         self.placed = true;
         record.hours.append(waiting);
         record.until = Some(now);
+        record.update_step();
     }
 
     fn save(&self) {
@@ -153,6 +223,10 @@ impl Uptime {
                 "cannot save the uptime record"
             );
         }
+    }
+
+    pub(super) fn step(&self) -> u8 {
+        self.record.step
     }
 
     pub(crate) fn info(&self) -> Option<owc_control::Uptime> {
