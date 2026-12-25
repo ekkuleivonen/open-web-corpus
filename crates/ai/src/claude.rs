@@ -793,7 +793,7 @@ while True:
             send({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "authentication_failed"})
             continue
         if prompt == "CANCEL_ME":
-            decision = ask_tool("mcp__owc__crawl", {"pattern": "slow.test/*"})
+            decision = ask_tool("mcp__owc__crawl", {"crawls": [{"pattern": "slow.test/*", "limit": 1}]})
             got_interrupt = decision == "interrupted"
             if not got_interrupt:
                 while True:
@@ -809,7 +809,7 @@ while True:
         decisions = {
             "sql": ask_tool("mcp__owc__sql", {"query": "SELECT 1"}),
             "bash": ask_tool("Bash", {"command": "ls"}),
-            "crawl": ask_tool("mcp__owc__crawl", {"pattern": "example.test/*", "limit": 3}),
+            "crawl": ask_tool("mcp__owc__crawl", {"crawls": [{"pattern": "example.test/*", "limit": 3}, {"pattern": "other.test/", "limit": 1}]}),
         }
         send({
             "type": "assistant",

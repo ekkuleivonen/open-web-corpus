@@ -163,7 +163,7 @@ fn format_tools_section(policy: &SessionPolicy) -> String {
     }
     if owc_tool_enabled(policy, "crawl") {
         lines.push(
-            "- `crawl`: only crawl public pages the user has permission to collect; OWC does not check `robots.txt`. `crawl` returns once accepted and continues in the background; check progress with `status`."
+            "- `crawl`: only crawl public pages the user has permission to collect; OWC does not check `robots.txt`. `crawl` returns once accepted and continues in the background; check progress with `status`. The user approves each call, so gather the pages you already know you need and ask for them together, up to 20 crawls in one call."
                 .to_owned(),
         );
     }
