@@ -180,16 +180,23 @@ class ClockCheck(WorldTest):
         world.owc(c, "peer", "stop")
         world.owc(a, "peer", "stop")
         path = "/root/.local/share/owc/peer/board.json"
-        saved = run("docker", "exec", world.container(a), "cat", path)
-        world.set_rules(a, "table ip owc_cut {\n chain offline { type filter hook output priority -10; "
-                           f"ip daddr {world.server_address} reject; }}\n}}\n")
+
+        def saved_board():
+            return json.loads(run("docker", "exec", world.container(a), "cat", path))
+
+        saved = saved_board()
+        offline = ("table ip owc_cut {\n chain offline { type filter hook output priority -10; "
+                   f"ip daddr {world.server_address} reject; }}\n}}\n")
+        world.set_rules(a, offline)
         world.owc(a, "peer", "start")
         deadline = time.monotonic() + 45
         while not json.loads(world.owc(a, "status", "--json"))["peer"]["browser"]["checkedAt"]:
             self.assertLess(time.monotonic(), deadline)
         self.assertEqual(len(json.loads(world.owc(a, "board", "--json"))["board"]), 3)
         world.owc(a, "peer", "stop")
-        self.assertEqual(run("docker", "exec", world.container(a), "cat", path), saved)
+        renewed = saved_board()
+        self.assertEqual(len(renewed), 3)
+        self.assertEqual(sum(report in renewed for report in saved), 2)
         world.set_rules(a, "")
         world.owc(a, "peer", "start")
         locked(a)
@@ -202,6 +209,12 @@ class ClockCheck(WorldTest):
         world.owc(a, "crawl", "http://size.test/terms", "--limit", "1")
         self.wait_for_count(a, "SELECT count(*) FROM captures", 2, 30)
         self.check_dates(a, 2)
+        world.owc(a, "peer", "stop")
+        world.set_rules(a, offline)
+        world.owc(a, "peer", "start")
+        for peer in (b, c):
+            locked(peer)
+        self.assertIn("3 of 3 peers answered", world.owc(b, "sql", "SELECT count(*) FROM captures"))
 
     def check_dates(self, peer, minimum):
         answer = self.world.owc(peer, "sql", "SELECT observed_at FROM captures")
