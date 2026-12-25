@@ -259,7 +259,7 @@ impl Replication {
                 if let Ok(Reply::DispatchHead(author, ..)) =
                     self.dispatch_head(id, &site, name).await
                     && ranks.contains(&author)
-                    && let Ok(Some((higher, file, _))) = self.read_snapshot(id, &site, name).await
+                    && let Ok(Some((higher, file))) = self.read_snapshot(id, &site, name).await
                     && ranks.contains(&higher.author)
                 {
                     drop(staged);
@@ -393,7 +393,7 @@ impl Replication {
                         .copied();
                     return Some((state, waiting));
                 }
-            } else if let Ok(Some((state, _, waiting))) = self.read_snapshot(id, site, name).await
+            } else if let Ok(Some((state, waiting))) = self.read_progress(id, site, name).await
                 && accepts(&state)
             {
                 return Some((state, waiting));
@@ -412,7 +412,7 @@ impl Replication {
             return self.local_dispatch(site, name).await;
         }
         Ok(self
-            .read_snapshot(id, site, name)
+            .read_progress(id, site, name)
             .await?
             .map(|(state, ..)| state))
     }
@@ -570,7 +570,7 @@ impl Replication {
                                 (ranks.contains(&author), revision) > state.priority(&ranks),
                                 "conflicting dispatcher checkpoints"
                             );
-                            let (newer, staged, _) = self
+                            let (newer, staged) = self
                                 .read_snapshot(id, site, name)
                                 .await?
                                 .context("missing dispatcher copy")?;

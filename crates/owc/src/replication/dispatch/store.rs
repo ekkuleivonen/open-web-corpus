@@ -24,7 +24,10 @@ pub(super) fn decode(file: File, network: [u8; 32]) -> Result<Crawl> {
         file.metadata()?.len() <= MAX_SNAPSHOT,
         "dispatch checkpoint too large"
     );
-    let state: Crawl = serde_json::from_reader(BufReader::new(file))?;
+    verify(serde_json::from_reader(BufReader::new(file))?, network)
+}
+
+pub(super) fn verify(state: Crawl, network: [u8; 32]) -> Result<Crawl> {
     ensure!(state.revision > 0);
     let signature = state
         .signature

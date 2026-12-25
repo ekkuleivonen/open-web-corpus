@@ -1006,3 +1006,24 @@ async fn a_page_on_another_site_arriving_during_a_check_is_still_unchecked() -> 
     assert!(status.ready_last_known);
     Ok(())
 }
+
+#[tokio::test]
+async fn reading_progress_needs_no_space_for_a_copy() -> Result<()> {
+    let (_, _, [a, _b, c]) = ranked().await?;
+    let mut state = a.service.new_dispatch(crawl());
+    state.end = Some(end());
+    let saved = a.service.save_dispatch(&state).await?;
+    Limits {
+        disk_bytes: Some(1),
+        ..Default::default()
+    }
+    .save(c.dir.path())?;
+    assert!(c.service.reserve(2).is_err());
+    let (answer, _) = c
+        .service
+        .first_dispatch(SITE, NAME, |_| true)
+        .await
+        .unwrap();
+    assert_eq!(answer, saved);
+    Ok(())
+}

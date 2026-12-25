@@ -13,6 +13,13 @@ use tokio::{
     time::timeout,
 };
 
+struct Snapshot {
+    _connection: iroh_util::connection_pool::ConnectionRef,
+    stream: RecvStream,
+    size: u64,
+    waiting: Option<owc_crawl::Waiting>,
+}
+
 pub(in crate::replication) const SNAPSHOT: u8 = 2;
 
 #[derive(Serialize, Deserialize)]
@@ -152,14 +159,14 @@ impl Replication {
         .await?
     }
 
-    pub(super) async fn read_snapshot(
+    async fn snapshot_stream(
         &self,
         id: EndpointId,
         site: &str,
         name: &str,
-    ) -> Result<Option<(Crawl, store::Staged, Option<owc_crawl::Waiting>)>> {
+    ) -> Result<Option<Snapshot>> {
         timeout(TRANSFER, async {
-            let (_conn, mut tx, mut rx) =
+            let (connection, mut tx, mut rx) =
                 timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
             header(
                 &mut tx,
@@ -177,10 +184,54 @@ impl Replication {
             timeout(HANDSHAKE, rx.read_exact(&mut bytes)).await??;
             let reason = serde_json::from_slice(&bytes)?;
             let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
-            let (state, staged) = self.receive_file(&mut rx, size).await?;
-            ensure!(state.validate()? == site && state.crawl.name == name);
-            Ok(Some((state, staged, reason)))
+            ensure!((1..=store::MAX_SNAPSHOT).contains(&size));
+            Ok(Some(Snapshot {
+                _connection: connection,
+                stream: rx,
+                size,
+                waiting: reason,
+            }))
         })
         .await?
+    }
+
+    pub(super) async fn read_snapshot(
+        &self,
+        id: EndpointId,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<(Crawl, store::Staged)>> {
+        let Some(mut snapshot) = self.snapshot_stream(id, site, name).await? else {
+            return Ok(None);
+        };
+        let (state, staged) = timeout(
+            TRANSFER,
+            self.receive_file(&mut snapshot.stream, snapshot.size),
+        )
+        .await??;
+        ensure!(state.validate()? == site && state.crawl.name == name);
+        Ok(Some((state, staged)))
+    }
+
+    pub(super) async fn read_progress(
+        &self,
+        id: EndpointId,
+        site: &str,
+        name: &str,
+    ) -> Result<Option<(Crawl, Option<owc_crawl::Waiting>)>> {
+        let Some(mut snapshot) = self.snapshot_stream(id, site, name).await? else {
+            return Ok(None);
+        };
+        let bytes = timeout(
+            TRANSFER,
+            snapshot.stream.read_to_end(snapshot.size as usize),
+        )
+        .await??;
+        ensure!(bytes.len() as u64 == snapshot.size);
+        let network = self.fleets.own.binding.network_id;
+        let state =
+            blocking(move || store::verify(serde_json::from_slice(&bytes)?, network)).await??;
+        ensure!(state.validate()? == site && state.crawl.name == name);
+        Ok(Some((state, snapshot.waiting)))
     }
 }
