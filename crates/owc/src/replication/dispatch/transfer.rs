@@ -1,4 +1,4 @@
-use super::{Crawl, Replication, Reply, store};
+use super::{Activity, Crawl, Replication, Reply, store};
 use crate::replication::protocol::{HANDSHAKE, MAX_METADATA, TRANSFER, blocking, send};
 use anyhow::{Result, ensure};
 use iroh::{
@@ -17,7 +17,7 @@ struct Snapshot {
     _connection: iroh_util::connection_pool::ConnectionRef,
     stream: RecvStream,
     size: u64,
-    waiting: Option<owc_crawl::Waiting>,
+    activity: Activity,
 }
 
 pub(in crate::replication) const SNAPSHOT: u8 = 2;
@@ -106,14 +106,7 @@ impl Replication {
                             self.reached_gate.notify_one();
                             drop(self.reply_gate.lock().await);
                         }
-                        let reason = self
-                            .dispatch
-                            .waiting
-                            .lock()
-                            .unwrap()
-                            .get(&(site, name))
-                            .copied();
-                        let bytes = serde_json::to_vec(&reason)?;
+                        let bytes = serde_json::to_vec(&self.dispatch.activity((site, name)))?;
                         tx.write_u8(bytes.len().try_into()?).await?;
                         tx.write_all(&bytes).await?;
                         timeout(TRANSFER, send_file(tx, file)).await??;
@@ -182,14 +175,14 @@ impl Replication {
             }
             let mut bytes = vec![0; length.into()];
             timeout(HANDSHAKE, rx.read_exact(&mut bytes)).await??;
-            let reason = serde_json::from_slice(&bytes)?;
+            let activity = serde_json::from_slice(&bytes)?;
             let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
             ensure!((1..=store::MAX_SNAPSHOT).contains(&size));
             Ok(Some(Snapshot {
                 _connection: connection,
                 stream: rx,
                 size,
-                waiting: reason,
+                activity,
             }))
         })
         .await?
@@ -218,7 +211,7 @@ impl Replication {
         id: EndpointId,
         site: &str,
         name: &str,
-    ) -> Result<Option<(Crawl, Option<owc_crawl::Waiting>)>> {
+    ) -> Result<Option<(Crawl, Activity)>> {
         let Some(mut snapshot) = self.snapshot_stream(id, site, name).await? else {
             return Ok(None);
         };
@@ -232,6 +225,6 @@ impl Replication {
         let state =
             blocking(move || store::verify(serde_json::from_slice(&bytes)?, network)).await??;
         ensure!(state.validate()? == site && state.crawl.name == name);
-        Ok(Some((state, snapshot.waiting)))
+        Ok(Some((state, snapshot.activity)))
     }
 }

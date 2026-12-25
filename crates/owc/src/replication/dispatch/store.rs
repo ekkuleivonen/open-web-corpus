@@ -44,13 +44,22 @@ type Confirmation = tokio::sync::mpsc::OwnedPermit<owc_crawl::Update>;
 pub(in crate::replication) struct Store {
     locks: [Arc<Mutex<()>>; 32],
     pub(in crate::replication) active: std::sync::Mutex<BTreeMap<Key, Option<Confirmation>>>,
-    pub(in crate::replication) waiting: std::sync::Mutex<BTreeMap<Key, owc_crawl::Waiting>>,
+    pub(in crate::replication) activity: std::sync::Mutex<BTreeMap<Key, super::Activity>>,
     pub(super) unfinished: std::sync::Mutex<BTreeSet<Key>>,
     pub(super) changed: Notify,
     pub(super) dirty: std::sync::Mutex<BTreeSet<Key>>,
 }
 
 impl Store {
+    pub(super) fn activity(&self, key: Key) -> super::Activity {
+        self.activity
+            .lock()
+            .unwrap()
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub(super) fn track(&self, site: String, name: String, open: bool) {
         let mut keys = self.unfinished.lock().unwrap();
         if open {

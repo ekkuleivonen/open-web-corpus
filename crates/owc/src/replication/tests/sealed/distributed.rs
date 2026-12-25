@@ -712,6 +712,10 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         })?;
     }
     dispatcher.service.save_dispatch(&saved).await?;
+    dispatcher.service.dispatch.activity.lock().unwrap().insert(
+        ("example.com".into(), "news".into()),
+        crate::replication::dispatch::Activity::Collecting,
+    );
     service
         .start_following("example.com/news", &saved.crawl)
         .await?;

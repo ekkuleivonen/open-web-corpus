@@ -1027,3 +1027,42 @@ async fn reading_progress_needs_no_space_for_a_copy() -> Result<()> {
     assert_eq!(answer, saved);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_dispatchers_end_note_can_reduce_the_count_after_takeover() -> Result<()> {
+    let (_, _, [a, _b, c]) = ranked().await?;
+    let mut final_state = a.service.new_dispatch(crawl());
+    final_state.end = Some(end());
+    a.service.save_dispatch(&final_state).await?;
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.page(key, &page(TERMS, [1; 32]));
+    c.service.crawls.disconnected(key);
+    c.service.follow_crawl(key).await;
+    let status = c.service.crawl_status(key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert_eq!((status.captures, status.ready_captures), (0, 0));
+    assert!(!status.last_known && !status.ready_last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_idle_first_dispatcher_cannot_hide_the_next_dispatchers_end_note() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    a.service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    let mut final_state = b.service.new_dispatch(crawl());
+    final_state.end = Some(end());
+    b.service
+        .commit_dispatch(&final_state, &b.service.keep.dispatchers(SITE))
+        .await?;
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.disconnected(key);
+    c.service.follow_crawl(key).await;
+    let status = c.service.crawl_status(key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert!(!status.last_known);
+    Ok(())
+}

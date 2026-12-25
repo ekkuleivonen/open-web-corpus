@@ -1,5 +1,6 @@
 use super::{
     Replication, Reservation, disk,
+    dispatch::Activity,
     protocol::{MAX_METADATA, blocking},
 };
 use anyhow::{Context, Result, ensure};
@@ -45,11 +46,10 @@ impl Entry {
         let summary = &self.summary;
         let crawl = &summary.crawl;
         let tally = &summary.tally;
-        let reason = if self.last_known && summary.ended.is_none() {
-            Some("waiting for a dispatcher".to_owned())
-        } else {
-            self.waiting.map(|reason| reason.to_string())
-        };
+        let reason = self.waiting.map(|reason| reason.to_string()).or_else(|| {
+            (self.last_known && summary.ended.is_none())
+                .then(|| "waiting for a dispatcher".to_owned())
+        });
         let state = match summary.ended {
             Some(_) if tally.capped => CrawlState::LimitReached,
             Some(_) => CrawlState::Finished,
@@ -295,9 +295,7 @@ impl Replication {
         let summary = self.crawls.entries.lock().unwrap()[key].summary.clone();
         let state = self
             .first_dispatch(site, name, |state| {
-                state.crawl == summary.crawl
-                    && (summary.ended.is_none() || state.end.is_some())
-                    && state.checkpoint.tally().captured >= summary.tally.captured
+                state.crawl == summary.crawl && (summary.ended.is_none() || state.end.is_some())
             })
             .await;
         let mut captures = Captures::new();
@@ -325,13 +323,23 @@ impl Replication {
         let mut entries = self.crawls.entries.lock().unwrap();
         let entry = entries.get_mut(key).unwrap();
         entry.last_known = true;
-        if let Some((state, waiting)) = state {
+        if let Some((state, activity)) = state {
             let tally = state.checkpoint.tally();
-            if entry.captures != captures {
-                entry.ready_last_known = tally.captured != 0;
+            entry.waiting = match activity {
+                Activity::Waiting(reason) if state.end.is_none() => Some(reason),
+                _ => None,
+            };
+            entry.last_known = state.end.is_none() && !matches!(activity, Activity::Collecting);
+            if entry.last_known && tally.captured < entry.summary.tally.captured {
+                return;
+            }
+            if tally.captured == 0 {
+                entry.summary.ready = 0;
+                entry.ready_last_known = false;
+            } else if entry.captures != captures {
+                entry.ready_last_known = true;
             }
             entry.captures = captures;
-            entry.waiting = waiting.filter(|_| state.end.is_none());
             entry.summary = Summary {
                 ready: entry.summary.ready,
                 crawl: state.crawl,
@@ -339,7 +347,6 @@ impl Replication {
                 ended: state.end.map(|note| note.ended),
                 tally,
             };
-            entry.last_known = false;
             self.crawls.changed.notify_one();
         }
     }

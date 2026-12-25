@@ -1710,6 +1710,10 @@ async fn readiness_uses_one_indexer_and_keeps_the_last_count_when_neither_answer
         .find(|p| p.id() == starter.keep.dispatchers(site)[0])
         .unwrap();
     save_listed(&dispatcher.service, &captures).await?;
+    dispatcher.service.dispatch.activity.lock().unwrap().insert(
+        ("example.com".into(), "news".into()),
+        crate::replication::dispatch::Activity::Collecting,
+    );
     let key = "example.com/news";
     starter.start_following(key, &unfinished_crawl()).await?;
     starter.crawls.disconnected(key);

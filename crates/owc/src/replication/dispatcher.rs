@@ -1,6 +1,6 @@
 use super::{
     Replication, Request,
-    dispatch::{Crawl as DispatchState, Pending, RankingChanged},
+    dispatch::{Activity, Crawl as DispatchState, Pending, RankingChanged},
     protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -213,6 +213,10 @@ fn requested(crawl: &SavedCrawl) -> Result<CrawlRequest> {
 pub(super) struct Running<'a>(&'a Replication, (String, String));
 impl Drop for Running<'_> {
     fn drop(&mut self) {
+        let mut activity = self.0.dispatch.activity.lock().unwrap();
+        if matches!(activity.get(&self.1), Some(Activity::Collecting)) {
+            activity.remove(&self.1);
+        }
         self.0.dispatch.active.lock().unwrap().remove(&self.1);
     }
 }
@@ -548,12 +552,20 @@ impl Replication {
         state: DispatchState,
     ) -> Result<Option<Report>> {
         let key = (state.crawl.site()?, state.crawl.name.clone());
-        self.dispatch.waiting.lock().unwrap().remove(&key);
+        self.dispatch
+            .activity
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Activity::Collecting);
         let result = self.collect(request, progress, state).await;
         if let Err(error) = &result
             && let Some(&reason) = error.downcast_ref::<Waiting>()
         {
-            self.dispatch.waiting.lock().unwrap().insert(key, reason);
+            self.dispatch
+                .activity
+                .lock()
+                .unwrap()
+                .insert(key, Activity::Waiting(reason));
             progress.update(Update::Waiting(reason)).await?;
         }
         result

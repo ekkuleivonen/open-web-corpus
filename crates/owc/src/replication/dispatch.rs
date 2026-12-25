@@ -17,6 +17,14 @@ use url::Url;
 const FIRST_RETRY: Duration = Duration::from_secs(3);
 const ROUND: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub(super) enum Activity {
+    #[default]
+    Idle,
+    Collecting,
+    Waiting(owc_crawl::Waiting),
+}
+
 #[derive(Debug)]
 pub(super) struct RankingChanged;
 
@@ -378,28 +386,34 @@ impl Replication {
         site: &str,
         name: &str,
         accepts: impl Fn(&Crawl) -> bool,
-    ) -> Option<(Crawl, Option<owc_crawl::Waiting>)> {
-        for id in self.keep.dispatchers(site) {
-            if id == self.endpoint.id() {
-                if let Ok(Some(state)) = self.local_dispatch(site, name).await
-                    && accepts(&state)
-                {
-                    let waiting = self
-                        .dispatch
-                        .waiting
-                        .lock()
-                        .unwrap()
-                        .get(&(site.into(), name.into()))
-                        .copied();
-                    return Some((state, waiting));
-                }
-            } else if let Ok(Some((state, waiting))) = self.read_progress(id, site, name).await
-                && accepts(&state)
+    ) -> Option<(Crawl, Activity)> {
+        let ranks = self.keep.dispatchers(site);
+        let mut newest: Option<(Crawl, Activity)> = None;
+        for &id in &ranks {
+            let answer = if id == self.endpoint.id() {
+                self.local_dispatch(site, name).await.map(|state| {
+                    state.map(|state| (state, self.dispatch.activity((site.into(), name.into()))))
+                })
+            } else {
+                self.read_progress(id, site, name).await
+            };
+            let Ok(Some((state, activity))) = answer else {
+                continue;
+            };
+            if !accepts(&state) {
+                continue;
+            }
+            if state.end.is_some() || matches!(activity, Activity::Collecting) {
+                return Some((state, activity));
+            }
+            if newest
+                .as_ref()
+                .is_none_or(|(old, _)| state.priority(&ranks) > old.priority(&ranks))
             {
-                return Some((state, waiting));
+                newest = Some((state, activity));
             }
         }
-        None
+        newest
     }
 
     async fn fetch_dispatch(
