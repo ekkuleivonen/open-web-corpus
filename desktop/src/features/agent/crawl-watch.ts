@@ -22,8 +22,20 @@ export function crawlStatusQueryKey(scope: Scope, crawlKey: string) {
 
 export function buildCrawlWakeupContext(
   crawlKey: string,
-  status: CrawlStatus,
+  status: CrawlStatus | undefined,
+  leftList: boolean,
 ): CrawlWakeupPromptContext {
+  if (leftList || !status) {
+    return {
+      kind: "crawlWakeup",
+      crawlKey,
+      outcome: "leftList",
+      captures: status?.captures,
+      readyCaptures: status?.ready_captures,
+      readyLastKnown: true,
+      stalledIndexing: false,
+    };
+  }
   return {
     kind: "crawlWakeup",
     crawlKey,
@@ -41,8 +53,12 @@ export function buildCrawlWakeupContext(
 
 export function formatCrawlWakeupSummary(
   crawlKey: string,
-  status: CrawlStatus,
+  status: CrawlStatus | undefined,
+  leftList: boolean,
 ): string {
+  if (leftList || !status) {
+    return `Crawl ${crawlKey} finished and left the crawl list${status ? ` · ${crawlCounts(status, true)}` : ""}`;
+  }
   const outcome = status.state === "limit_reached" ? "limit reached" : "finished";
   return `Crawl ${crawlKey} ${outcome} · ${crawlCounts(status)}`;
 }

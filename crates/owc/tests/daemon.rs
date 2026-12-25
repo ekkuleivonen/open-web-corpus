@@ -985,6 +985,14 @@ async fn cli_lists_local_crawls_after_restart() {
     let daemon = start();
     wait::peer_answers(&data, &daemon).await;
     let pattern = pattern_for(&server, "big.test/*");
+    let missing = Client::connect(&data)
+        .await
+        .unwrap()
+        .crawl_status("big.test/missing".into())
+        .await;
+    assert!(
+        matches!(missing, Err(ClientError::Remote(error)) if error.error_code() == ErrorCode::CrawlNotListed)
+    );
     let (_, first_err) = cli_output(&[&pattern, "--limit", "1"]).await;
     let key = saved_key(&first_err);
     let id = key.strip_prefix("big.test/").unwrap();

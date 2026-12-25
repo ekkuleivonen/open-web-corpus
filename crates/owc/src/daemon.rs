@@ -1004,7 +1004,11 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let result = discovery.replication.crawl_status(key).await;
             let response = match result {
                 Ok(status) => Response::crawl_status(status),
-                Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                Err(e) => Response::error(
+                    e.downcast_ref::<ControlError>()
+                        .map_or(ErrorCode::InvalidRequest, ControlError::error_code),
+                    e.to_string(),
+                ),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }

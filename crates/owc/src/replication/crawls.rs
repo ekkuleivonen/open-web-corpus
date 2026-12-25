@@ -354,7 +354,13 @@ impl Crawls {
             .unwrap()
             .get(key)
             .map(|e| e.status(key))
-            .context("No crawl with that key was started on this computer.")
+            .ok_or_else(|| {
+                owc_control::ControlError::new(
+                    owc_control::ErrorCode::CrawlNotListed,
+                    "This crawl is not on this computer’s crawl list.",
+                )
+                .into()
+            })
     }
 }
 

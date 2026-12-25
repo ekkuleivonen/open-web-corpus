@@ -28,6 +28,7 @@ pub struct BrowseRowContext {
 pub enum CrawlWakeupOutcome {
     Finished,
     LimitReached,
+    LeftList,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,12 +67,12 @@ pub enum ContextItem {
     CrawlWakeup {
         crawl_key: String,
         outcome: CrawlWakeupOutcome,
-        captures: u64,
+        captures: Option<u64>,
         #[serde(default)]
         redirects: u64,
         #[serde(default)]
         flagged: u64,
-        ready_captures: u64,
+        ready_captures: Option<u64>,
         ready_last_known: bool,
         stalled_indexing: bool,
         #[serde(default)]
@@ -238,10 +239,10 @@ fn format_count(n: u64, singular: &str, plural: &str) -> String {
 fn format_crawl_wakeup_fact(
     crawl_key: &str,
     outcome: CrawlWakeupOutcome,
-    captures: u64,
+    captures: Option<u64>,
     redirects: u64,
     flagged: u64,
-    ready_captures: u64,
+    ready_captures: Option<u64>,
     ready_last_known: bool,
     stalled_indexing: bool,
     moved: Option<&str>,
@@ -251,6 +252,19 @@ fn format_crawl_wakeup_fact(
     let outcome_text = match outcome {
         CrawlWakeupOutcome::LimitReached => "reached its page limit",
         CrawlWakeupOutcome::Finished => "finished",
+        CrawlWakeupOutcome::LeftList => {
+            let mut message = format!("Crawl {key} finished and left the crawl list.");
+            if let (Some(collected), Some(ready)) = (captures, ready_captures) {
+                let _ = write!(
+                    message,
+                    " {collected} collected (last known) · {ready} ready to query (last known). Neither count is confirmed."
+                );
+            }
+            return message;
+        }
+    };
+    let (Some(captures), Some(ready_captures)) = (captures, ready_captures) else {
+        return format!("Crawl {key} {outcome_text}. Counts unavailable.");
     };
     let confirmation = if ready_last_known {
         "last known"
@@ -588,10 +602,10 @@ mod tests {
             vec![ContextItem::CrawlWakeup {
                 crawl_key: "books.toscrape.com/k9f2a1".into(),
                 outcome: CrawlWakeupOutcome::Finished,
-                captures: 20,
+                captures: Some(20),
                 redirects: 0,
                 flagged: 0,
-                ready_captures: 20,
+                ready_captures: Some(20),
                 ready_last_known: false,
                 stalled_indexing: false,
                 moved: None,
@@ -623,10 +637,10 @@ mod tests {
             vec![ContextItem::CrawlWakeup {
                 crawl_key: "site.two/c2".into(),
                 outcome: CrawlWakeupOutcome::LimitReached,
-                captures: 10,
+                captures: Some(10),
                 redirects: 2,
                 flagged: 1,
-                ready_captures: 7,
+                ready_captures: Some(7),
                 ready_last_known: true,
                 stalled_indexing: true,
                 moved: Some(huge_moved),

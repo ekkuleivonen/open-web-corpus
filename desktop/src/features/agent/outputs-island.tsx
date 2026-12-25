@@ -61,7 +61,7 @@ function CrawlOutputRow({
 
   const live = statusQuery.data;
   const isActive =
-    entry.state === "accepted" && (live !== undefined ? isCrawlActiveStatus(live) : true);
+    entry.state === "accepted" && (live === undefined || (live !== null && isCrawlActiveStatus(live)));
   const label = entry.crawlKey ?? entry.pattern;
   const canToggleWatch =
     isActive && Boolean(entry.crawlKey) && (entry.watch === "watching" || entry.watch === "off");
@@ -81,7 +81,7 @@ function CrawlOutputRow({
     metaText =
       entry.captured !== null && entry.captured !== undefined
         ? `${entry.capped ? "Limit reached" : "Finished"} · ${formatNumber(entry.captured)} collected · ${formatNumber(entry.captured)} ready to query`
-        : "Finished";
+        : entry.message ?? "Finished";
   } else {
     tone = "info";
     metaText = "Collecting";

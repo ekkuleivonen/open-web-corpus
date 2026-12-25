@@ -215,7 +215,7 @@ export function CrawlStatusCard({
   const live = statusQuery.data;
   const liveBadge = live ? liveCrawlState(live) : null;
   const isActive =
-    item.state === "accepted" && (live !== undefined ? isCrawlActiveStatus(live) : true);
+    item.state === "accepted" && (live === undefined || (live !== null && isCrawlActiveStatus(live)));
   const effectiveLimit = live?.limit ?? item.limit;
 
   return (

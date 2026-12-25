@@ -1,5 +1,5 @@
 use crate::Connections;
-use owc_control::Client;
+use owc_control::{Client, ClientError, ErrorCode};
 use owc_crawl::{BadPattern, CEILING, Pattern};
 use serde::Serialize;
 use serde_json::Value;
@@ -120,9 +120,16 @@ pub async fn crawl_status(
 ) -> Result<Value, String> {
     let status = state
         .session(generation)?
-        .call(false, Some(&network_id), |client| client.crawl_status(key))
+        .call(false, Some(&network_id), |client| async move {
+            match client.crawl_status(key).await {
+                Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::CrawlNotListed => {
+                    Ok(None)
+                }
+                result => result.map(Some),
+            }
+        })
         .await?;
-    crawl_json(status)
+    status.map_or(Ok(Value::Null), crawl_json)
 }
 
 #[cfg(test)]

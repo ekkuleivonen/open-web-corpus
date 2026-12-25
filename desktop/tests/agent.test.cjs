@@ -2318,6 +2318,57 @@ test("an unwatched crawl refreshes only on the open Agent screen and a watched o
   assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
 });
 
+async function waitingAgent(t, initial) {
+  let status = initial;
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 60 },
+    controlImpl: {
+      crawlStatus: async () => {
+        if (status instanceof Error) throw status;
+        return status;
+      },
+    },
+  });
+  await act(async () => ui.getResearch().openAgent({ draft: "Collect books", send: true }));
+  await flush();
+  const { sessionId, tabId } = ui.mockAgent.calls.startSession[0];
+  const emit = async (event) => {
+    await act(async () => ui.mockAgent.emit({ sessionId, tabId, event }));
+    await flush();
+  };
+  const accepted = {
+    type: "toolCallUpdate",
+    id: "books",
+    name: "mcp__owc__crawl",
+    status: "completed",
+    outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+  };
+  const update = async (next = status) => {
+    status = next;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+    });
+    await flush();
+  };
+  await emit(accepted);
+  return { ui, emit, accepted, update, prompts: ui.mockAgent.calls.prompt };
+}
+
+test("a crawl leaving the list wakes the Agent with its last counts but a lost connection does not", async (t) => {
+  const { emit, update, prompts, ui } = await waitingAgent(t, makeCrawlStatus());
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update(new Error("peer unreachable"));
+  assert.equal(prompts.length, 1);
+  await update(null);
+  assert.equal(prompts.length, 2);
+  const context = prompts[1].contexts[0];
+  assert.equal(context.outcome, "leftList");
+  assert.equal(context.captures, 12);
+  assert.equal(context.readyCaptures, 10);
+  assert.equal(context.readyLastKnown, true);
+  assert.match(ui.text(), /finished and left the crawl list.*12 collected \(last known\).*10 ready to query \(last known\)/i);
+});
+
 for (const lastKnown of [false, true]) {
   test(`stalled indexing after end note wakes agent with partial-indexing note (last known ${lastKnown})`, async (t) => {
     const ui = await mountAgentWorkspace(t, {

@@ -200,7 +200,7 @@ export type ResearchAction =
     }
   | { type: "agent-visual-resolved"; id: string; itemId: string; summary: VisualResolvedSummary }
   | { type: "agent-toggle-crawl-watch"; id: string; itemId: string }
-  | { type: "agent-settle-crawl"; id: string; itemId: string; captured: number; capped: boolean; stalled: boolean }
+  | { type: "agent-settle-crawl"; id: string; itemId: string; captured: number | null; capped: boolean; stalled: boolean; message?: string }
   | {
       type: "agent-start-crawl-wakeup";
       id: string;
@@ -909,7 +909,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
     case "agent-settle-crawl": {
       return updateResearch(state, action.id, (item) => ({
         ...item,
-        agent: settleAgentCrawl(item.agent, action.itemId, action.captured, action.capped, action.stalled),
+        agent: settleAgentCrawl(item.agent, action.itemId, action.captured, action.capped, action.stalled, action.message),
       }));
     }
     case "agent-start-crawl-wakeup": {
