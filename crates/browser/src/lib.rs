@@ -856,14 +856,14 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
     );
     let mut failures = Vec::new();
     let mut rendered = None;
-    let mut differences: Vec<(String, i64)> = Vec::new();
+    let mut differences: Vec<(String, i64, &String)> = Vec::new();
     for page in pages {
         match tokio::time::timeout(PAGE_TIMEOUT, render(browser, page)).await {
             Ok(Ok(difference)) => {
                 rendered.get_or_insert(page);
                 if let Some((host, seconds)) = difference {
                     if seconds.unsigned_abs() <= CLOCK_LIMIT
-                        || differences.iter().any(|(other, previous)| {
+                        || differences.iter().any(|(other, previous, _)| {
                             *other != host && previous.abs_diff(seconds) <= CLOCK_LIMIT
                         })
                     {
@@ -873,7 +873,7 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
                             clock_difference: Some(seconds),
                         });
                     }
-                    differences.push((host, seconds));
+                    differences.push((host, seconds, page));
                 }
             }
             Ok(Err(error)) => failures.push(format!("{page}: {error:#}")),
@@ -882,6 +882,15 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
                 PAGE_TIMEOUT.as_secs()
             )),
         }
+    }
+    if let Some((host, seconds, page)) = differences.first()
+        && differences.iter().all(|(other, _, _)| other == host)
+    {
+        return Ok(Proof {
+            page: (*page).clone(),
+            browser: version,
+            clock_difference: Some(*seconds),
+        });
     }
     if let Some(page) = rendered {
         return Ok(Proof {

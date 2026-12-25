@@ -82,18 +82,27 @@ async fn a_peer_proves_its_browser_with_the_first_page_that_renders() {
 }
 
 #[tokio::test]
-async fn a_cached_page_confirms_the_time_and_one_bad_date_cannot_lock_a_peer() {
+async fn a_lone_date_counts_unless_another_page_shows_the_clock_is_right() {
     let base = serve();
     let check =
         |paths: &[&str]| installed(paths.iter().map(|path| format!("{base}/{path}")).collect());
     let proof = check(&["page", "odd", "cached"]).check().await.unwrap();
     assert!(proof.clock_difference.unwrap().abs() < 5);
-    let proof = check(&["odd", "bad-age"]).check().await.unwrap();
+    let proof = check(&["page", "bad-age"]).check().await.unwrap();
     assert_eq!(proof.clock_difference, None);
+    let proof = check(&["odd", "missing"]).check().await.unwrap();
+    assert!(proof.clock_difference.unwrap() > 300);
     let localhost = base.replace("127.0.0.1", "localhost");
     let check_hosts = |path| installed(vec![format!("{base}/odd"), format!("{localhost}/{path}")]);
-    let proof = check_hosts("redirect").check().await.unwrap();
-    assert_eq!(proof.clock_difference, None);
+    let proof = installed(vec![
+        format!("{base}/odd"),
+        format!("{localhost}/redirect"),
+        format!("{localhost}/cached"),
+    ])
+    .check()
+    .await
+    .unwrap();
+    assert!(proof.clock_difference.unwrap().abs() < 5);
     let proof = check_hosts("also-odd").check().await.unwrap();
     assert!(proof.clock_difference.unwrap() > 300);
 }
