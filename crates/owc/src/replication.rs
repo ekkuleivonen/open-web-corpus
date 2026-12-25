@@ -127,16 +127,12 @@ impl Replication {
         self.browser.borrow().clone()
     }
 
-    pub(crate) async fn wait_for_check(&self) {
+    pub(crate) async fn first_browser_check(&self) {
         let _ = self
             .browser
             .subscribe()
             .wait_for(|check| check.checked_at.is_some())
             .await;
-    }
-
-    pub(crate) async fn first_browser_check(&self) {
-        self.wait_for_check().await;
         while self.renders_pages()
             && !self.own_report_renders_pages()
             && !self.fleets.removed(self.endpoint.id())

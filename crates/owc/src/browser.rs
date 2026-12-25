@@ -32,15 +32,20 @@ impl Default for Clock {
 impl Clock {
     fn read(&mut self, wall: Duration, steady: Instant) -> bool {
         let elapsed = steady.duration_since(self.steady);
-        let jumped = wall.abs_diff(self.wall + elapsed) > Duration::from_secs(5)
+        let expected = self.reports + elapsed;
+        let limit = Duration::from_secs(owc_browser::CLOCK_LIMIT);
+        let corrected =
+            self.wall.abs_diff(self.reports) > limit && wall.abs_diff(expected) <= limit;
+        let jumped = corrected
+            || wall.abs_diff(self.wall + elapsed) > Duration::from_secs(5)
             || elapsed > Duration::from_secs(120);
-        self.reports = if jumped {
+        if jumped {
             self.generation += 1;
-            self.reports + elapsed
-        } else if self.wall >= self.reports {
-            wall.saturating_sub(self.wall - self.reports)
+        }
+        self.reports = if jumped || self.wall != self.reports {
+            expected
         } else {
-            wall + (self.reports - self.wall)
+            wall
         };
         self.wall = wall;
         self.steady = steady;
@@ -295,5 +300,9 @@ mod tests {
         assert_eq!(clock.reports, at(5));
         assert!(clock.read(at(605), tick(604)));
         assert_eq!(clock.generation, 3);
+        clock.checked(-302);
+        assert!(!clock.read(at(607), tick(605)));
+        assert!(clock.read(at(609), tick(606)));
+        assert_eq!(clock.reports, at(909));
     }
 }

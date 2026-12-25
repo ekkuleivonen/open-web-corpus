@@ -292,7 +292,15 @@ where
     let exchange = discovery.exchange(&data);
     let mut replicate = Box::pin(discovery.replicate());
     let mut reporting = Box::pin(async {
-        discovery.replication.wait_for_check().await;
+        let _ = discovery
+            .replication
+            .browser
+            .subscribe()
+            .wait_for(|check| {
+                check.checked_at.is_some()
+                    && (check.clock_problem.is_none() || check.page.is_some())
+            })
+            .await;
         discovery.replication.load_board();
         discovery.reporting().await
     });
