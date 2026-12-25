@@ -1168,9 +1168,11 @@ impl Keep {
             if result.without_copy == 0 {
                 peer.fleets
                     .while_member(requester, || {
-                        owc_keys::save_private(
+                        let marker = crate::network::deletion_marker(&peer.dir, &id)
+                            .map_err(|e| e.to_string())?;
+                        owc_keys::replace_private(
                             &peer.dir.join(crate::network::DELETING),
-                            own.to_string().as_bytes(),
+                            marker.as_bytes(),
                         )
                         .map_err(|e| format!("Could not save the deletion. {e}"))
                     })

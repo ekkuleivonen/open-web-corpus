@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use owc::display::{Theme, format_bytes, write_stderr};
-use owc::network::{DELETING, Membership};
+use owc::network::{DELETING, Membership, deleting};
 use owc_control::{ClientError, peer_dir, socket_path};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Value, json};
@@ -79,15 +79,21 @@ pub fn finish_deletion_locked(data: &Path, expected: Option<&str>) -> Result<boo
     if peer.is_symlink() || marker.is_symlink() {
         return Err("Cannot finish deleting a peer through a symbolic link.".into());
     }
+    let id = Membership::load(&peer)?.0.peer.to_string();
+    if expected.is_some_and(|other| other != id) {
+        return Err("The deletion was for a different peer. The files have been kept.".into());
+    }
+    if !deleting(&peer, &id)? {
+        let message = "This folder was copied from a peer that was being deleted. The files have been kept. Use owc peer delete if you want to delete this copy.";
+        if expected.is_some() {
+            return Err(message.into());
+        }
+        write_stderr(message);
+        return Ok(false);
+    }
     let lock = File::open(peer.join("lock")).map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|_| "This peer is still stopping. Try again when it has stopped.")?;
-    let id = Membership::load(&peer)?.0.peer.to_string();
-    if fs::read(&marker).map_err(|e| e.to_string())? != id.as_bytes()
-        || expected.is_some_and(|other| other != id)
-    {
-        return Err("The deletion was for a different peer. The files have been kept.".into());
-    }
     let finish = || -> io::Result<()> {
         let trash = tempfile::Builder::new()
             .prefix(STAGE_PREFIX)
@@ -450,7 +456,7 @@ pub async fn install(
             let Existing::Peer { peer: id, .. } = &found.existing else {
                 return Err(CHANGED.into());
             };
-            if fs::read(peer.join(DELETING)).map_err(|e| e.to_string())? != id.as_bytes() {
+            if !deleting(&peer, id)? {
                 return Err(CHANGED.into());
             }
             (Some(lock), announced)
@@ -558,9 +564,8 @@ pub async fn delete(
     yes: bool,
     discard: bool,
 ) -> Result<Option<String>, String> {
-    let existing = found(data)?;
     if review {
-        let result = existing.map(|found| {
+        let result = contents(data)?.map(|found| {
             let mut result = found.json();
             result["peerFolder"] = json!(peer_dir(data));
             result["moving"] = json!(owc::moving::staged_dir(data).exists());
@@ -569,7 +574,7 @@ pub async fn delete(
         });
         return Ok(Some(json!(result).to_string()));
     }
-    let existing = existing.ok_or("there is no peer in this data folder")?;
+    let existing = found(data)?.ok_or("there is no peer in this data folder")?;
     let steps = reviewed.is_some();
     if let Some(fingerprint) = reviewed {
         if fingerprint != blake3::hash(existing.key().as_bytes()).to_string() {

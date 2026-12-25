@@ -2326,6 +2326,6 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     assert!(!a.service.fleets.removed(a.id()));
     fs::remove_dir(&marker)?;
     assert!(matches!(leaving.request(Delete).await, Decision::Deleting(h, _) if h.one_copy == 1));
-    assert_eq!(fs::read_to_string(marker)?, a.id().to_string());
+    assert!(crate::network::deleting(a.dir.path(), &a.id().to_string()).unwrap());
     Ok(())
 }

@@ -121,7 +121,7 @@ with subprocess.Popen(args) as command:
     if sys.argv[2] == 'peer':
         os.kill(daemon, signal.SIGKILL)
     assert command.wait(timeout=5) != 0
-    assert marker.read_text() == sys.argv[3]
+    assert marker.read_text().split()[0] == sys.argv[3]
 ''', self.root, 'command' if peer == first else 'peer', ids[peer])
             self.assertTrue(self.world.wait_until_owc_is_gone(peer))
             self.assertTrue(self.files(peer))

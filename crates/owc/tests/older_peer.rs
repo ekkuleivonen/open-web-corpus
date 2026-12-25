@@ -306,6 +306,55 @@ async fn a_peer_that_cannot_start_keeps_its_files_until_discard_is_explicit() {
 }
 
 #[tokio::test]
+async fn reviewing_a_marked_peer_leaves_every_file_in_place() {
+    let computer = Computer::with_a_capture().await;
+    let folder = peer_dir(computer.0.path());
+    let before = warcs(&folder);
+    let review = computer.json(&["peer", "delete", "--review"]).await;
+    let id = review["peerId"].as_str().unwrap();
+    fs::write(
+        folder.join("deleting"),
+        owc::network::deletion_marker(&folder, id).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(computer.json(&["peer", "delete", "--review"]).await, review);
+    assert_eq!(before, warcs(&folder));
+    assert!(folder.join("deleting").is_file());
+}
+
+#[tokio::test]
+async fn a_restored_copy_of_a_marked_folder_can_start_and_be_deleted_normally() {
+    let computer = Computer::with_a_capture().await;
+    let folder = peer_dir(computer.0.path());
+    let before = warcs(&folder);
+    let review = computer.json(&["peer", "delete", "--review"]).await;
+    let id = review["peerId"].as_str().unwrap();
+    fs::write(
+        folder.join("deleting"),
+        owc::network::deletion_marker(&folder, id).unwrap(),
+    )
+    .unwrap();
+    let original = computer.0.path().join("original");
+    fs::rename(&folder, &original).unwrap();
+    fs::create_dir(&folder).unwrap();
+    for entry in fs::read_dir(original).unwrap() {
+        let file = entry.unwrap();
+        fs::rename(file.path(), folder.join(file.file_name())).unwrap();
+    }
+    let (started, _, message) = computer.command(&["peer", "start"]).await;
+    assert!(
+        started && message.contains("copied from a peer"),
+        "{message}"
+    );
+    assert_eq!(before, warcs(&folder));
+    assert!(folder.join("deleting").is_file());
+    computer
+        .run(&["peer", "delete", "--yes", "--discard"])
+        .await;
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
 async fn a_marked_peer_is_deleted_instead_of_starting_after_an_interruption() {
     for action in ["start", "run"] {
         let computer = Computer::with_a_capture().await;
@@ -313,7 +362,7 @@ async fn a_marked_peer_is_deleted_instead_of_starting_after_an_interruption() {
         let review = computer.json(&["peer", "delete", "--review"]).await;
         let marker = folder.join("deleting");
         let id = review["peerId"].as_str().unwrap();
-        fs::write(&marker, id).unwrap();
+        fs::write(&marker, owc::network::deletion_marker(&folder, id).unwrap()).unwrap();
         let (ok, message, error) =
             tokio::time::timeout(Duration::from_secs(10), computer.command(&["peer", action]))
                 .await
