@@ -373,6 +373,7 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
     let status = QueryStatus::Holders {
         handing_over: 0,
         unconfirmed_segments: false,
+        different_indexers: false,
         damaged: None,
         answered: 1,
         expected: 1,
@@ -429,6 +430,7 @@ async fn query_request_and_reply_round_trip_over_the_wire() {
         status: QueryStatus::Holders {
             handing_over: 0,
             unconfirmed_segments: false,
+            different_indexers: false,
             damaged: None,
             answered: 1,
             expected: 1,
@@ -641,6 +643,7 @@ fn all_three_warnings_apply_once_to_an_otherwise_complete_answer() {
         },
         handing_over: 1,
         unconfirmed_segments: true,
+        different_indexers: false,
         damaged: Some("example.com".into()),
     };
     assert!(!status.is_complete());

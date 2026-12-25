@@ -43,6 +43,7 @@ type SiteMethodCache = (Arc<Mutex<owc_crawl::MethodCache>>, Instant);
 pub(super) struct View {
     board: Arc<[Offer<String>]>,
     pub(super) handing_over: u64,
+    pub(super) leaving: bool,
 }
 
 impl View {
@@ -79,6 +80,15 @@ impl View {
 
     pub(super) fn has_holders(&self) -> bool {
         self.board.iter().any(|offer| offer.weight(Job::Index) > 0)
+    }
+
+    pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, u64>) -> bool {
+        let offers = owc_ranking::peers_for_everything(&self.board, Job::Index);
+        peers.len() == offers.len()
+            && offers.into_iter().all(|offer| {
+                peers.get(&offer.id.parse::<EndpointId>().unwrap())
+                    == Some(&offer.weight(Job::Index))
+            })
     }
 
     pub(super) fn peers_for_everything(&self) -> (BTreeMap<EndpointId, u64>, usize) {
@@ -441,12 +451,13 @@ impl Keep {
 
     #[cfg(test)]
     pub(super) fn refresh(&self, view: Board) {
-        self.refresh_board(view, 0);
+        self.refresh_board(view, 0, false);
     }
 
-    pub(super) fn refresh_board(&self, view: Board, handing_over: u64) {
+    pub(super) fn refresh_board(&self, view: Board, handing_over: u64, leaving: bool) {
         if self.view.send_if_modified(|old| {
             old.handing_over = handing_over;
+            old.leaving = leaving;
             if old.board.as_ref() == view {
                 return false;
             }

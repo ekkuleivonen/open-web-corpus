@@ -10,16 +10,28 @@ pub(in crate::replication) struct Progress {
     archived: u64,
     #[serde(default)]
     damaged: Option<String>,
+    #[serde(default)]
+    handing_over: bool,
+    #[serde(default)]
+    different_indexers: bool,
 }
 
 impl Progress {
     pub(super) fn add_to(&self, status: &mut QueryStatus) -> Result<()> {
         let QueryStatus::Holders {
-            captures, damaged, ..
+            captures,
+            damaged,
+            handing_over,
+            expected,
+            answered,
+            different_indexers,
+            ..
         } = status
         else {
             anyhow::bail!("unexpected site coverage")
         };
+        *handing_over += u64::from(self.handing_over);
+        *different_indexers |= self.different_indexers && answered == expected;
         if let Some(site) = &self.damaged {
             ensure!(
                 owc_ranking::split_segment_key(site).is_some(),
@@ -157,11 +169,17 @@ impl Replication {
                 ..
             }
         );
-        let sites = self.assigned_sites(work).await?;
+        let view = self.keep.board();
+        let handing_over = !named && view.leaving;
+        let different_indexers =
+            !handing_over && matches!(&work, Work::All { peers, .. } if !view.same_indexers(peers));
+        let sites = self.assigned_sites(work, view).await?;
         let expected = sites.len();
-        let (mut segments, progress) = self
+        let (mut segments, mut progress) = self
             .read_sites(sites, named, segment_counts.clone(), searches, guard)
             .await?;
+        progress.handing_over = handing_over;
+        progress.different_indexers = different_indexers;
         ensure!(!named || segments.len() == expected, "missing site files");
         if retry || progress.damaged.is_some() {
             for of in segments
@@ -191,7 +209,7 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
         working: Option<OwnedSemaphorePermit>,
     ) -> Result<Counted> {
-        let sites = self.assigned_sites(count.work).await?;
+        let sites = self.assigned_sites(count.work, self.keep.board()).await?;
         let split = sites
             .iter()
             .filter_map(|key| owc_store::least_segments(key))
@@ -320,7 +338,7 @@ impl Replication {
         Ok((totals, split))
     }
 
-    async fn assigned_sites(&self, work: Work) -> Result<BTreeSet<String>> {
+    async fn assigned_sites(&self, work: Work, view: View) -> Result<BTreeSet<String>> {
         match work {
             Work::Sites { sites } => {
                 ensure!(!sites.is_empty(), "empty SQL assignment");
@@ -346,11 +364,10 @@ impl Replication {
                         weight,
                     })
                     .collect();
-                let view = self.keep.board_view();
                 let local = own;
                 let own = own.to_string();
                 let include = move |site: &str| {
-                    view.borrow().indexes(site).contains(&local)
+                    view.indexes(site).contains(&local)
                         && owc_ranking::ranking(
                             &board,
                             &owc_ranking::Job::Index.key(site.as_bytes()),
@@ -508,6 +525,7 @@ impl Replication {
             expected: expected as u64,
             handing_over: board.handing_over,
             unconfirmed_segments,
+            different_indexers: false,
             damaged: None,
             answered: assigned.len() as u64,
             missing,

@@ -140,6 +140,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
             missing,
             handing_over,
             unconfirmed_segments,
+            different_indexers,
             damaged,
             captures,
             ..
@@ -148,6 +149,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
             missing: more,
             handing_over: other,
             unconfirmed_segments: uncertain,
+            different_indexers: different,
             damaged: other_damage,
             captures: additional,
             ..
@@ -156,6 +158,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
     {
         *handing_over = (*handing_over).max(*other);
         *unconfirmed_segments |= *uncertain;
+        *different_indexers |= *different;
         if damaged.is_none() {
             damaged.clone_from(other_damage);
         }
@@ -992,6 +995,7 @@ mod tests {
         let status = |missing: &[&str]| QueryStatus::Holders {
             handing_over: 0,
             unconfirmed_segments: false,
+            different_indexers: false,
             damaged: None,
             expected: 1 + missing.len() as u64,
             answered: 1,

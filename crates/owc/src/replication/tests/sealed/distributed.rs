@@ -1358,6 +1358,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         holders,
         handing_over: 0,
         unconfirmed_segments: false,
+        different_indexers: false,
         damaged: None,
     } = &prices_run.status
     else {
@@ -1441,7 +1442,12 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
     staying.with_store(|s| s.seal())?;
     build(&b, &staying, RowsPolicy::default()).await?;
     post_to(&b, &a)?;
+    post_to(&a, &b)?;
     a.service.post_with_storage(Some(0));
+    let run = start(&b, "SELECT count(*) FROM captures").await?;
+    assert_eq!(run.status.handing_over(), 1);
+    assert!(!run.status.is_complete());
+    collect(run).await?;
     share_report(&a, &b)?;
     for peer in [&a, &b] {
         for sql in [
@@ -1502,6 +1508,34 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
     assert_eq!(b.service.handing_over(), 1);
     post_to(&a, &b)?;
     assert_eq!(b.service.handing_over(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clock_lock_keeps_the_index_but_a_changed_indexer_can_leave_a_gap() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let holder = Peer::new(&net, &lookup).await;
+    let reader = Peer::new(&net, &lookup).await;
+    let _store = indexed(&holder).await?;
+    let _empty = attach(&reader)?;
+    post_to(&holder, &reader)?;
+    holder.service.set_browser_check(owc_control::BrowserCheck {
+        clock_problem: Some("This computer's clock has changed. Checking the time again.".into()),
+        ..holder.service.browser_check()
+    });
+    holder.service.post_for_test();
+    let sql = "SELECT count(*) FROM captures";
+    let run = start(&reader, sql).await?;
+    assert!(run.status.is_complete(), "{}", run.status);
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+    holder.service.keep.refresh(offers(&[reader.id()]));
+    let run = start(&reader, sql).await?;
+    assert!(!run.status.is_complete(), "{}", run.status);
+    assert_eq!(run.status.handing_over(), 0);
+    assert!(run.status.indexer_warning().is_some());
+    assert!(run.status.segment_warning().is_none());
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(0)]]);
     Ok(())
 }
 

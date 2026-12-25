@@ -461,6 +461,10 @@ impl Replication {
                 .values()
                 .filter(|report| report.leaving() && !report.handed_over())
                 .count() as u64,
+            reports
+                .latest
+                .get(&self.endpoint.id())
+                .is_some_and(|report| report.leaving() && !report.handed_over()),
         );
     }
 

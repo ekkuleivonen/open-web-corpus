@@ -478,6 +478,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             &Response::answer_done(QueryStatus::Holders {
                                 handing_over: 1,
                                 unconfirmed_segments: false,
+                                different_indexers: false,
                                 damaged: None,
                                 answered: 1,
                                 expected: 1,
