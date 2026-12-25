@@ -2,9 +2,10 @@ import json
 import time
 
 from testworld.tests.test_board import BoardWorld
-from testworld.world import WorldTest
+from testworld.world import WorldTest, run
 
 HOUR = 3600
+RECORD = "/root/.local/share/owc/peer/uptime.json"
 CUT = ("table ip owc_cut {\n chain leaving { type filter hook output priority -10; oifname != lo drop; }\n"
        " chain arriving { type filter hook input priority -10; iifname != lo drop; }\n}\n")
 
@@ -16,7 +17,7 @@ class UptimeRecord(WorldTest):
         return json.loads(self.world.owc(peer, "status", "--json"))["peer"]
 
     def until(self, ready):
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + 90
         while not ready():
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.5)
@@ -32,21 +33,26 @@ class UptimeRecord(WorldTest):
     def now(self):
         return time.time() + self.world.offset
 
-    def start(self, peer, joining=False):
-        self.started = time.monotonic()
-        before = self.now()
-        self.world.owc(peer, "peer", "start")
-        if joining:
-            self.joined = before - 5, self.now() + 5
-
-    def restart(self, peer):
-        self.world.owc(peer, "peer", "stop")
+    def begin(self, peer, join):
+        earliest = self.now() - 5
+        join()
+        self.joined = earliest, self.now() + 5
+        time.sleep(15)
         self.start(peer)
-        uptime = self.peer(peer)["uptime"]
+
+    def start(self, peer):
+        self.started = time.monotonic()
+        self.world.owc(peer, "peer", "start")
+
+    def stop(self, peer):
+        self.world.owc(peer, "peer", "stop")
+        _, record = json.loads(run("docker", "exec", self.world.container(peer), "cat", RECORD))
         earliest, latest = self.joined
-        self.assertGreaterEqual(uptime["sinceSeconds"], earliest)
-        self.assertLessEqual(uptime["sinceSeconds"], latest)
-        return uptime["last7Days"]["onSeconds"], uptime["last7Days"]["offSeconds"]
+        self.assertGreaterEqual(record["since"], earliest)
+        self.assertLessEqual(record["since"], latest)
+        self.assertEqual(record["waiting"], [])
+        stretches = record["stretches"]
+        return sum(s for s in stretches if s > 0), -sum(s for s in stretches if s < 0)
 
     def test_a_peer_records_the_hours_it_was_stopped_or_without_internet(self):
         world = self.world
@@ -54,38 +60,38 @@ class UptimeRecord(WorldTest):
         began = time.monotonic()
         world.owc(a, "network", "create", "--yes", "--no-start")
         world.owc(a, "peer", "start")
-        world.join(b, world.owc(a, "network", "invite").strip(), "--no-start")
-        self.start(b, joining=True)
+        ticket = world.owc(a, "network", "invite").strip()
+        self.begin(b, lambda: world.join(b, ticket, "--no-start"))
         self.settle(b)
-        first_on, first_off = self.restart(b)
+        first_on, first_off = self.stop(b)
         self.assertGreater(first_on, 0)
+        self.assertGreaterEqual(first_off, 9)
         self.assertLess(first_off, time.monotonic() - began)
 
-        self.settle(b)
-        world.owc(b, "peer", "stop")
         world.advance(5 * HOUR)
         self.start(b)
         self.settle(b)
-        on, off = self.restart(b)
+        on, off = self.stop(b)
         self.assertGreater(on, first_on)
-        self.assertGreaterEqual(off, 5 * HOUR - 5)
+        self.assertGreaterEqual(off - first_off, 5 * HOUR - 5)
         self.assertLess(off, 5 * HOUR + time.monotonic() - began)
 
-        started = self.started
+        self.start(b)
+        self.assertIsNone(self.peer(b)["uptime"])
+        self.assertIn("not known yet", world.owc(b, "status"))
         self.settle(b)
         world.set_rules(b, CUT)
         self.until(lambda: not self.peer(b)["connections"])
         time.sleep(10)
-        world.owc(b, "peer", "stop")
+        self.until(lambda: self.peer(b)["uptime"])
+        self.assertIn("% over 7 days", world.owc(b, "status"))
+        cut_on, cut_off = self.stop(b)
+        self.assertLessEqual(cut_on - on, time.monotonic() - self.started - 9)
+        self.assertGreaterEqual(cut_off - off, 9)
         world.set_rules(b, "")
-        world.owc(b, "peer", "start")
-        cut = self.peer(b)["uptime"]["last7Days"]
-        self.assertLessEqual(cut["onSeconds"] - on, time.monotonic() - started - 9)
-        self.assertGreaterEqual(cut["offSeconds"] - off, 9)
-        self.assertIn("Uptime:", world.owc(b, "status"))
 
+        self.start(b)
         self.settle(b)
-        world.owc(b, "network", "create", "--yes", "--replace", "--no-start")
-        self.start(b, joining=True)
+        self.begin(b, lambda: world.owc(b, "network", "create", "--yes", "--replace", "--no-start"))
         self.settle(b, neighbours=False)
-        self.restart(b)
+        self.stop(b)
