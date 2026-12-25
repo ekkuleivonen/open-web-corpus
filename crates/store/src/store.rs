@@ -1378,6 +1378,14 @@ impl Store {
         Ok(files)
     }
 
+    pub fn archived_hashes(&self, site: &str) -> io::Result<std::collections::BTreeSet<[u8; 32]>> {
+        Ok(crate::writer::segment_files(&self.dir, site)?
+            .into_iter()
+            .filter(|file| file.path.is_file())
+            .map(|file| *file.hash.as_bytes())
+            .collect())
+    }
+
     pub fn sealed_files(&self, key: &str) -> io::Result<Vec<PathBuf>> {
         Ok(crate::writer::segment_files(&self.dir, key)?
             .into_iter()

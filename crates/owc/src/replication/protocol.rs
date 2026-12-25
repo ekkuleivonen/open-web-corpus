@@ -76,6 +76,7 @@ pub(super) enum Reply {
     Segments(super::segments::SegmentRecord),
     DispatchHead(EndpointId, u64, super::Hash),
     Saved,
+    Archived(Vec<bool>),
     Available(Vec<String>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),

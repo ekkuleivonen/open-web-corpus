@@ -32,27 +32,54 @@ impl Replication {
         let own = self.endpoint.id();
         let view = self.keep.view.subscribe();
         let writer = self.archive_writer()?;
-        blocking(move || {
+        let reply = blocking(move || {
             let board = view.borrow();
             if !holders(&board, &site).contains(&own) {
                 return Ok(Reply::Refused);
             }
-            writer.with_store(|s| {
-                let files: BTreeSet<_> = s
-                    .sealed_chunks(&site)?
-                    .into_iter()
-                    .map(|f| chunk(f).hash)
-                    .collect();
-                Ok(
-                    if !s.transient(&site) && hashes.iter().all(|hash| files.contains(hash)) {
-                        Reply::Saved
-                    } else {
-                        Reply::Missing
-                    },
-                )
+            writer.with_store(|s| -> Result<Reply> {
+                if s.transient(&site) || s.is_broken() {
+                    return Ok(Reply::Refused);
+                }
+                let files = s.archived_hashes(&site)?;
+                Ok(Reply::Archived(
+                    hashes
+                        .iter()
+                        .map(|h| files.contains(h.as_bytes()))
+                        .collect(),
+                ))
             })
         })
-        .await?
+        .await??;
+        if self.leaving.load(super::super::Ordering::Acquire) {
+            return Ok(Reply::Refused);
+        }
+        Ok(reply)
+    }
+
+    pub(in crate::replication) async fn confirmed_hashes(
+        &self,
+        id: EndpointId,
+        site: &str,
+        hashes: &[Hash],
+    ) -> BTreeSet<Hash> {
+        let mut confirmed = BTreeSet::new();
+        for batch in hashes.chunks(super::super::protocol::MAX_METADATA / 128) {
+            let request = Request::Archived(site.into(), batch.to_vec());
+            let Ok(Reply::Archived(found)) = self.ask(self.address(id).await, request).await else {
+                break;
+            };
+            if found.len() != batch.len() {
+                break;
+            }
+            confirmed.extend(
+                batch
+                    .iter()
+                    .zip(found)
+                    .filter_map(|(&hash, present)| present.then_some(hash)),
+            );
+        }
+        confirmed
     }
 
     pub(crate) fn rows_policy(self: &Arc<Self>) -> owc_store::RowsPolicy {
@@ -130,18 +157,16 @@ impl Keep {
             })
         })
         .await??;
-        if !hashes.is_empty() {
-            for id in self.try_now(Job::Archive, site, Purpose::Handover).0 {
-                let request = Request::Archived(site.into(), hashes.clone());
-                if matches!(
-                    peer.ask(peer.address(id).await, request).await,
-                    Ok(Reply::Saved)
-                ) {
-                    return Ok(hashes.into_iter().collect());
-                }
+        let mut remaining = hashes;
+        let mut confirmed = BTreeSet::new();
+        for id in self.try_now(Job::Archive, site, Purpose::Handover).0 {
+            if remaining.is_empty() {
+                break;
             }
+            confirmed.extend(peer.confirmed_hashes(id, site, &remaining).await);
+            remaining.retain(|hash| !confirmed.contains(hash));
         }
-        Ok(BTreeSet::new())
+        Ok(confirmed)
     }
 
     pub(in crate::replication) async fn cleanup_index(
