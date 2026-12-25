@@ -7,6 +7,14 @@ fn enable(peer: &Peer, server: &TestServer) -> Result<(Arc<CrawlStore>, RowsBuil
     writer(&peer.service, None)
 }
 
+fn dispatched(peer: &Replication, site: &str) -> bool {
+    peer.keep
+        .pace(site, peer.policy.site_requests_per_second)
+        .snapshot()
+        .0
+        != 0
+}
+
 fn request(server: &TestServer) -> Result<CrawlRequest> {
     Ok(CrawlRequest {
         pattern: Pattern::parse(&server.pattern("resume.test/*"))?,
@@ -83,8 +91,16 @@ async fn alone_after_restart() -> Result<()> {
         }
         name
     };
+    let mut saved = a.service.local_dispatch(SITE, &name).await?.unwrap();
+    let ahead = 26 * 3600 * 1_000_000;
+    saved.checkpoint.clock += ahead * 1000;
+    saved.checkpoint.next_at += ahead;
+    for release in &mut saved.checkpoint.releases {
+        *release += ahead;
+    }
+    a.service.commit_dispatch(&saved, &board).await?;
     let a = with_board(a, &board, &net, &lookup).await?;
-    let (_store, _rows) = enable(&a, &server)?;
+    let (store, _rows) = enable(&a, &server)?;
     let check = async {
         wait(&a, SITE, &name, 2, true).await?;
         let key = format!("{SITE}/{name}");
@@ -93,6 +109,13 @@ async fn alone_after_restart() -> Result<()> {
         }
         let status = a.service.crawl_status(&key).await?;
         assert_eq!(status.captures, 2);
+        assert!(status.ended.unwrap() < saved.checkpoint.clock);
+        let pages = store.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
+        assert!(
+            pages
+                .iter()
+                .all(|page| page.record.observed_at < saved.checkpoint.clock)
+        );
         assert!(status.ended.is_some() && !status.last_known && !status.ready_last_known);
         anyhow::Ok(())
     };
@@ -545,24 +568,8 @@ async fn cross_site_redirect_uses_the_destination_dispatcher_and_archive() -> Re
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            world
-                .peer(dest)
-                .service
-                .keep
-                .clock("other.test")
-                .load(std::sync::atomic::Ordering::Relaxed)
-                > 0
-        );
-        assert_eq!(
-            world
-                .peer(start)
-                .service
-                .keep
-                .clock("other.test")
-                .load(std::sync::atomic::Ordering::Relaxed),
-            0
-        );
+        assert!(dispatched(&world.peer(dest).service, "other.test"));
+        assert!(!dispatched(&world.peer(start).service, "other.test"));
         anyhow::Ok(())
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(15),work)=>r?}
@@ -1020,14 +1027,7 @@ async fn returning_first_dispatcher_takes_the_checkpoint_before_lending() -> Res
         wait(first, site, &name, 3, true).await?;
         world.captures(site, 3).await?;
         assert_eq!(world.server.log().await.len(), 3);
-        assert!(
-            first
-                .service
-                .keep
-                .clock(site)
-                .load(std::sync::atomic::Ordering::Relaxed)
-                > 0
-        );
+        assert!(dispatched(&first.service, site));
         anyhow::Ok(())
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(20),work)=>r?}
@@ -1107,7 +1107,7 @@ async fn hand_back_live_frontier(
         assert_eq!(run.await?.captured, 3);
         wait(first, site, &name, 3, true).await?;
         wait(last, site, &name, 3, true).await?;
-        assert!(first.service.keep.clock(site).load(Ordering::Relaxed) > 0);
+        assert!(dispatched(&first.service, site));
         assert_eq!(world.server.log().await.len(), 3);
         world.captures(site, 3).await
     };
@@ -1157,7 +1157,7 @@ async fn a_chain_of_redirects_crosses_sites_and_each_site_keeps_its_own_step() -
             assert_eq!(step.record.follows.as_deref().copied(), before);
             before = Some(step.capture_id);
             let dispatcher = &world.peer(world.keep().dispatchers(site)[0]).service;
-            assert!(dispatcher.keep.clock(site).load(Ordering::Relaxed) > 0);
+            assert!(dispatched(dispatcher, site));
         }
 
         let start = "site-19.test/redirect/sites/19";

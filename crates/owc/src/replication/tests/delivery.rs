@@ -1300,50 +1300,6 @@ async fn sql_counts_captures_whose_tables_are_not_built_yet() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn a_clock_step_backwards_reuses_the_newest_date() -> Result<()> {
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let server = TestServer::start().await;
-    let a = Peer::new(&network, &lookup).await;
-    let board = [a.id()];
-    let first = server.url("status.test/first");
-    let second = server.url("status.test/second");
-    let crawl = owc_store::SavedCrawl {
-        name: "future".into(),
-        pattern: server.pattern("status.test/*"),
-        from: first.to_string(),
-        limit: 2,
-        began: i64::MAX - 2_000_000_000,
-    };
-    let observed = crawl.began + 1_000_000_000;
-    {
-        let store = a.attach()?;
-        let capture = prepare_capture(&store, first.as_str(), observed);
-        store.with_store(|s| s.archive_group(&[capture]))?;
-    }
-    let a = with_board(a, &board, &network, &lookup).await?;
-    let (store, _rows) = writer(&a.service, None)?;
-    a.service.enable_crawling(Arc::new(server.fetcher()));
-    let job = owc_crawl::work::Job {
-        address: second.clone(),
-        linked: second,
-        crawl: String::new(),
-        follows: None,
-        attempt: 1,
-        render_hint: None,
-    };
-    a.service
-        .keep
-        .clock("status.test")
-        .store(observed, std::sync::atomic::Ordering::Relaxed);
-    let lending = Default::default();
-    tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true,&lending)=>{r?;}}
-    let pages = store.with_store(|s| s.captures(&Segment::from_key("status.test")))?;
-    assert_eq!(pages[1].record.observed_at, observed);
-    Ok(())
-}
-
 async fn save_listed(peer: &Replication, captures: &[SignedCapture]) -> Result<()> {
     let crawl = unfinished_crawl();
     let mut state = match peer.local_dispatch(&crawl.site()?, &crawl.name).await? {

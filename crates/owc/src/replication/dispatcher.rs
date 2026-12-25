@@ -15,11 +15,7 @@ use owc_crawl::{
     frontier::{Address, Frontier, Handoff, MAX_REDIRECTS, Tally},
     work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage},
 };
-use owc_fetcher::{
-    fetch::{CaptureClock, dispatcher_date},
-    rate::Outcome,
-    site,
-};
+use owc_fetcher::{fetch::CaptureClock, rate::Outcome, site};
 use owc_store::{SavedCrawl, SignedCapture};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -233,6 +229,15 @@ impl Drop for Running<'_> {
     }
 }
 
+fn dispatcher_date() -> i64 {
+    std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_nanos()
+        .try_into()
+        .unwrap_or(i64::MAX)
+}
+
 impl Replication {
     pub(super) fn claim(&self, site: &str, name: &str) -> Option<Running<'_>> {
         let key = (site.to_string(), name.to_string());
@@ -259,7 +264,7 @@ impl Replication {
             pattern: request.pattern.to_string(),
             from: from.to_string(),
             limit: request.limit,
-            began: dispatcher_date(&self.keep.clock(&site)),
+            began: dispatcher_date(),
         };
         let key = format!("{site}/{}", crawl.name);
         self.crawls.reserve_place(&key, &crawl)?;
@@ -646,12 +651,16 @@ impl Replication {
         let frontier = self.keep.frontier(&name)?;
         let mut registration = frontier.register(request)?;
         let mut links = std::collections::VecDeque::new();
-        let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let c = &state.checkpoint;
-        clock.fetch_max(c.clock.max(state.crawl.began), Ordering::Relaxed);
         if c.clock != 0 {
-            pace.restore(c.next_at, c.interval_micros, &c.recent, &c.releases);
+            pace.restore(
+                c.clock,
+                c.next_at,
+                c.interval_micros,
+                &c.recent,
+                &c.releases,
+            );
             links = registration
                 .restore(
                     request,
@@ -719,7 +728,7 @@ impl Replication {
                 let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
                     let c = &mut dispatch.checkpoint;
                     c.count(&registration.tally);
-                    c.clock = dispatcher_date(&clock);
+                    c.clock = dispatcher_date();
                     (c.next_at, c.interval_micros, c.recent, c.releases) = pace.snapshot();
                     c.pending = links
                         .iter()
@@ -922,7 +931,6 @@ impl Replication {
             );
             Ok(())
         };
-        let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let mut board = self.keep.board_view();
         let mut last = anyhow::anyhow!("no fetcher available");
@@ -1003,14 +1011,11 @@ impl Replication {
                     );
                 }
                 let result = match fetcher {
-                    Fetcher::Own(_) => {
-                        self.fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
-                            .await
-                    }
+                    Fetcher::Own(_) => self.fetch(job.clone(), CaptureClock::Local, keep).await,
                     Fetcher::Peer(_place, _conn, mut tx, mut rx) => {
                         let until = Instant::now() + helper.fetch_timeout();
                         slot.lent(until);
-                        let lent = dispatcher_date(&clock);
+                        let lent = dispatcher_date();
                         let started = Instant::now();
                         let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
                             Box::new(job.clone()),
@@ -1032,10 +1037,6 @@ impl Replication {
                                         "missing archive receipt"
                                     );
                                 }
-                                clock.fetch_max(
-                                    lent.saturating_add(started.elapsed().as_nanos() as i64),
-                                    Ordering::Relaxed,
-                                );
                             }
                             anyhow::Ok(reply)
                         };
