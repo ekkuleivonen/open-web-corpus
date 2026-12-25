@@ -574,4 +574,20 @@ fn a_question_reads_each_segment_once_and_as_the_ranking_names_it() {
     }
 }
 
+#[test]
+fn the_segment_count_is_asked_of_all_root_archivers_and_then_of_as_many_again() {
+    let ids = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+    ];
+    for (step, expected) in [(1, 6), (3, 3)] {
+        let offers = ids.map(|id| peer(id, 500, 4, 8, step));
+        let board = Board::from(offers.to_vec());
+        let groups = crate::root_archivers(&board, b"example.com");
+        let order = ranking_for(&board, Job::Archive, b"example.com");
+        let asked = groups.map(|group| group.ask.iter().map(|p| p.id).collect::<Vec<_>>());
+        assert_eq!(asked[0], order[..expected]);
+        assert_eq!(asked[1], order[expected..2 * expected]);
+    }
+}
+
 mod quiet;
