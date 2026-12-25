@@ -62,6 +62,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
+**Uptime record** — A peer’s own private record of how long it was **on** in each of the last 720 hours. It starts when the peer joins its network, so earlier time counts as neither on nor off. A peer is **on** while it runs and has internet, even if it is locked for a wrong clock or a missing browser. A restart for an update of up to two minutes counts too. A computer that is asleep, switched off or without internet is **off**. **Uptime** is the share of recorded time the peer was on, over the last 7 or 30 days. Only its owner sees it.
+
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
 **Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It says whether the peer holds any archive data and whether it holds any index data. It lists any jobs the peer is **not ready** for. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
