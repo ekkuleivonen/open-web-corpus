@@ -100,6 +100,13 @@ impl Replication {
         clock
     }
 
+    pub(crate) fn dispatcher_date(&self) -> anyhow::Result<i64> {
+        let clock = self.read_clock();
+        let check = self.browser.borrow();
+        anyhow::ensure!(check.complete(), check.refusal());
+        Ok(clock.wall.as_nanos().try_into()?)
+    }
+
     pub(crate) fn report_now(&self) -> Duration {
         self.read_clock().reports
     }

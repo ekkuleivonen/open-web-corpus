@@ -1716,10 +1716,7 @@ async fn handover_wait(listening: bool) -> Result<()> {
         tokio::select! {r=&mut run=>panic!("early end {r:?}"),_=next.service.reached_gate.notified()=>{}}
         assert!(start.elapsed() >= Duration::from_millis(1500));
         assert_eq!(run.await.unwrap_err().to_string(), "waiting for a fetcher");
-        let status = starter
-            .service
-            .crawls
-            .saved_status(&format!("{SITE}/{name}"))?;
+        let status = starter.service.saved_status(&format!("{SITE}/{name}"))?;
         assert_eq!(status.reason.as_deref(), Some("waiting for a fetcher"));
         Ok(())
     };

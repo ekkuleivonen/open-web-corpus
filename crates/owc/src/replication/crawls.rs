@@ -117,15 +117,26 @@ fn make_room(list: &mut Vec<Summary>) -> Result<Vec<String>> {
 }
 
 impl Entry {
-    fn status(&self, key: &str) -> CrawlStatus {
+    fn status(&self, key: &str, peer: &Replication) -> CrawlStatus {
         let summary = &self.summary;
         let crawl = &summary.crawl;
         let tally = &summary.tally;
         let last_known = self.last_known
             || (self.checking.is_some() && !self.streaming && summary.ended.is_none());
-        let reason = self.waiting.map(|reason| reason.to_string()).or_else(|| {
-            (last_known && summary.ended.is_none()).then(|| "waiting for a dispatcher".to_owned())
-        });
+        let reason = if summary.ended.is_none()
+            && let Some(problem) = peer.browser_check().clock_problem
+            && peer
+                .keep
+                .dispatchers(key.split_once('/').unwrap().0)
+                .is_empty()
+        {
+            Some(problem)
+        } else {
+            self.waiting.map(|reason| reason.to_string()).or_else(|| {
+                (last_known && summary.ended.is_none())
+                    .then(|| "waiting for a dispatcher".to_owned())
+            })
+        };
         let state = match summary.ended {
             Some(_) if tally.capped => CrawlState::LimitReached,
             Some(_) => CrawlState::Finished,
@@ -359,7 +370,7 @@ impl Replication {
             .lock()
             .unwrap()
             .iter()
-            .map(|(key, e)| e.status(key))
+            .map(|(key, e)| e.status(key, self))
             .collect();
         entries.sort_by_key(|e| std::cmp::Reverse(e.began));
         Ok(entries)
@@ -371,17 +382,16 @@ impl Replication {
             "Not in this fleet."
         );
         self.check_crawls(Some(key)).await;
-        self.crawls.saved_status(key)
+        self.saved_status(key)
     }
-}
 
-impl Crawls {
     pub(super) fn saved_status(&self, key: &str) -> Result<CrawlStatus> {
-        self.entries
+        self.crawls
+            .entries
             .lock()
             .unwrap()
             .get(key)
-            .map(|e| e.status(key))
+            .map(|e| e.status(key, self))
             .ok_or_else(|| {
                 owc_control::ControlError::new(
                     owc_control::ErrorCode::CrawlNotListed,

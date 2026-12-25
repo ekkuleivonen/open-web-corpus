@@ -207,7 +207,8 @@ impl Replication {
         match message {
             Message::Available(site, bytes) => {
                 ensure!(
-                    self.keep.dispatchers(&site).contains(&self.endpoint.id())
+                    self.renders_pages()
+                        && self.keep.dispatchers(&site).contains(&self.endpoint.id())
                         && self.admits(bytes)
                 );
                 Ok(Reply::Ready)
@@ -308,6 +309,7 @@ impl Replication {
         site: &str,
         bytes: u64,
     ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
+        ensure!(self.renders_pages(), self.browser_check().refusal());
         let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let rank = order
             .iter()
