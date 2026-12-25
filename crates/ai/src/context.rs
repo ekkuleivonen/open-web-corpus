@@ -677,6 +677,28 @@ mod tests {
     }
 
     #[test]
+    fn a_crawl_that_left_the_list_has_only_unconfirmed_counts_in_the_prompt() {
+        let mut wake = serde_json::json!({
+            "kind": "crawlWakeup",
+            "crawlKey": "books.toscrape.com/k9f2a1",
+            "outcome": "leftList",
+            "readyLastKnown": true,
+            "stalledIndexing": false
+        });
+        let prompt = |value| {
+            PromptTurn::new("", vec![serde_json::from_value(value).unwrap()])
+                .render()
+                .unwrap()
+        };
+        let unknown = prompt(wake.clone());
+        assert!(unknown.contains("finished and left the crawl list."));
+        assert!(!unknown.contains("0 collected"));
+        wake["captures"] = 12.into();
+        wake["readyCaptures"] = 10.into();
+        assert!(prompt(wake).contains("12 collected (last known) · 10 ready to query (last known). Neither count is confirmed."));
+    }
+
+    #[test]
     fn desktop_json_context_payloads_deserialise_into_context_items() {
         let json_payload = serde_json::json!([
             {

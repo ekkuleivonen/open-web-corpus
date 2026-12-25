@@ -2385,6 +2385,19 @@ for (const event of [
   });
 }
 
+test("turning Resume when done back on after a stall starts one more wait", async (t) => {
+  const { ui, emit, update, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update();
+  assert.equal(prompts.length, 2);
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await ui.click("Resume when done");
+  await update(makeCrawlStatus({ state: "finished", ready_captures: 12 }));
+  assert.equal(prompts.length, 3);
+  assert.equal(prompts[2].contexts[0].stalledIndexing, false);
+  assert.ok(ui.findButton("Resume when done") === null);
+});
+
 test("a repeated completion after a stall and a later ready count cannot wake the Agent twice", async (t) => {
   const { emit, update, accepted, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
   await emit({ type: "turnDone", stopReason: "end_turn" });
