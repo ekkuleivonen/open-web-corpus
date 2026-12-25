@@ -324,7 +324,7 @@ This describes how a peer reaches its own neighbours, not how it reaches you. It
 
 In `owc status --json`, `peer.uptime` gives `last7Days` and `last30Days`, each with `share`, `onSeconds` and `offSeconds`. `sinceSeconds` is when the record began, and `waitingSeconds` is time not added yet.
 
-The peer keeps the record in `peer/uptime.json` and saves it every five minutes and when it stops cleanly. After a crash, the time since the last save counts as off. Nobody else sees it: the record is not in the peer report. It begins when the peer joins its network, or when you first upgrade to a version that has it. Moving to another network starts a new one. Solo mode keeps none.
+The peer keeps the record in `peer/uptime.json` and saves it every five minutes and when it stops cleanly. It holds when the computer was on and off over the last 30 days, to the minute. After a crash, the time since the last save counts as off. If the file cannot be read, for example because of its permissions, the peer leaves it alone, records nothing and says so in `owc status`. Restart the peer once the file is readable. Nobody else sees it: the record is not in the peer report. It begins when the peer joins its network, or when you first upgrade to a version that has it. Moving to another network starts a new one. Solo mode keeps none.
 
 ### What others learn
 
