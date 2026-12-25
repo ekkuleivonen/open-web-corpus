@@ -822,17 +822,9 @@ impl Replication {
                     }
                     Fetcher::Own(limit)
                 } else {
-                    let mut counter = None;
-                    let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
-                        let place = self.requests.place(id, Place::Borrow).await;
-                        counter = self.renewal_number(id);
-                        let (conn, tx, rx) = self.frontier_stream(self.address(id).await).await?;
-                        anyhow::Ok(Fetcher::Peer(place, conn, tx, rx))
-                    })
-                    .await
-                    .inspect_err(|_| self.no_answer(id, counter));
-                    match opened.unwrap_or_else(|e| Err(e.into())) {
-                        Ok(fetcher) => fetcher,
+                    let place = self.requests.place(id, Place::Borrow).await;
+                    match self.frontier_stream(self.address(id).await).await {
+                        Ok((conn, tx, rx)) => Fetcher::Peer(place, conn, tx, rx),
                         Err(e) => {
                             last = e;
                             failed_peers.insert(id);
@@ -902,10 +894,8 @@ impl Replication {
                             }
                             anyhow::Ok(reply)
                         };
-                        let counter = self.renewal_number(id);
                         match timeout_at(until, loan)
                             .await
-                            .inspect_err(|_| self.no_answer(id, counter))
                             .unwrap_or_else(|e| Err(e.into()))
                         {
                             Ok(LoanReply::Done(page, outcome)) => Ok((*page, outcome)),

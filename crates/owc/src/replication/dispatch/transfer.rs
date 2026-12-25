@@ -119,9 +119,7 @@ impl Replication {
         path: &Path,
         id: EndpointId,
     ) -> Result<Reply> {
-        let (_conn, mut tx, mut rx) = self
-            .wait_for_answer(id, HANDSHAKE, self.frontier_stream(self.address(id).await))
-            .await??;
+        let (_conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
         timeout(TRANSFER, async {
             header(
                 &mut tx,
@@ -151,10 +149,8 @@ impl Replication {
         site: &str,
         name: &str,
     ) -> Result<Option<(Crawl, store::Staged)>> {
+        let (_conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
         timeout(TRANSFER, async {
-            let (_conn, mut tx, mut rx) = self
-                .wait_for_answer(id, HANDSHAKE, self.frontier_stream(self.address(id).await))
-                .await??;
             header(
                 &mut tx,
                 self.requests.version(),

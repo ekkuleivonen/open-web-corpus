@@ -443,3 +443,30 @@ async fn an_idle_request_session_is_evicted_when_all_session_slots_are_full() ->
     ));
     Ok(())
 }
+
+#[tokio::test]
+async fn queuing_to_open_a_checkpoint_transfer_is_not_a_silent_dispatcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    a.service.post_for_test();
+    post_to(&b, &a)?;
+    let before = a.service.own_peer_report();
+    let gate = a
+        .service
+        .requests
+        .openings
+        .acquire_many(routes::FANOUT as u32)
+        .await?;
+    let mut pass = std::pin::pin!(a.service.pass_dispatch("example.com", a.dir.path(), b.id()));
+    assert!(futures::poll!(&mut pass).is_pending());
+    tokio::time::pause();
+    tokio::time::advance(protocol::HANDSHAKE * 2).await;
+    let queued = futures::poll!(&mut pass);
+    tokio::time::resume();
+    assert_eq!(a.service.own_peer_report(), before);
+    assert!(queued.is_pending());
+    drop(gate);
+    Ok(())
+}

@@ -589,18 +589,18 @@ impl Replication {
         let id = peer.id;
         let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
         let crawl = matches!(request, FrontierRequest::Crawl(_));
-        self.wait_for_answer(id, HANDSHAKE, async {
+        timeout(
+            HANDSHAKE,
             self.requests
-                .send_request(&mut tx, &Request::Frontier(Box::new(request)))
-                .await?;
-            if crawl {
-                let mut ready = [0];
-                rx.read_exact(&mut ready).await?;
-                ensure!(ready == [1], "dispatcher refused crawl");
-            }
-            Ok::<_, anyhow::Error>(())
-        })
+                .send_request(&mut tx, &Request::Frontier(Box::new(request))),
+        )
         .await??;
+        if crawl {
+            let mut ready = [0];
+            self.wait_for_answer(id, HANDSHAKE, rx.read_exact(&mut ready))
+                .await??;
+            ensure!(ready == [1], "dispatcher refused crawl");
+        }
         Ok((conn, rx))
     }
 

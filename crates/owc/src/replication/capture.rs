@@ -84,12 +84,9 @@ impl Replication {
                 .keep
                 .ask_first(owc_ranking::Job::Archive, key.as_bytes())
             {
-                match self
-                    .wait_for_answer(id, HANDSHAKE * 5, self.send_capture(id, capture, count))
-                    .await
-                {
-                    Ok(Ok(Receipt::Saved(copies))) => return Ok((id, count, copies)),
-                    Ok(Ok(Receipt::WrongSegment(actual)))
+                match self.send_capture(id, capture, count).await {
+                    Ok(Receipt::Saved(copies)) => return Ok((id, count, copies)),
+                    Ok(Receipt::WrongSegment(actual))
                         if is_valid_segment_count(actual) && actual > count =>
                     {
                         count = self.remember_count(&site, actual);
@@ -131,19 +128,26 @@ impl Replication {
                 )
             })
             .await??;
-            return self.keep.archive(self, checked, count, permit).await;
+            return timeout(
+                HANDSHAKE * 5,
+                self.keep.archive(self, checked, count, permit),
+            )
+            .await?;
         }
         let (_conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
-        tx.write_all(&[CAPTURE]).await?;
-        tx.write_all(self.requests.version()).await?;
-        tx.write_all(&(record.len() as u32).to_le_bytes()).await?;
-        tx.write_all(&(body.len() as u32).to_le_bytes()).await?;
-        tx.write_all(&count.to_le_bytes()).await?;
-        tx.write_all(capture.signature()).await?;
-        tx.write_all(record).await?;
-        tx.write_all(body).await?;
-        tx.finish()?;
-        let reply = rx.read_to_end(WRONG_SEGMENT.len() + 4).await?;
+        let reply = timeout(HANDSHAKE * 5, async {
+            tx.write_all(&[CAPTURE]).await?;
+            tx.write_all(self.requests.version()).await?;
+            tx.write_all(&(record.len() as u32).to_le_bytes()).await?;
+            tx.write_all(&(body.len() as u32).to_le_bytes()).await?;
+            tx.write_all(&count.to_le_bytes()).await?;
+            tx.write_all(capture.signature()).await?;
+            tx.write_all(record).await?;
+            tx.write_all(body).await?;
+            tx.finish()?;
+            Ok::<_, anyhow::Error>(rx.read_to_end(WRONG_SEGMENT.len() + 4).await?)
+        })
+        .await??;
         if let Some(&[copies]) = reply.strip_prefix(SAVED) {
             ensure!(copies > 0);
             return Ok(Receipt::Saved(copies));
