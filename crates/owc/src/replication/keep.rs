@@ -555,7 +555,12 @@ impl Keep {
         }
     }
 
-    async fn offer_sealed(&self, peer: &Replication, id: EndpointId, site: &str) -> Result<()> {
+    pub(super) async fn offer_sealed(
+        &self,
+        peer: &Replication,
+        id: EndpointId,
+        site: &str,
+    ) -> Result<()> {
         self.offer_files(
             peer,
             id,
@@ -580,12 +585,12 @@ impl Keep {
     ) -> Result<()> {
         let displaced = !self.archivers(site).contains(&peer.endpoint.id());
         let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
+        let turn = match turn {
+            None if handover => Some(peer.requests.place(id, Place::Handover).await),
+            other => other,
+        };
         let _place = peer.requests.place(id, Place::Offer).await;
         let reply = async {
-            let turn = match turn {
-                None if handover => Some(peer.requests.place(id, Place::Handover).await),
-                other => other,
-            };
             if handover {
                 let (ask, _) = self.try_now(Job::Archive, site, Purpose::Handover);
                 ensure!(ask.contains(&id), "holder has not answered");

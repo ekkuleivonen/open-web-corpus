@@ -970,6 +970,21 @@ fn sealed_sites(a: &Peer, count: usize) -> Result<(Arc<CrawlStore>, Vec<String>)
 }
 
 #[tokio::test]
+async fn direct_offers_leave_a_place_for_the_handover_that_has_its_turn() {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let id = SecretKey::generate().public();
+    a.service.keep.refresh(offers(&[id]));
+    let requests = &a.service.requests;
+    let _turn = requests.place(id, protocol::Place::Handover).await;
+    let mut direct = std::pin::pin!(futures::future::join_all(
+        (0..routes::FANOUT).map(|_| a.service.keep.offer_sealed(&a.service, id, "example.com"))
+    ));
+    assert!(futures::poll!(&mut direct).is_pending());
+    assert!(futures::poll!(std::pin::pin!(requests.place(id, protocol::Place::Offer))).is_ready());
+}
+
+#[tokio::test]
 async fn a_busy_first_holder_does_not_delay_handing_over_many_sites_to_the_second() -> Result<()> {
     hand_over_sites(true, routes::MAX_ROOTS + 1).await
 }
