@@ -2,13 +2,13 @@ use super::{
     Replication,
     protocol::{HANDSHAKE, MAX_METADATA, blocking},
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use iroh::{
     EndpointId,
     endpoint::{RecvStream, SendStream},
 };
 use owc_store::{ReadView, Segment};
-use std::{collections::HashSet, time::Duration};
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     sync::OwnedSemaphorePermit,
@@ -46,21 +46,8 @@ impl Replication {
             let _permit = permit;
             let guard = writer.readers().enter();
             writer.readers().check_rows().map_err(anyhow::Error::msg)?;
-            let snapshot = writer
-                .with_store(|s| s.segment_snapshot(&segment))?
-                .context("missing segment")?;
             let (_, read) = ReadView::open(&dir, segment, Some(&guard))?;
-            read.check()?;
-            let ready = read.ready_prefix();
-            let mut asked: HashSet<_> = ids.into_iter().collect();
-            let mut count = 0;
-            snapshot.each_record(|row| {
-                if row.sequence <= ready && asked.remove(&row.capture_id) {
-                    count += 1;
-                }
-                Ok(())
-            })?;
-            Ok(count)
+            Ok(read.ready_captures(&guard, ids)?)
         })
         .await?
     }
