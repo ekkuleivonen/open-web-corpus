@@ -94,6 +94,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Index / Indexer** — The index is the set of tables built from a segment’s archive chunks. An indexer builds the tables and answers SQL. It can rebuild the tables from the archive.
 
+**Displaced** — A peer is displaced for a segment when it has data for it but the ranking no longer names it. A **displaced indexer** keeps its tables and goes on answering until every current indexer can. A **displaced archiver** keeps its chunks until every current archiver has confirmed them.
+
 **Root archivers** — The archivers ranked for the site name itself (segment 0). They keep the site’s segment count.
 
 **Chain** — The holders for one job in ranking order. Each passes data to the next available holder. Its copy counts as durable when that holder has saved it.

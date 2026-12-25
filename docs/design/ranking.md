@@ -364,7 +364,7 @@ choose(ranking, enough, fits = any) -> [peer ID]
 - A question uses one reading of the board to choose the holders, decide who to ask first and count the computers handing over pages.
 - The same board and the same purpose give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
 - **Who keeps data** depends on the offers. The ranking ignores whether a peer already holds data or is ready for the job. An empty peer can receive its first copy. Handover, repair and copying use the same holders and order as before.
-- **Who to ask** depends on the job. For tables the ranking leaves out peers that say they hold no index data. For original pages it does the same for archive data. It chooses a segment’s holders before applying this rule, so it never promotes a fourth holder.
+- **Who to ask** depends on the job. For tables the ranking leaves out peers that say they hold no index data. For original pages it does the same for archive data. It chooses a segment’s holders before applying this rule, so it never promotes a fourth holder. While tables move, the ranking also orders the [displaced indexers](../glossary.md) that still have them, as section 8 sets out.
 - If no eligible peer on the board reports the data, the ranking leaves everyone in. An older report can lack either field. The ranking keeps that peer in for the missing field because it might have data.
 - **Who does the work now** comes from the same ranking. It tries peers ready for that job first, then the others. It keeps the order within each group, including no-answer notes. A named question can still reach a ready copy with a note before trying a peer that may lack the segment. A question about everything first uses the notes to decide who to contact.
 - **Archive and Index.** A holder receiving an existing segment it lacks records the jobs it needs to catch up on before it saves the first copy. It recognises a missing sealed chunk on the first exchange. The feed says when it offers an existing open chunk after a change of holders. An archiver that becomes an indexer can already have the originals. It checks whether it needs to build the tables when the ranking changes. New captures on the live feed and updates to a segment already held do not count.
@@ -566,15 +566,34 @@ Asking for one page’s history is expected to be common. With the current count
 
 ### One question, one view
 
-For named sites the asker assigns each segment in turn. A peer checks that its own board still names it as a holder before it answers.
+For named sites the asker assigns each segment in turn. A peer checks that its own board names it as an indexer, or that it is a displaced indexer that still has the tables, before it answers.
 
-For a question about everything, the asker sends each peer the same Index weights, who is taking part and who is ready. It includes weights for peers outside the question so the ranking still stops at the same three holders. Each peer uses that view for both word counts and rows. Among the holders taking part, the first ready one answers. If none is ready, the first taking part answers. A lone peer can always answer for its own segments.
+For a question about everything, each peer says in its reply whether it is ready for Index now. The asker uses that instead of the board, because a report can still be on its way. It sends each peer the same Index weights, who is taking part and who is ready. It includes weights for peers outside the question so the ranking still stops at the same three holders. Each peer uses that view for both word counts and rows. Among the holders taking part, the first ready one answers. If none is ready, the first taking part answers. A lone peer can always answer for its own segments.
 
 If at least one holder takes part, the ranking assigns the segment exactly once, even when boards differ. If an answering peer’s board names different peers or Index weights for the question, a full set of replies still carries a warning until the boards agree. A difference in readiness alone gives no warning.
 
 If the board names no holder, a collection question fails, whether or not it names sites. The asker never substitutes its own copy. Questions that read no collection data still run locally.
 
-An empty newcomer takes no part while another peer reports tables. Once it has tables it can answer for a segment whose other holders cannot. Even a reply from every peer can miss captures. Reports take time to spread. All the holders answering for a segment may still be copying, or a returning holder may lack recent captures. The asker has no list of sites to check against.
+An empty newcomer takes no part while another peer reports tables. Once it has tables it can answer for a segment whose other holders cannot. Even a reply from every peer can miss captures. Reports take time to spread. A returning holder may lack recent captures. The asker has no list of sites to check against.
+
+### While tables move to new indexers
+
+**Decided 25 December 2026.** When a segment’s indexers change, none of the new ones may have its tables yet. The displaced indexers [keep theirs](#10-computers-coming-and-going) and go on answering.
+
+```
+ (Maya’s peer) ── "can you answer?" ──▶ every peer it asks
+               ◀── "yes. I still have tables for example.com" ── (a120), displaced
+               ◀── "yes" ── (j990), now first for example.com, still copying
+ (Maya’s peer) ── "read example.com too" ──▶ (a120)
+               ── "leave out example.com" ──▶ (j990)
+```
+
+- **Each reply lists the displaced segments** the peer keeps, and which peers are known to have the tables: itself, and any current indexer that has told it so. In quiet times the list is empty and nothing else is sent.
+- **The ranking orders the peers known to have the tables,** and the first one taking part reads the segment. A current indexer comes before a displaced one, so it takes over as soon as it can answer. It also has the newest captures.
+- **Only the asker decides.** It tells the reader to read the segment, and the peer that would otherwise answer to leave it out. Everyone follows those lists, so each segment counts once even when boards differ or a new indexer becomes ready in the meantime. If a peer that was told to read a segment no longer has it, the question starts again without that peer.
+- **If nobody is known to have the tables,** the answer names the site as missing.
+- **For a named site,** the asker first tries the current indexers. If none has the whole segment, it asks all the peers that hold index data at the same time, and the ranking chooses among those that have it. This also happens when a question names a site that nobody has captured. If the only copy is on an indexer that is still copying, the asker uses it and marks the answer as incomplete.
+- **A displaced indexer may be unsure that it has everything,** because it was displaced or restarted while it was still copying. It says so. The asker then uses its rows only if nobody else has the segment, and still names the site as missing.
 
 ### How it is answered
 
@@ -651,6 +670,7 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 - **A holder that lacks a sealed chunk fetches it** and checks it against its hash.
 - **An indexer can answer straight after restarting.** It reports how many of the captures it has received are in its tables. Comparing chunks helps it catch up, not decide whether to answer.
 - **A returning peer can answer before it has caught up.** Until it has fetched what it missed, an answer can leave recent captures out and still be called complete. With three peers and a few captures to fetch, this lasted up to 20 seconds. Decided 25 December 2026: this gap stays. No peer knows the moment it has everything, because the pass at start-up mostly offers what a peer has and cannot name a site that is new to it. A notice for a fixed time after each start was turned down, because in a large network it would be on many of the answers to questions about everything.
+- **A displaced indexer compares chunks too.** It asks each current indexer whether its finished tables cover the same chunks, by hash. An indexer that is still copying the segment or building its tables does not confirm.
 - **A displaced archiver seals its open chunk** and offers the segment to the current archivers the ranking says to try now. A displaced follower seals its copy without claiming takeover. The peer lets go only when all current archivers have confirmed every sealed chunk by hash. It offers to different holders alongside each other. As soon as a holder accepts an offer, the next offer to it can start while the first segment transfers. A busy holder can delay its own offers only. Every ten seconds it queues failed offers for each holder whose queue has drained, so a slow holder gets a turn for every site. When the holders change, each must confirm again, even if an earlier offer is still finishing. The archiver finds the sites again on restart.
 
 ### When a file is damaged
@@ -748,6 +768,10 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 - **A peer is reached by its ID.** Where iroh’s own lookup cannot find a peer, a peer asks its neighbours for the address. No address is put into a peer report.
 - **A peer that comes back rejoins in ranking order.** It catches up before taking new bytes. A returning first holder takes the work back as in section 9.
 - **When the ranking changes, a peer lets go of a segment only when two things are true.** It is no longer one of the segment’s holders, and every current holder has confirmed that it holds everything the peer holds.
+- **A displaced indexer keeps its tables until every current indexer can answer.** Decided 25 December 2026. Every ten seconds it asks them about up to 256 segments at once. It keeps the tables for one more round after the last one has confirmed, so that a question already under way can finish. Meanwhile it goes on building tables from the inputs it has.
+- **A full peer lets displaced tables go early.** When it refuses data for lack of space, or stores more than it offers, it first drops displaced tables that a current indexer can already answer for, then the others, until the data fits. This never deletes archive chunks. While nobody has the tables of a segment, answers name its site as missing. The peer forgets that if it restarts.
+- **After a split, displaced tables from before it are dropped,** because the moved half would count twice. Answers name the site as missing until a current indexer can answer.
+- **Tables on a peer that offers no storage are not kept,** because no question reaches it.
 - **A segment is let go of as a whole,** never one chunk at a time. A peer that is still writing a segment keeps it until it stops. Section 6 describes how a segment itself splits.
 - **A peer leaving on purpose says so first.** It offers no storage while the command holds the local control connection or the fleet stream open. Every ranking leaves it out. It seals its open chunks and offers its sites like any other displaced holder. It keeps the originals until deletion. Closing the connection or restarting before the peer commits to deletion restores its offer. The owner’s limits stay on disk unchanged.
 - **Deleting a peer needs one confirmed copy elsewhere.** Decided 25 December 2026. For each sealed chunk, at least one current archiver on another computer must confirm its hash. Different archivers can confirm different chunks of the same segment. This includes the hashes of damaged chunks that the leaving peer can no longer send. A holder cannot confirm a chunk it knows is damaged, either for deletion or to let an indexer discard its input. The ranking names the archivers to ask, including those in other fleets. A holder with a no-answer note cannot count. A change of holders invalidates the confirmations. The count for a site is the lowest count among all the chunks of its segments. The remaining holders make any missing copies through ordinary repair.
@@ -965,7 +989,7 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 - **The first copy is saved, not durable yet.** Archive 1 replies `Saved` with the confirmed copy count as soon as it has written the capture. In the background it passes the capture to Archive 2, then tries Archive 3 if Archive 2 fails. Archive 1 counts its copy as durable once the next available archiver has saved it. Archive 2 applies the same rule to its own copy. A board change or a returning holder starts repair of open and sealed chunks, even after collection ends.
 - **Index 1 follows Archive 1 for the same segment.** If Archive 1 fails, Index 1 tries the next archiver. Index 1 passes the open chunk to Index 2, Index 2 to Index 3 and so on. Each builds all the tables, including `dom`, and answers SQL. A holder in both rankings keeps the archive.
 - **An indexer checks before dropping its input.** After publication and any required downstream confirmation, it asks current archivers which sealed chunks they hold by hash. It groups hashes by segment and splits long requests to fit the message limit. Different archivers can confirm different chunks. It keeps each input that nobody confirmed and tries again. An absent chunk could still be on its way. This does not delay publication. The indexer retains signed inputs, compressed document text and chunk hashes.
-- **A displaced indexer seals any remaining input.** If any chunks remain, they become an ordinary displaced archive, offered to the current archivers as in section 9. If only tables remain, it can let them go.
+- **A displaced indexer seals any remaining input.** If any chunks remain, they become an ordinary displaced archive, offered to the current archivers as in section 9. If only tables remain, it lets them go once every current indexer can answer, as in section 10.
 - **This build takes up to three holders** in each of Archive, Index and Dispatch. A lone peer confirms locally. Three to six holders chosen with an eye on usual hours, as in section 6, is a later aim.
 - **An indexer that was away** knows which chunks it has parsed by their hashes. For sealed chunks it missed, the ranking names earlier indexers starting with the nearest, then archivers in rank order. It names each source once. Ready sources come first, with no-answer notes last in each group. If all the tables of a segment are lost, questions about it wait for them to be rebuilt. The archive still holds the captures.
 
@@ -996,6 +1020,7 @@ The starting peer shows how many captures the crawl collected and how many are r
 
 - A capture travels down two chains. The dispatcher no longer has to receive it and send it on.
 - Dispatchers write and copy a small record of the crawl.
+- While tables move, both the old and the new indexers store them. With six peers and all three indexers replaced at once, the tables took twice their usual space for about half a minute.
 - Every indexer needs room for all the tables. Rebuilding them costs another read of the archive and another parse.
 
 ### Still to decide
