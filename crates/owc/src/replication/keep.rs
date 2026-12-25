@@ -34,6 +34,7 @@ use tokio::{
 };
 
 const WINDOW: Duration = Duration::from_millis(50);
+const RETRY_OFFERS: Duration = Duration::from_secs(10);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 const MAX_METHOD_CACHES: usize = 256;
 type Opening = (EndpointId, Arc<feed::Feed>);
@@ -755,7 +756,7 @@ impl Keep {
     }
 
     pub(super) async fn repeat_offers(&self, peer: &Replication, limit: usize) {
-        let mut retry = tokio::time::interval(Duration::from_secs(10));
+        let mut retry = tokio::time::interval(RETRY_OFFERS);
         let mut active = stream::FuturesUnordered::new();
         let mut repeating = BTreeSet::<(Option<EndpointId>, String)>::new();
         loop {

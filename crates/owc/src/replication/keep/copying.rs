@@ -3,7 +3,7 @@ use crate::replication::disk;
 use owc_store::{ReadView, Segment};
 use std::path::Path;
 
-const QUIET: Duration = Duration::from_secs(10);
+const QUIET: Duration = Duration::from_secs(3 * RETRY_OFFERS.as_secs());
 const FILE: &str = "copying.json";
 
 #[derive(Default)]
