@@ -232,11 +232,8 @@ impl Replication {
         let mut last = String::new();
         loop {
             tokio::time::sleep(ASK_AGAIN).await;
-            let refused = self.keep.refused.swap(0, Ordering::Relaxed);
+            let mut refused = self.keep.refused.swap(0, Ordering::Relaxed);
             let result = async {
-                if refused > 0 {
-                    self.make_room(refused).await?;
-                }
                 let batch: Vec<_> = self.displaced(|sites| {
                     let rest = (Bound::Excluded(last.clone()), Bound::Unbounded);
                     let next = sites.range(rest).chain(sites.range(..=last.clone()));
@@ -245,6 +242,12 @@ impl Replication {
                 let Some(site) = batch.last() else {
                     return Ok(());
                 };
+                if self.space() == Some(0) {
+                    refused = refused.max(1);
+                }
+                if refused > 0 {
+                    self.make_room(refused).await?;
+                }
                 last.clone_from(site);
                 self.ask_for_tables(batch).await
             }

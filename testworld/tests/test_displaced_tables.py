@@ -1,0 +1,92 @@
+import json
+import time
+
+from testworld.tests.test_keep import RankedWorld
+from testworld.world import CommandFailed, World, run
+
+
+class DisplacedTables(RankedWorld):
+    world = World(peers=0, open_peers=6, auto_start=False)
+    strong = {'cpu_millicores': 100, 'memory_bytes': 2 << 30, 'disk_bytes': 64 << 30}
+    weak = strong | {'cpu_millicores': 1}
+
+    def offer(self, peer, limits):
+        self.world.replace_file(peer, f'{self.root}/contribution.json', json.dumps(limits))
+
+    def ask(self, peer, sql):
+        started = time.monotonic()
+        try:
+            answer = json.loads(self.world.owc(peer, 'sql', sql, '--json'))
+        except CommandFailed as error:
+            return started, None, False, error.output
+        return started, answer['rows'], answer['status']['complete'], answer['status']
+
+    def wait_until_ready(self, peer):
+        deadline = time.monotonic() + 90
+        while any(row.get('notReady') for row in json.loads(self.world.owc(peer, 'board', '--json'))['board']):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.5)
+
+    def table_bytes(self, peer):
+        printed = run('docker', 'exec', self.world.container(peer), 'sh', '-c',
+                      f'find {self.root}/index/parsed -type f -printf "%s\\n" 2>/dev/null || true')
+        return sum(map(int, printed.split()))
+
+    def test_questions_miss_nothing_while_new_indexers_build_their_tables(self):
+        ids = self.prepare(5)
+        del self.world.test_settings['site_requests_per_second']
+        old, new = self.world.peers[:3], self.world.peers[3:]
+        asker = old[0]
+        for peer in ids:
+            self.offer(peer, self.strong if peer in old else self.weak)
+            self.world.owc(peer, 'peer', 'start')
+        board = self.board(ids)
+        after = [row | {'cpuMillicores': 1 if row['peerId'] in {ids[p] for p in old} else 100} for row in board]
+        found = ['big.test', 'other.test', 'formats.test', 'status.test', 'trap.test', 'feeds.test']
+        first, then = (self.ranking(asker, rows, found, 'index') for rows in (board, after))
+        sites = [site for site in found if set(first[site]) == {ids[p] for p in old}
+                 and set(then[site]) == {ids[p] for p in new}]
+        self.assertIn('big.test', sites)
+        for site in sites:
+            pages = 1000 if site == 'big.test' else 5
+            self.world.run_owc(asker, ['crawl', f'http://{site}/*', '--limit', str(pages)])
+        self.wait_for_indexes(ids, sites)
+        self.wait_until_ready(asker)
+        every = 'SELECT site, count(*) AS n FROM captures GROUP BY site ORDER BY site'
+        named = "SELECT count(*) AS n FROM captures WHERE site='big.test'"
+        deadline = time.monotonic() + 60
+        while not (before := {sql: self.ask(asker, sql) for sql in (every, named)})[every][2]:
+            self.assertLess(time.monotonic(), deadline, before)
+        expected = {sql: reply[1] for sql, reply in before.items()}
+        self.assertEqual(len(expected[every]), len(sites))
+        size = {peer: self.table_bytes(peer) for peer in ids}
+        largest = sum(size.values())
+
+        for peer in new:
+            run('docker', 'update', '--cpus', '0.25', self.world.container(peer))
+        changed = time.monotonic()
+        for peer in ids:
+            self.offer(peer, self.weak if peer in old else self.strong)
+        answers = {every: [], named: []}
+        settled = None
+        while settled is None or time.monotonic() < settled + 5:
+            for sql, replies in answers.items():
+                replies.append(self.ask(asker, sql))
+            tables = {peer: self.table_bytes(peer) for peer in ids}
+            largest = max(largest, sum(tables.values()))
+            holding = [p for p in old if tables[p]]
+            if settled is None and not holding and all(tables[p] for p in new):
+                settled = time.monotonic()
+            self.assertLess(time.monotonic(), changed + 150, (holding, tables))
+        self.wait_for_indexes(ids, sites)
+        report = {}
+        for name, sql in (('everything', every), ('named', named)):
+            wrong = [(round(at - changed, 1), rows, status) for at, rows, complete, status in answers[sql] if rows != expected[sql]]
+            called = [rows for _, rows, complete, _ in answers[sql] if complete and rows != expected[sql]]
+            report[name] = {'asked': len(answers[sql]), 'missing pages': len(wrong), 'wrongly complete': len(called),
+                            'incomplete': sum(not reply[2] for reply in answers[sql])}
+            print(name, report[name], 'last missing at', wrong[-1][0] if wrong else None, flush=True)
+        print(f'{len(sites)} sites. Tables {sum(size.values()) >> 10} KiB before, {largest >> 10} KiB at most, '
+              f'{sum(tables.values()) >> 10} KiB after. Let go after {settled - changed:.0f}s', flush=True)
+        for name, counts in report.items():
+            self.assertEqual((counts['missing pages'], counts['wrongly complete']), (0, 0), (name, answers))
