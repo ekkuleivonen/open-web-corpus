@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
 use iroh::{
     EndpointId,
-    endpoint::{Connection, ReadExactError, RecvStream, SendStream},
+    endpoint::{Connection, ReadError, ReadExactError, RecvStream, SendStream},
 };
 use iroh_util::connection_pool::ConnectionRef;
 use owc_crawl::{
@@ -19,7 +19,6 @@ use owc_fetcher::{fetch::CaptureClock, rate::Outcome, site};
 use owc_store::{SavedCrawl, SignedCapture};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
@@ -35,7 +34,6 @@ const LOAN_BUSY: u32 = 0;
 const LOAN_DAMAGED: u32 = u32::MAX - 2;
 const LOAN_MEMORY: u32 = u32::MAX - 1;
 const LOAN_REFUSED: u32 = u32::MAX;
-const MAX_ATTEMPTS: u64 = 16;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
 
@@ -979,13 +977,8 @@ impl Replication {
         let mut last = anyhow::anyhow!("no fetcher available");
         let visit_started = Instant::now();
         let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
-        let mut failed_peers: HashSet<EndpointId> = HashSet::new();
-        let mut refused_peers: HashSet<EndpointId> = HashSet::new();
         let mut backoff = INITIAL_BACKOFF;
         loop {
-            if board.has_changed().unwrap_or(false) {
-                refused_peers.clear();
-            }
             board.borrow_and_update();
             let slot_freed = self.fetching.notified();
             tokio::pin!(slot_freed);
@@ -1001,9 +994,6 @@ impl Replication {
                 if place == to_try_now && busy {
                     break;
                 }
-                if failed_peers.contains(&id) || refused_peers.contains(&id) {
-                    continue;
-                }
                 dispatching()?;
                 let fetcher = if id == own {
                     let limit = if self.renders_pages() {
@@ -1017,7 +1007,6 @@ impl Replication {
                         0
                     };
                     if limit == 0 {
-                        refused_peers.insert(id);
                         continue;
                     }
                     Fetcher::Own(limit)
@@ -1027,7 +1016,6 @@ impl Replication {
                         Ok((conn, tx, rx)) => Fetcher::Peer(place, conn, tx, rx),
                         Err(e) => {
                             last = e;
-                            failed_peers.insert(id);
                             continue;
                         }
                     }
@@ -1117,7 +1105,6 @@ impl Replication {
                                     available = available.max(bytes);
                                 }
                                 slot.unused();
-                                refused_peers.insert(id);
                                 continue;
                             }
                             Err(e) => Err(e),
@@ -1152,15 +1139,10 @@ impl Replication {
                             return Err(e);
                         }
                         last = e;
-                        failed_peers.insert(id);
-                        job.attempt += 1;
-                        if job.attempt >= MAX_ATTEMPTS {
-                            return Err(last.context(waiting_for_fetcher(count, short, available)));
-                        }
                     }
                 }
             }
-            if !busy || visit_started.elapsed() >= max_busy_wait || job.attempt >= MAX_ATTEMPTS {
+            if !busy || visit_started.elapsed() >= max_busy_wait {
                 return Err(last.context(waiting_for_fetcher(count, short, available)));
             }
             let remaining = max_busy_wait.saturating_sub(visit_started.elapsed());
@@ -1169,14 +1151,10 @@ impl Replication {
                     backoff = INITIAL_BACKOFF;
                 }
                 _ = board.changed() => {
-                    refused_peers.clear();
                     backoff = INITIAL_BACKOFF;
                 }
                 _ = tokio::time::sleep(backoff.min(remaining)) => {
                     backoff = (backoff * 2).min(MAX_BACKOFF);
-                    if visit_started.elapsed() >= max_busy_wait {
-                        return Err(last.context(waiting_for_fetcher(count, short, available)));
-                    }
                 }
             }
         }
@@ -1188,7 +1166,12 @@ impl Replication {
         started: Instant,
     ) -> Result<LoanReply> {
         let mut size = [0; 4];
-        rx.read_exact(&mut size).await?;
+        match rx.read_exact(&mut size).await {
+            Err(ReadExactError::ReadError(ReadError::Reset(code))) if code == 1u8.into() => {
+                return Ok(LoanReply::Refused);
+            }
+            read => read?,
+        }
         let tag = u32::from_le_bytes(size);
         if tag == LOAN_BUSY {
             return Ok(LoanReply::Busy);

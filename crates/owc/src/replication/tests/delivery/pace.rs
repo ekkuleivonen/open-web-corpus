@@ -454,303 +454,127 @@ async fn concurrent_loans_fill_fetcher_slots_and_overflow_to_next_ranked_fetcher
     }
 }
 
-#[tokio::test]
-async fn failed_peer_is_not_retried_during_busy_passes_and_busy_wait_is_bounded() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let server = TestServer::start().await;
-
-    let dispatcher = Peer::new(&net, &lookup).await;
-    let busy_peer = Peer::new(&net, &lookup).await;
-    let failing_peer = Peer::new(&net, &lookup).await;
-    let ids = [dispatcher.id(), busy_peer.id(), failing_peer.id()];
-
-    let dispatcher = with_board(dispatcher, &ids, &net, &lookup).await?;
-    let busy_peer = with_board(busy_peer, &ids, &net, &lookup).await?;
-    let failing_peer = with_board(failing_peer, &ids, &net, &lookup).await?;
-
-    let mut board = offers(&ids);
-    board[0].storage = 1 << 55;
-    for peer in [&dispatcher, &busy_peer, &failing_peer] {
-        peer.service.keep.refresh(board.clone());
-    }
-
-    let (store, _rows) = writer(&dispatcher.service, None)?;
-    let _busy_store = busy_peer.attach()?;
-
-    let short_limits = owc_fetcher::Limits {
-        connect: Duration::from_millis(150),
-        response: Duration::from_millis(200),
-        ..Default::default()
-    };
-    assert!(
-        dispatcher
-            .service
-            .capacity
-            .set(Capacity::controlled(0, 0))
-            .is_ok()
-    );
-    dispatcher
-        .service
-        .enable_crawling(Arc::new(server.fetcher_with(short_limits)));
-    for peer in [&busy_peer, &failing_peer] {
-        assert!(
-            peer.service
-                .capacity
-                .set(Capacity::controlled(4000, 6 << 30))
-                .is_ok()
-        );
-        peer.service.enable_crawling(Arc::new(server.fetcher()));
-    }
-
-    let check = async {
-        let url = (0..)
-            .map(|i| server.url(&format!("other.test/retry-bound-{i}")))
-            .find(|u| {
-                let rank = dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes());
-                rank.len() >= 2 && rank[0] == busy_peer.id() && rank[1] == failing_peer.id()
-            })
-            .unwrap();
-        let make_job = |target: url::Url| owc_crawl::work::Job {
-            address: target.clone(),
-            linked: target,
-            crawl: String::new(),
-            follows: None,
-            attempt: 1,
-            render_hint: None,
-        };
-
-        let held = [
-            busy_peer.service.fetching.try_acquire(2).unwrap(),
-            busy_peer.service.fetching.try_acquire(2).unwrap(),
-        ];
-        let visit_task = tokio::spawn({
-            let service = Arc::clone(&dispatcher.service);
-            let job = make_job(url.clone());
-            async move { service.visit(job, true, &Default::default()).await }
-        });
-
-        timeout(Duration::from_secs(5), async {
-            while busy_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed)
-                < 2
-                || failing_peer
-                    .service
-                    .keep
-                    .loans
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                    < 1
-            {
-                assert!(!visit_task.is_finished(), "visit ended before peer freed");
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-
-        assert_eq!(
-            failing_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed),
-            1
-        );
-        drop(held);
-
-        let (page, _) = visit_task.await??;
-        let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
-        let saved = captures
-            .iter()
-            .find(|c| c.capture_id == page.capture.id.unwrap())
-            .unwrap();
-        assert_eq!(*saved.record.peer, *busy_peer.id().as_bytes());
-        assert_eq!(
-            failing_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed),
-            1
-        );
-
-        let _held_forever = [
-            busy_peer.service.fetching.try_acquire(2).unwrap(),
-            busy_peer.service.fetching.try_acquire(2).unwrap(),
-        ];
-        let busy_before = busy_peer
-            .service
-            .keep
-            .loans
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let failing_before = failing_peer
-            .service
-            .keep
-            .loans
-            .load(std::sync::atomic::Ordering::Relaxed);
-        let started = Instant::now();
-        let outcome = dispatcher
-            .service
-            .visit(make_job(url), true, &Default::default())
-            .await;
-        assert!(outcome.is_err());
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(
-            busy_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed)
-                >= busy_before + 2
-        );
-        assert_eq!(
-            failing_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed),
-            failing_before + 1
-        );
-        Ok::<_, anyhow::Error>(())
-    };
-    tokio::select! {
-        _ = dispatcher.service.run() => unreachable!(),
-        _ = busy_peer.service.run() => unreachable!(),
-        _ = failing_peer.service.run() => unreachable!(),
-        result = timeout(Duration::from_secs(20), check) => result?,
+fn page_job(address: url::Url) -> owc_crawl::work::Job {
+    owc_crawl::work::Job {
+        address: address.clone(),
+        linked: address,
+        crawl: String::new(),
+        follows: None,
+        attempt: 1,
+        render_hint: None,
     }
 }
 
 #[tokio::test]
-async fn refused_peer_is_not_polled_repeatedly_while_another_peer_is_busy() -> Result<()> {
+async fn a_page_reaches_a_working_fetcher_after_many_that_fail() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
-
-    let dispatcher = Peer::new(&net, &lookup).await;
-    let busy_peer = Peer::new(&net, &lookup).await;
-    let refusing_peer = Peer::new(&net, &lookup).await;
-    let ids = [dispatcher.id(), busy_peer.id(), refusing_peer.id()];
-
-    let dispatcher = with_board(dispatcher, &ids, &net, &lookup).await?;
-    let busy_peer = with_board(busy_peer, &ids, &net, &lookup).await?;
-    let refusing_peer = with_board(refusing_peer, &ids, &net, &lookup).await?;
-
-    let mut board = offers(&ids);
-    board[0].storage = 1 << 55;
-    for peer in [&dispatcher, &busy_peer, &refusing_peer] {
-        peer.service.keep.refresh(board.clone());
+    let mut peers = Vec::new();
+    for _ in 0..18 {
+        peers.push(Peer::new(&net, &lookup).await);
     }
-
-    let (store, _rows) = writer(&dispatcher.service, None)?;
-    let _busy_store = busy_peer.attach()?;
-    let _refusing_store = refusing_peer.attach()?;
-
-    assert!(
-        dispatcher
-            .service
-            .capacity
-            .set(Capacity::controlled(0, 0))
-            .is_ok()
-    );
-    dispatcher
-        .service
-        .enable_crawling(Arc::new(server.fetcher()));
-    assert!(
-        busy_peer
-            .service
-            .capacity
-            .set(Capacity::controlled(4000, 6 << 30))
-            .is_ok()
-    );
-    busy_peer
-        .service
-        .enable_crawling(Arc::new(server.fetcher()));
-    assert!(
-        refusing_peer
-            .service
-            .capacity
-            .set(Capacity::controlled(0, 0))
-            .is_ok()
-    );
-    refusing_peer
-        .service
-        .enable_crawling(Arc::new(server.fetcher()));
-
-    let check = async {
-        let url = (0..)
-            .map(|i| server.url(&format!("other.test/refusal-skip-{i}")))
-            .find(|u| {
-                let rank = dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes());
-                rank.len() >= 2 && rank[0] == busy_peer.id() && rank[1] == refusing_peer.id()
-            })
-            .unwrap();
-        let job = owc_crawl::work::Job {
-            address: url.clone(),
-            linked: url,
-            crawl: String::new(),
-            follows: None,
-            attempt: 1,
-            render_hint: None,
-        };
-
-        let held = [
-            busy_peer.service.fetching.try_acquire(2).unwrap(),
-            busy_peer.service.fetching.try_acquire(2).unwrap(),
-        ];
-        let visit_task = tokio::spawn({
-            let service = Arc::clone(&dispatcher.service);
-            let job = job.clone();
-            async move { service.visit(job, true, &Default::default()).await }
-        });
-
-        timeout(Duration::from_secs(5), async {
-            while busy_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed)
-                < 3
-            {
-                assert!(!visit_task.is_finished(), "visit ended before peer freed");
-                tokio::task::yield_now().await;
-            }
+    let ids: Vec<_> = peers.iter().map(Peer::id).collect();
+    for peer in &peers {
+        peer.service.keep.refresh(offers(&ids));
+    }
+    let (own, working) = (&peers[0], &peers[17]);
+    let _own_store = writer(&own.service, None)?;
+    let _working_store = working.attach()?;
+    for (peer, cores) in [(own, 0), (working, 4000)] {
+        let capacity = Capacity::controlled(cores, 6 << 30);
+        assert!(peer.service.capacity.set(capacity).is_ok());
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
+    }
+    for peer in &peers[1..9] {
+        let other = &peer.service.requests.other_version;
+        other.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let keep = &own.service.keep;
+    let site = (0..)
+        .map(|i| format!("site-{i}.test"))
+        .find(|site| keep.dispatchers(site).contains(&own.id()))
+        .unwrap();
+    let url = (0..)
+        .map(|i| server.url(&format!("{site}/{i}")))
+        .find(|url| {
+            let order = keep.fetch_ranking(url.as_str().as_bytes());
+            order.iter().position(|id| *id == working.id()) == Some(17)
         })
-        .await?;
+        .unwrap();
+    let lending = Default::default();
+    let visit = own.service.visit(page_job(url), false, &lending);
+    tokio::select! {
+        _ = own.service.run() => unreachable!(),
+        _ = working.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), visit) => result??,
+    };
+    let loans = &working.service.keep.loans;
+    assert_eq!(loans.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let rate = own.service.policy.site_requests_per_second;
+    let (.., charged) = keep.pace(&site, rate).snapshot();
+    assert_eq!(charged.len(), 9);
+    Ok(())
+}
 
-        assert_eq!(
-            refusing_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed),
-            1
-        );
-        drop(held);
-
-        let (page, _) = visit_task.await??;
-        let captures = store.with_store(|s| s.captures(&Segment::from_key("other.test")))?;
-        let saved = captures
-            .iter()
-            .find(|c| c.capture_id == page.capture.id.unwrap())
-            .unwrap();
-        assert_eq!(*saved.record.peer, *busy_peer.id().as_bytes());
-        assert_eq!(
-            refusing_peer
-                .service
-                .keep
-                .loans
-                .load(std::sync::atomic::Ordering::Relaxed),
-            1
-        );
-        Ok::<_, anyhow::Error>(())
+#[tokio::test]
+async fn each_pass_asks_a_failed_fetcher_again_and_the_wait_between_passes_grows() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let own = Peer::new(&net, &lookup).await;
+    let busy = Peer::new(&net, &lookup).await;
+    let failing = Peer::new(&net, &lookup).await;
+    let board = offers(&[own.id(), busy.id(), failing.id()]);
+    let _own_store = writer(&own.service, None)?;
+    let _busy_store = busy.attach()?;
+    let limits = owc_fetcher::Limits {
+        connect: Duration::from_millis(150),
+        response: Duration::from_millis(200),
+        ..Default::default()
+    };
+    for (peer, cores) in [(&own, 0), (&busy, 4000), (&failing, 4000)] {
+        peer.service.keep.refresh(board.clone());
+        let capacity = Capacity::controlled(cores, 6 << 30);
+        assert!(peer.service.capacity.set(capacity).is_ok());
+        peer.service
+            .enable_crawling(Arc::new(server.fetcher_with(limits)));
+    }
+    let loans = |peer: &Peer| {
+        let loans = &peer.service.keep.loans;
+        loans.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let _held = [
+        busy.service.fetching.try_acquire(2).unwrap(),
+        busy.service.fetching.try_acquire(2).unwrap(),
+    ];
+    let visit = async |page: &str| {
+        let url = server.url(&format!("other.test/{page}"));
+        own.service
+            .visit(page_job(url), true, &Default::default())
+            .await
+    };
+    let check = async {
+        assert!(visit("fails").await.is_err());
+        assert_eq!(loans(&failing), loans(&busy));
+        assert!((3..=8).contains(&loans(&busy)), "{}", loans(&busy));
+        let before = loans(&failing);
+        let restart = async {
+            while loans(&failing) == before {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            failing.attach()
+        };
+        let (page, store) = tokio::join!(visit("works-again"), restart);
+        let _store = store?;
+        page?;
+        assert!(loans(&failing) >= before + 2);
+        anyhow::Ok(())
     };
     tokio::select! {
-        _ = dispatcher.service.run() => unreachable!(),
-        _ = busy_peer.service.run() => unreachable!(),
-        _ = refusing_peer.service.run() => unreachable!(),
+        _ = own.service.run() => unreachable!(),
+        _ = busy.service.run() => unreachable!(),
+        _ = failing.service.run() => unreachable!(),
         result = timeout(Duration::from_secs(20), check) => result?,
     }
 }
