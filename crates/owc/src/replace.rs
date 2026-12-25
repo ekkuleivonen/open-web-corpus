@@ -22,6 +22,7 @@ use local_peer::LocalPeer;
 
 const CHANGED: &str = "the data folder changed since the review; nothing was deleted. Review again";
 
+pub(super) const UNREADABLE: &str = "OWC cannot read the peer’s identity. Nothing was deleted. Check the files and delete the peer on that computer.";
 const OLDER: &str = "networks";
 const SET_ASIDE: &str = "older-data";
 pub const STAGE_PREFIX: &str = ".owc-solo-stage-";
@@ -94,17 +95,21 @@ pub fn finish_deletion_locked(data: &Path, expected: Option<&str>) -> Result<boo
     let lock = File::open(peer.join("lock")).map_err(|e| e.to_string())?;
     lock.try_lock()
         .map_err(|_| "This peer is still stopping. Try again when it has stopped.")?;
+    delete_folder(data, &peer)?;
+    write_stderr("OWC finished deleting this computer’s peer.");
+    Ok(true)
+}
+
+fn delete_folder(data: &Path, peer: &Path) -> Result<(), String> {
     let finish = || -> io::Result<()> {
         let trash = tempfile::Builder::new()
             .prefix(STAGE_PREFIX)
             .tempdir_in(data)?;
-        fs::rename(&peer, trash.path().join("peer"))?;
+        fs::rename(peer, trash.path().join("peer"))?;
         File::open(data)?.sync_all()?;
         trash.close()
     };
-    finish().map_err(|e| format!("Could not finish deleting the peer. {e}"))?;
-    write_stderr("OWC finished deleting this computer’s peer.");
-    Ok(true)
+    finish().map_err(|e| format!("Could not finish deleting the peer. {e}"))
 }
 
 pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
@@ -546,9 +551,30 @@ fn keep_older(data: &Path, moved: PathBuf, peer: Option<PathBuf>) -> Result<(), 
     Ok(())
 }
 
-pub async fn finish_deletion(data: &Path, id: &str) -> Result<Option<String>, String> {
+pub async fn finish_deletion(
+    data: &Path,
+    id: &str,
+    discard: bool,
+) -> Result<Option<String>, String> {
     let _setup = lock_setup(data)?;
     let peer = peer_dir(data);
+    if discard {
+        if peer.is_symlink()
+            || exists(&data.join(OLDER))?
+            || exists(&owc::moving::staged_dir(data))?
+        {
+            return Err(CHANGED.into());
+        }
+        let lock = open_lock(&peer)?;
+        lock.try_lock()
+            .map_err(|_| "The peer is running. Nothing was deleted.")?;
+        let (saved, _) = Membership::load(&peer).map_err(|_| UNREADABLE)?;
+        if saved.peer.to_string() != id {
+            return Err(CHANGED.into());
+        }
+        delete_folder(data, &peer)?;
+        return Ok(None);
+    }
     if peer.is_symlink() || !exists(&peer.join(DELETING))? {
         return Err("The peer did not confirm its deletion.".into());
     }
@@ -604,15 +630,19 @@ pub async fn delete(
     }))
 }
 
-async fn lock_stopped(peer: &Path) -> Result<File, String> {
+fn open_lock(peer: &Path) -> Result<File, String> {
     let path = peer.join("lock");
-    let lock = OpenOptions::new()
+    OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
         .open(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+async fn lock_stopped(peer: &Path) -> Result<File, String> {
+    let lock = open_lock(peer)?;
     let deadline = Instant::now() + STOP_TIMEOUT;
     loop {
         match lock.try_lock() {
@@ -623,7 +653,9 @@ async fn lock_stopped(peer: &Path) -> Result<File, String> {
             Err(TryLockError::WouldBlock) => {
                 return Err("the peer is still using its data".into());
             }
-            Err(TryLockError::Error(e)) => return Err(format!("{}: {e}", path.display())),
+            Err(TryLockError::Error(e)) => {
+                return Err(format!("{}: {e}", peer.join("lock").display()));
+            }
         }
     }
 }

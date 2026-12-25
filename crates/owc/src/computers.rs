@@ -417,19 +417,31 @@ impl Remove {
                 .ok_or(OLDER)?;
             let status = owc_there(ssh, "status --json").await?;
             let status: Value = serde_json::from_slice(&status).map_err(|_| remote::INVALID)?;
-            if status["peer"]["state"] == "stopped" {
-                owc_there(ssh, "peer start").await.map_err(|e| format!(
-                    "OWC could not start the peer on {ssh}. {e} The files are in {files}. Nothing was deleted. Check the files on that computer."
-                ))?;
+            if status["peer"]["state"] == "stopped"
+                && let Err(e) = owc_there(ssh, "peer start").await
+            {
+                if !self.discard {
+                    return Err(format!(
+                        "OWC could not start the peer on {ssh}. {e} The files are in {files}. Nothing was deleted. Add --discard only if you want to delete them anyway."
+                    ));
+                }
+                self.step(json!({ "step": "resetting" }));
+                owc_there(
+                    ssh,
+                    &format!("peer delete --finish {} --discard", self.peer_id),
+                )
+                .await?;
+                finish_handover(None, false, self.steps);
+            } else {
+                let mut handover = self.hand_over(&folder, files).await?;
+                if self.review(ssh).await?["fingerprint"] != review["fingerprint"] {
+                    return Err("That computer’s peer changed. Nothing was deleted.".into());
+                }
+                self.step(json!({ "step": "resetting" }));
+                let announced = handover.delete_now().await?;
+                owc_there(ssh, &format!("peer delete --finish {}", self.peer_id)).await?;
+                finish_handover(Some(handover), announced, self.steps);
             }
-            let mut handover = self.hand_over(&folder, files).await?;
-            if self.review(ssh).await?["fingerprint"] != review["fingerprint"] {
-                return Err("That computer’s peer changed. Nothing was deleted.".into());
-            }
-            self.step(json!({ "step": "resetting" }));
-            let announced = handover.delete_now().await?;
-            owc_there(ssh, &format!("peer delete --finish {}", self.peer_id)).await?;
-            finish_handover(Some(handover), announced, self.steps);
         } else {
             Client::connect(&folder)
                 .await
@@ -456,6 +468,9 @@ impl Remove {
     async fn review(&self, ssh: &str) -> Result<Value, String> {
         let review = owc_there(ssh, "peer delete --review").await?;
         let review: Value = serde_json::from_slice(&review).map_err(|_| remote::INVALID)?;
+        if review["kind"] == "unreadable" {
+            return Err(replace::UNREADABLE.into());
+        }
         if review["peerId"].as_str() != Some(&self.peer_id) {
             return Err("That computer has a different peer. Check it again.".into());
         }

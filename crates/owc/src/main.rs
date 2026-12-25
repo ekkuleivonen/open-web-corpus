@@ -331,7 +331,7 @@ enum PeerCommand {
     Stop,
     #[command(about = "Hand over this computer’s pages and delete its peer")]
     Delete {
-        #[arg(long, hide = true, conflicts_with_all = ["review", "reviewed", "yes", "discard"])]
+        #[arg(long, hide = true, conflicts_with_all = ["review", "reviewed", "yes"])]
         finish: Option<String>,
         #[arg(long, help = "Confirm without interactive review")]
         yes: bool,
@@ -951,8 +951,10 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
             PeerCommand::Stop => replace::stop(&peer_dir, data_flag.as_deref()).await,
             PeerCommand::Delete {
-                finish: Some(id), ..
-            } => replace::finish_deletion(&data, &id).await,
+                finish: Some(id),
+                discard,
+                ..
+            } => replace::finish_deletion(&data, &id, discard).await,
             PeerCommand::Delete {
                 finish: None,
                 review,
