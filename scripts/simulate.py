@@ -157,6 +157,15 @@ def simulate(count, sites, seed):
         name = f"{load}% full" if load else "offers alone"
         widths = (11, 10, 12, 12, 11, 11, 13, 0)
         print(f"  {name:15}" + "".join(cell.ljust(width) for cell, width in zip(cells, widths)))
+    print("  Crawls that change dispatcher when a server joins, leaves and drops to step 2")
+    for size in (None, room // min(HOLDERS, count)):
+        before = holders(board, sites, "dispatch", size)[0]
+        cells = []
+        for name in ("joins", "leaves", "falls"):
+            after = name in changes and holders(changes[name], sites, "dispatch", size)[0]
+            changed = after and sum(before[site][0] != after[site][0] for site in sites) / len(sites)
+            cells.append(f"{changed:.1%}" if after else "–")
+        print(f"  {'with steps' if size else 'offers alone':15}" + ", ".join(cells))
     print(f"  One ranking takes {times[0]:.3f} ms and one plan {times[1]:.3f} ms.")
     print()
 
