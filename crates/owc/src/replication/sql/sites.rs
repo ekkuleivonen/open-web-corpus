@@ -644,7 +644,7 @@ impl Replication {
             });
             let mut replies = self.sql_availability(candidates);
             while let Some((id, names, reply)) = replies.next().await {
-                let (available, damaged) = match reply {
+                let (available, mut damaged) = match reply {
                     Reply::Available(sites) => (sites, Vec::new()),
                     Reply::Partial(sites, damaged) => (sites, damaged),
                     _ => {
@@ -654,12 +654,10 @@ impl Replication {
                         continue;
                     }
                 };
-                for site in damaged {
-                    ensure!(
-                        names.binary_search(&site).is_ok(),
-                        "unassigned damaged site"
-                    );
-                    if let Some((_, partial)) = remaining.get_mut(&site) {
+                damaged.sort_unstable();
+                for site in &damaged {
+                    ensure!(names.binary_search(site).is_ok(), "unassigned damaged site");
+                    if let Some((_, partial)) = remaining.get_mut(site) {
                         partial.get_or_insert(id);
                     }
                 }
@@ -672,10 +670,7 @@ impl Replication {
                     assigned.entry(id).or_default().insert(site);
                 }
                 for site in names {
-                    if remaining
-                        .get(&site)
-                        .is_some_and(|(_, partial)| *partial != Some(id))
-                    {
+                    if remaining.contains_key(&site) && damaged.binary_search(&site).is_err() {
                         report.declined.entry(site).or_default().insert(id);
                     }
                 }

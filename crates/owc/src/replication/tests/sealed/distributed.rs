@@ -1717,3 +1717,27 @@ async fn missing_originals_and_short_locations_keep_the_other_sites_text() -> Re
     }
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_damaged_indexer_can_still_answer_when_the_first_cannot_open_its_tables()
+-> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let stores = [indexed(&first).await?, indexed(&second).await?];
+    let _reader = attach(&asker)?;
+    for (peer, store) in [&first, &second].into_iter().zip(&stores) {
+        damage_sealed(store)?;
+        peer.doctor().await?;
+    }
+    let head = first
+        .dir
+        .path()
+        .join("parts")
+        .join(Segment::from_key(SITE).dir())
+        .join(format!("parsed-v{}", owc_parse::PARSER_VERSION));
+    fs::write(head, b"broken")?;
+    let run = start(&asker, COUNT_SITE).await?;
+    assert_eq!(run.workers(), [second.id()]);
+    assert!(!run.status.is_complete());
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+    Ok(())
+}
