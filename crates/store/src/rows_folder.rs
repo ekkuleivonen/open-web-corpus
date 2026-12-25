@@ -764,6 +764,7 @@ impl Builder {
             }
             match self.advance(&segment, &root, stop, report) {
                 Ok(made) => {
+                    self.readers.damage.clear(&root);
                     if made {
                         self.readers.published();
                         (self.policy.published)(&segment.site);
@@ -868,6 +869,8 @@ impl Builder {
                 self.readers
                     .set_build_error(Some(BuildError::Segment(error.to_string())));
                 report(error);
+            } else {
+                self.readers.damage.clear(&archive.path);
             }
             return Ok(true);
         }

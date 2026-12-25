@@ -798,6 +798,9 @@ impl Records {
             limit,
         )
         .and_then(|entry| match entry {
+            Entry::Capture(_) if source.stream_position()? != position.end => {
+                Err(corrupt("wrong compressed capture length".into()))
+            }
             Entry::Capture(row) => Ok(*row),
             Entry::Crawl => Err(corrupt("expected a capture".into())),
         })
@@ -813,9 +816,6 @@ impl Records {
                 position.start
             ))
         })?;
-        if source.stream_position()? != position.end {
-            return Err(corrupt("wrong compressed capture length".into()));
-        }
         stored.sequence = self.cursor.next;
         Ok(stored)
     }

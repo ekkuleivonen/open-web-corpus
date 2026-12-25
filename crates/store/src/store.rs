@@ -609,8 +609,12 @@ impl Store {
         self.paused(site).is_some() || self.damage.at(site)
     }
 
+    pub fn file_damaged(&self, path: &Path) -> bool {
+        self.damage.contains(path)
+    }
+
     pub fn report_damage(&self, path: &Path, stamp: crate::Stamp) {
-        for segment in self.segments.keys() {
+        for segment in self.segments() {
             if crate::writer::segment_files(&self.dir, &segment.site)
                 .is_ok_and(|files| files.iter().any(|file| file.path == path))
             {

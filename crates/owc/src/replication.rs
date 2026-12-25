@@ -303,6 +303,12 @@ impl Replication {
     async fn local(&self, chunk: SealedChunk) -> Result<(PathBuf, u64)> {
         let path = chunk.path(&self.dir);
         let stamp = disk::Stamp::read(&path)?;
+        if let Ok(writer) = self.archive_writer() {
+            ensure!(
+                !writer.with_store(|s| s.file_damaged(&path)),
+                "damaged archive"
+            );
+        }
         if self.checked.lock().unwrap().get(&chunk) == Some(&stamp) {
             return Ok((path, stamp.size()));
         }

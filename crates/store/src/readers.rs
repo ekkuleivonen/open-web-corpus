@@ -17,6 +17,10 @@ impl Damage {
             .insert(path.into(), (site.into(), stamp));
     }
 
+    pub fn clear(&self, path: &Path) {
+        self.0.lock().unwrap().remove(path);
+    }
+
     pub fn contains(&self, path: &Path) -> bool {
         let mut files = self.0.lock().unwrap();
         if let Some((_, saved)) = files.get(path) {
