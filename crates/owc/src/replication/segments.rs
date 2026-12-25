@@ -129,7 +129,7 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
     let dir = dir.join("pieces");
     let mut sizes = BTreeMap::new();
     if dir.try_exists()? {
-        for entry in fs::read_dir(dir)? {
+        for entry in fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
             let entry = entry?;
             let name = entry.file_name();
             if let Some(site) = name.to_str().and_then(|name| name.strip_prefix('-')) {

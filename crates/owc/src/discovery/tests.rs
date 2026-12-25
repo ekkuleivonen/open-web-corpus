@@ -588,3 +588,48 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
         task.abort();
     }
 }
+
+#[tokio::test]
+async fn startup_names_unusable_shared_files_and_says_how_to_protect_the_data() {
+    for name in [
+        "retiring",
+        "dropping-input",
+        "takeover",
+        "compacting",
+        "parts",
+        "archive",
+        "archive/writer-123",
+        "pieces",
+        "dispatch",
+        "index",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let saved = Network::new(None).unwrap().initialise(root).unwrap();
+        let file = root.join(name);
+        if name.contains('/') {
+            fs::create_dir_all(root.join("archive")).unwrap();
+            fs::write(root.join("archive/open-123.warc.gz"), []).unwrap();
+        }
+        fs::write(&file, b"broken").unwrap();
+        let reason = if matches!(name, "pieces" | "dispatch" | "index") {
+            Discovery::start(
+                root,
+                saved.network,
+                owc_keys::load(root).unwrap(),
+                saved.solo,
+            )
+            .await
+            .err()
+            .unwrap()
+        } else {
+            crate::network::Membership::open_store(root).err().unwrap()
+        };
+        assert!(
+            reason.contains(file.to_str().unwrap())
+                && reason.contains("Keep the data folder")
+                && reason.contains("backup"),
+            "{reason}"
+        );
+    }
+}

@@ -203,17 +203,35 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
 
 pub(super) fn index_bytes(dir: &Path) -> io::Result<u64> {
     let mut total = 0;
-    let mut folders = vec![dir.join("index"), dir.join("parts")];
+    let parts = dir.join("parts");
+    let parsed = dir.join("index/parsed");
+    let mut folders = vec![dir.join("index"), parts.clone()];
     while let Some(folder) = folders.pop() {
-        let Some(entries) = existing(fs::read_dir(folder))? else {
-            continue;
+        let mut visit = || -> io::Result<()> {
+            let Some(entries) = existing(fs::read_dir(&folder))? else {
+                return Ok(());
+            };
+            for entry in entries {
+                let entry = entry?;
+                match existing(entry.metadata())? {
+                    Some(meta) if meta.is_dir() => folders.push(entry.path()),
+                    Some(meta) => total += meta.len(),
+                    None => (),
+                }
+            }
+            Ok(())
         };
-        for entry in entries {
-            let entry = entry?;
-            match existing(entry.metadata())? {
-                Some(meta) if meta.is_dir() => folders.push(entry.path()),
-                Some(meta) => total += meta.len(),
-                None => (),
+        if let Err(error) = visit() {
+            if [&parts, &parsed]
+                .iter()
+                .any(|root| folder.starts_with(root) && &folder != *root)
+            {
+                tracing::warn!(path=%folder.display(),%error,"could not count all the files for this site");
+            } else {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{}: {error}", folder.display()),
+                ));
             }
         }
     }
@@ -263,4 +281,18 @@ impl SealedChunk {
         );
         Ok(stamp)
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn disk_accounting_includes_other_sites_when_one_folder_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    for folder in ["parts", "index/parsed"] {
+        let blocked = dir.path().join(folder).join("-example.com");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0)).unwrap();
+        fs::write(blocked.with_file_name("other"), b"abc").unwrap();
+    }
+    assert_eq!(index_bytes(dir.path()).unwrap(), 6);
 }

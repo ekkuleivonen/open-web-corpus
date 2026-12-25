@@ -196,7 +196,7 @@ impl Discovery {
     ) -> Result<Self, String> {
         let replication = Arc::new(
             Replication::open(dir, &network, endpoint.clone(), fleets)
-                .map_err(|e| e.to_string())?,
+                .map_err(|e| crate::network::startup_error(format!("{e:#}")))?,
         );
         admission.attach(&replication);
         let limits = replication.settings.read().map_err(|e| e.to_string())?;
