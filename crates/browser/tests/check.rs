@@ -13,6 +13,13 @@ fn serve() -> String {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            if path == "/redirect" {
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 302 Found\r\nLocation: http://{address}/also-odd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            }
             let (status, body) = match path.as_str() {
                 "/cached" | "/odd" | "/bad-age" | "/also-odd" | "/page" => {
                     ("200 OK", "<!doctype html><h1>Open Web Corpus</h1>")
@@ -83,7 +90,11 @@ async fn a_cached_page_confirms_the_time_and_one_bad_date_cannot_lock_a_peer() {
     assert!(proof.clock_difference.unwrap().abs() < 5);
     let proof = check(&["odd", "bad-age"]).check().await.unwrap();
     assert_eq!(proof.clock_difference, None);
-    let proof = check(&["odd", "also-odd"]).check().await.unwrap();
+    let localhost = base.replace("127.0.0.1", "localhost");
+    let check_hosts = |path| installed(vec![format!("{base}/odd"), format!("{localhost}/{path}")]);
+    let proof = check_hosts("redirect").check().await.unwrap();
+    assert_eq!(proof.clock_difference, None);
+    let proof = check_hosts("also-odd").check().await.unwrap();
     assert!(proof.clock_difference.unwrap() > 300);
 }
 

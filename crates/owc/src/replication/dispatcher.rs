@@ -894,7 +894,7 @@ impl Replication {
         self.visit(job, keep, lending).await.map(|v| v.0)
     }
 
-    async fn fetch(
+    pub(super) async fn fetch(
         &self,
         job: Job,
         clock: CaptureClock,
@@ -905,7 +905,7 @@ impl Replication {
         let mut browser = self.browser.subscribe();
         let (mut page, signed, outcome) = tokio::select! {
             biased;
-            _ = browser.wait_for(|check| !check.complete()) => anyhow::bail!(self.browser_check().refusal()),
+            check = browser.wait_for(|check| !check.complete()) => anyhow::bail!(check?.refusal()),
             result = helper.borrow(&store, job, clock) => result?,
         };
         ensure!(self.renders_pages(), self.browser_check().refusal());

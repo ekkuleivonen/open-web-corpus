@@ -856,15 +856,15 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
     );
     let mut failures = Vec::new();
     let mut rendered = None;
-    let mut differences: Vec<(&String, i64)> = Vec::new();
+    let mut differences: Vec<(String, i64)> = Vec::new();
     for page in pages {
         match tokio::time::timeout(PAGE_TIMEOUT, render(browser, page)).await {
             Ok(Ok(difference)) => {
                 rendered.get_or_insert(page);
-                if let Some(seconds) = difference {
+                if let Some((host, seconds)) = difference {
                     if seconds.unsigned_abs() <= CLOCK_LIMIT
-                        || differences.iter().any(|&(other, previous)| {
-                            other != page && previous.abs_diff(seconds) <= CLOCK_LIMIT
+                        || differences.iter().any(|(other, previous)| {
+                            *other != host && previous.abs_diff(seconds) <= CLOCK_LIMIT
                         })
                     {
                         return Ok(Proof {
@@ -873,7 +873,7 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
                             clock_difference: Some(seconds),
                         });
                     }
-                    differences.push((page, seconds));
+                    differences.push((host, seconds));
                 }
             }
             Ok(Err(error)) => failures.push(format!("{page}: {error:#}")),
@@ -915,7 +915,7 @@ fn clock_difference(received: i64, headers: &[(String, String)]) -> Option<i64> 
     Some(received - date as i64 - i64::from(age.unwrap_or(0)))
 }
 
-async fn render(browser: &Browser, url: &str) -> Result<Option<i64>> {
+async fn render(browser: &Browser, url: &str) -> Result<Option<(String, i64)>> {
     let page = browser.new_page("about:blank").await?;
     let result = async {
         let main = page.mainframe().await?;
@@ -938,11 +938,13 @@ async fn render(browser: &Browser, url: &str) -> Result<Option<i64>> {
                 && event.response.url == location
             {
                 let headers = render::parse_cdp_headers(&event.response.headers);
-                return Ok(event
+                let host = Url::parse(&location)?.host_str().map(str::to_owned);
+                let difference = event
                     .response
                     .response_time
                     .as_ref()
-                    .and_then(|at| clock_difference((at.inner() / 1000.0) as i64, &headers)));
+                    .and_then(|at| clock_difference((at.inner() / 1000.0) as i64, &headers));
+                return Ok(host.zip(difference));
             }
         }
         Ok(None)

@@ -115,7 +115,7 @@ class OneWrongClock(BoardWorld):
             if peer != self.peers[0]:
                 del env["LD_PRELOAD"]
             page = f"http://{self.server_address}:8090/"
-            env["OWC_TEST_CHECK_PAGES"] = f"{page}?first,{page}?second"
+            env["OWC_TEST_CHECK_PAGES"] = f"{page},http://size.test:8090/"
         return settings
 
 
