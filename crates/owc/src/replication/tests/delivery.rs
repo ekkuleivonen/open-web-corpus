@@ -153,6 +153,7 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     keep.refresh(offers(&[b, c]));
     let mut leaving = a.service.leave(a.id()).await.unwrap();
     let first = store.with_store(|s| s.sealed_chunks(site))?;
+    let hash = first[0].hash;
     keep.confirm(&a.service, site, b, 1, first).await?;
     let waiting = async |guard: &mut management::Leaving| {
         let owc_control::fleet::Reply::Details(details) = guard.progress().await else {
@@ -164,6 +165,19 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     store.with_store(|s| s.seal())?;
     assert_eq!(waiting(&mut leaving).await, 1);
     let files = store.with_store(|s| s.sealed_chunks(site))?;
+    keep.confirm(
+        &a.service,
+        site,
+        c,
+        1,
+        files
+            .iter()
+            .copied()
+            .filter(|file| file.hash != hash)
+            .collect(),
+    )
+    .await?;
+    assert_eq!(waiting(&mut leaving).await, 0);
     keep.confirm(&a.service, site, b, 1, files.clone()).await?;
     assert_eq!(waiting(&mut leaving).await, 0);
     let copied = keep.handover(&a.service)?;
@@ -2206,6 +2220,42 @@ async fn deleting_a_damaged_archive_needs_another_copy_of_the_same_file() -> Res
         matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy_sites==sites)
     );
     assert!(marker.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_damaged_extra_copy_does_not_veto_the_holder_of_every_file() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let c = Peer::new(&net, &lookup).await;
+    let (source, sites) = sealed_sites(&a, 2)?;
+    source.with_store(|s| s.seal())?;
+    let (copy, _) = sealed_sites(&b, 1)?;
+    let extra = copy.with_store(|s| s.sealed_files(&sites[0]))?.remove(0);
+    let _other = c.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for peer in [&a, &b, &c] {
+        peer.service.keep.refresh(offers(&[b.id(), c.id()]));
+    }
+    for site in &sites {
+        b.service.follow(site, a.id(), false).await?;
+    }
+    let mut bytes = fs::read(&extra)?;
+    bytes[0] ^= 1;
+    fs::write(&extra, bytes)?;
+    let stamp = owc_store::Stamp::read(&extra)?;
+    copy.with_store(|s| s.report_damage(&extra, stamp));
+    assert!(copy.with_store(|s| s.damaged(&sites[0])));
+    let reply = leaving.request(Delete).await;
+    assert!(
+        matches!(&reply, Decision::Unconfirmed(h) if h.without_copy_sites == sites[..1]),
+        "{reply:?}"
+    );
+    c.service.follow(&sites[0], a.id(), false).await?;
+    assert!(matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy==2));
     Ok(())
 }
 

@@ -1105,17 +1105,13 @@ impl Keep {
         let writer = peer.archive_writer()?;
         let board = self.view.borrow();
         writer.with_store(|store| {
-            Self::count_copies(peer, &board, store, |site, id, files| {
+            Self::count_copies(peer, &board, store, |site, id, file| {
                 self.segments
                     .lock()
                     .unwrap()
                     .get(site)
                     .and_then(|s| s.confirmed.get(&id))
-                    .is_some_and(|hashes| {
-                        files
-                            .iter()
-                            .all(|hash| hashes.contains(&Hash::from_bytes(*hash)))
-                    })
+                    .is_some_and(|hashes| hashes.contains(&Hash::from_bytes(*file)))
             })
         })
     }
@@ -1169,7 +1165,7 @@ impl Keep {
                             for id in board.try_now(Job::Archive, &site, Purpose::Handover).0 {
                                 if id != own && !hashes.is_empty() {
                                     let found = peer.confirmed_hashes(id, &site, &hashes).await;
-                                    if hashes.iter().all(|hash| found.contains(hash)) {
+                                    if !found.is_empty() {
                                         copies.insert(id, found);
                                     }
                                 }
@@ -1185,8 +1181,8 @@ impl Keep {
         };
         let mut closed = std::pin::pin!(closed);
         let mut retry = true;
-        let (before, confirmed) = loop {
-            let (before, confirmed) = tokio::select! {
+        let (before, mut confirmed) = loop {
+            let (before, mut confirmed) = tokio::select! {
                 biased;
                 _ = &mut closed => anyhow::bail!("The connection was lost."),
                 result = check() => result?,
@@ -1200,22 +1196,27 @@ impl Keep {
             if relied_on.is_empty() {
                 break (before, confirmed);
             }
-            let staying = futures::future::try_join_all(
-                relied_on
-                    .into_iter()
-                    .map(|(holder, sites)| peer.check_staying(holder, sites)),
-            );
-            tokio::select! {
+            let staying = futures::future::join_all(relied_on.into_iter().map(
+                |(holder, sites)| async move {
+                    let held = peer.check_staying(holder, sites).await.unwrap_or_default();
+                    (holder, held)
+                },
+            ));
+            let replies = tokio::select! {
                 biased;
                 _ = &mut closed => anyhow::bail!("The connection was lost."),
-                result = staying => if result.is_ok() {
-                    break (before, confirmed);
-                }
+                result = staying => result,
+            };
+            let held: BTreeMap<_, _> = replies.into_iter().collect();
+            let mut refused = false;
+            for (site, copies) in &mut confirmed {
+                let before = copies.len();
+                copies.retain(|id, _| held[id].contains(site));
+                refused |= before != copies.len();
             }
-            ensure!(
-                retry,
-                "A computer could not confirm that it is keeping the pages."
-            );
+            if !refused || !retry {
+                break (before, confirmed);
+            }
             retry = false;
         };
         let board = self.view.borrow();
@@ -1224,16 +1225,12 @@ impl Keep {
             let result = if discard {
                 Default::default()
             } else {
-                Self::count_copies(peer, &board, store, |site, id, files| {
-                    holders(&before, site) == holders(&board, site)
-                        && confirmed
-                            .get(site)
-                            .and_then(|copies| copies.get(&id))
-                            .is_some_and(|hashes| {
-                                files
-                                    .iter()
-                                    .all(|hash| hashes.contains(&Hash::from_bytes(*hash)))
-                            })
+                confirmed.retain(|site, _| holders(&before, site) == holders(&board, site));
+                Self::count_copies(peer, &board, store, |site, id, file| {
+                    confirmed
+                        .get(site)
+                        .and_then(|copies| copies.get(&id))
+                        .is_some_and(|hashes| hashes.contains(&Hash::from_bytes(*file)))
                 })?
             };
             if result.without_copy == 0 {
@@ -1261,7 +1258,7 @@ impl Keep {
         peer: &Replication,
         board: &View,
         store: &owc_store::Store,
-        confirmed: impl Fn(&str, EndpointId, &[[u8; 32]]) -> bool,
+        confirmed: impl Fn(&str, EndpointId, &[u8; 32]) -> bool,
     ) -> Result<owc_control::fleet::Handover> {
         let own = peer.endpoint.id();
         let mut result = owc_control::fleet::Handover {
@@ -1293,9 +1290,15 @@ impl Keep {
                 let confirmed = if files.is_empty() || open || store.transient(key) {
                     0
                 } else {
-                    ask.iter()
-                        .filter(|&&id| id != own && confirmed(key, id, &files))
-                        .count()
+                    files
+                        .iter()
+                        .map(|file| {
+                            ask.iter()
+                                .filter(|&&id| id != own && confirmed(key, id, file))
+                                .count()
+                        })
+                        .min()
+                        .unwrap_or_default()
                 };
                 copies = copies.min(confirmed);
                 waiting |= confirmed == 0 || confirmed < ask.len() + unanswered.len();
@@ -1926,11 +1929,19 @@ fn failed_handovers_wait_for_later_sites_before_the_next_round() {
 }
 
 impl Replication {
-    async fn check_staying(&self, holder: EndpointId, sites: Vec<String>) -> Result<()> {
+    async fn check_staying(
+        &self,
+        holder: EndpointId,
+        sites: Vec<String>,
+    ) -> Result<BTreeSet<String>> {
         let addr = self.address(holder).await;
-        let ask = async |batch| {
-            let reply = self.ask(addr.clone(), Request::Staying(batch)).await?;
-            ensure!(matches!(reply, Reply::Ready));
+        let mut held = BTreeSet::new();
+        let mut ask = async |batch| {
+            if let Reply::Available(confirmed) =
+                self.ask(addr.clone(), Request::Staying(batch)).await?
+            {
+                held.extend(confirmed);
+            }
             Ok::<_, anyhow::Error>(())
         };
         let mut batch = Vec::new();
@@ -1945,32 +1956,36 @@ impl Replication {
             batch.push(site);
             bytes += size;
         }
-        ask(batch).await
+        ask(batch).await?;
+        Ok(held)
     }
 
-    pub(super) async fn staying(&self, sites: Vec<String>) -> Result<Reply> {
+    pub(super) async fn staying(&self, mut sites: Vec<String>) -> Result<Reply> {
         let own = self.endpoint.id();
         let view = self.keep.board_view();
         let writer = self.archive_writer()?;
         let held = blocking(move || {
             let board = view.borrow();
             writer.with_store(|store| {
-                !store.is_broken()
-                    && sites.iter().all(|site| {
-                        holders(&board, site).contains(&own)
-                            && !store.transient(site)
-                            && !store.damaged(site)
-                            && store
-                                .archived_hashes(site)
-                                .is_ok_and(|files| !files.is_empty())
-                    })
+                sites.retain(|site| {
+                    !store.is_broken()
+                        && holders(&board, site).contains(&own)
+                        && !store.transient(site)
+                        && !store.damaged(site)
+                        && store
+                            .archived_hashes(site)
+                            .is_ok_and(|files| !files.is_empty())
+                });
+                sites
             })
         })
         .await?;
-        Ok(if held && !self.leaving.load(super::Ordering::Acquire) {
-            Reply::Ready
-        } else {
-            Reply::Refused
-        })
+        Ok(
+            if !held.is_empty() && !self.leaving.load(super::Ordering::Acquire) {
+                Reply::Available(held)
+            } else {
+                Reply::Refused
+            },
+        )
     }
 }
