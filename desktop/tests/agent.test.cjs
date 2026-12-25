@@ -2369,6 +2369,22 @@ test("a crawl leaving the list wakes the Agent with its last counts but a lost c
   assert.match(ui.text(), /finished and left the crawl list.*12 collected \(last known\).*10 ready to query \(last known\)/i);
 });
 
+for (const event of [
+  { type: "turnDone", stopReason: "cancelled" },
+  { type: "turnError", message: "turn failed" },
+  { type: "closed" },
+]) {
+  test(`a queued crawl wake after ${event.stopReason ?? event.type}`, async (t) => {
+    const { emit, update, prompts, ui } = await waitingAgent(t, makeCrawlStatus());
+    await update(makeCrawlStatus({ state: "finished", ready_captures: 12 }));
+    assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 1);
+    await emit(event);
+    assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 0);
+    assert.equal(prompts.length, event.type === "closed" ? 1 : 2);
+    if (event.type !== "closed") assert.equal(prompts[1].contexts[0].kind, "crawlWakeup");
+  });
+}
+
 for (const lastKnown of [false, true]) {
   test(`stalled indexing after end note wakes agent with partial-indexing note (last known ${lastKnown})`, async (t) => {
     const ui = await mountAgentWorkspace(t, {

@@ -1659,6 +1659,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
         ...tab,
         sessionId: null,
         sessionStatus: "closed",
+        queuedPrompts: tab.queuedPrompts.filter((entry) => !entry.crawlWakeup),
         statusMessage: null,
         items,
         activeTurnStartedAt: null,

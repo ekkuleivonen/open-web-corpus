@@ -965,8 +965,10 @@ export function ResearchProvider({
   const dispatchNextQueuedPrompt = useEffectEvent((researchId: string) => {
     const found = stateRef.current.researches.find((item) => item.id === researchId);
     if (!found) return;
-    if (found.agent.sessionStatus !== "ready" || found.agent.lastTurnOutcome !== "completed") return;
-    const next = found.agent.queuedPrompts[0];
+    if (found.agent.sessionStatus !== "ready") return;
+    const next = found.agent.lastTurnOutcome === "completed"
+      ? found.agent.queuedPrompts[0]
+      : found.agent.queuedPrompts.find((entry) => entry.crawlWakeup);
     if (!next) return;
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     const needsSession = existingSessionId === null;
@@ -1039,7 +1041,6 @@ export function ResearchProvider({
     for (const item of state.researches) {
       if (
         item.agent.sessionStatus === "ready" &&
-        item.agent.lastTurnOutcome === "completed" &&
         item.agent.queuedPrompts.length > 0
       ) {
         dispatchNextQueuedPrompt(item.id);
