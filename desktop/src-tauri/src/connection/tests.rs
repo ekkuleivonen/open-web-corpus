@@ -30,6 +30,7 @@ fn status(peer: &str) -> Response {
         moving: None,
         damaged_files: vec![],
         connections: Default::default(),
+        uptime: None,
     })
 }
 

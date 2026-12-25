@@ -33,10 +33,18 @@ pub(crate) struct Clock {
 
 impl Default for Clock {
     fn default() -> Self {
-        let wall = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        Self::at(
+            SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default(),
+            steady_time(),
+        )
+    }
+}
+
+impl Clock {
+    pub(crate) fn at(wall: Duration, steady: Duration) -> Self {
         Self {
             wall,
-            steady: steady_time(),
+            steady,
             confirmed: None,
             rechecking: false,
             reports: wall,
@@ -45,10 +53,12 @@ impl Default for Clock {
             slept: Duration::ZERO,
         }
     }
-}
 
-impl Clock {
-    fn read(&mut self, wall: Duration, steady: Duration) -> bool {
+    pub(crate) fn times(&self) -> (Duration, Option<Duration>) {
+        (self.steady, self.confirmed.map(|_| self.reports))
+    }
+
+    pub(crate) fn read(&mut self, wall: Duration, steady: Duration) -> bool {
         let elapsed = steady.saturating_sub(self.steady);
         let expected = self.reports + elapsed;
         let limit = Duration::from_secs(owc_browser::CLOCK_LIMIT);

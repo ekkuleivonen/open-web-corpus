@@ -1260,6 +1260,7 @@ impl Discovery {
         async {
             tokio::join!(
                 self.renew_reports(),
+                self.keep_uptime(),
                 self.replication.compare_boards(),
                 self.replication.confirm_board()
             );

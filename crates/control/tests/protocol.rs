@@ -141,6 +141,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             moving: None,
             damaged_files: vec![],
             connections: Default::default(),
+            uptime: None,
         })
     );
 
