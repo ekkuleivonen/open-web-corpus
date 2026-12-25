@@ -56,6 +56,7 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
         .map(|id| owc_ranking::Offer {
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
@@ -85,6 +86,13 @@ fn a_change_to_who_answers_does_not_restart_copying_or_dispatch() {
     keep.refresh(board.clone());
     assert_eq!(changes.borrow().peers_for_everything().1, 2);
     assert!(!changes.has_changed().unwrap());
+    board[0].not_ready.push(owc_ranking::Job::Index);
+    keep.refresh(board.clone());
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(
+        changes.borrow().read_indexers(b"site")[0].to_string(),
+        board[1].id
+    );
     board[0].storage += 1;
     keep.refresh(board);
     assert!(changes.has_changed().unwrap());

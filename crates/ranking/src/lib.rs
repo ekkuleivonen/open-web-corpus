@@ -81,6 +81,7 @@ pub struct Offer<I> {
     pub renders_pages: bool,
     pub holds_index: Option<bool>,
     pub holds_archive: Option<bool>,
+    pub not_ready: Vec<Job>,
     pub no_answer: bool,
 }
 
@@ -210,7 +211,13 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
                 .filter(|p| p.id != *own && !earlier.contains(p)),
         )
         .collect();
-    ask_first(sources)
+    ready_first(ask_first(sources), |p| {
+        if earlier.contains(&p) {
+            Job::Index
+        } else {
+            Job::Archive
+        }
+    })
 }
 
 pub fn repair_order<'a, I: PartialEq>(
@@ -233,7 +240,7 @@ pub fn dispatch_order<'a, I: PartialEq>(
     own: &I,
 ) -> Vec<&'a Offer<I>> {
     order.sort_by_key(|offer| offer.id != *own && offer.no_answer);
-    order
+    ready_first(order, |_| Job::Dispatch)
 }
 
 pub fn earlier_dispatchers<'a, I: PartialEq>(order: Vec<&'a Offer<I>>, own: &I) -> TryNow<'a, I> {
@@ -242,6 +249,15 @@ pub fn earlier_dispatchers<'a, I: PartialEq>(order: Vec<&'a Offer<I>>, own: &I) 
         .take_while(|offer| offer.id != *own)
         .collect();
     try_now(earlier, Purpose::Handover)
+}
+
+fn ready_first<I>(mut order: Vec<&Offer<I>>, job: impl Fn(&Offer<I>) -> Job) -> Vec<&Offer<I>> {
+    order.sort_by_key(|p| p.not_ready.contains(&job(p)));
+    order
+}
+
+pub fn for_work<I>(order: Vec<&Offer<I>>, job: Job) -> Vec<&Offer<I>> {
+    ready_first(ask_first(order), |_| job)
 }
 
 pub fn ask_first<I>(mut order: Vec<&Offer<I>>) -> Vec<&Offer<I>> {
@@ -303,17 +319,40 @@ pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
 ) -> Vec<&'a Offer<I>> {
     let mut holders = job_order(board, job, key);
     for_question(board, job, &mut holders);
-    ask_first(holders)
+    for_work(holders, job)
+}
+
+pub fn candidates<I>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
+    board
+        .iter()
+        .filter(|peer| peer.takes(job) && peer.weight(job) > 0)
+        .collect()
 }
 
 pub fn peers_for_everything<I: Ord>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
-    let mut peers: Vec<_> = board
-        .iter()
-        .filter(|peer| peer.takes(job) && peer.weight(job) > 0)
-        .collect();
+    let mut peers = candidates(board, job);
     for_question(board, job, &mut peers);
     peers.sort_unstable_by_key(|peer| &peer.id);
     peers
+}
+
+pub struct Indexer {
+    pub id: String,
+    pub weight: u64,
+    pub taking_part: bool,
+    pub not_ready: bool,
+}
+
+pub fn answering_indexer<'a>(indexers: &'a [Indexer], key: &[u8]) -> Option<&'a str> {
+    rank(
+        indexers.iter().map(|p| (p, p.id.as_bytes(), p.weight)),
+        &Job::Index.key(key),
+    )
+    .into_iter()
+    .take(HOLDERS)
+    .filter(|p| p.taking_part)
+    .min_by_key(|p| p.not_ready)
+    .map(|p| p.id.as_str())
 }
 
 pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>
@@ -477,7 +516,96 @@ mod tests {
             renders_pages: true,
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
+        }
+    }
+
+    #[test]
+    fn when_a_holder_leaves_the_new_third_holders_can_still_answer_for_their_old_segments() {
+        let peers = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let staying = peers[..3]
+            .iter()
+            .map(|p| Indexer {
+                id: p.id.into(),
+                weight: p.weight(Job::Index),
+                taking_part: true,
+                not_ready: true,
+            })
+            .collect::<Vec<_>>();
+        let mut third = std::collections::BTreeSet::new();
+        for site in keys(100) {
+            let key = site.as_bytes();
+            let old = job_order(&peers, Job::Index, key);
+            let new = job_order(&peers[..3], Job::Index, key);
+            if !old.contains(&new[2]) {
+                third.insert(new[2].id);
+            }
+            let answer = answering_indexer(&staying, key).unwrap();
+            assert_eq!(answer, new[0].id);
+            assert!(old.iter().any(|p| p.id == answer));
+        }
+        assert_eq!(third.len(), 3);
+    }
+
+    #[test]
+    fn a_ready_fourth_indexer_never_replaces_a_holder_for_a_question() {
+        let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let order = ranking_for(&board, Job::Index, key);
+        board.sort_by_key(|p| order.iter().position(|id| id == &p.id).unwrap());
+        let mut indexers = board.map(|p| Indexer {
+            id: p.id.to_owned(),
+            weight: p.weight(Job::Index),
+            taking_part: true,
+            not_ready: p.id != order[3],
+        });
+        for id in &order[..3] {
+            assert_eq!(answering_indexer(&indexers, key), Some(*id));
+            indexers
+                .iter_mut()
+                .find(|p| p.id == *id)
+                .unwrap()
+                .taking_part = false;
+        }
+        assert_eq!(answering_indexer(&indexers, key), None);
+    }
+
+    #[test]
+    fn readiness_changes_work_only_for_the_named_job() {
+        let key = b"example.com";
+        for job in JOBS {
+            let mut board = ["a", "b", "c"].map(|id| offer(id, 64, 1, 2));
+            let ids = |order: Vec<&Offer<&'static str>>| {
+                order.into_iter().map(|p| p.id).collect::<Vec<_>>()
+            };
+            let order = ids(job_order(&board, job, key));
+            for peer in &mut board {
+                if peer.id == order[0] {
+                    peer.not_ready.push(job);
+                }
+                peer.no_answer = peer.id == order[1];
+            }
+            let holders = job_order(&board, job, key);
+            assert_eq!(ids(holders.clone()), order);
+            assert_eq!(
+                ids(for_work(holders.clone(), job)),
+                [order[2], order[1], order[0]]
+            );
+            for other in JOBS.into_iter().filter(|&other| other != job) {
+                assert_eq!(for_work(holders.clone(), other), ask_first(holders.clone()));
+            }
+            if job == Job::Dispatch {
+                assert_eq!(
+                    ids(dispatch_order(holders, &order[1])),
+                    [order[1], order[2], order[0]]
+                );
+            } else if job != Job::Fetch {
+                assert_eq!(
+                    ids(read_order(&board, job, key)),
+                    [order[2], order[1], order[0]]
+                );
+            }
         }
     }
 
@@ -552,6 +680,28 @@ mod tests {
     }
 
     #[test]
+    fn an_indexer_tries_a_ready_archiver_first_for_its_inputs() {
+        let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let own = job_order(&board, Job::Index, key)[0].id;
+        let sources = |board: &[Offer<&'static str>]| {
+            index_sources(board, key, &own)
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+        };
+        let mut expected = sources(&board);
+        board
+            .iter_mut()
+            .find(|p| p.id == expected[0])
+            .unwrap()
+            .not_ready
+            .push(Job::Archive);
+        expected.rotate_left(1);
+        assert_eq!(sources(&board), expected);
+    }
+
+    #[test]
     fn questions_use_the_data_reported_for_the_job_and_keep_unknown_peers() {
         let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
         let ids =
@@ -611,6 +761,7 @@ mod tests {
         for peer in &mut after {
             peer.holds_archive = Some(peer.id == "a");
             peer.holds_index = Some(peer.id == "b");
+            peer.not_ready.extend(JOBS);
         }
         let ids =
             |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
@@ -664,6 +815,7 @@ mod tests {
             renders_pages: true,
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
         }];
         let empty = offer("empty", 0, 0, 0);

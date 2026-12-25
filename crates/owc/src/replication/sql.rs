@@ -37,13 +37,20 @@ pub(super) const MIN_MEMORY: u64 = 32 << 20;
 pub(super) type SegmentCounts = BTreeMap<String, u32>;
 
 #[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Indexer {
+    pub weight: u64,
+    pub taking_part: bool,
+    pub not_ready: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Work {
     Sites {
         sites: BTreeSet<String>,
     },
     All {
-        peers: Arc<BTreeMap<EndpointId, u64>>,
+        peers: Arc<BTreeMap<EndpointId, Indexer>>,
         #[serde(default)]
         retry_read: bool,
     },

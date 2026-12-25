@@ -17,6 +17,7 @@ use owc_control::{
     Contribution,
     reports::{Connection, NetworkView, PeerReport, Usage},
 };
+use owc_ranking::Job;
 use rand::seq::{IteratorRandom, SliceRandom};
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +77,13 @@ fn now() -> u64 {
 
 const RENDERS_PAGES: &str = "renders_pages";
 const HOLDS_ARCHIVE: &str = "holds_archive";
+const NOT_READY: &str = "not_ready";
+const JOBS: [(Job, &str); 4] = [
+    (Job::Archive, "Archive"),
+    (Job::Index, "Index"),
+    (Job::Dispatch, "Dispatch"),
+    (Job::Fetch, "Fetch"),
+];
 const HOLDS_INDEX: &str = "holds_index";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
@@ -200,6 +208,13 @@ impl Signed {
             .is_some_and(|value| value == "yes")
     }
 
+    fn not_ready(&self) -> Vec<Job> {
+        let jobs = self.fields.get(NOT_READY).map_or("", String::as_str);
+        JOBS.into_iter()
+            .filter_map(|(job, name)| jobs.split(',').any(|s| s == name).then_some(job))
+            .collect()
+    }
+
     fn holds(&self, field: &str) -> Option<bool> {
         match self.fields.get(field)?.as_str() {
             "yes" => Some(true),
@@ -320,6 +335,7 @@ impl Reports {
         self.save_due |= self.latest.get(&id).is_none_or(|old| {
             old.leaving() != report.leaving()
                 || old.handed_over() != report.handed_over()
+                || old.not_ready() != report.not_ready()
                 || old.holds(HOLDS_INDEX) != report.holds(HOLDS_INDEX)
                 || old.holds(HOLDS_ARCHIVE) != report.holds(HOLDS_ARCHIVE)
         });
@@ -467,6 +483,7 @@ impl Replication {
                         renders_pages: report.renders_pages(),
                         holds_archive: report.holds(HOLDS_ARCHIVE),
                         holds_index: report.holds(HOLDS_INDEX),
+                        not_ready: report.not_ready(),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })
@@ -538,6 +555,11 @@ impl Replication {
                     software_version: report.fields.get("software_version").cloned(),
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
+                    not_ready: report
+                        .not_ready()
+                        .into_iter()
+                        .map(|job| format!("{job:?}"))
+                        .collect(),
                     holds_index: report.holds(HOLDS_INDEX),
                     holds_archive: report.holds(HOLDS_ARCHIVE),
                 })
@@ -614,6 +636,7 @@ impl Replication {
 
     fn holds_data(&self) -> Option<(bool, bool)> {
         let writer = self.archive_writer().ok()?;
+        self.check_copies(&writer);
         Some(writer.with_store(|s| (s.holds_archive(), s.holds_index())))
     }
 
@@ -709,6 +732,20 @@ impl Replication {
         let period = self.report_period();
         let connection = reports.checks.take(at, period);
         let mut fields = fields(self.renders_pages(), connection);
+        let [archive, index] = self.keep.copying();
+        let mut jobs = Vec::new();
+        if archive {
+            jobs.push("Archive");
+        }
+        if index {
+            jobs.push("Index");
+        }
+        if super::crawl::shortfall(&contribution).is_some() {
+            jobs.push("Fetch");
+        }
+        if !jobs.is_empty() {
+            fields.insert(NOT_READY.into(), jobs.join(","));
+        }
         if let Some((archive, index)) = holds {
             for (field, held) in [(HOLDS_ARCHIVE, archive), (HOLDS_INDEX, index)] {
                 fields.insert(field.into(), if held { "yes" } else { "no" }.into());
@@ -1271,7 +1308,13 @@ impl Discovery {
                     report.leaving()
                         && report.handed_over() != (replication.sites_held() == Some(0))
                 });
+                let copying_changed = own.is_some_and(|r| {
+                    let jobs = r.not_ready();
+                    replication.keep.copying()
+                        != [jobs.contains(&Job::Archive), jobs.contains(&Job::Index)]
+                });
                 let due = (renew
+                    || copying_changed
                     || reports.revised
                     || own.is_some_and(|r| r.renders_pages() != replication.renders_pages())
                     || clear

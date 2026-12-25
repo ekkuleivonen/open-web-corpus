@@ -1,3 +1,4 @@
+mod copying;
 mod end;
 mod feed;
 mod index;
@@ -33,6 +34,7 @@ use tokio::{
 };
 
 const WINDOW: Duration = Duration::from_millis(50);
+const RETRY_OFFERS: Duration = Duration::from_secs(10);
 const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 const MAX_METHOD_CACHES: usize = 256;
 type Opening = (EndpointId, Arc<feed::Feed>);
@@ -86,25 +88,42 @@ impl View {
         !owc_ranking::peers_for_everything(&self.board, Job::Index).is_empty()
     }
 
-    pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, u64>) -> bool {
+    pub(super) fn question(
+        &self,
+        peers: &BTreeSet<EndpointId>,
+    ) -> BTreeMap<EndpointId, super::sql::Indexer> {
+        owc_ranking::candidates(&self.board, Job::Index)
+            .into_iter()
+            .map(|offer| {
+                let id = offer.id.parse().unwrap();
+                (
+                    id,
+                    super::sql::Indexer {
+                        weight: offer.weight(Job::Index),
+                        taking_part: peers.contains(&id),
+                        not_ready: offer.not_ready.contains(&Job::Index),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, super::sql::Indexer>) -> bool {
         let offers = owc_ranking::peers_for_everything(&self.board, Job::Index);
-        peers.len() == offers.len()
+        peers.values().filter(|p| p.taking_part).count() == offers.len()
             && offers.into_iter().all(|offer| {
-                peers.get(&offer.id.parse::<EndpointId>().unwrap())
-                    == Some(&offer.weight(Job::Index))
+                peers
+                    .get(&offer.id.parse::<EndpointId>().unwrap())
+                    .is_some_and(|p| p.taking_part && p.weight == offer.weight(Job::Index))
             })
     }
 
-    pub(super) fn peers_for_everything(&self) -> (BTreeMap<EndpointId, u64>, usize) {
+    pub(super) fn peers_for_everything(&self) -> (BTreeSet<EndpointId>, usize) {
         let peers = owc_ranking::peers_for_everything(&self.board, Job::Index);
         let expected = peers.len();
         let now = owc_ranking::try_now(peers, Purpose::Read);
-        let weights = now
-            .ask
-            .into_iter()
-            .map(|p| (p.id.parse().unwrap(), p.weight(Job::Index)))
-            .collect();
-        (weights, expected)
+        let asked = now.ask.into_iter().map(|p| p.id.parse().unwrap()).collect();
+        (asked, expected)
     }
 
     pub(super) fn dispatchers(&self, site: &str) -> Vec<EndpointId> {
@@ -142,6 +161,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
         .map(|i| Offer {
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
             fleet: "fleet".into(),
@@ -167,14 +187,28 @@ struct SegmentState {
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
+#[derive(Clone, Copy, Default, Ord, PartialOrd, Eq, PartialEq)]
+pub(super) enum Change {
+    #[default]
+    Sealed,
+    Live,
+    Copy,
+}
+
+impl Change {
+    fn existing(open: bool) -> Self {
+        if open { Self::Copy } else { Self::Sealed }
+    }
+}
+
 #[derive(Default)]
 struct Announcements {
     cleanup: Queue<BTreeSet<String>>,
     split: Queue<BTreeSet<String>>,
     start_index: Mutex<BTreeSet<String>>,
     unforwarded: Mutex<BTreeSet<String>>,
-    archive: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
-    index: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
+    archive: Queue<BTreeMap<(String, Option<EndpointId>), Change>>,
+    index: Queue<BTreeMap<(String, Option<EndpointId>), Change>>,
 }
 
 #[derive(Default)]
@@ -192,8 +226,9 @@ impl Announcements {
         if !live && failed.is_none() {
             self.split.push(site);
         }
-        self.archive.push(site, live, failed);
-        self.index.push(site, live, failed);
+        let change = if live { Change::Live } else { Change::Sealed };
+        self.archive.push(site, change, failed);
+        self.index.push(site, change, failed);
     }
 }
 
@@ -211,14 +246,14 @@ impl Queue<BTreeSet<String>> {
     }
 }
 
-impl Queue<BTreeMap<(String, Option<EndpointId>), bool>> {
-    fn push(&self, site: &str, live: bool, failed: Option<EndpointId>) {
-        *self
-            .pending
+impl Queue<BTreeMap<(String, Option<EndpointId>), Change>> {
+    fn push(&self, site: &str, change: Change, failed: Option<EndpointId>) {
+        self.pending
             .lock()
             .unwrap()
             .entry((site.into(), failed))
-            .or_default() |= live;
+            .and_modify(|old| *old = (*old).max(change))
+            .or_insert(change);
         self.ready.notify_one();
     }
 }
@@ -269,6 +304,7 @@ struct Pending {
 }
 
 pub(super) struct Keep {
+    copying: Mutex<copying::Copying>,
     pub(super) delivery_counts: Mutex<BTreeMap<String, (u32, Instant)>>,
     #[cfg(test)]
     pub(super) feed_yielded: tokio::sync::Notify,
@@ -361,7 +397,11 @@ impl Keep {
     }
 
     pub(super) fn fetch_ranking(&self, key: &[u8]) -> Vec<EndpointId> {
-        self.ask_first(Job::Fetch, key)
+        let view = self.view.borrow();
+        ids(owc_ranking::for_work(
+            job_order(&view.board, Job::Fetch, key),
+            Job::Fetch,
+        ))
     }
 }
 
@@ -385,6 +425,7 @@ impl Keep {
             break_after_chunk: Default::default(),
             #[cfg(test)]
             received: Default::default(),
+            copying: Mutex::default(),
             links: Mutex::default(),
             dial,
             openings: Mutex::new(Some(openings)),
@@ -542,7 +583,7 @@ impl Keep {
         &self,
         peer: &Replication,
         site: &str,
-        live: bool,
+        change: Change,
         only: Option<EndpointId>,
         failed: Option<EndpointId>,
     ) {
@@ -575,7 +616,7 @@ impl Keep {
         if only.is_some_and(|other| !rest.contains(&other)) {
             return;
         }
-        if !self.queue_site(id, site, live).await
+        if !self.queue_site(id, site, change).await
             && self.offer_sealed(peer, id, site).await.is_err()
         {
             self.announcements.announce(site, false, Some(id));
@@ -675,7 +716,7 @@ impl Keep {
                 .unwrap()
                 .contains(site);
             if waiting {
-                self.tell_index(peer, site, false, None).await;
+                self.tell_index(peer, site, Change::Sealed, None).await;
             }
             return;
         };
@@ -715,7 +756,7 @@ impl Keep {
     }
 
     pub(super) async fn repeat_offers(&self, peer: &Replication, limit: usize) {
-        let mut retry = tokio::time::interval(Duration::from_secs(10));
+        let mut retry = tokio::time::interval(RETRY_OFFERS);
         let mut active = stream::FuturesUnordered::new();
         let mut repeating = BTreeSet::<(Option<EndpointId>, String)>::new();
         loop {
@@ -890,12 +931,13 @@ impl Keep {
         }
     }
 
-    async fn reconcile(&self, peer: &Replication, only: Option<EndpointId>) {
+    async fn reconcile(
+        &self,
+        peer: &Replication,
+        only: Option<EndpointId>,
+        previous: Option<View>,
+    ) {
         peer.reconcile_segments(only).await;
-        self.reconcile_files(peer, only).await;
-    }
-
-    async fn reconcile_files(&self, peer: &Replication, only: Option<EndpointId>) {
         let Ok(writer) = peer.archive_writer() else {
             return;
         };
@@ -904,6 +946,7 @@ impl Keep {
             s.segments()
         });
         drop(writer);
+        let previous = previous.as_ref();
         stream::iter(sites)
             .for_each_concurrent(8, |segment| async move {
                 let site = segment.site;
@@ -913,7 +956,8 @@ impl Keep {
                 let name = site.clone();
                 let view = self.view.subscribe();
                 let own = peer.endpoint.id();
-                let Ok(Ok(Some((holders, open, local)))) = blocking(move || {
+                let previous = previous.cloned();
+                let Ok(Ok(Some((holders, open, local, build)))) = blocking(move || {
                     let board = view.borrow();
                     let ranks = holders(&board, &name);
                     writer.with_store(|s| -> io::Result<_> {
@@ -930,13 +974,26 @@ impl Keep {
                                 s.seal_site(&name)?;
                             }
                         }
-                        Ok(Some((ranks, s.open_chunk(&name), !s.following(&name))))
+                        let build = previous.is_some_and(|old| {
+                            !s.indexed(&name)
+                                && board.indexes(&name).contains(&own)
+                                && !old.indexes(&name).contains(&own)
+                        });
+                        Ok(Some((
+                            ranks,
+                            s.open_chunk(&name),
+                            !s.following(&name),
+                            build,
+                        )))
                     })
                 })
                 .await
                 else {
                     return;
                 };
+                if build {
+                    peer.start_copying(&site, false, true);
+                }
                 self.announcements.split.push(&site);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
@@ -958,7 +1015,8 @@ impl Keep {
                             }
                         }
                     }
-                    self.tell(peer, &site, open.is_some(), only, None).await;
+                    self.tell(peer, &site, Change::existing(open.is_some()), only, None)
+                        .await;
                 };
                 tokio::join!(index, archive);
             })
@@ -974,11 +1032,11 @@ impl Keep {
             };
             loop {
                 stream::iter(queue.next().await)
-                    .for_each_concurrent(8, |((site, failed), live)| async move {
+                    .for_each_concurrent(8, |((site, failed), change)| async move {
                         if index {
-                            self.tell_index(peer, &site, live, failed).await;
+                            self.tell_index(peer, &site, change, failed).await;
                         } else {
-                            self.tell(peer, &site, live, None, failed).await;
+                            self.tell(peer, &site, change, None, failed).await;
                         }
                     })
                     .await;
@@ -991,17 +1049,21 @@ impl Keep {
         let mut view = self.view.subscribe();
         let mut connected = BTreeSet::new();
         let mut work = stream::FuturesUnordered::new();
-        work.push(self.reconcile(peer, None));
+        let mut previous = view.borrow().clone();
+        work.push(self.reconcile(peer, None, None));
         loop {
             tokio::select! {
                 Some(())=work.next()=>(),
                 _= &mut announce => return,
-                Ok(())=view.changed()=>work.push(self.reconcile(peer,None)),
+                Ok(()) = view.changed() => {
+                    let old = std::mem::replace(&mut previous, view.borrow_and_update().clone());
+                    work.push(self.reconcile(peer, None, Some(old)));
+                }
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().ids().collect();
                     for id in current.difference(&connected) {
                         self.dispatch_changed.notify_one();
-                        work.push(self.reconcile(peer,Some(*id)));
+                        work.push(self.reconcile(peer,Some(*id),None));
                     }
                     connected=current;
                 }
@@ -1031,7 +1093,7 @@ impl Keep {
                 return;
             }
             if open.is_some() {
-                self.tell(peer, site, true, None, None).await;
+                self.tell(peer, site, Change::Live, None, None).await;
             } else if !same && self.offer_sealed(peer, other, site).await.is_err() {
                 continue;
             }
@@ -1070,7 +1132,7 @@ impl Keep {
                 {
                     drop(writer);
                     self.catch_up(peer, &site, None).await;
-                    self.tell_index(peer, &site, false, None).await;
+                    self.tell_index(peer, &site, Change::Sealed, None).await;
                     break;
                 }
                 if ranks.len() < 2
@@ -1406,7 +1468,7 @@ impl Keep {
                     if current.indexes(&site).contains(&own) {
                         s.retain_index(&site, &files)?;
                         if s.transient(&site) {
-                            announcements.index.push(&site, false, None);
+                            announcements.index.push(&site, Change::Sealed, None);
                         }
                         Ok(Some(0))
                     } else {
@@ -1534,7 +1596,7 @@ impl Replication {
                 return Err(error);
             }
             if index && !current.contains(&own) {
-                keep.announcements.index.push(&site, false, None);
+                keep.announcements.index.push(&site, Change::Sealed, None);
             }
         }
         tx.finish()?;
@@ -1747,12 +1809,18 @@ impl Replication {
         let remote = u32::from_le_bytes(remote);
         ensure!(remote.is_power_of_two() && remote >= count);
         if remote > count {
+            let _copying = self.copying_segment(site);
             self.pull_replacement(conn, rx, site, remote, count).await?;
             return Ok(true);
         }
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
+        let _copying = if ready == [0] && sealed.is_empty() && open.is_none() {
+            self.copying_segment(site)
+        } else {
+            None
+        };
         let mut ack = conn.open_uni().await?;
         let missing = if ready == [0] { sealed.as_slice() } else { &[] };
         ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;

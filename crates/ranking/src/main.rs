@@ -20,6 +20,7 @@ fn main() -> io::Result<()> {
             offers.push(Offer {
                 holds_archive: None,
                 holds_index: None,
+                not_ready: Vec::new(),
                 no_answer: false,
                 id: id.to_string(),
                 fleet: fleet.to_string(),
