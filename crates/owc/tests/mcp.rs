@@ -1,4 +1,6 @@
 #[allow(dead_code)]
+mod check_page;
+#[allow(dead_code)]
 #[path = "../../test_server.rs"]
 mod test_server;
 #[allow(dead_code)]
@@ -8,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use owc::daemon::serve;
+use owc::daemon::{DaemonOptions, serve_with_options};
 use owc::mcp::{MAX_OUTPUT_BYTES, SCHEMA_RESOURCE_URI};
 use owc::network::{Network, Protection};
 use owc_control::{
@@ -59,6 +61,13 @@ fn paced_fetcher(server: &TestServer) -> Fetcher<TestLookup, OnlyThis> {
             longest_wait: Duration::from_secs(2),
         },
     )
+}
+
+fn checked() -> DaemonOptions {
+    DaemonOptions {
+        browsers: Some(check_page::browsers()),
+        ..DaemonOptions::default()
+    }
 }
 
 fn result_text(result: &CallToolResult) -> String {
@@ -117,7 +126,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     let daemon_dir = peer_path.clone();
     let fetcher = paced_fetcher(&server);
     let daemon = tokio::spawn(async move {
-        serve(daemon_dir, fetcher, async {
+        serve_with_options(daemon_dir, fetcher, checked(), async {
             let _ = shutdown_rx.await;
         })
         .await
@@ -220,6 +229,11 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert!(
         overview_json["network"]["connected_peer_active_crawls"].is_u64(),
         "{overview_json}"
+    );
+    assert_eq!(overview_json["network"]["complete"], true);
+    assert_eq!(
+        overview_json["network"]["browser"]["problem"],
+        "This computer's clock could not be checked."
     );
     assert!(overview_json.get("peer").is_none(), "{overview_json}");
     assert!(
@@ -1310,7 +1324,7 @@ async fn mcp_fleet_views_schema_and_save_delete_flow() {
     let daemon_dir = peer_path.clone();
     let fetcher = paced_fetcher(&server);
     let daemon = tokio::spawn(async move {
-        serve(daemon_dir, fetcher, async {
+        serve_with_options(daemon_dir, fetcher, checked(), async {
             let _ = shutdown_rx.await;
         })
         .await
