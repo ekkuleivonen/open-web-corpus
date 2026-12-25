@@ -142,6 +142,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
         .map(|i| Offer {
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
             fleet: "fleet".into(),
@@ -361,7 +362,11 @@ impl Keep {
     }
 
     pub(super) fn fetch_ranking(&self, key: &[u8]) -> Vec<EndpointId> {
-        self.ask_first(Job::Fetch, key)
+        let view = self.view.borrow();
+        ids(owc_ranking::for_work(
+            job_order(&view.board, Job::Fetch, key),
+            Job::Fetch,
+        ))
     }
 }
 

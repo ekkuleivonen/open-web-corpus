@@ -56,6 +56,7 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
         .map(|id| owc_ranking::Offer {
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),

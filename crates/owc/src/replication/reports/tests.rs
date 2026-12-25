@@ -1656,6 +1656,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         let offer = Offer {
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),

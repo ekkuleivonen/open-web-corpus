@@ -467,6 +467,7 @@ impl Replication {
                         renders_pages: report.renders_pages(),
                         holds_archive: report.holds(HOLDS_ARCHIVE),
                         holds_index: report.holds(HOLDS_INDEX),
+                        not_ready: Vec::new(),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })

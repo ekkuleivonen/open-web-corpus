@@ -175,6 +175,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     offers.push(owc_ranking::Offer {
         holds_archive: None,
         holds_index: None,
+        not_ready: Vec::new(),
         no_answer: false,
         id: reader.id().to_string(),
         fleet: reader.id().to_string(),
@@ -980,6 +981,7 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
         .map(|id| owc_ranking::Offer {
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
@@ -1134,6 +1136,7 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
         .map(|id| owc_ranking::Offer {
             holds_archive: None,
             holds_index: None,
+            not_ready: Vec::new(),
             no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
