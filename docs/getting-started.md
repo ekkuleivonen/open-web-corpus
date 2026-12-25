@@ -86,7 +86,7 @@ On first launch, the desktop app starts a local peer in [solo mode](glossary.md)
 
 If inviting someone or adding a computer starts a network, OWC suggests a name from your account on this computer. Choose the name before you confirm. People you invite will see it and you can’t rename the network later.
 
-- To invite **another person**, open **Network** and choose **Invite someone → Copy invitation**, or use `owc network invite`. Send the invitation to someone you trust. They’ll get their own fleet.
+- To invite **another person**, open **Network** and choose **Invite someone → Copy invitation**, or use `owc network invite`. The command needs a network first. If you’re in solo mode, run `owc network create` to start one with your existing pages. Send the invitation to someone you trust. They’ll get their own fleet.
 - To add **your own computer**, open the menu at the bottom right and choose **Add a computer…**, or use `owc fleet add user@computer`. OWC installs itself there over SSH. See [add my computer](running-a-peer.md#add-my-computer) for Macs and computers without SSH.
 
 Check `owc status` on both computers: the network ID should match, the peer IDs should differ and only your own peers should share a fleet ID. See [running a peer](running-a-peer.md#invite-another-computer) for privacy, limits and troubleshooting.

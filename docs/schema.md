@@ -16,6 +16,8 @@ A [leaving peer](glossary.md) is outside the count of expected replies. While it
 
 A named site may have more than one segment. Without a signed count, a question can read one segment but warn that pages may be missing. This happens if at least two current root archivers did not answer, or if one has nothing yet and a displaced archiver asked in its place did not answer. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
 
+When a question covers the whole collection, all the expected peers may answer but disagree about which peers index the sites or what their Index weights are. Some pages may be missing. In that case `owc sql --json` shows `differentIndexers: true` and `complete: false`. MCP calls the warning `different_indexers`.
+
 If the board names no holder or no holder answers, the question fails. The asking peer reads its own captures only in ranking order, even on a network of one.
 
 **Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its parsed tables and open-chunk lengths against its local checkpoints, and checks open-chunk records when reading `documents.text`; `owc doctor` verifies every signed capture and body across open and sealed chunks. A capture not yet received by that indexer is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-crawl) to see how many of a particular crawl’s captures are ready to query, including redirects and failed attempts.

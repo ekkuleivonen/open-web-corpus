@@ -309,7 +309,7 @@ The original design also considered a lower storage weight above 90% full, usual
 - Same version means same behaviour.
 - A newer peer knows what older versions did. An older peer knows only that a higher version is newer than itself.
 - A peer works only with peers on its own version. It treats the rest as asleep.
-- Automatic upgrades are not built. Section 14 sets this out.
+- Peers can follow an upgrade within their fleet. Section 14 sets this out.
 
 An older peer cannot tell a harmless release from a breaking one, so it treats every newer version as breaking. That is deliberate. It keeps versioning to one number, and it encourages people to upgrade.
 
@@ -825,12 +825,12 @@ Peers keep the admission key used by networks created with the defaults in 0.1.2
 
 ## 14. Upgrading
 
-**Decided 17 December 2026. Revised the same day.** Automatic upgrades are not built. The design is for peers to upgrade themselves. A peer works only with peers on its own version and treats the rest as asleep.
+**Decided 17 December 2026. Revised the same day.** An owner starts an [upgrade](../running-a-peer.md) on one computer. When it posts its new version on the board, other peers in the same fleet can follow. Peers in other fleets and removed peers cannot trigger an upgrade. A peer works only with peers on its own version and treats the rest as asleep.
 
 ```
  version 13 comes out. Every peer is on 12.
 
- (a120) upgrades itself and restarts       it works only with peers on 13.
+ (a120) upgrades and restarts              it works only with peers on 13.
                                            j990 and c771 look asleep to it: still holders, asked nothing.
 
  (j990) (c771) upgrade a few hours later   all three are on 13 and work together again.
@@ -840,7 +840,7 @@ Peers keep the admission key used by networks created with the defaults in 0.1.2
                                            After the stay-up time they take over its sites.
 ```
 
-- **A peer upgrades itself.** It looks for a new release, checks the signature, installs it and restarts. Its owner does nothing.
+- **Headless peers follow automatically.** They stagger their restarts. A desktop app downloads the update and waits for its owner to choose **Restart to update**. Setting `OWC_NO_UPDATE_CHECK=1` turns off automatic checks and upgrades.
 - **A peer works only with peers on its own version.** Same version means same behaviour, so nothing has to be translated between versions.
 - **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It does not fetch, keep or answer, and the next in line takes its place for each delivery and each question, as the second [principle](../principles.md) says.
 - **A version difference alone moves no captures.** A peer report stays up for three days, and a release reaches every peer in hours.
@@ -850,7 +850,7 @@ Peers keep the admission key used by networks created with the defaults in 0.1.2
 
 ### What a tool does
 
-The desktop app is built with Tauri, which has an updater that installs signed releases. It is not set up yet. A peer that runs without the desktop app needs its own way to upgrade.
+OWC downloads the release from GitHub Releases over HTTPS, checks the archive against `SHA256SUMS.txt` and checks the new program’s version. It installs the browser before replacing the running version.
 
 ### What this costs
 
@@ -861,7 +861,6 @@ The desktop app is built with Tauri, which has an updater that installs signed r
 ### Still to decide
 
 - From which moment the stay-up time runs for a peer on an older version. It keeps posting its report, so the report’s own date does not say. One candidate is the release date carried inside the newer version, which is the same on every upgraded peer.
-- How a peer that runs without the desktop app upgrades itself.
 - Who holds the key that signs releases.
 
 ## 15. Four separate rankings

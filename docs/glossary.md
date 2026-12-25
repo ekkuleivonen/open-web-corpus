@@ -136,6 +136,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Page** — A normalised URL with an unflagged capture, unless its latest unflagged capture redirects. The `pages` table points to the selected capture. The history of the URL includes other attempts too.
 
+**Coverage** — How many of the archived captures counted by the answering indexers were ready for the question. A capture missing from those indexers is absent from both counts. Filters and limits on the result leave coverage unchanged.
+
 **Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. In the desktop app that is the peer on **this computer**, the one running the app.
 
 **AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex, Antigravity or Pi) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
