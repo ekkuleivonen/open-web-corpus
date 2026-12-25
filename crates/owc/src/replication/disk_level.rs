@@ -1,4 +1,4 @@
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -74,6 +74,15 @@ fn skip_the_cache(file: &File) -> io::Result<()> {
     )?)
 }
 
+fn old_blocks(meta: &Metadata) -> u64 {
+    let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
+    if meta.is_file() && age >= Some(DAY) {
+        meta.len() / BLOCK as u64
+    } else {
+        0
+    }
+}
+
 #[derive(Default)]
 struct OldFiles {
     blocks: u64,
@@ -89,12 +98,12 @@ impl OldFiles {
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
                 let Ok(meta) = entry.metadata() else { continue };
-                let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
+                let blocks = old_blocks(&meta);
                 if meta.is_dir() {
                     folders.push(entry.path());
-                } else if meta.is_file() && age >= Some(DAY) {
+                } else if blocks > 0 {
                     found.starts.push((found.blocks, entry.path()));
-                    found.blocks += meta.len() / BLOCK as u64;
+                    found.blocks += blocks;
                 }
             }
         }
@@ -104,7 +113,7 @@ impl OldFiles {
     fn place(&self, block: u64) -> (&Path, u64) {
         let next = self.starts.partition_point(|&(start, _)| start <= block);
         let (start, path) = &self.starts[next - 1];
-        (path, (block - start) * BLOCK as u64)
+        (path, block - start)
     }
 
     fn mean_read(&self) -> Result<Duration> {
@@ -119,9 +128,12 @@ impl OldFiles {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 file => file?,
             };
+            if at >= old_blocks(&file.metadata()?) {
+                continue;
+            }
             skip_the_cache(&file)?;
             let asked = Instant::now();
-            file.read_exact_at(block, at)?;
+            file.read_exact_at(block, at * BLOCK as u64)?;
             total += asked.elapsed();
             reads += 1;
             if started.elapsed() >= LONGEST {
@@ -283,7 +295,7 @@ mod tests {
         assert_eq!(files.blocks, 6);
         let mut places: Vec<_> = (0..6).map(|block| files.place(block)).collect();
         places.sort_unstable();
-        let expected = [(0, 0), (0, 4096), (0, 8192), (1, 0), (2, 0), (2, 4096)];
+        let expected = [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0), (2, 1)];
         assert_eq!(places, expected.map(|(file, at)| (old[file].as_path(), at)));
         assert!(files.mean_read().unwrap() > Duration::ZERO);
         std::fs::remove_file(&old[0]).unwrap();
@@ -299,6 +311,21 @@ mod tests {
         let file = File::create(path).unwrap();
         file.set_len(bytes).unwrap();
         file.set_modified(SystemTime::now() - days * DAY).unwrap();
+    }
+
+    #[test]
+    fn a_file_replaced_after_the_search_is_not_measured() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let path = dir.path().join("parts/-a.test/a");
+        aged(&path, 1 << 20, 2);
+        let files = OldFiles::find(dir.path());
+        assert!(files.mean_read().is_ok());
+        for (bytes, days) in [(1 << 20, 0), (100, 2)] {
+            std::fs::remove_file(&path).unwrap();
+            aged(&path, bytes, days);
+            let error = files.mean_read().unwrap_err().to_string();
+            assert_eq!(error, "the files to read are gone", "{bytes} {days}");
+        }
     }
 
     #[tokio::test]
