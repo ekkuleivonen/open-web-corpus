@@ -1281,3 +1281,55 @@ async fn a_redirect_to_a_private_address_is_never_followed() -> Result<()> {
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(40),work)=>r?}
 }
+
+#[tokio::test]
+async fn the_dispatcher_reports_a_memory_shortage_until_it_can_fetch() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let starter = Peer::new(&net, &lookup).await;
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let server = TestServer::start().await;
+    let service = &dispatcher.service;
+    assert!(
+        service
+            .capacity
+            .set(Capacity::controlled(4000, 4 << 30))
+            .is_ok()
+    );
+    let dir = dispatcher.dir.path();
+    let limit = |bytes| Limits {
+        memory_bytes: Some(bytes),
+        ..Default::default()
+    };
+    limit(512 << 20).save(dir)?;
+    let (_store, _rows) = enable(&dispatcher, &server)?;
+    for peer in [&starter, &dispatcher] {
+        peer.service.keep.refresh(offers(&[dispatcher.id()]));
+    }
+    let request = request(&server)?;
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let error = starter.service.register(&request, tx).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "waiting for memory (1152 MiB needed, 512 MiB available to fetch)"
+        );
+        let key = format!("{SITE}/{}", saved_name(&mut rx, SITE).await?);
+        let expected = Some(owc_crawl::Waiting::Memory {
+            needed: crawl::FETCH_MEMORY,
+            available: 512 << 20,
+        });
+        assert_eq!(starter.service.crawls.reason(&key), expected);
+        starter.service.follow_crawl(&key).await;
+        assert_eq!(starter.service.crawls.reason(&key), expected);
+        assert!(server.log().await.is_empty());
+        limit(2 << 30).replace(dir)?;
+        wait(&dispatcher, SITE, key.split_once('/').unwrap().1, 2, true).await?;
+        starter.service.follow_crawl(&key).await;
+        assert_eq!(starter.service.crawls.reason(&key), None);
+        assert_eq!(starter.service.crawls.count(&key), Some((2, true, false)));
+        once(&server).await;
+        Ok(())
+    };
+    tokio::select! { _=service.run()=>unreachable!(), r=timeout(Duration::from_secs(15),work)=>r? }
+}

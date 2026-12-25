@@ -99,10 +99,20 @@ impl Replication {
                             self.reached_gate.notify_one();
                             drop(self.reply_gate.lock().await);
                         }
+                        let reason = self
+                            .dispatch
+                            .waiting
+                            .lock()
+                            .unwrap()
+                            .get(&(site, name))
+                            .copied();
+                        let bytes = serde_json::to_vec(&reason)?;
+                        tx.write_u8(bytes.len().try_into()?).await?;
+                        tx.write_all(&bytes).await?;
                         timeout(TRANSFER, send_file(tx, file)).await??;
                     }
                     Err(e) if e.kind() == ErrorKind::NotFound => {
-                        tx.write_u64_le(0).await?;
+                        tx.write_u8(0).await?;
                         tx.finish()?;
                     }
                     Err(e) => return Err(e.into()),
@@ -147,7 +157,7 @@ impl Replication {
         id: EndpointId,
         site: &str,
         name: &str,
-    ) -> Result<Option<(Crawl, store::Staged)>> {
+    ) -> Result<Option<(Crawl, store::Staged, Option<owc_crawl::Waiting>)>> {
         timeout(TRANSFER, async {
             let (_conn, mut tx, mut rx) =
                 timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
@@ -158,14 +168,18 @@ impl Replication {
             )
             .await?;
             tx.finish()?;
-            let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
-            if size == 0 {
+            let length = timeout(HANDSHAKE, rx.read_u8()).await??;
+            if length == 0 {
                 ensure!(rx.read_to_end(0).await?.is_empty());
                 return Ok(None);
             }
+            let mut bytes = vec![0; length.into()];
+            timeout(HANDSHAKE, rx.read_exact(&mut bytes)).await??;
+            let reason = serde_json::from_slice(&bytes)?;
+            let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
             let (state, staged) = self.receive_file(&mut rx, size).await?;
             ensure!(state.validate()? == site && state.crawl.name == name);
-            Ok(Some((state, staged)))
+            Ok(Some((state, staged, reason)))
         })
         .await?
     }

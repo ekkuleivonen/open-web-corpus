@@ -80,8 +80,31 @@ impl From<Tally> for Report {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Waiting {
+    Fetcher,
+    Memory { needed: u64, available: u64 },
+}
+
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fetcher => f.write_str("waiting for a fetcher"),
+            Self::Memory { needed, available } => write!(
+                f,
+                "waiting for memory ({} MiB needed, {} MiB available to fetch)",
+                needed >> 20,
+                available >> 20
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Waiting {}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Update {
+    Waiting(Waiting),
     CatchUp,
     Page(Box<CaptureReport>),
     Saved {

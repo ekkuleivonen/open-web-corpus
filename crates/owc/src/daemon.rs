@@ -608,6 +608,7 @@ async fn run_crawl_worker(
         |capture| {
             let response = match capture {
                 owc_crawl::Update::CatchUp => return,
+                owc_crawl::Update::Waiting(reason) => Response::crawl(reason.to_string()),
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
                     name,

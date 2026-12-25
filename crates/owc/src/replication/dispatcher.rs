@@ -11,7 +11,7 @@ use iroh::{
 };
 use iroh_util::connection_pool::ConnectionRef;
 use owc_crawl::{
-    CrawlRequest, Pattern, Report, Update,
+    CrawlRequest, Pattern, Report, Update, Waiting,
     frontier::{Address, Frontier, Handoff, MAX_REDIRECTS, Tally},
     work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage},
 };
@@ -36,6 +36,7 @@ use url::Url;
 pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
 
 const LOAN_BUSY: u32 = 0;
+const LOAN_MEMORY: u32 = u32::MAX - 1;
 const LOAN_REFUSED: u32 = u32::MAX;
 const MAX_ATTEMPTS: u64 = 16;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
@@ -79,6 +80,7 @@ pub(super) enum LoanReply {
     Done(Box<ResultPage>, Outcome),
     Busy,
     Refused,
+    Memory(u64),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -162,6 +164,7 @@ impl Progress<'_> {
                             })?;
                         }
                     }
+                    Update::Waiting(reason) => peer.crawls.waiting(key, *reason),
                     Update::Page(page) => peer.crawls.page(key, page),
                     Update::CatchUp => {
                         peer.crawls.disconnected(key);
@@ -314,7 +317,7 @@ impl Replication {
                 Event::Update(mut update) => {
                     *accepted = true;
                     match &mut update {
-                        Update::CatchUp => ensure!(is_start),
+                        Update::CatchUp | Update::Waiting(_) => ensure!(is_start),
                         Update::Page(page) => {
                             count += 1;
                             finished += u64::from(page.redirect.is_none());
@@ -487,7 +490,7 @@ impl Replication {
                 state.is_some() || !self.keep.dispatchers(&site).is_empty(),
                 "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
             );
-            if let Some(state) = state
+            if let Some((state, _)) = state
                 && let Some(note) = state.end
             {
                 return Ok(Tally {
@@ -540,6 +543,24 @@ impl Replication {
     }
 
     async fn collect_crawl(
+        &self,
+        request: &CrawlRequest,
+        progress: &mut Progress<'_>,
+        state: DispatchState,
+    ) -> Result<Option<Report>> {
+        let key = (state.crawl.site()?, state.crawl.name.clone());
+        self.dispatch.waiting.lock().unwrap().remove(&key);
+        let result = self.collect(request, progress, state).await;
+        if let Err(error) = &result
+            && let Some(&reason) = error.downcast_ref::<Waiting>()
+        {
+            self.dispatch.waiting.lock().unwrap().insert(key, reason);
+            progress.update(Update::Waiting(reason)).await?;
+        }
+        result
+    }
+
+    async fn collect(
         &self,
         request: &CrawlRequest,
         progress: &mut Progress<'_>,
@@ -811,7 +832,7 @@ impl Replication {
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let mut board = self.keep.board_view();
-        let mut last = anyhow::anyhow!("no fetcher available");
+        let mut last = anyhow::Error::new(Waiting::Fetcher);
         let visit_started = Instant::now();
         let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
         let mut failed_peers: HashSet<EndpointId> = HashSet::new();
@@ -828,6 +849,9 @@ impl Replication {
             dispatching()?;
             let ranking = self.keep.fetch_ranking(job.address.as_str().as_bytes());
             let mut busy = false;
+            let mut short = 0;
+            let mut available = 0;
+            let count = ranking.len();
             for id in ranking {
                 if failed_peers.contains(&id) || refused_peers.contains(&id) {
                     continue;
@@ -835,7 +859,12 @@ impl Replication {
                 dispatching()?;
                 let fetcher = if id == own {
                     let limit = if self.renders_pages() {
-                        super::crawl::fetch_concurrency(&self.capacity()?)
+                        let capacity = self.capacity()?;
+                        if let Some(bytes) = super::crawl::shortfall(&capacity) {
+                            short += 1;
+                            available = available.max(bytes);
+                        }
+                        super::crawl::fetch_concurrency(&capacity)
                     } else {
                         0
                     };
@@ -932,7 +961,11 @@ impl Replication {
                                 busy = true;
                                 continue;
                             }
-                            Ok(LoanReply::Refused) => {
+                            Ok(reason @ (LoanReply::Refused | LoanReply::Memory(_))) => {
+                                if let LoanReply::Memory(bytes) = reason {
+                                    short += 1;
+                                    available = available.max(bytes);
+                                }
                                 slot.unused();
                                 refused_peers.insert(id);
                                 continue;
@@ -974,6 +1007,13 @@ impl Replication {
                     }
                 }
             }
+            if count > 0 && short == count {
+                return Err(Waiting::Memory {
+                    needed: super::crawl::FETCH_MEMORY,
+                    available,
+                }
+                .into());
+            }
             if !busy || visit_started.elapsed() >= max_busy_wait || job.attempt >= MAX_ATTEMPTS {
                 return Err(last);
             }
@@ -1006,6 +1046,13 @@ impl Replication {
         let tag = u32::from_le_bytes(size);
         if tag == LOAN_BUSY {
             return Ok(LoanReply::Busy);
+        }
+        if tag == LOAN_MEMORY {
+            let mut bytes = [0; 8];
+            rx.read_exact(&mut bytes).await?;
+            let available = u64::from_le_bytes(bytes);
+            ensure!(available < super::crawl::FETCH_MEMORY);
+            return Ok(LoanReply::Memory(available));
         }
         if tag == LOAN_REFUSED {
             return Ok(LoanReply::Refused);
@@ -1042,13 +1089,15 @@ impl Replication {
         let permitted = self.renders_pages()
             && helper.ready(&name)
             && keep.dispatchers(&name).contains(&conn.remote_id());
-        let limit = if permitted {
-            super::crawl::fetch_concurrency(&self.capacity()?)
-        } else {
-            0
-        };
-        if !permitted || limit == 0 {
-            tx.write_all(&LOAN_REFUSED.to_le_bytes()).await?;
+        let capacity = permitted.then(|| self.capacity()).transpose()?;
+        let limit = capacity.as_ref().map_or(0, super::crawl::fetch_concurrency);
+        if limit == 0 {
+            if let Some(available) = capacity.as_ref().and_then(super::crawl::shortfall) {
+                tx.write_all(&LOAN_MEMORY.to_le_bytes()).await?;
+                tx.write_all(&available.to_le_bytes()).await?;
+            } else {
+                tx.write_all(&LOAN_REFUSED.to_le_bytes()).await?;
+            }
             tx.finish()?;
             timeout(HANDSHAKE, tx.stopped()).await??;
             return Ok(());

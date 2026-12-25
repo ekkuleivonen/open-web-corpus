@@ -41,6 +41,7 @@ type Confirmation = tokio::sync::mpsc::OwnedPermit<owc_crawl::Update>;
 pub(in crate::replication) struct Store {
     locks: [Arc<Mutex<()>>; 32],
     pub(in crate::replication) active: std::sync::Mutex<BTreeMap<Key, Option<Confirmation>>>,
+    pub(in crate::replication) waiting: std::sync::Mutex<BTreeMap<Key, owc_crawl::Waiting>>,
     pub(super) unfinished: std::sync::Mutex<BTreeSet<Key>>,
     pub(super) changed: Notify,
     pub(super) dirty: std::sync::Mutex<BTreeSet<Key>>,

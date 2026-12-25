@@ -259,7 +259,7 @@ impl Replication {
                 if let Ok(Reply::DispatchHead(author, ..)) =
                     self.dispatch_head(id, &site, name).await
                     && ranks.contains(&author)
-                    && let Ok(Some((higher, file))) = self.read_snapshot(id, &site, name).await
+                    && let Ok(Some((higher, file, _))) = self.read_snapshot(id, &site, name).await
                     && ranks.contains(&higher.author)
                 {
                     drop(staged);
@@ -373,7 +373,31 @@ impl Replication {
         Ok(saved)
     }
 
-    pub(super) async fn fetch_dispatch(
+    pub(super) async fn first_dispatch(
+        &self,
+        site: &str,
+        name: &str,
+    ) -> Option<(Crawl, Option<owc_crawl::Waiting>)> {
+        for id in self.keep.dispatchers(site) {
+            if id == self.endpoint.id() {
+                if let Ok(Some(state)) = self.local_dispatch(site, name).await {
+                    let waiting = self
+                        .dispatch
+                        .waiting
+                        .lock()
+                        .unwrap()
+                        .get(&(site.into(), name.into()))
+                        .copied();
+                    return Some((state, waiting));
+                }
+            } else if let Ok(Some((state, _, waiting))) = self.read_snapshot(id, site, name).await {
+                return Some((state, waiting));
+            }
+        }
+        None
+    }
+
+    async fn fetch_dispatch(
         &self,
         id: EndpointId,
         site: &str,
@@ -385,7 +409,7 @@ impl Replication {
         Ok(self
             .read_snapshot(id, site, name)
             .await?
-            .map(|(state, _)| state))
+            .map(|(state, ..)| state))
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
@@ -556,7 +580,7 @@ impl Replication {
                                 (ranks.contains(&author), revision) > state.priority(&ranks),
                                 "conflicting dispatcher checkpoints"
                             );
-                            let (newer, staged) = self
+                            let (newer, staged, _) = self
                                 .read_snapshot(id, site, name)
                                 .await?
                                 .context("missing dispatcher copy")?;

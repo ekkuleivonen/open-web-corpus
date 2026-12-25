@@ -31,6 +31,7 @@ struct Summary {
 type Captures = BTreeMap<String, Vec<(u64, [u8; 32])>>;
 
 struct Entry {
+    waiting: Option<owc_crawl::Waiting>,
     captures: Captures,
     ready_last_known: bool,
     summary: Summary,
@@ -61,6 +62,7 @@ impl Crawls {
             entries.insert(
                 key,
                 Entry {
+                    waiting: None,
                     streaming: false,
                     captures: Captures::new(),
                     ready_last_known: summary.ready != summary.tally.captured,
@@ -102,6 +104,18 @@ impl Crawls {
                 .max((page.observed_at_millis as i64).saturating_mul(1_000_000));
             self.changed.notify_one();
         }
+    }
+
+    pub(super) fn waiting(&self, key: &str, reason: owc_crawl::Waiting) {
+        if let Some(e) = self.entries.lock().unwrap().get_mut(key) {
+            e.waiting = Some(reason);
+            e.streaming = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn reason(&self, key: &str) -> Option<owc_crawl::Waiting> {
+        self.entries.lock().unwrap()[key].waiting
     }
 
     pub(super) fn disconnected(&self, key: &str) {
@@ -196,6 +210,7 @@ impl Replication {
             key.into(),
             Entry {
                 summary,
+                waiting: None,
                 streaming: true,
                 captures: Captures::new(),
                 ready_last_known: false,
@@ -209,24 +224,11 @@ impl Replication {
         Ok(())
     }
 
-    pub(super) async fn first_dispatch(
-        &self,
-        site: &str,
-        name: &str,
-    ) -> Option<super::dispatch::Crawl> {
-        for id in self.keep.dispatchers(site) {
-            if let Ok(Some(state)) = self.fetch_dispatch(id, site, name).await {
-                return Some(state);
-            }
-        }
-        None
-    }
-
     async fn catch_up(&self, key: &str) {
         let (site, name) = key.split_once('/').unwrap();
         let state = self.first_dispatch(site, name).await;
         let mut captures = Captures::new();
-        if let Some(state) = &state {
+        if let Some((state, _)) = &state {
             for (address, id) in &state.checkpoint.visited {
                 if let Some(id) = id {
                     let Some(site) = address.parse().ok().as_ref().and_then(owc_fetcher::site)
@@ -250,7 +252,7 @@ impl Replication {
         let mut entries = self.crawls.entries.lock().unwrap();
         let entry = entries.get_mut(key).unwrap();
         entry.last_known = true;
-        if let Some(state) = state
+        if let Some((state, waiting)) = state
             && state.crawl == entry.summary.crawl
         {
             let tally = state.checkpoint.tally();
@@ -261,6 +263,7 @@ impl Replication {
                 entry.ready_last_known = tally.captured != 0;
             }
             entry.captures = captures;
+            entry.waiting = waiting.filter(|_| state.end.is_none());
             entry.summary = Summary {
                 ready: entry.summary.ready.min(tally.captured),
                 crawl: state.crawl,

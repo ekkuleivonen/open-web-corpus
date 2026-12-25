@@ -6,7 +6,8 @@ pub mod pattern;
 pub mod work;
 
 pub use crawl::{
-    CEILING, CrawlOutcome, CrawlRequest, CrawlStore, Ending, Report, Signal, Update, crawl_shared,
+    CEILING, CrawlOutcome, CrawlRequest, CrawlStore, Ending, Report, Signal, Update, Waiting,
+    crawl_shared,
 };
 pub use method_cache::{MethodCache, MethodEntry, url_keys};
 pub use pattern::{BadPattern, Pattern, split_scheme};
