@@ -157,6 +157,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 - At startup.
 - When its contribution or IP country changes, or its browser first renders a page.
 - Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no ranking.
+- When another peer gives it no answer, and when it finds a no-answer note about its own latest report. [No-answer notes](#no-answer-notes) sets this out.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
 Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
@@ -185,13 +186,36 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 - **Repair.** Neighbours compare a short digest of their boards when a link comes up and every 30 seconds. On the periodic check, only the peer with the lower peer ID asks, carrying its own digest so both sides note a match over one connection. If a neighbour is running an earlier build that only handles the older digest request, the peer falls back to it and retries the combined check periodically. Only if the digests differ does either side ask that neighbour for missing reports; if the responder is behind, it opens its own outgoing request to pull them without triggering another comparison, and waits before retrying for the same digest if it made no progress unless the digest or fleet bindings change. A peer also compares when it learns a new fleet binding and when it wakes.
 - **Groups that lost touch.** When a neighbour stops, iroh-gossip tries other peers it has heard of, but forgets one after a single failed attempt. A peer that still has a neighbour can then run out of peers to try, so groups whose only link was a peer that stopped would stay apart. Each time a peer renews its own report, it picks up to four known peers at random that are not its neighbours and whose reports are overdue or off the board. It asks them at the same time, and makes the first that answers a neighbour through iroh-gossip. One such link is enough for the groups’ boards to match again. The peer needs an address for that. iroh-gossip passes some addresses on by chance, so whenever a peer gains a neighbour it also asks for the addresses of up to eight of that neighbour’s own contacts. Of two peers that shared a neighbour, the one that linked later then usually knows the other’s address after the neighbour stops. A peer keeps up to 128 such addresses in memory.
 - **A newcomer** compares with its first neighbours straight away.
-- **Not kept on disk.** A peer that restarts posts its own report again and gets the rest from a neighbour.
+- **Saved on disk.** Decided 25 December 2026. A peer saves the reports on its board. When it restarts, it checks each one again as if a neighbour had sent it, posts its own report and gets anything newer from its neighbours. Before this, peers that all restarted while another was off forgot that peer, and answers were called complete without it. A damaged file is set aside and the board starts empty. Saved reports still go off the board after the set time.
 
 ### Which report wins, and when one is off the board
 
 - **A peer’s reports are ordered by a counter the peer keeps on disk.** The counter is signed with the report. A higher counter wins, whatever the posting times say.
 - **The counter never starts below the current time.** So a clock that steps back does no harm, and a peer that has lost the file is still heard.
 - **A report’s age is judged by its signed posting time.** A report dated ahead of the reader’s clock is refused. One that has been up longer than the set time is dropped.
+
+### No-answer notes
+
+**Decided 25 December 2026.** A peer that is switched off stays on the board for days, so its data stays where it is. Every task that reached it in the ranking used to wait for it again. Now the first peer to get no answer says so in its own report, and the ranking uses that.
+
+```
+ (a120) ── asks ──▶ (j990)                          no answer in time
+ (a120) ── its report: "no answer from j990, report 41" ──▶ every running peer
+                                                    j990 is now asked last
+ (j990) comes back ── report 42 ──▶ every running peer
+                                                    the note was about 41, so it no longer counts
+```
+
+- **The ranking answers two questions.** Who keeps this does not look at notes, so a note moves no data and changes no holder. Who to ask first names the same peers, with those that have a note last.
+- **For a question about everything,** the ranking leaves out peers with a note unless every peer has one. They still count as peers that should have answered, so the answer says "2 of 3 peers answered".
+- **Only silence counts.** A peer that is busy, refuses or runs another version has answered.
+- **A note names one report.** It stops counting as soon as that peer posts a newer one. A peer posts a note only if its board has none about that report yet.
+- **A peer clears a note about itself by posting a new report.** The first time it does so at once. If it gets another within the hour, it waits a minute, then twice as long each time, up to its usual repeat. Until then it is asked last and nobody waits for it. This stops two peers that can never reach each other from answering back and forth.
+- **Nothing else remembers who did not answer.** Lists of silent peers kept outside the ranking go.
+
+Two boards can differ for a moment while a note spreads. That changes who is asked first, never where data is kept.
+
+This follows [SWIM](https://www.cs.cornell.edu/projects/Quicksilver/public_pdfs/SWIM.pdf), where members share a suspicion and the suspected member clears it with a higher number. [memberlist](https://github.com/hashicorp/memberlist) does the same, and lowers a member’s trust in its own health each time it has to. OWC has no step that declares a peer dead. Its report going off the board does that.
 
 ### What OWC checks before keeping a report
 
@@ -261,6 +285,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can dispatch and fetch at once. Rendering pages in a browser needs both |
 | Connection | Whether the peer mostly reaches its neighbours directly or through a relay. Added 24 December 2026 | It shows how much a network depends on relays. No ranking uses it |
 | Renders pages | Whether the peer’s browser for its release has rendered a real page since the peer started. Added 20 December 2026 | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
+| No-answer notes | Peers that gave this one no answer, each with the number of their latest report. Added 25 December 2026 | The rankings ask those peers last. See [section 2](#no-answer-notes) |
 
 The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not current report fields. Section 6 describes the proposed use of fullness and running hours.
 
