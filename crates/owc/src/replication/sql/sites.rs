@@ -65,6 +65,64 @@ pub(in crate::replication) struct Counted {
     split: SegmentCounts,
 }
 
+fn ranked(peers: &BTreeMap<EndpointId, Indexer>) -> Vec<owc_ranking::Indexer> {
+    peers
+        .iter()
+        .map(|(id, p)| owc_ranking::Indexer {
+            id: id.to_string(),
+            weight: p.weight,
+            taking_part: p.taking_part,
+            not_ready: p.not_ready,
+        })
+        .collect()
+}
+
+fn first_with_tables(
+    indexers: &[owc_ranking::Indexer],
+    site: &str,
+    holders: &BTreeSet<EndpointId>,
+) -> Option<EndpointId> {
+    let holders: BTreeSet<_> = holders.iter().map(EndpointId::to_string).collect();
+    owc_ranking::first_with_tables(indexers, site.as_bytes(), |id| holders.contains(id))
+        .map(|id| id.parse().unwrap())
+}
+
+fn assign(
+    peers: &Arc<BTreeMap<EndpointId, Indexer>>,
+    displaced: &BTreeMap<String, BTreeSet<EndpointId>>,
+    retry_read: bool,
+) -> (BTreeMap<EndpointId, Work>, Vec<String>) {
+    let indexers = ranked(peers);
+    let mut lists = BTreeMap::<EndpointId, [BTreeSet<String>; 2]>::new();
+    let mut missing = Vec::new();
+    for (site, holders) in displaced {
+        let Some(reader) = first_with_tables(&indexers, site, holders) else {
+            missing.push(site.clone());
+            continue;
+        };
+        let usual = owc_ranking::answering_indexer(&indexers, site.as_bytes())
+            .map(|id| id.parse().unwrap());
+        if usual != Some(reader) {
+            lists.entry(reader).or_default()[0].insert(site.clone());
+            if let Some(usual) = usual {
+                lists.entry(usual).or_default()[1].insert(site.clone());
+            }
+        }
+    }
+    let assigned = peers.iter().filter(|(_, p)| p.taking_part).map(|(&id, _)| {
+        let [read, skip] = lists.remove(&id).unwrap_or_default();
+        let peers = peers.clone();
+        let work = Work::All {
+            peers,
+            retry_read,
+            read,
+            skip,
+        };
+        (id, work)
+    });
+    (assigned.collect(), missing)
+}
+
 fn at_least(mut counts: SegmentCounts, (site, count): (String, u32)) -> SegmentCounts {
     let known = counts.entry(site).or_insert(count);
     *known = count.max(*known);
@@ -122,7 +180,7 @@ impl Replication {
         !holders.is_empty()
     }
 
-    pub(in crate::replication) fn can_answer(&self, mut sites: Vec<String>) -> Reply {
+    pub(in crate::replication) fn can_answer(&self, sites: Vec<String>) -> Reply {
         let Ok(writer) = self.archive_writer() else {
             return Reply::Busy;
         };
@@ -132,26 +190,36 @@ impl Replication {
         {
             return Reply::Busy;
         }
-        let own = self.endpoint.id();
-        let mut damaged = Vec::new();
-        sites.retain(|site| {
-            self.keep.indexers(site).contains(&own)
-                && writer.with_store(|s| {
-                    if !s.indexed(site) {
-                        return false;
-                    }
-                    if s.damaged(site) {
-                        damaged.push(site.clone());
-                        return false;
-                    }
-                    true
-                })
-        });
-        if damaged.is_empty() {
-            Reply::Available(sites)
-        } else {
-            Reply::Partial(sites, damaged)
+        if sites.is_empty() {
+            return self.displaced_tables().unwrap_or(Reply::Busy);
         }
+        let held_copying = self.keep.copying_tables();
+        let (mut ready, mut damaged, mut copying) = (Vec::new(), Vec::new(), Vec::new());
+        for site in sites {
+            if !self.may_answer(&site) || !writer.with_store(|s| s.indexed(&site)) {
+                continue;
+            }
+            if writer.with_store(|s| s.damaged(&site)) {
+                damaged.push(site);
+            } else if held_copying.contains(&site) {
+                copying.push(site);
+            } else {
+                ready.push(site);
+            }
+        }
+        if damaged.is_empty() && copying.is_empty() {
+            Reply::Available(ready)
+        } else {
+            Reply::Partial {
+                ready,
+                damaged,
+                copying,
+            }
+        }
+    }
+
+    fn may_answer(&self, site: &str) -> bool {
+        self.keep.indexers(site).contains(&self.endpoint.id()) || self.keeps_tables(site)
     }
 
     pub(super) async fn site_inputs(
@@ -342,45 +410,41 @@ impl Replication {
         match work {
             Work::Sites { sites } => {
                 ensure!(!sites.is_empty(), "empty SQL assignment");
-                let own = self.endpoint.id();
                 ensure!(
-                    sites
-                        .iter()
-                        .all(|site| self.keep.indexers(site).contains(&own)),
+                    sites.iter().all(|site| self.may_answer(site)),
                     "not a holder"
                 );
                 Ok(sites)
             }
-            Work::All { peers, .. } => {
+            Work::All {
+                peers, read, skip, ..
+            } => {
                 let own = self.endpoint.id();
                 ensure!(
                     peers.len() <= reports::LIMIT && peers.get(&own).is_some_and(|p| p.taking_part),
                     "invalid SQL peer list"
                 );
-                let board: Vec<_> = peers
-                    .iter()
-                    .map(|(id, p)| owc_ranking::Indexer {
-                        id: id.to_string(),
-                        weight: p.weight,
-                        taking_part: p.taking_part,
-                        not_ready: p.not_ready,
-                    })
-                    .collect();
+                let board = ranked(&peers);
                 let own = own.to_string();
                 let include = move |site: &str| {
-                    owc_ranking::answering_indexer(&board, site.as_bytes()) == Some(own.as_str())
+                    !skip.contains(site)
+                        && owc_ranking::answering_indexer(&board, site.as_bytes())
+                            == Some(own.as_str())
                 };
                 let writer = self.archive_writer()?;
                 Ok(blocking(move || {
-                    writer
-                        .with_store(|s| s.segments())
+                    let has_tables = writer.with_store(|s| read.iter().all(|site| s.indexed(site)));
+                    ensure!(has_tables, "displaced tables are gone");
+                    let sites = writer.with_store(|s| s.segments());
+                    let sites = sites
                         .into_iter()
                         .filter(|segment| *segment == Segment::from_key(&segment.site))
                         .map(|segment| segment.site)
-                        .filter(|site| include(site))
-                        .collect()
+                        .filter(|site| read.contains(site) || include(site))
+                        .collect();
+                    Ok(sites)
                 })
-                .await?)
+                .await??)
             }
         }
     }
@@ -478,26 +542,28 @@ impl Replication {
                     peers.retain(|id| !report.unavailable.contains(id));
                     let candidates = peers.iter().map(|&id| (id, vec![])).collect();
                     let mut replies = self.sql_availability(candidates);
+                    let mut displaced = BTreeMap::<_, BTreeSet<_>>::new();
                     while let Some((id, _, reply)) = replies.next().await {
-                        if !matches!(reply, Reply::Available(..)) {
-                            peers.remove(&id);
+                        match reply {
+                            Reply::Available(..) => {}
+                            Reply::Displaced(groups) => {
+                                for (holders, sites) in groups {
+                                    for site in sites {
+                                        displaced.entry(site).or_default().extend(&holders);
+                                    }
+                                }
+                            }
+                            _ => {
+                                peers.remove(&id);
+                            }
                         }
                     }
                     ensure!(!peers.is_empty(), "0 of {expected} peers answered");
                     let indexers = Arc::new(board.question(&peers));
-                    let assigned = peers
-                        .iter()
-                        .map(|&id| {
-                            (
-                                id,
-                                Work::All {
-                                    peers: indexers.clone(),
-                                    retry_read: report.retry_read,
-                                },
-                            )
-                        })
-                        .collect();
-                    (assigned, vec![], expected, false)
+                    let retry_read = report.retry_read;
+                    let (assigned, missing) =
+                        blocking(move || assign(&indexers, &displaced, retry_read)).await?;
+                    (assigned, missing, expected, false)
                 }
             };
         let question = self
@@ -589,6 +655,49 @@ impl Replication {
             .buffer_unordered(CONTACTS)
     }
 
+    async fn displaced_sites(
+        &self,
+        board: &View,
+        unread: BTreeMap<String, Option<(EndpointId, bool)>>,
+        assigned: &mut BTreeMap<EndpointId, BTreeSet<String>>,
+        unconfirmed: &mut bool,
+        report: &Report,
+    ) -> Vec<String> {
+        if unread.is_empty() {
+            return Vec::new();
+        }
+        let (mut peers, _) = board.peers_for_everything();
+        peers.retain(|id| !report.unavailable.contains(id));
+        let indexers = ranked(&board.question(&peers));
+        let names: Vec<_> = unread.keys().cloned().collect();
+        let asked = peers.into_iter().map(|id| (id, names.clone())).collect();
+        let mut replies = self.sql_availability(asked);
+        let mut holders = BTreeMap::<_, BTreeSet<_>>::new();
+        while let Some((id, _, reply)) = replies.next().await {
+            if let Reply::Available(sites) | Reply::Partial { ready: sites, .. } = reply {
+                for site in sites {
+                    holders.entry(site).or_default().insert(id);
+                }
+            }
+        }
+        let mut missing = Vec::new();
+        for (site, partial) in unread {
+            let holder = holders
+                .get(&site)
+                .and_then(|ids| first_with_tables(&indexers, &site, ids));
+            let partial = partial.filter(|(id, _)| !report.unavailable.contains(id));
+            if let Some(id) = holder {
+                assigned.entry(id).or_default().insert(site);
+            } else if let Some((id, copying)) = partial {
+                *unconfirmed |= copying;
+                assigned.entry(id).or_default().insert(site);
+            } else {
+                missing.push(site);
+            }
+        }
+        missing
+    }
+
     async fn named_sites(
         &self,
         board: &View,
@@ -632,7 +741,7 @@ impl Replication {
             }
         }
         let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();
-        let mut missing = Vec::new();
+        let mut unread = BTreeMap::new();
         while !remaining.is_empty() {
             let mut candidates = BTreeMap::<_, Vec<_>>::new();
             remaining.retain(|site, (holders, partial)| {
@@ -644,19 +753,19 @@ impl Replication {
                     candidates.entry(id).or_default().push(site.clone());
                     true
                 } else {
-                    if let Some(id) = partial.filter(|id| !report.unavailable.contains(id)) {
-                        assigned.entry(id).or_default().insert(site.clone());
-                    } else {
-                        missing.push(site.clone());
-                    }
+                    unread.insert(site.clone(), *partial);
                     false
                 }
             });
             let mut replies = self.sql_availability(candidates);
             while let Some((id, names, reply)) = replies.next().await {
-                let (available, mut damaged) = match reply {
-                    Reply::Available(sites) => (sites, Vec::new()),
-                    Reply::Partial(sites, damaged) => (sites, damaged),
+                let (available, partial) = match reply {
+                    Reply::Available(sites) => (sites, [vec![], vec![]]),
+                    Reply::Partial {
+                        ready,
+                        damaged,
+                        copying,
+                    } => (ready, [damaged, copying]),
                     _ => {
                         if !assigned.contains_key(&id) {
                             report.unavailable.insert(id);
@@ -664,11 +773,14 @@ impl Replication {
                         continue;
                     }
                 };
-                damaged.sort_unstable();
-                for site in &damaged {
-                    ensure!(names.binary_search(site).is_ok(), "unassigned damaged site");
+                for (site, copying) in partial
+                    .iter()
+                    .zip([false, true])
+                    .flat_map(|(sites, copying)| sites.iter().map(move |site| (site, copying)))
+                {
+                    ensure!(names.binary_search(site).is_ok(), "unassigned partial site");
                     if let Some((_, partial)) = remaining.get_mut(site) {
-                        partial.get_or_insert(id);
+                        partial.get_or_insert((id, copying));
                     }
                 }
                 for site in available {
@@ -680,12 +792,17 @@ impl Replication {
                     assigned.entry(id).or_default().insert(site);
                 }
                 for site in names {
-                    if remaining.contains_key(&site) && damaged.binary_search(&site).is_err() {
+                    if remaining.contains_key(&site)
+                        && !partial.iter().flatten().any(|s| *s == site)
+                    {
                         report.declined.entry(site).or_default().insert(id);
                     }
                 }
             }
         }
+        let missing = self
+            .displaced_sites(board, unread, &mut assigned, &mut unconfirmed, report)
+            .await;
         let mut unknown = Vec::new();
         for key in missing {
             if !segment_counts.contains_key(owc_ranking::root_site(&key))

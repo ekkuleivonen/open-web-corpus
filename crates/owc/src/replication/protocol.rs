@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -71,6 +71,7 @@ pub(super) enum Request {
     EmptySegment(String),
     Archived(String, Vec<super::Hash>),
     Staying(Vec<(String, Vec<super::Hash>)>),
+    IndexedChunks(Vec<(String, Vec<super::Hash>)>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
@@ -89,7 +90,12 @@ pub(super) enum Reply {
     Archived(Vec<bool>),
     Staying(Vec<(String, Vec<super::Hash>)>),
     Available(Vec<String>),
-    Partial(Vec<String>, Vec<String>),
+    Partial {
+        ready: Vec<String>,
+        damaged: Vec<String>,
+        copying: Vec<String>,
+    },
+    Displaced(Vec<(BTreeSet<EndpointId>, Vec<String>)>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
@@ -395,6 +401,7 @@ impl Request {
                 | Self::EmptySegment(_)
                 | Self::Archived(..)
                 | Self::Staying(_)
+                | Self::IndexedChunks(_)
         )
     }
 
@@ -884,6 +891,7 @@ impl Replication {
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::Archived(site, hashes) => self.archived(site, hashes).await?,
             Request::Staying(sites) => self.staying(sites).await?,
+            Request::IndexedChunks(sites) => self.indexed_chunks(sites).await?,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().contains(&peer));

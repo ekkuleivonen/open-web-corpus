@@ -353,16 +353,32 @@ pub struct Indexer {
     pub not_ready: bool,
 }
 
-pub fn answering_indexer<'a>(indexers: &'a [Indexer], key: &[u8]) -> Option<&'a str> {
+fn ranked_indexers<'a>(indexers: &'a [Indexer], key: &[u8]) -> Vec<&'a Indexer> {
+    let peers = indexers.iter();
     rank(
-        indexers.iter().map(|p| (p, p.id.as_bytes(), p.weight)),
+        peers.map(|p| (p, p.id.as_bytes(), p.weight)),
         &Job::Index.key(key),
     )
-    .into_iter()
-    .take(HOLDERS)
-    .filter(|p| p.taking_part)
-    .min_by_key(|p| p.not_ready)
-    .map(|p| p.id.as_str())
+}
+
+pub fn answering_indexer<'a>(indexers: &'a [Indexer], key: &[u8]) -> Option<&'a str> {
+    ranked_indexers(indexers, key)
+        .into_iter()
+        .take(HOLDERS)
+        .filter(|p| p.taking_part)
+        .min_by_key(|p| p.not_ready)
+        .map(|p| p.id.as_str())
+}
+
+pub fn first_with_tables<'a>(
+    indexers: &'a [Indexer],
+    key: &[u8],
+    has_tables: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    ranked_indexers(indexers, key)
+        .into_iter()
+        .find(|p| p.taking_part && has_tables(&p.id))
+        .map(|p| p.id.as_str())
 }
 
 pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>

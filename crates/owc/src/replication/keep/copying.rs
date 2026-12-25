@@ -2,22 +2,32 @@ use super::*;
 use crate::replication::disk;
 use owc_store::{ReadView, Segment};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const QUIET: Duration = Duration::from_secs(3 * RETRY_OFFERS.as_secs());
 const FILE: &str = "copying.json";
+
+type Transfer = Arc<AtomicBool>;
 
 #[derive(Default)]
 pub(super) struct Copying {
     archive: Option<Instant>,
     index: Option<Instant>,
-    transfers: Arc<()>,
-    tables: BTreeSet<String>,
+    transfers: Transfer,
+    tables: BTreeMap<String, Transfer>,
     restarted: bool,
 }
 
 impl Copying {
     fn jobs(&self) -> [bool; 2] {
         [self.archive.is_some(), self.index.is_some()]
+    }
+
+    fn transferring(&self) -> bool {
+        self.tables
+            .values()
+            .chain([&self.transfers])
+            .any(|transfer| Arc::strong_count(transfer) > 1)
     }
 
     fn save(&self, dir: &Path, previous: [bool; 2]) {
@@ -41,10 +51,20 @@ impl Keep {
     pub(in crate::replication) fn copying(&self) -> [bool; 2] {
         self.copying.lock().unwrap().jobs()
     }
+
+    pub(in crate::replication) fn copying_tables(&self) -> BTreeSet<String> {
+        self.copying
+            .lock()
+            .unwrap()
+            .tables
+            .keys()
+            .cloned()
+            .collect()
+    }
 }
 
 impl Replication {
-    pub(in crate::replication) fn copying_segment(&self, site: &str) -> Option<Arc<()>> {
+    pub(in crate::replication) fn copying_segment(&self, site: &str) -> Option<Transfer> {
         let own = self.endpoint.id();
         let board = self.keep.board();
         let archive = holders(&board, site).contains(&own);
@@ -58,7 +78,7 @@ impl Replication {
         self.start_copying(site, archive, index)
     }
 
-    pub(super) fn start_copying(&self, site: &str, archive: bool, index: bool) -> Option<Arc<()>> {
+    pub(super) fn start_copying(&self, site: &str, archive: bool, index: bool) -> Option<Transfer> {
         if !archive && !index {
             return None;
         }
@@ -67,49 +87,62 @@ impl Replication {
         if archive {
             copying.archive = Some(Instant::now());
         }
+        let mut transfer = copying.transfers.clone();
         if index {
             copying.index = Some(Instant::now());
-            copying.tables.insert(site.into());
+            transfer = copying.tables.entry(site.into()).or_default().clone();
         }
         copying.save(&self.dir, previous);
-        Some(copying.transfers.clone())
+        Some(transfer)
     }
 
     pub(in crate::replication) fn check_copies(&self, writer: &owc_crawl::CrawlStore) {
-        let (mut tables, restarted) = {
+        let view = self.keep.board();
+        let own = self.endpoint.id();
+        let mut tables = {
             let mut copying = self.keep.copying.lock().unwrap();
             if copying.jobs() == [false, false] {
                 return;
             }
-            if Arc::strong_count(&copying.transfers) > 1 {
+            if copying.transferring() {
                 copying.archive = copying.archive.map(|_| Instant::now());
                 copying.index = copying.index.map(|_| Instant::now());
-                return;
             }
-            (
-                std::mem::take(&mut copying.tables),
-                std::mem::take(&mut copying.restarted),
-            )
+            if std::mem::take(&mut copying.restarted) {
+                for segment in writer.with_store(|s| s.segments()) {
+                    if view.indexes(&segment.site).contains(&own) {
+                        let known = Arc::new(AtomicBool::new(true));
+                        copying.tables.entry(segment.site).or_insert(known);
+                    }
+                }
+            }
+            let quiet = copying.index.is_some_and(|at| at.elapsed() >= QUIET);
+            let tables = copying.tables.iter();
+            tables
+                .filter(|(_, transfer)| {
+                    Arc::strong_count(transfer) == 1 && (quiet || transfer.load(Ordering::Acquire))
+                })
+                .map(|(site, _)| site.clone())
+                .collect::<Vec<_>>()
         };
-        if restarted {
-            tables.extend(
-                writer
-                    .with_store(|s| s.segments())
-                    .into_iter()
-                    .map(|s| s.site),
-            );
-        }
-        let view = self.keep.board();
-        let own = self.endpoint.id();
         tables.retain(|site| {
-            view.indexes(site).contains(&own)
-                && writer.with_store(|s| s.has_site(site) && !s.damaged(site))
-                && ReadView::open(&self.dir, Segment::from_key(site), None)
-                    .is_ok_and(|(progress, _)| progress.ready < progress.committed)
+            let building = writer.with_store(|s| {
+                s.has_site(site)
+                    && !s.damaged(site)
+                    && (s.indexed(site) || view.indexes(site).contains(&own))
+            });
+            !building
+                || ReadView::open(&self.dir, Segment::from_key(site), None)
+                    .is_ok_and(|(progress, _)| progress.ready == progress.committed)
         });
         let mut copying = self.keep.copying.lock().unwrap();
-        copying.tables.extend(tables);
-        if Arc::strong_count(&copying.transfers) > 1 {
+        for site in tables {
+            let transfer = copying.tables.get(&site);
+            if transfer.is_some_and(|transfer| Arc::strong_count(transfer) == 1) {
+                copying.tables.remove(&site);
+            }
+        }
+        if copying.transferring() {
             return;
         }
         let previous = copying.jobs();

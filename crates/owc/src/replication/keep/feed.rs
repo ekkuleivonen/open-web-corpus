@@ -315,8 +315,10 @@ impl Replication {
                             let _ = done.send(());
                             return Ok(());
                         }
-                        if !matches!(result, Ok(Reply::More)) {
-                            copies.remove(&site);
+                        if !matches!(result, Ok(Reply::More))
+                            && let Some(transfer) = copies.remove(&site)
+                        {
+                            transfer.store(result.is_ok(), Ordering::Release);
                         }
                         if result.is_err() {
                             partial.remove(&site);

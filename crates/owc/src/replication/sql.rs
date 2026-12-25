@@ -53,6 +53,10 @@ pub(super) enum Work {
         peers: Arc<BTreeMap<EndpointId, Indexer>>,
         #[serde(default)]
         retry_read: bool,
+        #[serde(default)]
+        read: BTreeSet<String>,
+        #[serde(default)]
+        skip: BTreeSet<String>,
     },
 }
 

@@ -1,3 +1,5 @@
+mod displaced;
+
 use super::super::sealed::distributed::{collect, start};
 use super::*;
 use owc_ranking::Offer;
@@ -22,13 +24,22 @@ impl Drop for Task {
 
 impl Node {
     fn new(peer: Peer, board: &[Offer<String>]) -> Result<Self> {
+        let policy = peer.service.rows_policy();
+        Self::with_rows(peer, board, policy)
+    }
+
+    fn with_rows(
+        peer: Peer,
+        board: &[Offer<String>],
+        policy: owc_store::RowsPolicy,
+    ) -> Result<Self> {
         let service = peer.service.clone();
         service.keep.refresh(board.to_vec());
         let store = peer.attach()?;
         let rows = RowsBuilder::start_with(
             peer.dir.path().into(),
             store.readers().clone(),
-            service.rows_policy(),
+            policy,
             |e| panic!("{e}"),
         );
         store.with_store(|s| s.tell_when_changed(rows.waker()));
