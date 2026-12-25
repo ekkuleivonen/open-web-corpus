@@ -511,19 +511,19 @@ impl Replication {
         }
     }
 
-    async fn ready_to_query(&self, captures: Captures) -> Result<u64> {
+    async fn ready_to_query(&self, captures: &Captures) -> Result<u64> {
         let mut total = 0;
         for (site, list) in captures {
-            let count = self.segment_count_to_read(&site).await?;
+            let count = self.segment_count_to_read(site).await?;
             let mut parts = BTreeMap::<u32, Vec<_>>::new();
-            for (place, id) in list {
+            for &(place, id) in list {
                 parts
                     .entry(segment_of_place(place, count))
                     .or_default()
                     .push(id);
             }
             for (number, ids) in parts {
-                let key = segment_key(&site, number);
+                let key = segment_key(site, number);
                 let mut ready = None;
                 for id in self.keep.ask_first(Job::Index, key.as_bytes()) {
                     if let Ok(count) = self.index_progress(id, &key, &ids).await {
@@ -560,13 +560,25 @@ impl Replication {
             }
             e.captures.clone()
         };
-        let checked = captures.values().map(|part| part.len() as u64).sum::<u64>();
-        let ready = self.ready_to_query(captures).await;
+        let ready = self.ready_to_query(&captures).await;
+        #[cfg(test)]
+        drop(self.reply_gate.lock().await);
         let mut entries = self.crawls.entries.lock().unwrap();
         let Some(entry) = entries.get_mut(key) else {
             return;
         };
-        let last_known = ready.is_err() || checked != entry.summary.tally.captured;
+        let changed = captures != entry.captures;
+        if changed
+            && !captures.iter().all(|(site, ids)| {
+                entry
+                    .captures
+                    .get(site)
+                    .is_some_and(|current| current.starts_with(ids))
+            })
+        {
+            return;
+        }
+        let last_known = ready.is_err() || changed;
         if entry.summary.ready_last_known != last_known {
             entry.summary.ready_last_known = last_known;
             self.crawls.changed.notify_one();
@@ -576,7 +588,7 @@ impl Replication {
                 entry.summary.ready = ready;
                 self.crawls.changed.notify_one();
             }
-            if entry.summary.ended.is_some() && entry.summary.tally.captured == ready {
+            if entry.summary.complete() {
                 entry.captures.clear();
             }
         }

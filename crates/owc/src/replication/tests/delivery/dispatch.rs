@@ -1025,12 +1025,14 @@ async fn a_page_on_another_site_arriving_during_a_check_is_still_unchecked() -> 
     let key = "example.com/terms";
     a.service.start_following(key, &crawl()).await?;
     a.service.crawls.page(key, &page(TERMS, capture.id()));
+    let gate = a.service.reply_gate.lock().await;
     let check = a.service.follow_crawl(key);
     tokio::pin!(check);
     assert!(futures::poll!(&mut check).is_pending());
     a.service
         .crawls
         .page(key, &page("https://other.test/", [2; 32]));
+    drop(gate);
     check.await;
     let status = a.service.crawls.saved_status(key)?;
     assert_eq!((status.captures, status.ready_captures), (2, 1));
@@ -1312,6 +1314,7 @@ async fn a_late_indexer_reply_can_arrive_after_a_finished_crawl_leaves_the_list(
     service.crawls.page(key, &page(TERMS, capture.id()));
     service.follow_crawl(key).await;
     assert_eq!(service.crawls.saved_status(key)?.ready_captures, 1);
+    let gate = service.reply_gate.lock().await;
     let late = service.follow_crawl(key);
     tokio::pin!(late);
     assert!(futures::poll!(&mut late).is_pending());
@@ -1330,6 +1333,7 @@ async fn a_late_indexer_reply_can_arrive_after_a_finished_crawl_leaves_the_list(
     );
     service.start_following("example.com/news", &next).await?;
     assert!(service.crawls.saved_status(key).is_err());
+    drop(gate);
     late.await;
     assert!(service.crawls.saved_status("example.com/news").is_ok());
     Ok(())
@@ -1484,4 +1488,36 @@ async fn a_restart_limits_how_many_checkpoints_are_read_together() -> Result<()>
         _ = service.run_dispatch() => unreachable!(),
         result = timeout(Duration::from_secs(5), check) => result?,
     }
+}
+
+#[tokio::test]
+async fn a_late_index_reply_cannot_confirm_a_replacement_capture() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    service.keep.refresh(offers(&[peer.id()]));
+    let (store, _rows) = writer(service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(service, 1).await?;
+    let key = "example.com/terms";
+    service.start_following(key, &crawl()).await?;
+    service.crawls.page(key, &page(TERMS, capture.id()));
+    let gate = service.reply_gate.lock().await;
+    let check = service.follow_crawl(key);
+    tokio::pin!(check);
+    assert!(futures::poll!(&mut check).is_pending());
+    let mut state = service.new_dispatch(crawl());
+    state.checkpoint = progress();
+    state.end = Some(end());
+    service.record_progress(key, Some((state, Default::default())));
+    drop(gate);
+    check.await;
+    let status = service.crawls.saved_status(key)?;
+    assert!(status.ready_last_known);
+    assert_eq!(status.ready_captures, 0);
+    service.follow_crawl(key).await;
+    let status = service.crawls.saved_status(key)?;
+    assert!(!status.ready_last_known);
+    assert_eq!((status.captures, status.ready_captures), (1, 0));
+    Ok(())
 }
