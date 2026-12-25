@@ -893,7 +893,7 @@ async fn eval_bounded<T: serde::de::DeserializeOwned>(page: &Page, expression: &
     Ok(result.into_value()?)
 }
 
-fn parse_cdp_headers(
+pub(super) fn parse_cdp_headers(
     headers: &chromiumoxide::cdp::browser_protocol::network::Headers,
 ) -> Vec<(String, String)> {
     let mut out = Vec::new();

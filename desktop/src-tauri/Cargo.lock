@@ -3342,6 +3342,7 @@ dependencies = [
  "chromiumoxide",
  "flate2",
  "futures",
+ "httpdate",
  "owc-address",
  "png",
  "reqwest",
