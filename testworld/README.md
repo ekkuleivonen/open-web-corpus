@@ -91,6 +91,8 @@ make world-compare SCENARIO=count WAY=holders WORLD=evening OWC_BIN=/absolute/pa
 
 `WAY=all` runs one trial of each column in order, then repeats that round four more times. Each release is built once per invocation, before timing any trials. The report gives the commit and executable digest for each build. Pick one to run it alone. The defaults are `SCENARIO=count` and `WAY=holders`.
 
+The `origin-main` baseline must be OWC 0.1.30 or later. Earlier versions ignore the setting to seal chunks after eight seconds, so the comparison stops before the first trial.
+
 | `WAY` | Program and placement |
 |---|---|
 | `origin-main` | Build the local Git reference `origin/main` with Cargo in a temporary source directory. This doesn’t fetch or change your checkout. Refresh the reference first if necessary. Requires a Linux build host. |

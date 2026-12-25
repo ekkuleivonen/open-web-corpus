@@ -2,6 +2,7 @@ import contextlib
 import json
 import multiprocessing
 import os
+import re
 import statistics
 import sys
 import time
@@ -293,8 +294,13 @@ def builds(ways):
     for way in ways:
         info = {}
         target = release(way, info)
-        info['release_sha256'] = run('docker', 'run', '--rm', '--volume', mount(target),
-                                     IMAGE, 'sha256sum', '/target/release/owc').split()[0]
+        command = ('docker', 'run', '--rm', '--volume', mount(target), IMAGE)
+        if way == 'origin-main':
+            version = run(*command, '/target/release/owc', '--version').strip()
+            match = re.fullmatch(r'owc (\d+)\.(\d+)\.(\d+)', version)
+            if not match or tuple(map(int, match.groups())) < (0, 1, 30):
+                sys.exit(f'The baseline must be owc 0.1.30 or later to seal chunks after eight seconds. Found {version}.')
+        info['release_sha256'] = run(*command, 'sha256sum', '/target/release/owc').split()[0]
         yield way, (target, info)
 
 
