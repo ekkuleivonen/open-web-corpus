@@ -1,4 +1,4 @@
-import type { Amounts } from "@/lib/control";
+import type { Amounts, FetchMemory } from "@/lib/control";
 
 const numberFormat = new Intl.NumberFormat("en");
 
@@ -18,6 +18,12 @@ export function amount(field: keyof Amounts, n: number | null) {
   }
   const scale = Math.min(6, Math.max(0, Math.floor(Math.log2(n || 1) / 10)));
   return `${(n / 1024 ** scale).toLocaleString(undefined, { maximumFractionDigits: 1 })} ${["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"][scale]}`;
+}
+
+export function fetchMemoryText(memory: FetchMemory) {
+  const state = memory.enough ? "Enough memory" : "Waiting for memory";
+  const mib = (bytes: number) => formatNumber(Math.floor(bytes / 2 ** 20));
+  return `${state} (${mib(memory.neededBytes)} MiB needed, ${mib(memory.availableBytes)} MiB offered)`;
 }
 
 export function elapsed(ms: number) {

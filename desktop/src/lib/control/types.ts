@@ -46,6 +46,12 @@ export type MoveStatus = {
   error: string | null;
 };
 
+export type FetchMemory = {
+  neededBytes: number;
+  availableBytes: number;
+  enough: boolean;
+};
+
 export type PeerStatus = {
   networkId: string;
   fleetId: string;
@@ -57,6 +63,7 @@ export type PeerStatus = {
   activeCrawls: number;
   boardPeers: number;
   browser: BrowserCheck | null;
+  fetchMemory?: FetchMemory | null;
   softwareVersion?: string | null;
   solo?: boolean;
   moving?: MoveStatus | null;

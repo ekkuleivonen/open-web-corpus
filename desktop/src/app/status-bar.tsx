@@ -8,7 +8,7 @@ import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
 import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
-import { count, formatNumber, networkLabel } from "@/lib/text";
+import { count, fetchMemoryText, formatNumber, networkLabel } from "@/lib/text";
 import { inviting, lastActionError } from "@/app/session";
 
 export function StatusBar() {
@@ -25,13 +25,14 @@ export function StatusBar() {
 
   const sandboxBlocked = isBrowserSandboxBlocked(peer?.browser);
   const checkingBrowser = sandboxBlocked && Boolean(peer?.browser?.allowNoSandbox);
+  const waiting = peer?.fetchMemory?.enough === false;
   const peerState = isPending
     ? "pending"
     : isError
       ? "error"
       : checkingBrowser
         ? "info"
-        : sandboxBlocked
+        : sandboxBlocked || waiting
           ? "warning"
           : peer
             ? "running"
@@ -52,9 +53,11 @@ export function StatusBar() {
               ? "Checking browser…"
               : sandboxBlocked
                 ? "Browser sandbox blocked"
-                : peer
-                  ? "Running"
-                  : "Not running"}
+                : waiting
+                  ? "Waiting for memory"
+                  : peer
+                    ? "Running"
+                    : "Not running"}
       </span>
     </>
   );
@@ -63,6 +66,7 @@ export function StatusBar() {
     <footer className="type-telemetry flex h-6 shrink-0 items-center gap-2.5 overflow-hidden border-t bg-sidebar px-3 text-[11px] whitespace-nowrap text-muted-foreground">
       <button
         type="button"
+        title={peer?.fetchMemory ? `Fetching: ${fetchMemoryText(peer.fetchMemory)}` : undefined}
         onClick={() => peer && openDialog.set({ peerId: peer.peerId })}
         className="flex shrink-0 cursor-default items-center gap-1.5 whitespace-nowrap hover:text-foreground"
       >

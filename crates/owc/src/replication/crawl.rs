@@ -1,14 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use owc_control::Contribution;
+use owc_control::{Contribution, FetchMemory};
 use owc_crawl::{CrawlStore, archival::Pending, work::Job};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use tokio::sync::Notify;
 
 use super::Replication;
 
-pub(super) const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
+pub(super) const FETCH_MEMORY: u64 = 768 << 20;
 
 pub(super) trait Helper: Send + Sync {
     fn fetch_timeout(&self) -> std::time::Duration;
@@ -102,6 +102,15 @@ impl Replication {
         assert!(self.helper.set(Box::new(Local { fetcher })).is_ok());
     }
 
+    pub(crate) fn fetch_memory(&self) -> Option<FetchMemory> {
+        let available_bytes = self.capacity().ok()?.memory_bytes?;
+        Some(FetchMemory {
+            needed_bytes: FETCH_MEMORY,
+            available_bytes,
+            enough: available_bytes >= FETCH_MEMORY,
+        })
+    }
+
     pub(super) fn capacity(&self) -> Result<Contribution> {
         let limits = self.settings.read()?;
         Ok(self.local_contribution(&limits, None))
@@ -132,8 +141,12 @@ mod tests {
         assert_eq!(fetch_concurrency(&contribution(None, Some(4 << 30))), 0);
         assert_eq!(fetch_concurrency(&contribution(Some(0), Some(4 << 30))), 0);
         assert_eq!(
-            fetch_concurrency(&contribution(Some(2000), Some(FETCH_MEMORY - 1))),
+            fetch_concurrency(&contribution(Some(2000), Some((768 << 20) - 1))),
             0
+        );
+        assert_eq!(
+            fetch_concurrency(&contribution(Some(2000), Some(768 << 20))),
+            1
         );
         assert_eq!(
             fetch_concurrency(&contribution(Some(500), Some(2 << 30))),
@@ -145,7 +158,7 @@ mod tests {
         );
         assert_eq!(
             fetch_concurrency(&contribution(Some(8000), Some(4 << 30))),
-            3
+            5
         );
         assert_eq!(
             fetch_concurrency(&contribution(Some(64_000), Some(128 << 30))),

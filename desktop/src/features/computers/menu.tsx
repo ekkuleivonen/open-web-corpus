@@ -12,13 +12,14 @@ import { ComputerDialog } from "@/features/computers/details";
 import { openDialog, summary, tone, useComputers } from "@/features/computers/list";
 import { useWaitingComputers } from "@/features/computers/waiting";
 import { useStore } from "@/lib/store";
-import { count } from "@/lib/text";
+import { count, fetchMemoryText } from "@/lib/text";
 
 export function ComputersMenu() {
   const { computers, status, member } = useComputers();
   const dialog = useStore(openDialog);
   useWaitingComputers();
   if (!status?.peer) return null;
+  const memory = status.peer.fetchMemory;
   const open = dialog && "peerId" in dialog ? computers.find(({ peerId }) => peerId === dialog.peerId) : undefined;
   return (
     <>
@@ -43,8 +44,15 @@ export function ComputersMenu() {
                 )
               }
             >
-              <StateDot tone={tone(computer)} />
-              <span className="min-w-0 flex-1 truncate">{computer.name}</span>
+              <StateDot tone={computer.here && memory?.enough === false ? "warning" : tone(computer)} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{computer.name}</span>
+                {computer.here && memory && (
+                  <span className="block text-xs whitespace-normal text-muted-foreground">
+                    Fetching: {fetchMemoryText(memory)}
+                  </span>
+                )}
+              </span>
               <span className="shrink-0 text-xs text-muted-foreground">{summary(computer)}</span>
             </DropdownMenuItem>
           ))}

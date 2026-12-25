@@ -276,6 +276,7 @@ impl Discovery {
             sql: Some(self.replication.sql_status()),
             neighbours: self.replication.neighbour_contributions(),
             browser: Some(self.replication.browser_check()),
+            fetch_memory: self.replication.fetch_memory(),
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
             moving: self.moving.lock().unwrap().clone(),

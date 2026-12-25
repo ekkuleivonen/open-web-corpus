@@ -1457,7 +1457,7 @@ async fn memory_wait(
         if let owc_crawl::Update::Waiting(reason) = update {
             assert_eq!(
                 reason.to_string(),
-                "waiting for memory (1152 MiB needed, 512 MiB available to fetch)"
+                "waiting for memory (768 MiB needed, 512 MiB available to fetch)"
             );
             return Ok((key, reason.to_string()));
         }
