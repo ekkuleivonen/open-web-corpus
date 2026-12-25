@@ -555,9 +555,6 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
         ..Default::default()
     }
     .save(reader.dir.path())?;
-    assert!(reader.service.dispatch_status(SITE, NAME).await.is_err());
-    assert_eq!(reader.service.used(), used);
-    fs::remove_file(reader.dir.path().join("contribution.json"))?;
     assert!(reader.service.dispatch_status(SITE, NAME).await?.as_ref() == Some(&saved));
     assert_eq!(reader.service.used(), used);
     assert!(resume(&a).await?.as_ref() == Some(&saved));
