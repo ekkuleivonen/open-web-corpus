@@ -169,19 +169,34 @@ pub(crate) fn segment_files(root: &Path, segment_key: &str) -> io::Result<Vec<Se
     Ok(files)
 }
 
-pub(crate) fn resolve(root: &Path, id: u64) -> io::Result<(PathBuf, File)> {
+pub(crate) fn resolve(
+    root: &Path,
+    id: u64,
+    damage: Option<(&crate::readers::Damage, &str)>,
+) -> io::Result<(PathBuf, File)> {
+    let failed = |path: &Path, error: io::Error| {
+        if let Some((damage, site)) = damage {
+            damage.record_file(site, path, crate::Stamp::read(path).ok());
+        }
+        corrupt(format!("{}: {error}", path.display()))
+    };
     let open = opened(root, id);
     match File::open(&open) {
         Ok(file) => Ok((open, file)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let bytes: [u8; 32] = fs::read(manifest(root, id))?
-                .try_into()
-                .map_err(|_| corrupt("invalid WARC location".into()))?;
+            let location = manifest(root, id);
+            let bytes: [u8; 32] = fs::read(&location)
+                .and_then(|bytes| {
+                    bytes
+                        .try_into()
+                        .map_err(|_| corrupt("invalid WARC location".into()))
+                })
+                .map_err(|error| failed(&location, error))?;
             let path = sealed(root, id, bytes.into());
-            let file = File::open(&path)?;
+            let file = File::open(&path).map_err(|error| failed(&path, error))?;
             Ok((path, file))
         }
-        Err(error) => Err(error),
+        Err(error) => Err(failed(&open, error)),
     }
 }
 

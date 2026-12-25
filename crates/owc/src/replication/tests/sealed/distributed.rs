@@ -1666,3 +1666,54 @@ async fn a_named_site_can_use_readable_rows_when_every_copy_is_damaged() -> Resu
     assert_eq!(fs::read(path)?, bytes);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn missing_originals_and_short_locations_keep_the_other_sites_text() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = indexed(&peer).await?;
+    let id = store.with_store(|s| s.open_chunk(SITE)).unwrap().id;
+    let warc = store.with_store(|s| s.seal())?.unwrap();
+    let location = peer.dir.path().join("locations").join(id.to_string());
+    wikipedia(&store, 2, 1)?;
+    build(&peer, &store, RowsPolicy::default()).await?;
+    for (file, shorten) in [(&location, false), (&location, true), (&warc, false)] {
+        let bytes = fs::read(file)?;
+        if shorten {
+            fs::write(file, &bytes[..1])?;
+        } else {
+            fs::remove_file(file)?;
+        }
+        let sql = "SELECT count(*),count(text) FROM documents";
+        let mut run = start(&peer, sql).await?;
+        if let Err(error) = run.next_rows().await {
+            run = run
+                .restart(
+                    &peer.service,
+                    sql,
+                    store.readers(),
+                    QueryLimits::of_this_machine().unwrap(),
+                    error,
+                )
+                .await
+                .map_err(anyhow::Error::msg)?;
+        } else {
+            anyhow::bail!("unreadable original went unnoticed");
+        }
+        assert!(!run.status.is_complete(), "{}", run.status);
+        assert!(run.status.to_string().contains("damaged"));
+        assert_eq!(
+            collect(run).await?.0,
+            [vec![Value::Integer(2), Value::Integer(1)]]
+        );
+        assert!(
+            store
+                .with_store(|s| s.damaged_files())
+                .iter()
+                .any(|(site, name)| site == SITE && name == file.to_str().unwrap())
+        );
+        fs::write(file, bytes)?;
+        assert!(!store.with_store(|s| s.damaged(SITE)));
+    }
+    Ok(())
+}

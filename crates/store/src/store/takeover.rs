@@ -260,7 +260,7 @@ impl Store {
         if old.end < file.end {
             return Err(corrupt("missing archive suffix".into()));
         }
-        let (_, mut input) = writer::resolve(&self.dir, file.id)?;
+        let (_, mut input) = writer::resolve(&self.dir, file.id, Some((&self.damage, site)))?;
         let mut bytes = Vec::new();
         input.read_to_end(&mut bytes)?;
         if old.end != bytes.len() as u64 {

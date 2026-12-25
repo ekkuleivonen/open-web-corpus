@@ -772,7 +772,14 @@ impl Records {
                 .ancestors()
                 .nth(4)
                 .ok_or_else(|| corrupt("invalid index path".into()))?;
-            let (path, file) = resolve(root, position.id)?;
+            let (path, file) = resolve(
+                root,
+                position.id,
+                self.archive
+                    .damage
+                    .as_deref()
+                    .map(|damage| (damage, self.segment.site.as_str())),
+            )?;
             self.source = Some((position.id, path, BufReader::new(file)));
         }
         let (_, path, source) = self.source.as_mut().unwrap();

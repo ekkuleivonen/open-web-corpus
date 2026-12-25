@@ -7,10 +7,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use crate::search::TextView;
 
 #[derive(Debug, Default)]
-pub(crate) struct Damage(Mutex<BTreeMap<PathBuf, (String, crate::Stamp)>>);
+pub(crate) struct Damage(Mutex<BTreeMap<PathBuf, (String, Option<crate::Stamp>)>>);
 
 impl Damage {
     pub fn record(&self, site: &str, path: &Path, stamp: crate::Stamp) {
+        self.record_file(site, path, Some(stamp));
+    }
+
+    pub fn record_file(&self, site: &str, path: &Path, stamp: Option<crate::Stamp>) {
         self.0
             .lock()
             .unwrap()
@@ -24,7 +28,7 @@ impl Damage {
     pub fn contains(&self, path: &Path) -> bool {
         let mut files = self.0.lock().unwrap();
         if let Some((_, saved)) = files.get(path) {
-            if !crate::Stamp::read(path).is_ok_and(|now| now != *saved) {
+            if !crate::Stamp::read(path).is_ok_and(|now| Some(&now) != saved.as_ref()) {
                 return true;
             }
             files.remove(path);
@@ -34,7 +38,9 @@ impl Damage {
 
     pub fn files(&self) -> Vec<(String, PathBuf)> {
         let mut files = self.0.lock().unwrap();
-        files.retain(|path, (_, saved)| !crate::Stamp::read(path).is_ok_and(|now| now != *saved));
+        files.retain(|path, (_, saved)| {
+            !crate::Stamp::read(path).is_ok_and(|now| Some(&now) != saved.as_ref())
+        });
         files
             .iter()
             .map(|(path, (site, _))| (site.clone(), path.clone()))
@@ -44,7 +50,7 @@ impl Damage {
     pub fn at(&self, site: &str) -> bool {
         let mut files = self.0.lock().unwrap();
         files.retain(|path, (name, saved)| {
-            name != site || !crate::Stamp::read(path).is_ok_and(|now| now != *saved)
+            name != site || !crate::Stamp::read(path).is_ok_and(|now| Some(&now) != saved.as_ref())
         });
         files.values().any(|(name, _)| name == site)
     }
