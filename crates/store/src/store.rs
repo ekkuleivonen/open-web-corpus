@@ -1042,7 +1042,13 @@ impl Store {
                 })?;
                 self.segments.get_mut(segment).unwrap().inputs = Some(inputs.finish());
             }
-            if matches!(self.segments[segment].open, Some(Index::Previous(_))) {
+            if matches!(self.segments[segment].open, Some(Index::Previous(_)))
+                || (self.segments[segment].open.is_some()
+                    && group.offsets.is_none()
+                    && !matches!(write, Write::Rows(_))
+                    && !self.open_writers.contains_key(&segment.site)
+                    && self.damage.at(&segment.site))
+            {
                 self.try_finish_index(segment)?;
             }
         }

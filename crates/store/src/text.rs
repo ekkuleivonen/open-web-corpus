@@ -241,22 +241,15 @@ struct Builder {
     verified: Verified,
 }
 
-fn starts_with(chunks: &[crate::IndexChunk], tables: &Tables, progress: &[ChunkName]) -> bool {
-    progress.len() <= chunks.len()
-        && progress
-            .iter()
-            .zip(chunks)
-            .enumerate()
-            .all(|(at, (done, chunk))| {
-                let whole = done.last == chunk.name.last;
-                done.first == chunk.name.first
-                    && tables.get(&done.first).is_some_and(|&t| t >= done.last)
-                    && if whole {
-                        done.id == chunk.name.id
-                    } else {
-                        done.last < chunk.name.last && at + 1 == progress.len()
-                    }
-            })
+fn matches_progress(chunks: &[crate::IndexChunk], tables: &Tables, progress: &[ChunkName]) -> bool {
+    let mut chunks = chunks.iter();
+    progress.iter().all(|done| {
+        let Some(chunk) = chunks.find(|chunk| chunk.name.first == done.first) else {
+            return false;
+        };
+        tables.get(&done.first).is_some_and(|&t| t >= done.last)
+            && (done.last < chunk.name.last || done == &chunk.name)
+    })
 }
 
 impl Builder {
@@ -314,7 +307,7 @@ impl Builder {
             if stop.load(Ordering::Relaxed) {
                 return Err(stopped());
             }
-            match self.gather(segment, &mut batch, stop) {
+            match self.gather(segment, &mut batch, stop, report) {
                 Ok(unfinished) => more |= unfinished,
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
@@ -340,7 +333,13 @@ impl Builder {
         Ok(more)
     }
 
-    fn gather(&self, segment: &Segment, batch: &mut Batch, stop: &AtomicBool) -> io::Result<bool> {
+    fn gather(
+        &self,
+        segment: &Segment,
+        batch: &mut Batch,
+        stop: &AtomicBool,
+        report: &mut dyn FnMut(io::Error),
+    ) -> io::Result<bool> {
         let _guard = self.readers.enter();
         let tables = Index::load(&self.dir, segment)?.through;
         let mut chunks = index_chunks_in(&self.dir.join("parts").join(segment.dir()))?;
@@ -349,45 +348,37 @@ impl Builder {
         }
         let mut progress = self.progress.get(segment).cloned().unwrap_or_default();
         let mut cursor = self.cursors.get(segment).cloned();
-        let mut stale = !starts_with(&chunks, &tables, &progress);
-        if !stale
-            && cursor.is_none()
-            && let Some(done) = progress.last()
-        {
-            let chunk = &chunks[progress.len() - 1];
-            if done.last < chunk.name.last && tables[&done.first] > done.last {
-                let reached = skip(segment, chunk, done.last, stop)?;
-                stale = reached.hash.clone().finalize().as_slice() != done.id;
-                cursor = Some((done.first, reached));
-            }
-        }
+        let stale = !matches_progress(&chunks, &tables, &progress);
         if stale {
             progress.clear();
             cursor = None;
         }
         let first_row = batch.rows.len();
-        let bytes = batch.bytes;
-        let mut read = || -> io::Result<bool> {
-            let at = progress.len().saturating_sub(1);
-            for chunk in &chunks[at..] {
-                let first = chunk.name.first;
-                let done = progress
-                    .last()
-                    .filter(|done| done.first == first)
-                    .map_or(first - 1, |done| done.last);
-                let ready = tables.get(&first).copied().unwrap_or(first - 1);
-                if done >= ready {
-                    if ready < chunk.name.last {
-                        break;
-                    }
-                    continue;
-                }
+        let first_bytes = batch.bytes;
+        let mut more = false;
+        let mut at = 0;
+        for chunk in &chunks {
+            let first = chunk.name.first;
+            let done = progress.get(at).filter(|entry| entry.first == first);
+            let through = done.map_or(first - 1, |entry| entry.last);
+            let ready = tables.get(&first).copied().unwrap_or(first - 1);
+            if through >= ready {
+                at += usize::from(done.is_some());
+                continue;
+            }
+            let start = batch.rows.len();
+            let bytes = batch.bytes;
+            let mut read = || -> io::Result<Option<Cursor>> {
                 let mut records = Records::open(segment, chunk, Bodies::All)?;
-                if let Some((_, cursor)) = cursor
-                    .take()
-                    .filter(|(at, cursor)| *at == first && cursor.next == done + 1)
-                {
-                    records.resume(&cursor)?;
+                if let Some(done) = done {
+                    let reached = match cursor.take() {
+                        Some((id, cursor)) if id == first && cursor.next == through + 1 => cursor,
+                        _ => skip(segment, chunk, through, stop)?,
+                    };
+                    if reached.hash.clone().finalize().as_slice() != done.id {
+                        return Ok(None);
+                    }
+                    records.resume(&reached)?;
                 }
                 while records.cursor.next <= ready && !batch.is_full() {
                     if stop.load(Ordering::Relaxed) {
@@ -399,39 +390,55 @@ impl Builder {
                     batch.bytes += row.document.as_ref().map_or(0, Vec::len);
                     batch.rows.push((segment.clone(), row));
                 }
-                let last = records.cursor.next - 1;
-                if last > done {
-                    if done >= first {
-                        progress.pop();
-                    }
-                    progress.push(ChunkName {
-                        first,
-                        last,
-                        id: records.cursor.hash.clone().finalize().into(),
-                    });
-                }
-                if last < chunk.name.last || chunk.length.is_some() {
-                    batch
-                        .cursors
-                        .insert(segment.clone(), (first, records.cursor));
-                } else {
+                Ok(Some(records.cursor))
+            };
+            let reached = match read() {
+                Ok(Some(reached)) => reached,
+                Ok(None) => {
+                    batch.rows.truncate(first_row);
+                    batch.bytes = first_bytes;
+                    batch.stale.insert(segment.clone());
                     batch.cursors.remove(segment);
-                }
-                if last < ready {
                     return Ok(true);
                 }
+                Err(error) => {
+                    batch.rows.truncate(start);
+                    batch.bytes = bytes;
+                    if stop.load(Ordering::Relaxed) {
+                        return Err(error);
+                    }
+                    if !self.readers.damage.at(&segment.site) {
+                        self.readers.damage.record_file(
+                            &segment.site,
+                            &chunk.path,
+                            crate::Stamp::read(&chunk.path).ok(),
+                        );
+                    }
+                    report(error);
+                    at += usize::from(done.is_some());
+                    continue;
+                }
+            };
+            let last = reached.next - 1;
+            let entry = ChunkName {
+                first,
+                last,
+                id: reached.hash.clone().finalize().into(),
+            };
+            if done.is_some() {
+                progress[at] = entry;
+            } else {
+                progress.insert(at, entry);
             }
-            Ok(false)
-        };
-        let more = match read() {
-            Ok(more) => more,
-            Err(error) => {
-                batch.rows.truncate(first_row);
-                batch.bytes = bytes;
-                batch.cursors.remove(segment);
-                return Err(error);
+            at += 1;
+            if last < chunk.name.last || chunk.length.is_some() {
+                batch.cursors.insert(segment.clone(), (first, reached));
             }
-        };
+            if last < ready || batch.is_full() {
+                more = true;
+                break;
+            }
+        }
         if stale {
             batch.stale.insert(segment.clone());
         }
