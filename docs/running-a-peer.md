@@ -564,6 +564,8 @@ After a crash, an error message or restoring a backup, start the peer and run `o
 
 If the damaged file is a crawl checkpoint, the peer can take a good copy from another dispatcher. It keeps the old file with a name ending in `.damaged` and logs that name. The warning clears when the good copy is in place.
 
+If the peer finds a damaged crawl list or list of saved views, it sets the file aside and starts with an empty list. The log, `owc status` and `owc doctor` tell you where the file is. Crawls already running carry on. Saved views can come back from other computers in your fleet. On a computer working alone, the saved views are in the file set aside. Keep that file and check your backup.
+
 Starting the peer does not check every sealed chunk. After a restart a damaged file may only show up when the peer next reads it, even if it appeared in the previous status report. Run `owc doctor` to check the files now.
 
 `owc doctor` asks the running peer to check, without stopping crawls or SQL:
