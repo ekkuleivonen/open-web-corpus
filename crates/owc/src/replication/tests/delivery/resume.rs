@@ -1274,3 +1274,126 @@ async fn a_redirect_to_a_private_address_is_never_followed() -> Result<()> {
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(40),work)=>r?}
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn repeated_questions_and_one_page_crawls_do_not_wait_again_for_silent_peers() -> Result<()> {
+    use super::super::sealed::distributed::{collect, start};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let mut request = request(&server)?;
+    request.limit = 1;
+    let peers = [
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+    ];
+    let mut stores = Vec::new();
+    for peer in &peers {
+        stores.push(enable(peer, &server)?);
+        peer.service.post_for_test();
+    }
+    for peer in &peers {
+        for other in &peers {
+            if peer.id() != other.id() {
+                share_report(other, peer)?;
+            }
+        }
+    }
+    let ranks = peers[0].service.keep.dispatchers(SITE);
+    let [first, second, last] =
+        [0, 1, 2].map(|i| peers.iter().find(|p| p.id() == ranks[i]).unwrap());
+    let mut run_first = std::pin::pin!(first.service.run());
+    let mut run_second = std::pin::pin!(second.service.run());
+    let mut run_last = std::pin::pin!(last.service.run());
+    let question = async |expected| {
+        let run = start(last, "SELECT count(*) FROM captures").await?;
+        assert!(
+            matches!(&run.status, owc_control::QueryStatus::Holders { answered, expected: 3, .. } if *answered == expected),
+            "{}",
+            run.status
+        );
+        collect(run).await?;
+        anyhow::Ok(())
+    };
+    for silent in 0..=2 {
+        if silent > 0 {
+            [first, second][silent - 1].router.shutdown().await?;
+        }
+        let work = async {
+            let expected = (3 - silent) as u64;
+            let started = std::time::Instant::now();
+            question(expected).await?;
+            let initial = started.elapsed();
+            if silent == 1 {
+                share_report(last, second)?;
+            }
+            let started = std::time::Instant::now();
+            timeout(protocol::HANDSHAKE / 2, question(expected)).await??;
+            let repeated = started.elapsed();
+            let (tx, _rx) = tokio::sync::mpsc::channel(8);
+            let started = std::time::Instant::now();
+            let report =
+                timeout(protocol::HANDSHAKE, last.service.register(&request, tx)).await??;
+            assert_eq!(report.captured, 1);
+            println!(
+                "{silent} silent, first {initial:?}, repeated {repeated:?}, one page {:?}",
+                started.elapsed()
+            );
+            anyhow::Ok(())
+        };
+        tokio::select! {
+            _ = &mut run_first, if silent == 0 => unreachable!(),
+            _ = &mut run_second, if silent < 2 => unreachable!(),
+            _ = &mut run_last => unreachable!(),
+            result = work => result?,
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_wrong_note_about_the_running_dispatcher_does_not_lend_an_address_twice() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let _stores = [enable(&a, &server)?, enable(&b, &server)?];
+    post_to(&a, &b)?;
+    post_to(&b, &a)?;
+    let (first, second) = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    let request = request(&server)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let work = async {
+        let run = first.service.register(&request, tx);
+        tokio::pin!(run);
+        let name = tokio::select! { result = &mut run => panic!("early end {result:?}"), name = saved_name(&mut rx, SITE) => name? };
+        tokio::select! { result = &mut run => panic!("early end {result:?}"), result = wait(second, SITE, &name, 1, false) => result? }
+        second
+            .service
+            .no_answer(first.id(), second.service.report_counter(first.id()));
+        assert_eq!(
+            second
+                .service
+                .keep
+                .ask_first(owc_ranking::Job::Dispatch, SITE.as_bytes())[0],
+            second.id()
+        );
+        assert!(second.service.resume_dispatch(SITE, &name).await?.is_none());
+        share_report(second, first)?;
+        assert_eq!(run.await?.captured, 2);
+        once(&server).await;
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        _ = b.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
+}

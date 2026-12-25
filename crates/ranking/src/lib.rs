@@ -112,17 +112,6 @@ impl<I> Offer<I> {
     }
 }
 
-pub fn weighted_peers<I>(board: &[Offer<I>], job: Job) -> Vec<Peer<&I>> {
-    board
-        .iter()
-        .filter(|offer| offer.takes(job))
-        .map(|offer| Peer {
-            id: &offer.id,
-            weight: offer.weight(job),
-        })
-        .collect()
-}
-
 pub fn ranking_for<I: AsRef<[u8]> + Clone + PartialEq>(
     board: &[Offer<I>],
     job: Job,
@@ -196,8 +185,11 @@ pub struct Peer<I> {
     pub weight: u64,
 }
 
-pub fn peers_for_everything<I: Ord>(board: &[Peer<I>]) -> Vec<&Peer<I>> {
-    let mut peers: Vec<_> = board.iter().filter(|peer| peer.weight > 0).collect();
+pub fn peers_for_everything<I: Ord>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
+    let mut peers: Vec<_> = board
+        .iter()
+        .filter(|peer| peer.takes(job) && peer.weight(job) > 0)
+        .collect();
     peers.sort_unstable_by_key(|peer| &peer.id);
     peers
 }
@@ -451,8 +443,8 @@ mod tests {
                 assert!(ranking_for(&board, job, site.as_bytes()).contains(&"cannot"));
             }
         }
-        let fetchers = weighted_peers(&board, Job::Fetch);
-        assert!(fetchers.iter().all(|peer| *peer.id == "renders"));
+        let fetchers = peers_for_everything(&board, Job::Fetch);
+        assert!(fetchers.iter().all(|peer| peer.id == "renders"));
     }
 
     #[test]
@@ -464,9 +456,9 @@ mod tests {
             offer("leaving", 0, 2, 4),
         ];
         let ids = |job| {
-            peers_for_everything(&weighted_peers(&board, job))
+            peers_for_everything(&board, job)
                 .into_iter()
-                .map(|peer| *peer.id)
+                .map(|peer| peer.id)
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(Job::Archive), ["cpu", "disk", "no-ram"]);
@@ -528,16 +520,20 @@ mod tests {
 
     #[test]
     fn a_question_about_everything_asks_storage_peers_in_id_order() {
-        let mut peers = board(&[("c", 5), ("b", 0), ("a", 1)]);
-        let expected = board(&[("a", 1), ("c", 5)]);
-        assert_eq!(peers_for_everything(&peers), [&expected[0], &expected[1]]);
-        peers.reverse();
-        assert_eq!(peers_for_everything(&peers), [&expected[0], &expected[1]]);
-    }
-
-    #[test]
-    fn an_empty_board_names_nobody_for_a_question_about_everything() {
-        assert!(peers_for_everything(&board(&[])).is_empty());
+        let mut peers = [
+            offer("c", 5, 1, 1),
+            offer("b", 0, 1, 1),
+            offer("a", 1, 1, 1),
+        ];
+        for _ in 0..2 {
+            let ids = peers_for_everything(&peers, Job::Index)
+                .into_iter()
+                .map(|peer| peer.id)
+                .collect::<Vec<_>>();
+            assert_eq!(ids, ["a", "c"]);
+            peers.reverse();
+        }
+        assert!(peers_for_everything::<&str>(&[], Job::Index).is_empty());
     }
 
     fn five() -> Vec<Peer<&'static str>> {

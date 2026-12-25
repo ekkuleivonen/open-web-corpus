@@ -919,11 +919,12 @@ async fn a_displaced_peer_offers_again_after_the_new_holder_refused() -> Result<
 async fn an_unreachable_holder_delays_handing_over_many_sites_only_once() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
-    let silent = SecretKey::generate().public();
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let b = Peer::new(&net, &lookup).await;
     let a = Peer::new(&net, &lookup).await;
-    many_unanswered_offers(with_board(a, &[silent], &net, &lookup).await?).await
+    a.service.post_with_storage(Some(0));
+    post_to(&b, &a)?;
+    b.router.shutdown().await?;
+    many_unanswered_offers(a).await
 }
 
 #[tokio::test]
@@ -931,7 +932,9 @@ async fn a_connected_but_silent_holder_delays_handing_over_many_sites_only_once(
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let b = Peer::new(&net, &lookup).await;
-    let a = with_board(Peer::new(&net, &lookup).await, &[b.id()], &net, &lookup).await?;
+    let a = Peer::new(&net, &lookup).await;
+    a.service.post_with_storage(Some(0));
+    post_to(&b, &a)?;
     let _conn = a.service.requests.pool.get_or_connect(b.id()).await?;
     let slots = &b.service.requests.streams;
     let _held = slots.acquire_many(slots.available_permits() as u32).await?;
@@ -1038,7 +1041,6 @@ async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new
             assert!(error.contains("dispatcher stopped"), "{error}");
             key
         };
-        starter.service.unreachable.lock().unwrap().insert(a.id());
         starter.service.note_other_version(&b.service);
         let answer = starter.service.crawl_status(&key).await?.text;
         assert!(answer.contains("2 of 2"), "{answer}");

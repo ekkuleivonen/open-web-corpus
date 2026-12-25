@@ -203,7 +203,7 @@ impl Replication {
                 };
                 let bytes = Bytes::from(tokio::fs::read(path).await?);
                 let mut saved = false;
-                for &id in &destination {
+                for id in self.keep.ask_first(Job::Archive, key.as_bytes()) {
                     let result = if id == own {
                         self.save_split(own, &delivery, &bytes, None).await
                     } else {

@@ -28,12 +28,16 @@ impl Replication {
     }
 
     pub(in crate::replication) fn post_for_test(&self) {
+        self.post_with_storage(self.settings.storage_baseline());
+    }
+
+    pub(in crate::replication) fn post_with_storage(&self, disk_bytes: Option<u64>) {
         self.publish(
             now(),
             Contribution {
                 cpu_millicores: Some(1000),
                 memory_bytes: Some(2 << 30),
-                disk_bytes: self.settings.storage_baseline(),
+                disk_bytes,
                 ..Default::default()
             },
             Usage::default(),
@@ -1612,7 +1616,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         board.push(offer);
     }
     let keep = &service.keep;
-    assert_eq!(keep.peers_for_everything().len(), 4);
+    assert_eq!(keep.peers_for_everything().0.len(), 4);
     let laptop = SecretKey::from_bytes(&[2; 32]).public();
     for n in 0..16 {
         let site = format!("site-{n}.test");

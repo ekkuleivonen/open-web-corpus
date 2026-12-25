@@ -1,5 +1,6 @@
 use super::*;
 use crate::replication::{Request, protocol::blocking, reports};
+use owc_ranking::{Job, Purpose};
 use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles, WordCounts};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -76,7 +77,10 @@ impl Replication {
     }
 
     async fn confirmed_empty(&self, key: &str) -> bool {
-        let holders = self.keep.archivers(key);
+        let (holders, unanswered) = self.keep.try_now(Job::Archive, key, Purpose::Read);
+        if !unanswered.is_empty() {
+            return false;
+        }
         for &id in &holders {
             let reply = if id == self.endpoint.id() {
                 Ok(self.empty_segment(key).await)
@@ -401,9 +405,8 @@ impl Replication {
             }
             _ => {
                 self.expire_reports();
-                let mut peers = self.keep.peers_for_everything();
+                let (mut peers, expected) = self.keep.peers_for_everything();
                 ensure!(!peers.is_empty(), "the board names no holder");
-                let expected = peers.len();
                 peers.retain(|id, _| !report.unavailable.contains(id));
                 let candidates = peers.keys().map(|&id| (id, vec![])).collect();
                 let mut replies = self.sql_availability(candidates);
@@ -546,7 +549,10 @@ impl Replication {
                 let key = owc_ranking::segment_key(&site, p);
                 bytes += key.len() + 3;
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
-                remaining.insert(key.clone(), self.keep.indexers(&key).into_iter());
+                remaining.insert(
+                    key.clone(),
+                    self.keep.ask_first(Job::Index, key.as_bytes()).into_iter(),
+                );
             }
         }
         let mut assigned = BTreeMap::<_, BTreeSet<_>>::new();

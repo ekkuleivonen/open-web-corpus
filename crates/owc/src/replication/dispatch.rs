@@ -4,6 +4,7 @@ use super::{Hash, Replication, Reply, Request, dispatcher::Running};
 use anyhow::{Context, Result, ensure};
 use iroh::{EndpointId, Signature};
 use owc_crawl::frontier::Tally;
+use owc_ranking::{Job, Purpose};
 use owc_store::{EndNote, SavedCrawl};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -298,13 +299,14 @@ impl Replication {
         &self,
         site: &str,
         bytes: u64,
-    ) -> Result<(Vec<EndpointId>, usize)> {
+    ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
         let ranks = self.keep.dispatchers(site);
-        let rank = ranks
+        let order = self.keep.ask_first(Job::Dispatch, site.as_bytes());
+        let rank = order
             .iter()
             .position(|id| *id == self.endpoint.id())
             .context("not a dispatcher")?;
-        for &id in &ranks[..rank] {
+        for &id in &order[..rank] {
             ensure!(
                 !matches!(
                     self.dispatch_request(id, Message::Available(site.into(), bytes))
@@ -314,7 +316,8 @@ impl Replication {
                 "higher dispatcher available"
             );
         }
-        Ok((ranks, rank))
+        ensure!(self.keep.dispatchers(site) == ranks, RankingChanged);
+        Ok((ranks, order[rank + 1..].to_vec()))
     }
 
     pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
@@ -365,7 +368,12 @@ impl Replication {
         let saved = self.commit_dispatch(state, ranks).await?;
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
-        for &id in ranks.iter().take_while(|&&id| id != self.endpoint.id()) {
+        for id in self
+            .keep
+            .ask_first(Job::Dispatch, site.as_bytes())
+            .into_iter()
+            .take_while(|&id| id != self.endpoint.id())
+        {
             if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {
                 break;
             }
@@ -403,7 +411,8 @@ impl Replication {
         let mut answered = 0;
         let mut notes = Vec::new();
         let ranks = self.keep.dispatchers(site);
-        for &id in &ranks {
+        let (ask, _) = self.keep.try_now(Job::Dispatch, site, Purpose::Read);
+        for id in ask {
             if let Ok(reply) = self.fetch_dispatch(id, site, name).await {
                 answered += 1;
                 if let Some(state) = reply {
@@ -442,7 +451,7 @@ impl Replication {
         let size = tokio::fs::metadata(store::path(&self.dir, site, name))
             .await
             .map_or(1, |info| info.len());
-        let (ranks, rank) = self.dispatch_job(site, size).await?;
+        let (ranks, later) = self.dispatch_job(site, size).await?;
         let Some(running) = self.claim(site, name) else {
             return Ok(None);
         };
@@ -451,7 +460,7 @@ impl Replication {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        for &id in &ranks[rank + 1..] {
+        for id in later {
             if self.dispatch_running(id, site, name).await {
                 return Ok(None);
             }
@@ -521,8 +530,9 @@ impl Replication {
                 return Ok(());
             }
             let path = store::path(&self.dir, site, name);
-            let mut confirmed = true;
-            for &id in &ranks {
+            let (ask, unanswered) = self.keep.try_now(Job::Dispatch, site, Purpose::Handover);
+            let mut confirmed = unanswered.is_empty() && ask == ranks;
+            for id in ask {
                 confirmed &= match self.fetch_dispatch(id, site, name).await {
                     Ok(Some(copy)) if copy == state || copy.supersedes(&state, &ranks) => true,
                     Ok(Some(copy))

@@ -411,7 +411,6 @@ impl Replication {
         &self,
         peer: EndpointAddr,
         deadline: Instant,
-        mut remember_failure: bool,
     ) -> Result<ConnectionRef> {
         let id = peer.id;
         let counter = self.report_counter(id);
@@ -422,7 +421,6 @@ impl Replication {
             let opening = timeout_at(deadline, self.requests.pool.get_or_connect(id)).await;
             match &opening {
                 Ok(Err(PoolConnectError::TooManyPendingConnections { .. })) => {
-                    remember_failure = false;
                     timeout_at(deadline, retry_opening(&mut backoff)).await?;
                     continue;
                 }
@@ -432,9 +430,6 @@ impl Replication {
                     refreshed = true;
                     continue;
                 }
-                Ok(Ok(_)) if refreshed => {
-                    self.unreachable.lock().unwrap().remove(&id);
-                }
                 Ok(Err(PoolConnectError::ConnectError { source, .. }))
                     if matches!(
                         source.as_ref(),
@@ -442,18 +437,11 @@ impl Replication {
                             source: ConnectWithOptsError::NoAddress { .. },
                             ..
                         }
-                    ) =>
+                    ) && !refreshed
+                        && self.requests.hints.get_endpoint_info(id).is_some() =>
                 {
-                    if !refreshed && self.requests.hints.get_endpoint_info(id).is_some() {
-                        refreshed = true;
-                        continue;
-                    }
-                }
-                Err(_)
-                | Ok(Err(
-                    PoolConnectError::ConnectError { .. } | PoolConnectError::Timeout { .. },
-                )) if remember_failure => {
-                    self.unreachable.lock().unwrap().insert(id);
+                    refreshed = true;
+                    continue;
                 }
                 _ => (),
             }
@@ -477,42 +465,17 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
-        let fleet = matches!(
+        #[cfg(test)]
+        if matches!(
             request,
             Request::CheckFleetUpdates(..) | Request::FleetUpdates(..)
-        );
-        #[cfg(test)]
-        if fleet {
+        ) {
             self.requests
                 .fleet_attempts
                 .fetch_add(1, super::Ordering::Relaxed);
         }
-        let discovery = fleet
-            || matches!(
-                request,
-                Request::Dispatch(_)
-                    | Request::Segments(..)
-                    | Request::CanAnswer(_)
-                    | Request::CountWords(_)
-                    | Request::EmptySegment(_)
-                    | Request::AdmitGossip
-                    | Request::ConfirmGossip(..)
-                    | Request::BoardDigest
-                    | Request::CompareBoard(..)
-                    | Request::PeerReports(..)
-            );
-        ensure!(
-            discovery || !self.unreachable.lock().unwrap().contains(&id),
-            "peer unreachable this round"
-        );
         let deadline = Instant::now() + HANDSHAKE;
-        let conn = self
-            .request_connection(
-                peer,
-                deadline,
-                !discovery && !matches!(request, Request::Recommend),
-            )
-            .await?;
+        let conn = self.request_connection(peer, deadline).await?;
         let mut rx = timeout_at(deadline, async {
             let (mut tx, rx) = conn.open_bi().await?;
             ensure!(!self.fleets.removed(id), "removed peer ID");
@@ -548,9 +511,7 @@ impl Replication {
                 super::Ordering::Relaxed,
             );
         }
-        let reply = request.decode_reply(&bytes)?;
-        self.silent_archivers.lock().unwrap().remove(&id);
-        Ok(reply)
+        request.decode_reply(&bytes)
     }
 
     pub(super) async fn wait_for_answer<T>(
@@ -664,7 +625,7 @@ impl Replication {
         } else {
             None
         };
-        timeout(HANDSHAKE, async {
+        self.wait_for_answer(peer.id, HANDSHAKE, async {
             ensure!(!self.fleets.removed(peer.id), "removed peer ID");
             let id = peer.id;
             let conn = match self.endpoint.connect(peer, ALPN).await {

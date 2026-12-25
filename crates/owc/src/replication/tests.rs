@@ -18,6 +18,27 @@ struct Peer {
     dir: TempDir,
 }
 
+fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
+    peer.service.post_for_test();
+    share_report(peer, reader)
+}
+
+fn share_report(peer: &Peer, reader: &Peer) -> Result<()> {
+    reader
+        .service
+        .fleets
+        .admit(peer.id(), peer.service.fleets.own)?;
+    reader
+        .service
+        .neighbours
+        .lock()
+        .unwrap()
+        .connected(peer.id());
+    reader
+        .service
+        .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())
+}
+
 async fn with_board(
     peer: Peer,
     board: &[EndpointId],

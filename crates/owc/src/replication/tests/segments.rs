@@ -500,6 +500,10 @@ async fn a_question_never_takes_a_site_as_whole_when_nobody_who_answers_knows_it
     for peer in [&first, &second, &third, &other] {
         peer.service.keep.refresh(board.clone());
     }
+    third.service.post_with_storage(Some(0));
+    for peer in [&first, &second, &other] {
+        post_to(peer, &third)?;
+    }
     page(&stores[2], SITE)?;
     assert_eq!(third.service.segment_count_to_read(SITE).await?, 4);
     for store in &stores[1..] {
@@ -586,7 +590,7 @@ async fn peers_that_join_and_take_every_archive_place_do_not_hide_a_saved_count(
 }
 
 #[tokio::test]
-async fn a_question_asks_an_archiver_again_once_it_has_answered_anything() -> Result<()> {
+async fn a_question_asks_an_archiver_again_when_it_posts_a_new_report() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [a, b, c, d] = ranked(&net, &lookup).await;
@@ -598,12 +602,15 @@ async fn a_question_asks_an_archiver_again_once_it_has_answered_anything() -> Re
     for peer in [&c, &d] {
         peer.service.keep.refresh(offers(&ids));
     }
+    d.service.post_for_test();
+    post_to(&a, &d)?;
+    post_to(&c, &d)?;
     let _stores = [c.attach()?, d.attach()?];
     a.router.shutdown().await?;
     assert!(d.service.segment_count_to_read(SITE).await.is_err());
     let a = with_board(a, &ids, &net, &lookup).await?;
     let _store = a.attach()?;
-    assert_eq!(d.service.segment_count(SITE).await?, 4);
+    post_to(&a, &d)?;
     assert_eq!(d.service.segment_count_to_read(SITE).await?, 4);
     Ok(())
 }

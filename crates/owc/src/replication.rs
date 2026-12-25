@@ -31,7 +31,9 @@ use std::sync::{
 
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
-use iroh::{Endpoint, EndpointAddr, EndpointId};
+#[cfg(test)]
+use iroh::EndpointId;
+use iroh::{Endpoint, EndpointAddr};
 use iroh_blobs::{Hash, store::fs::FsStore};
 use owc_crawl::CrawlStore;
 use serde::{Deserialize, Serialize};
@@ -88,8 +90,6 @@ pub(crate) struct Replication {
     browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
-    unreachable: Mutex<BTreeSet<EndpointId>>,
-    silent_archivers: Mutex<BTreeMap<EndpointId, tokio::time::Instant>>,
     checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
@@ -208,8 +208,6 @@ impl Replication {
                 .bootstrap
                 .as_ref()
                 .map(|ticket| ticket.endpoint_addr().clone()),
-            unreachable: Mutex::default(),
-            silent_archivers: Mutex::default(),
             checked: Mutex::default(),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             used: Arc::new(AtomicU64::new(used)),

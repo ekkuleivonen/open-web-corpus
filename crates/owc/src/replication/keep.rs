@@ -16,7 +16,9 @@ use iroh::{
     endpoint::{Connection, SendStream},
 };
 use iroh_blobs::Hash;
-use owc_ranking::{Job, Offer, ranking_for, segment_key, segment_of_address, split_segment_key};
+use owc_ranking::{
+    Job, Offer, Purpose, ranked_offers, segment_key, segment_of_address, split_segment_key,
+};
 use owc_store::{ArchiveChunk, SignedCapture};
 pub(super) use split::Delivery;
 use std::{
@@ -53,13 +55,23 @@ pub(super) fn holders(view: &View, site: &str) -> Vec<EndpointId> {
 }
 
 fn ranks(board: &[Offer<String>], job: Job, site: &str) -> Vec<EndpointId> {
-    first_three(&ranking_for(board, job, site.as_bytes()))
+    ids(order(board, job, site.as_bytes()))
 }
 
-fn first_three(order: &[impl AsRef<str> + Clone]) -> Vec<EndpointId> {
-    owc_ranking::choose(order, |taken| taken.len() >= 3, |_| true)
+const HOLDERS: usize = 3;
+
+fn order<'a>(board: &'a [Offer<String>], job: Job, key: &[u8]) -> Vec<&'a Offer<String>> {
+    let mut ranked = ranked_offers(board, job, key);
+    if job != Job::Fetch {
+        ranked.truncate(HOLDERS);
+    }
+    ranked
+}
+
+fn ids(order: Vec<&Offer<String>>) -> Vec<EndpointId> {
+    order
         .into_iter()
-        .map(|id| id.as_ref().parse().unwrap())
+        .map(|offer| offer.id.parse().unwrap())
         .collect()
 }
 
@@ -230,7 +242,6 @@ pub(super) struct Keep {
     announcements: Arc<Announcements>,
     unconfirmed: Mutex<BTreeSet<(EndpointId, String)>>,
     warned: Mutex<BTreeSet<(EndpointId, String)>>,
-    unanswered: Mutex<BTreeMap<EndpointId, Instant>>,
     send: mpsc::Sender<Pending>,
     receive: Mutex<Option<mpsc::Receiver<Pending>>>,
 }
@@ -244,11 +255,33 @@ impl Keep {
         self.holders_for(Job::Archive, site)
     }
 
-    pub(super) fn archive_ranking(&self, site: &str) -> Vec<EndpointId> {
-        ranking_for(&self.view.borrow().board, Job::Archive, site.as_bytes())
-            .into_iter()
-            .map(|id| id.parse().unwrap())
-            .collect()
+    pub(super) fn ask_first(&self, job: Job, key: &[u8]) -> Vec<EndpointId> {
+        let view = self.view.borrow();
+        let order = order(&view.board, job, key);
+        ids(owc_ranking::ask_first(order))
+    }
+
+    pub(super) fn try_now(
+        &self,
+        job: Job,
+        site: &str,
+        purpose: Purpose,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        let view = self.view.borrow();
+        let order = order(&view.board, job, site.as_bytes());
+        let now = owc_ranking::try_now(order, purpose);
+        (ids(now.ask), ids(now.unanswered))
+    }
+
+    pub(super) fn read_archivers(&self, site: &str) -> [(Vec<EndpointId>, Vec<EndpointId>); 2] {
+        let view = self.view.borrow();
+        let mut order = ranked_offers(&view.board, Job::Archive, site.as_bytes());
+        order.truncate(2 * HOLDERS);
+        let displaced = order.split_off(order.len().min(HOLDERS));
+        [order, displaced].map(|peers| {
+            let now = owc_ranking::try_now(peers, Purpose::Read);
+            (ids(now.ask), ids(now.unanswered))
+        })
     }
 
     pub(super) fn indexers(&self, site: &str) -> Vec<EndpointId> {
@@ -260,10 +293,7 @@ impl Keep {
     }
 
     pub(super) fn fetch_ranking(&self, key: &[u8]) -> Vec<EndpointId> {
-        ranking_for(&self.view.borrow().board, Job::Fetch, key)
-            .into_iter()
-            .map(|id| id.parse().unwrap())
-            .collect()
+        self.ask_first(Job::Fetch, key)
     }
 }
 
@@ -300,7 +330,6 @@ impl Keep {
             announcements: Arc::default(),
             unconfirmed: Mutex::default(),
             warned: Mutex::default(),
-            unanswered: Mutex::default(),
             send,
             receive: Mutex::new(Some(receive)),
         }
@@ -325,14 +354,17 @@ impl Keep {
             .any(|offer| offer.weight(Job::Index) > 0)
     }
 
-    pub(super) fn peers_for_everything(&self) -> BTreeMap<EndpointId, u64> {
-        owc_ranking::peers_for_everything(&owc_ranking::weighted_peers(
-            &self.view.borrow().board,
-            Job::Index,
-        ))
-        .into_iter()
-        .map(|peer| (peer.id.parse().unwrap(), peer.weight))
-        .collect()
+    pub(super) fn peers_for_everything(&self) -> (BTreeMap<EndpointId, u64>, usize) {
+        let view = self.view.borrow();
+        let peers = owc_ranking::peers_for_everything(&view.board, Job::Index);
+        let expected = peers.len();
+        let now = owc_ranking::try_now(peers, Purpose::Read);
+        let weights = now
+            .ask
+            .into_iter()
+            .map(|p| (p.id.parse().unwrap(), p.weight(Job::Index)))
+            .collect();
+        (weights, expected)
     }
 
     pub(super) fn pace(
@@ -502,31 +534,22 @@ impl Keep {
         let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
         let _place = peer.requests.place(id, Place::Offer).await;
         let reply = async {
-            let opened = async {
-                let _turn = if handover {
-                    Some(peer.requests.place(id, Place::Handover).await)
-                } else {
-                    None
-                };
-                ensure!(
-                    !handover || !self.unanswered(id),
-                    "holder did not answer another offer"
-                );
-                let opened = peer.frontier_request(peer.address(id).await, request).await;
-                if handover && opened.is_err() {
-                    self.unanswered.lock().unwrap().insert(id, Instant::now());
-                }
-                opened
+            let _turn = if handover {
+                Some(peer.requests.place(id, Place::Handover).await)
+            } else {
+                None
             };
-            let (_conn, mut rx) = opened.await?;
+            if handover {
+                let (ask, _) = self.try_now(Job::Archive, site, Purpose::Handover);
+                ensure!(ask.contains(&id), "holder has not answered");
+            }
+            let (_conn, mut rx) = peer
+                .frontier_request(peer.address(id).await, request)
+                .await?;
             let mut answer = [0];
-            timeout(HANDSHAKE, rx.read_exact(&mut answer))
-                .await
-                .inspect_err(|_| {
-                    if handover {
-                        self.unanswered.lock().unwrap().insert(id, Instant::now());
-                    }
-                })??;
+            peer.wait_for_answer(id, HANDSHAKE, rx.read_exact(&mut answer))
+                .await??;
+            drop(_turn);
             ensure!(answer[0] != 0, "holder refused offer");
             timeout(TRANSFER, rx.read_to_end(0)).await??;
             Ok::<_, anyhow::Error>(())
@@ -551,12 +574,6 @@ impl Keep {
             );
         }
         reply
-    }
-
-    fn unanswered(&self, id: EndpointId) -> bool {
-        let mut unanswered = self.unanswered.lock().unwrap();
-        unanswered.retain(|_, failed| failed.elapsed() < HANDSHAKE);
-        unanswered.contains_key(&id)
     }
 
     async fn repeat_offer(&self, peer: &Replication, id: Option<EndpointId>, site: &str) {
@@ -867,8 +884,6 @@ impl Keep {
                 _=peer.changed.notified()=>{
                     let current:BTreeSet<_>=peer.neighbours.lock().unwrap().ids().collect();
                     for id in current.difference(&connected) {
-                        self.unanswered.lock().unwrap().remove(id);
-                        peer.silent_archivers.lock().unwrap().remove(id);
                         self.dispatch_changed.notify_one();
                         work.push(self.reconcile(peer,Some(*id)));
                     }
@@ -880,7 +895,7 @@ impl Keep {
 
     pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
-        let ranks = self.archivers(site);
+        let ranks = self.ask_first(Job::Archive, site.as_bytes());
         if !ranks.contains(&own) {
             return;
         }

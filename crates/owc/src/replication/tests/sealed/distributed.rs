@@ -198,23 +198,6 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     Ok(())
 }
 
-fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
-    peer.service.post_for_test();
-    reader
-        .service
-        .fleets
-        .admit(peer.id(), peer.service.fleets.own)?;
-    reader
-        .service
-        .neighbours
-        .lock()
-        .unwrap()
-        .connected(peer.id());
-    reader
-        .service
-        .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())
-}
-
 #[tokio::test]
 async fn only_silence_counts_even_when_a_peer_refuses_work_or_runs_another_version() -> Result<()> {
     let net = Network::new(None).unwrap();

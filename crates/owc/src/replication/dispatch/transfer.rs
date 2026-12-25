@@ -119,8 +119,9 @@ impl Replication {
         path: &Path,
         id: EndpointId,
     ) -> Result<Reply> {
-        let (_conn, mut tx, mut rx) =
-            timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
+        let (_conn, mut tx, mut rx) = self
+            .wait_for_answer(id, HANDSHAKE, self.frontier_stream(self.address(id).await))
+            .await??;
         timeout(TRANSFER, async {
             header(
                 &mut tx,
@@ -136,7 +137,9 @@ impl Replication {
             }
             send_file(&mut tx, file).await?;
             Ok(serde_json::from_slice(
-                &timeout(HANDSHAKE * 2, rx.read_to_end(MAX_METADATA)).await??,
+                &self
+                    .wait_for_answer(id, HANDSHAKE * 2, rx.read_to_end(MAX_METADATA))
+                    .await??,
             )?)
         })
         .await?
@@ -149,8 +152,9 @@ impl Replication {
         name: &str,
     ) -> Result<Option<(Crawl, store::Staged)>> {
         timeout(TRANSFER, async {
-            let (_conn, mut tx, mut rx) =
-                timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
+            let (_conn, mut tx, mut rx) = self
+                .wait_for_answer(id, HANDSHAKE, self.frontier_stream(self.address(id).await))
+                .await??;
             header(
                 &mut tx,
                 self.requests.version(),
@@ -158,7 +162,9 @@ impl Replication {
             )
             .await?;
             tx.finish()?;
-            let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
+            let size = self
+                .wait_for_answer(id, HANDSHAKE, rx.read_u64_le())
+                .await??;
             if size == 0 {
                 ensure!(rx.read_to_end(0).await?.is_empty());
                 return Ok(None);

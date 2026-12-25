@@ -219,7 +219,6 @@ async fn a_full_set_of_pending_dials_delays_only_new_connections() -> Result<()>
         timeout(Duration::from_secs(2), cold).await??,
         Reply::Busy
     ));
-    assert!(!a.service.unreachable.lock().unwrap().contains(&c.id()));
     Ok(())
 }
 

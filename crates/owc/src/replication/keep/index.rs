@@ -2,7 +2,7 @@ use super::*;
 
 impl View {
     pub(in crate::replication) fn indexes(&self, site: &str) -> Vec<EndpointId> {
-        first_three(&ranking_for(&self.board, Job::Index, site.as_bytes()))
+        ranks(&self.board, Job::Index, site)
     }
 
     pub(super) fn index_source(&self, site: &str, from: EndpointId, to: EndpointId) -> bool {
@@ -269,17 +269,24 @@ impl Keep {
         site: &str,
         failed: Option<EndpointId>,
     ) {
-        let indexes = self.indexers(site);
-        let Some(rank) = indexes.iter().position(|id| *id == peer.endpoint.id()) else {
-            return;
+        let sources = {
+            let view = self.view.borrow();
+            let indexes = order(&view.board, Job::Index, site.as_bytes());
+            let own = peer.endpoint.id().to_string();
+            let Some(rank) = indexes.iter().position(|p| p.id == own) else {
+                return;
+            };
+            let earlier = &indexes[..rank];
+            let archives = order(&view.board, Job::Archive, site.as_bytes());
+            let sources = earlier
+                .iter()
+                .rev()
+                .copied()
+                .chain(archives.into_iter().filter(|p| !earlier.contains(p)))
+                .collect();
+            ids(owc_ranking::ask_first(sources))
         };
-        let earlier = &indexes[..rank];
-        let archives = self.archivers(site);
-        for &id in earlier
-            .iter()
-            .rev()
-            .chain(archives.iter().filter(|id| !earlier.contains(id)))
-        {
+        for id in sources {
             if Some(id) != failed
                 && timeout(TRANSFER, peer.follow(site, id, false))
                     .await

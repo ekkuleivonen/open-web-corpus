@@ -225,7 +225,10 @@ impl Replication {
     async fn route_crawl(&self, crawl: &Crawl, progress: &mut Progress<'_>) -> Result<Report> {
         let name = crawl.site()?;
         let mut last = anyhow::anyhow!("no dispatcher for {name}");
-        for dispatcher in self.keep.dispatchers(&name) {
+        for dispatcher in self
+            .keep
+            .ask_first(owc_ranking::Job::Dispatch, name.as_bytes())
+        {
             let mut accepted = false;
             let result = if dispatcher == self.endpoint.id() {
                 self.dispatch(crawl, progress, &mut accepted).await
@@ -607,7 +610,11 @@ impl Replication {
                 loop {
                     let ranks = self.keep.dispatchers(&name);
                     let leads = !lending.stopped()
-                        && (ranks.first() == Some(&self.endpoint.id())
+                        && (self
+                            .keep
+                            .ask_first(owc_ranking::Job::Dispatch, name.as_bytes())
+                            .first()
+                            == Some(&self.endpoint.id())
                             || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
                     if !leads && (!lending.all_returned() || (full && !done)) {
                         lending.stopped.store(true, Ordering::Relaxed);
@@ -673,9 +680,7 @@ impl Replication {
                     biased;
                     _ = tokio::time::sleep_until(flush), if !lending.stopped() => continue,
                     _ = board.changed(), if !lending.stopped() => {
-                        if !self.keep.dispatchers(&name).contains(&self.endpoint.id()) {
-                            flush = Instant::now();
-                        }
+                        flush = Instant::now();
                         continue;
                     }
                     _ = changes.changed(), if pending.is_empty() => continue,
@@ -804,12 +809,15 @@ impl Replication {
                     }
                     Fetcher::Own(limit)
                 } else {
+                    let mut counter = None;
                     let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
                         let place = self.requests.place(id, Place::Borrow).await;
+                        counter = self.report_counter(id);
                         let (conn, tx, rx) = self.frontier_stream(self.address(id).await).await?;
                         anyhow::Ok(Fetcher::Peer(place, conn, tx, rx))
                     })
-                    .await;
+                    .await
+                    .inspect_err(|_| self.no_answer(id, counter));
                     match opened.unwrap_or_else(|e| Err(e.into())) {
                         Ok(fetcher) => fetcher,
                         Err(e) => {
@@ -881,8 +889,10 @@ impl Replication {
                             }
                             anyhow::Ok(reply)
                         };
+                        let counter = self.report_counter(id);
                         match timeout_at(until, loan)
                             .await
+                            .inspect_err(|_| self.no_answer(id, counter))
                             .unwrap_or_else(|e| Err(e.into()))
                         {
                             Ok(LoanReply::Done(page, outcome)) => Ok((*page, outcome)),

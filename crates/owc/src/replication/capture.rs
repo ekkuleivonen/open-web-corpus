@@ -80,8 +80,14 @@ impl Replication {
         'route: for _ in 0..=8 {
             let segment = segment_of_address(&capture.record().url, count);
             let key = segment_key(&site, segment);
-            for id in self.keep.archivers(&key) {
-                match timeout(HANDSHAKE * 5, self.send_capture(id, capture, count)).await {
+            for id in self
+                .keep
+                .ask_first(owc_ranking::Job::Archive, key.as_bytes())
+            {
+                match self
+                    .wait_for_answer(id, HANDSHAKE * 5, self.send_capture(id, capture, count))
+                    .await
+                {
                     Ok(Ok(Receipt::Saved(copies))) => return Ok((id, count, copies)),
                     Ok(Ok(Receipt::WrongSegment(actual)))
                         if is_valid_segment_count(actual) && actual > count =>
