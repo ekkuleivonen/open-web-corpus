@@ -18,7 +18,7 @@
 
 **Site clock** — The newest date the dispatcher uses for a site. It keeps that date across a small backward correction and ignores any date more than five minutes ahead of the computer’s clock, including one in a saved checkpoint.
 
-**Clock difference** — How many seconds this computer is ahead of the web’s time, negative if it is behind. The browser reads the check page’s HTTP Date plus its Age in seconds, if present. Two pages must agree before a clock difference locks the peer.
+**Clock difference** — How many seconds this computer is ahead of the web’s time, negative if it is behind. The browser reads the check page’s HTTP Date plus its Age in seconds, if present. Two pages on different hosts after any redirects must agree before a clock difference locks the peer.
 
 **Peer ID** — The public key of one peer. Each new peer gets a separate private key, the **peer key**.
 
