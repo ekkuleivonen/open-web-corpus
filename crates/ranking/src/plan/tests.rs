@@ -197,13 +197,44 @@ fn a_slow_disk_gets_far_fewer_tables_and_more_of_the_archive() {
 }
 
 #[test]
-fn a_slow_disk_counts_only_when_tables_are_shared_within_a_step() {
-    let mut offers = family();
-    let before = [0, 240].map(|total| planned(&offers[..3], total));
-    offers[0].slow_disk = true;
-    assert_eq!([0, 240].map(|total| planned(&offers[..3], total)), before);
-    let plan = planned(&offers, 262);
-    assert_eq!(plan[0][1].0, FULL_COPY);
+fn among_full_copies_a_slow_disk_answers_seldom_and_keeps_the_same_data() {
+    for (count, total) in [(2, 0), (3, 0), (3, 240), (8, 0)] {
+        let board = |slow_disk| {
+            let mut offers = [0; 8].map(|_| peer("", 1000, 4, 8, 1));
+            for (offer, id) in offers
+                .iter_mut()
+                .zip(["a", "b", "c", "d", "e", "f", "g", "h"])
+            {
+                offer.id = id;
+                offer.fleet = id;
+                offer.total_step = Some(total);
+                offer.reliability_step = Some(if id < "d" { 3 } else { 1 });
+            }
+            offers[0].slow_disk = slow_disk;
+            Board::from(offers[..count].to_vec())
+        };
+        let (before, after) = (board(false), board(true));
+        assert_eq!(after.plan.weights[0][1].0, FULL_COPY);
+        let mut first = [0; 2];
+        for site in 0..2000 {
+            let key = format!("site-{site}.test");
+            let order = |board, job| ranking_for(board, job, key.as_bytes());
+            assert_eq!(order(&before, Job::Archive), order(&after, Job::Archive));
+            let orders = [&before, &after].map(|board| order(board, Job::Index));
+            let holders = orders.each_ref().map(|order| {
+                let mut holders = order[..count.min(3)].to_vec();
+                holders.sort_unstable();
+                holders
+            });
+            assert_eq!(holders[0], holders[1]);
+            for (first, order) in first.iter_mut().zip(&orders) {
+                *first += usize::from(order[0] == "a");
+            }
+        }
+        let full = count.min(3);
+        assert!(first[0].abs_diff(2000 / full) < 100, "{first:?}");
+        assert!(first[1].abs_diff(2000 / (8 * full - 7)) < 60, "{first:?}");
+    }
 }
 
 #[test]
