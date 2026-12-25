@@ -850,10 +850,7 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
     assert!(here(&b).await.is_err());
     assert!(b.service.pass_dispatch(SITE, &file, c.id()).await.is_err());
     assert_eq!(here(&c).await?, None);
-    assert_eq!(
-        c.service.dispatch_status(SITE, NAME).await?,
-        here(&a).await?
-    );
+    assert!(c.service.dispatch_status(SITE, NAME).await.is_err());
     Ok(())
 }
 
@@ -1403,5 +1400,58 @@ async fn a_crawl_list_reservation_allows_another_count_to_grow_a_digit() -> Resu
     let saved: Vec<serde_json::Value> = disk::read(&a.dir.path().join("crawls.json"))?;
     assert_eq!(saved.len(), 2);
     assert!(saved.iter().any(|s| s["tally"]["captured"] == 10));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_failed_read_must_not_hide_a_newer_checkpoint_at_takeover() -> Result<()> {
+    let (_, _, [first, second, _third]) = ranked().await?;
+    let mut state = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
+    first.service.repair_dispatch(SITE, NAME, false).await?;
+    state.checkpoint = progress();
+    let latest = second
+        .service
+        .commit_dispatch(&state, &second.service.keep.dispatchers(SITE))
+        .await?;
+    let path = second
+        .dir
+        .path()
+        .join("dispatch")
+        .read_dir()?
+        .next()
+        .unwrap()?
+        .path();
+    let saved = fs::read(&path)?;
+    fs::write(&path, b"{")?;
+    assert!(resume(&first).await.is_err());
+    fs::write(path, saved)?;
+    assert_eq!(resume(&first).await?, Some(latest));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_silent_dispatcher_does_not_stop_takeover() -> Result<()> {
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&Network::new(None).unwrap(), &lookup).await;
+    let silent = loop {
+        let id = SecretKey::generate().public();
+        peer.service.keep.refresh(offers(&[peer.id(), id]));
+        if peer.service.keep.dispatchers(SITE)[0] == peer.id() {
+            break id;
+        }
+    };
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let saved = peer
+        .service
+        .save_dispatch(&peer.service.new_dispatch(crawl()))
+        .await?;
+    assert_eq!(
+        timeout(protocol::HANDSHAKE * 2, resume(&peer)).await??,
+        Some(saved)
+    );
     Ok(())
 }

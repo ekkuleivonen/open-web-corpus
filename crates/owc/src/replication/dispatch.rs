@@ -462,9 +462,14 @@ impl Replication {
         let replies =
             futures::future::join_all(ranks.iter().map(|&id| self.fetch_dispatch(id, site, name)))
                 .await;
-        for reply in replies.into_iter().flatten() {
+        for reply in replies {
+            if let Err(error) = &reply
+                && error.is::<super::protocol::NoAnswer>()
+            {
+                continue;
+            }
             answered += 1;
-            if let Some((state, _)) = reply {
+            if let Some((state, _)) = reply? {
                 if let Some(old) = &found {
                     ensure!(
                         old.crawl == state.crawl

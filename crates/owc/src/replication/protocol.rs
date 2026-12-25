@@ -22,6 +22,15 @@ use tokio::{
 use super::{Replication, fleet::Fleets, routes};
 
 pub(crate) const ALPN: &[u8] = b"owc/archive/3";
+#[derive(Debug)]
+pub(super) struct NoAnswer;
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no answer")
+    }
+}
+
 pub(super) const MAX_METADATA: usize = 512 << 10;
 pub(super) const HANDSHAKE: Duration = Duration::from_secs(5);
 #[cfg(not(test))]
@@ -525,14 +534,17 @@ impl Replication {
         tx: &SendStream,
         limit: Duration,
         answer: impl Future<Output = T>,
-    ) -> Result<T, tokio::time::error::Elapsed> {
+    ) -> Result<T> {
         let id = conn.remote_id();
         let counter = self.renewal_number(id);
         let received = conn.stats().udp_rx.datagrams;
-        timeout(limit, answer).await.inspect_err(|_| {
+        timeout(limit, answer).await.map_err(|error| {
             if tx.stopped().now_or_never().is_none() && conn.stats().udp_rx.datagrams == received {
                 self.no_answer(id, counter);
                 conn.close(0u8.into(), b"no answer");
+                anyhow::Error::from(error).context(NoAnswer)
+            } else {
+                error.into()
             }
         })
     }
@@ -552,11 +564,13 @@ impl Replication {
             let counter = self.renewal_number(id);
             let conn = match timeout_at(deadline, self.requests.pool.get_or_connect(id))
                 .await
-                .inspect_err(|_| self.no_answer(id, counter))?
-            {
+                .map_err(|error| {
+                    self.no_answer(id, counter);
+                    anyhow::Error::from(error).context(NoAnswer)
+                })? {
                 Err(error @ PoolConnectError::Timeout { .. }) => {
                     self.no_answer(id, counter);
-                    return Err(error.into());
+                    return Err(anyhow::Error::from(error).context(NoAnswer));
                 }
                 Err(
                     PoolConnectError::TooManyPendingConnections { .. }
