@@ -1369,8 +1369,15 @@ impl Discovery {
         let mut clock = (replication.report_time().seconds, Instant::now());
         let mut check_data = tokio::time::Instant::now();
         let mut holds = None;
+        let mut forgot = false;
         loop {
-            let at = replication.report_time().seconds;
+            let time = replication.report_time();
+            let at = time.seconds;
+            if time.confirmed && !forgot {
+                forgot = true;
+                let peer = replication.clone();
+                let _ = tokio::task::spawn_blocking(move || peer.archive_sketch()).await;
+            }
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());

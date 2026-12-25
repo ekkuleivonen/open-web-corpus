@@ -2672,3 +2672,36 @@ async fn a_peer_that_returns_with_a_lower_step_posts_it_once_at_once() -> Result
         result = tokio::time::timeout(Duration::from_secs(20), changes) => result?,
     }
 }
+
+#[tokio::test]
+async fn a_peer_forgets_old_segments_once_its_clock_is_checked_without_a_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let file = dir.path().join(HELD);
+    let left = now() - FRESH - 10;
+    let held = format!(r#"[{{}},{{"gone.com":[1000,{left}]}}]"#);
+    std::fs::write(&file, held)?;
+    let remembers = || std::fs::read_to_string(&file).unwrap().contains("gone.com");
+    let posts = || service.peer_reports.lock().unwrap().posts;
+    let reporting = local.reporting();
+    let changes = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let before = posts();
+        assert!(remembers());
+        service.clock.lock().unwrap().checked(0);
+        wait(|| !remembers()).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(posts(), before);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(30), changes) => result?,
+    }
+}
