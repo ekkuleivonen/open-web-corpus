@@ -2031,3 +2031,49 @@ async fn dispatch_state_survives_an_unavailable_archive() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn readiness_uses_one_indexer_and_keeps_the_last_count_when_neither_answers() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = [
+        Peer::new(&net, &lookup).await,
+        Peer::new(&net, &lookup).await,
+    ];
+    let board = offers(&peers.each_ref().map(Peer::id));
+    for p in &peers {
+        p.service.keep.refresh(board.clone());
+    }
+    let site = "example.com";
+    let ranks = peers[0].service.keep.indexers(site);
+    peers.sort_by_key(|p| p.id() != ranks[0]);
+    let [first, second] = &peers;
+    let (one, _rows) = writer(&first.service, None)?;
+    let (two, _more) = writer(&second.service, None)?;
+    let captures = [
+        prepare_capture(&one, TERMS, 11),
+        prepare_capture(&one, "https://example.com/more", 12),
+    ];
+    one.with_store(|s| s.archive_group(&captures[..1]))?;
+    two.with_store(|s| s.archive_group(&captures))?;
+    ready(&first.service, 1).await?;
+    ready(&second.service, 2).await?;
+    let starter = &second.service;
+    let dispatcher = peers
+        .iter()
+        .find(|p| p.id() == starter.keep.dispatchers(site)[0])
+        .unwrap();
+    save_listed(&dispatcher.service, &captures).await?;
+    let key = "example.com/news";
+    starter.start_following(key, &unfinished_crawl()).await?;
+    starter.crawls.disconnected(key);
+    starter.follow_crawl(key).await;
+    assert_eq!(starter.crawls.readiness(key), (1, false));
+    let _busy = first.service.inspections.acquire_many(4).await?;
+    starter.follow_crawl(key).await;
+    assert_eq!(starter.crawls.readiness(key), (2, false));
+    let _also_busy = second.service.inspections.acquire_many(4).await?;
+    starter.follow_crawl(key).await;
+    assert_eq!(starter.crawls.readiness(key), (2, true));
+    Ok(())
+}

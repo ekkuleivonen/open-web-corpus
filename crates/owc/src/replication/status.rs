@@ -164,6 +164,7 @@ impl Replication {
         let own = self.endpoint.id();
         let index = self.keep.indexers(key).contains(&own);
         let archive = self.keep.archivers(key).contains(&own);
+        let available = matches!(self.can_answer(vec![key.into()]), super::Reply::Available(names) if !names.is_empty());
         ensure!(index || archive);
         let segment = Segment::from_key(key);
         let key = key.to_owned();
@@ -171,7 +172,7 @@ impl Replication {
             let _permit = permit;
             let guard = writer.readers().enter();
             let mut data = vec![0; ids.len() + 1];
-            data[0] = u8::from(index && writer.readers().check_rows().is_err());
+            data[0] = u8::from(!available || writer.readers().check_rows().is_err());
             if let Some(snapshot) = writer.with_store(|s| s.segment_snapshot(&segment))? {
                 let ready = if !index {
                     0
@@ -291,6 +292,20 @@ impl Replication {
                 return Ok(answer);
             }
         }
+    }
+
+    pub(super) async fn index_progress(
+        &self,
+        id: EndpointId,
+        key: &str,
+        ids: &[[u8; ID]],
+    ) -> Result<u64> {
+        let bytes = self.holder_progress(id, key, ids).await?;
+        ensure!(bytes[0] == 0);
+        Ok(bytes[1..]
+            .iter()
+            .filter(|flags| **flags & READY != 0)
+            .count() as u64)
     }
 
     pub(crate) async fn crawl_status(&self, key: &str) -> Result<CrawlStatus> {
