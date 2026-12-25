@@ -12,9 +12,9 @@ class FetchOrder(WorldTest):
         self.world.test_settings = settings
         self.world.owc(peer, "peer", "start")
 
-    def crawl(self, peer, pages):
+    def crawl(self, peer, pages, pattern="http://big.test/*"):
         before = len(self.world.requests())
-        printed = self.world.owc(peer, "crawl", "http://big.test/*", "--limit", str(pages))
+        printed = self.world.owc(peer, "crawl", pattern, "--limit", str(pages))
         self.assertEqual(len(self.world.captured(printed)), pages, printed)
         clients = [request["client"].rsplit(":", 1)[0] for request in self.world.requests()[before:]]
         names = {self.world.peer_address(name): name for name in self.world.peers}
@@ -46,11 +46,14 @@ class FetchOrder(WorldTest):
             self.assertEqual([row["peerId"] for row in rows if row["dataCentre"] is None], [ids[home]])
         self.assertIn("# known to be in a data centre", world.owc(home, "board"))
         board = self.board(world.peers)
-        pages = [f"http://big.test/{n}" for n in range(20)]
+        found = sorted(world.expected("http://big.test/about/*"))[:200]
+        draw = self.ranking(home, [{**row, "dataCentre": None} for row in board], found, "fetch")
+        pages = [page for page in found if draw[page][0] == ids[data_centre]][:8]
+        self.assertEqual(len(pages), 8)
         order = self.ranking(home, board, pages, "fetch")
         self.assertEqual({tuple(peers) for peers in order.values()}, {(ids[home], ids[data_centre])})
-
-        self.assertEqual(self.crawl(data_centre, 1), {home: 1})
+        for page in pages:
+            self.assertEqual(self.crawl(data_centre, 1, page), {home: 1}, page)
 
         self.limit(home, cpu_millicores=1000)
         self.wait_for(data_centre, ids[home], "cpuMillicores", 1000)
