@@ -528,8 +528,9 @@ impl Replication {
     ) -> Result<T, tokio::time::error::Elapsed> {
         let id = conn.remote_id();
         let counter = self.renewal_number(id);
+        let received = conn.stats().udp_rx.datagrams;
         timeout(limit, answer).await.inspect_err(|_| {
-            if tx.stopped().now_or_never().is_none() {
+            if tx.stopped().now_or_never().is_none() && conn.stats().udp_rx.datagrams == received {
                 self.no_answer(id, counter);
                 conn.close(0u8.into(), b"no answer");
             }

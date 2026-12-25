@@ -970,6 +970,65 @@ fn sealed_sites(a: &Peer, count: usize) -> Result<(Arc<CrawlStore>, Vec<String>)
 }
 
 #[tokio::test]
+async fn direct_offers_leave_a_place_for_the_handover_that_has_its_turn() {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let id = SecretKey::generate().public();
+    a.service.keep.refresh(offers(&[id]));
+    let requests = &a.service.requests;
+    let _turn = requests.place(id, protocol::Place::Handover).await;
+    let mut direct = std::pin::pin!(futures::future::join_all(
+        (0..routes::FANOUT).map(|_| a.service.keep.offer_sealed(&a.service, id, "example.com"))
+    ));
+    assert!(futures::poll!(&mut direct).is_pending());
+    assert!(futures::poll!(std::pin::pin!(requests.place(id, protocol::Place::Offer))).is_ready());
+}
+
+#[tokio::test]
+async fn a_holder_confirms_again_if_the_board_changes_before_its_offer_finishes() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (source, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    let _replacement = b.attach()?;
+    let keep = &a.service.keep;
+    keep.refresh(offers(&[b.id(), SecretKey::generate().public()]));
+    keep.tell(&a.service, site, false, Some(b.id()), None).await;
+    let mut repeat = std::pin::pin!(keep.repeat_offers(&a.service));
+    tokio::select! {
+        _ = &mut repeat => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, async {
+            while b.service.keep.offers.load(Ordering::Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+        }) => result?,
+    }
+    b.service.keep.refresh(offers(&[b.id()]));
+    timeout(protocol::HANDSHAKE, async {
+        while !keep.confirmed_by(site, b.id()) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    keep.refresh(offers(&[b.id()]));
+    assert!(!keep.confirmed_by(site, b.id()));
+    assert!(source.with_store(|s| s.has_site(site)));
+    keep.tell(&a.service, site, false, None, None).await;
+    tokio::select! {
+        _ = repeat => unreachable!(),
+        result = timeout(protocol::HANDSHAKE, async {
+            while source.with_store(|s| s.has_site(site)) {
+                tokio::task::yield_now().await;
+            }
+        }) => result?,
+    }
+    assert_eq!(b.service.keep.offers.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_busy_first_holder_does_not_delay_handing_over_many_sites_to_the_second() -> Result<()> {
     hand_over_sites(true, routes::MAX_ROOTS + 1).await
 }
