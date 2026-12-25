@@ -12,6 +12,7 @@ pub(crate) struct Settings {
     pub uptime_days: Option<[u8; 30]>,
     pub data_centre: bool,
     pub connection: Option<owc_control::reports::Connection>,
+    pub slow_disk: Option<bool>,
 }
 
 const RELEASE: Settings = Settings {
@@ -22,6 +23,7 @@ const RELEASE: Settings = Settings {
     uptime_days: None,
     data_centre: false,
     connection: None,
+    slow_disk: None,
 };
 
 impl Default for Settings {

@@ -113,8 +113,8 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     };
     let mut forwarded = batch.pop().unwrap();
     forwarded.verify(network, at, FRESH)?;
-    assert_eq!(forwarded.holds(HOLDS_ARCHIVE), None);
-    assert_eq!(forwarded.holds(HOLDS_INDEX), None);
+    assert_eq!(forwarded.flag(HOLDS_ARCHIVE), None);
+    assert_eq!(forwarded.flag(HOLDS_INDEX), None);
     assert!(forwarded.not_ready().is_empty());
     assert!(!forwarded.data_centre());
     forwarded
@@ -1862,6 +1862,36 @@ async fn newer_fleet_version_only_follows_active_peers_in_own_fleet() -> Result<
 }
 
 #[tokio::test]
+async fn a_report_gives_the_disk_level_only_at_a_renewal() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let posted = || {
+        let ranked = service.keep.board().board[0].slow_disk;
+        (service.network_view().reports[0].slow_disk, ranked)
+    };
+    let level = |slow| {
+        let saved =
+            serde_json::json!({"file_system": 1, "slow": slow, "tested": 1, "disagreed": 0});
+        *service.disk_level.lock().unwrap() = serde_json::from_value(saved).unwrap();
+    };
+    service.post_for_test();
+    assert_eq!(posted(), (None, false));
+    for (slow, before) in [(true, (None, false)), (false, (Some(true), true))] {
+        level(slow);
+        let (at, usage) = (service.report_time().seconds, Usage::default());
+        let mut reports = service.peer_reports.lock().unwrap();
+        let contribution = reports.latest[&service.endpoint.id()].contribution.clone();
+        service.post(&mut reports, at, contribution, usage, Post::Update, None);
+        drop(reports);
+        assert_eq!(posted(), before);
+        service.post_for_test();
+        assert_eq!(posted(), (Some(slow), slow));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_report_gives_the_steady_connection_only_at_a_renewal_and_keeps_the_last_one()
 -> Result<()> {
     use crate::replication::uptime::Uptime;
@@ -1963,6 +1993,7 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     fields.insert(HOLDS_INDEX.into(), "yes".into());
     fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
     fields.insert(DATA_CENTRE.into(), "yes".into());
+    fields.insert(SLOW_DISK.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());
     fields.insert(RELIABILITY_STEP.into(), "3".into());
     fields.insert(TOTAL_STEP.into(), "447".into());
@@ -2280,7 +2311,7 @@ async fn the_first_and_last_archive_and_tables_change_the_report() -> Result<()>
         wait(|| holds("yes", "no")).await;
         service.save_board(false);
         let board: Vec<Signed> = disk::read(&dir.path().join(BOARD))?;
-        assert_eq!(board[0].holds(HOLDS_ARCHIVE), Some(true));
+        assert_eq!(board[0].flag(HOLDS_ARCHIVE), Some(true));
         let last = service.own_peer_report();
         store.with_store(|s| {
             for n in 2..12 {

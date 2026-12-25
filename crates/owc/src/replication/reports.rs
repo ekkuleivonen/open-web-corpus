@@ -91,6 +91,7 @@ const SKETCH: &str = "sketch";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
 const DATA_CENTRE: &str = "data_centre";
+const SLOW_DISK: &str = "slow_disk";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
@@ -226,7 +227,7 @@ impl Signed {
             .collect()
     }
 
-    fn holds(&self, field: &str) -> Option<bool> {
+    fn flag(&self, field: &str) -> Option<bool> {
         match self.fields.get(field)?.as_str() {
             "yes" => Some(true),
             "no" => Some(false),
@@ -351,8 +352,8 @@ impl Reports {
             old.leaving() != report.leaving()
                 || old.handed_over() != report.handed_over()
                 || old.not_ready() != report.not_ready()
-                || old.holds(HOLDS_INDEX) != report.holds(HOLDS_INDEX)
-                || old.holds(HOLDS_ARCHIVE) != report.holds(HOLDS_ARCHIVE)
+                || old.flag(HOLDS_INDEX) != report.flag(HOLDS_INDEX)
+                || old.flag(HOLDS_ARCHIVE) != report.flag(HOLDS_ARCHIVE)
         });
         self.latest.insert(id, report);
     }
@@ -498,12 +499,12 @@ impl Replication {
                         renders_pages: report.renders_pages(),
                         reliability_step: report.number(RELIABILITY_STEP),
                         total_step: report.number(TOTAL_STEP),
-                        holds_archive: report.holds(HOLDS_ARCHIVE),
-                        holds_index: report.holds(HOLDS_INDEX),
+                        holds_archive: report.flag(HOLDS_ARCHIVE),
+                        holds_index: report.flag(HOLDS_INDEX),
                         not_ready: report.not_ready(),
                         data_centre: report.data_centre(),
                         connection: report.connection().map(connection::level),
-                        slow_disk: false,
+                        slow_disk: report.flag(SLOW_DISK) == Some(true),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })
@@ -576,13 +577,14 @@ impl Replication {
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
                     data_centre: report.data_centre().then_some(true),
+                    slow_disk: report.flag(SLOW_DISK),
                     not_ready: report
                         .not_ready()
                         .into_iter()
                         .map(|job| format!("{job:?}"))
                         .collect(),
-                    holds_index: report.holds(HOLDS_INDEX),
-                    holds_archive: report.holds(HOLDS_ARCHIVE),
+                    holds_index: report.flag(HOLDS_INDEX),
+                    holds_archive: report.flag(HOLDS_ARCHIVE),
                     reliability_step: report.number(RELIABILITY_STEP),
                     total_step: report.number(TOTAL_STEP),
                 })
@@ -766,7 +768,7 @@ impl Replication {
             stored_bytes: self.used(),
             ..Default::default()
         };
-        let holds = report.holds(HOLDS_ARCHIVE).zip(report.holds(HOLDS_INDEX));
+        let holds = report.flag(HOLDS_ARCHIVE).zip(report.flag(HOLDS_INDEX));
         self.post(
             &mut reports,
             at.seconds,
@@ -824,9 +826,17 @@ impl Replication {
         if self.data_centre() {
             fields.insert(DATA_CENTRE.into(), "yes".into());
         }
-        if let Some((archive, index)) = holds {
-            for (field, held) in [(HOLDS_ARCHIVE, archive), (HOLDS_INDEX, index)] {
-                fields.insert(field.into(), if held { "yes" } else { "no" }.into());
+        let slow_disk = match previous {
+            Some(report) if !renewal => report.flag(SLOW_DISK),
+            _ => self.slow_disk(),
+        };
+        for (field, flag) in [
+            (HOLDS_ARCHIVE, holds.map(|(archive, _)| archive)),
+            (HOLDS_INDEX, holds.map(|(_, index)| index)),
+            (SLOW_DISK, slow_disk),
+        ] {
+            if let Some(flag) = flag {
+                fields.insert(field.into(), if flag { "yes" } else { "no" }.into());
             }
         }
         if contribution.disk_bytes == Some(0) && self.sites_held() == Some(0) {
@@ -1357,6 +1367,7 @@ impl Discovery {
             tokio::join!(
                 self.renew_reports(),
                 self.keep_uptime(),
+                self.replication.keep_disk_level(),
                 self.replication.compare_boards(),
                 self.replication.confirm_board()
             );
@@ -1435,8 +1446,8 @@ impl Discovery {
                     || clear
                     || own.is_some_and(|r| {
                         holds.is_some_and(|(archive, index)| {
-                            r.holds(HOLDS_ARCHIVE) != Some(archive)
-                                || r.holds(HOLDS_INDEX) != Some(index)
+                            r.flag(HOLDS_ARCHIVE) != Some(archive)
+                                || r.flag(HOLDS_INDEX) != Some(index)
                         })
                     })
                     || handover_changed)

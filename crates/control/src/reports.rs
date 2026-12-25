@@ -86,6 +86,8 @@ pub struct PeerReport {
     pub total_step: Option<u16>,
     #[n(13)]
     pub data_centre: Option<bool>,
+    #[n(14)]
+    pub slow_disk: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
