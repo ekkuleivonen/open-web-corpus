@@ -546,7 +546,9 @@ fn checking_a_bad_offset_hashes_a_good_warc_once_per_stamp_outside_the_store() {
         HASHES.set(0);
         for attempt in 0..3 {
             if attempt == 2 {
-                std::fs::write(&file, std::fs::read(&file).unwrap()).unwrap();
+                let copy = dir.path().join("copy");
+                std::fs::copy(&file, &copy).unwrap();
+                std::fs::rename(&copy, &file).unwrap();
             }
             assert!(store.verify().is_err());
             if shared {
