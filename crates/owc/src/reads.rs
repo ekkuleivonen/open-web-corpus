@@ -148,6 +148,10 @@ pub fn board(
                     "holdsArchive": report.holds_archive,
                     "holdsIndex": report.holds_index,
                     "notReady": report.not_ready,
+                    "reliabilityStep": report.reliability_step,
+                    "totalStep": report.total_step,
+                    "totalBytes": report.total_step.map(owc_ranking::total_bytes),
+                    "namedFirstBytes": report.named_first_bytes,
                     "connection": report.connection,
                 })
             })
@@ -244,13 +248,14 @@ fn render_board(
             .set_content_arrangement(ContentArrangement::Disabled);
         table.set_header([
             "Peer",
-            "Cores",
+            "CPU",
             "Memory",
             "Storage",
             "Stored",
             "Version",
             "Connection",
             "Holds",
+            "On",
             "Age",
         ]);
 
@@ -308,14 +313,17 @@ fn render_board(
                 version,
                 connection.to_owned(),
                 format!("{archive}{index}"),
+                report
+                    .reliability_step
+                    .map_or("?".into(), |step| step.to_string()),
                 posted,
             ]);
         }
 
         for (index, column) in table.column_iter_mut().enumerate() {
-            let right = if index == 8 { 0 } else { 1 };
+            let right = if index == 9 { 0 } else { 1 };
             column.set_padding((0, right));
-            if matches!(index, 1 | 2 | 3 | 4 | 8) {
+            if matches!(index, 1 | 2 | 3 | 4 | 8 | 9) {
                 column.set_cell_alignment(CellAlignment::Right);
             }
         }
@@ -338,9 +346,10 @@ fn render_board(
                 ));
             }
         }
-        sections.push(
-            theme.muted("! cannot render pages · Holds: A archive, I index, – none, ? unknown"),
-        );
+        sections.push(theme.muted(
+            "! cannot render pages · Holds: A archive, I index, – none, ? unknown\n\
+                 On: reliability step from 0 to 3, 3 for a peer that is nearly always on",
+        ));
 
         if !show_all {
             let notice = wrap_prose(
@@ -399,6 +408,15 @@ fn render_board(
             format_bytes(total_stored),
         );
         sections.push(wrap_prose(&summary, width));
+        let own = sorted
+            .iter()
+            .find(|report| report.peer_id == view.connected_peer);
+        if let Some(total) = own.and_then(|report| report.total_step) {
+            sections.push(format!(
+                "This peer’s estimate of one copy of everything: {}",
+                format_bytes(owc_ranking::total_bytes(total))
+            ));
+        }
     }
 
     let (sync_plain, sync_styled) = if caught_up {
@@ -1368,6 +1386,9 @@ mod tests {
                     vec![]
                 },
                 connection: Connection::ALL.get(i % 4).copied(),
+                reliability_step: [Some(3), Some(0), Some(1), None][i % 4],
+                total_step: [Some(262), None][i % 2],
+                named_first_bytes: [Some(5 << 30), None][i % 2],
             });
         }
         NetworkView {
@@ -1557,7 +1578,24 @@ mod tests {
         assert_eq!(json["board"][1]["holdsArchive"], true);
         assert_eq!(json["board"][1]["holdsIndex"], false);
         assert!(json["board"][3]["holdsIndex"].is_null());
-        assert!(four.contains("Cores"), "{four}");
+        assert_eq!(json["board"][0]["reliabilityStep"], 3);
+        assert_eq!(json["board"][0]["totalStep"], 262);
+        assert_eq!(json["board"][0]["totalBytes"], 433_243_677_190u64);
+        assert_eq!(json["board"][0]["namedFirstBytes"], 5u64 << 30);
+        for field in [
+            "reliabilityStep",
+            "totalStep",
+            "totalBytes",
+            "namedFirstBytes",
+        ] {
+            assert!(json["board"][3][field].is_null());
+        }
+        assert!(four.contains("Holds On"), "{four}");
+        assert!(
+            four.contains("This peer’s estimate of one copy of everything: 403.5 GiB"),
+            "{four}"
+        );
+        assert!(four.contains(" CPU "), "{four}");
         assert!(four.contains(" 0.5 "), "{four}");
         for connection in ["direct", "mixed", "relayed", "—"] {
             assert!(four.contains(&format!(" {connection} ")), "{four}");

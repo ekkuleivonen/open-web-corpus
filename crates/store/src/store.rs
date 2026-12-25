@@ -1618,6 +1618,15 @@ impl Store {
         Ok(files)
     }
 
+    pub fn archive_bytes(&self, site: &str) -> io::Result<u64> {
+        if self.transient(site) {
+            return Ok(0);
+        }
+        let open = self.open_chunk(site);
+        let files = self.sealed_chunks(site)?.into_iter().chain(open);
+        Ok(files.map(|file| file.end).sum())
+    }
+
     pub fn hashes_to_keep(&self, site: &str) -> io::Result<Vec<[u8; 32]>> {
         Ok(crate::writer::segment_files(&self.dir, site)?
             .into_iter()

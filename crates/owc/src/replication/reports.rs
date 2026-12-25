@@ -59,7 +59,7 @@ fn no_answer_note(id: EndpointId, renewal: u64) -> NoAnswer {
 }
 
 enum Post {
-    Renewal,
+    Renewal { named_first: Option<u64> },
     Update,
     NoAnswer(NoAnswer),
 }
@@ -85,6 +85,9 @@ const JOBS: [(Job, &str); 4] = [
     (Job::Fetch, "Fetch"),
 ];
 const HOLDS_INDEX: &str = "holds_index";
+const RELIABILITY_STEP: &str = "reliability_step";
+const TOTAL_STEP: &str = "total_step";
+const NAMED_FIRST: &str = "named_first_bytes";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
 
@@ -180,11 +183,12 @@ impl Signed {
         }
     }
 
+    fn number<T: std::str::FromStr>(&self, field: &str) -> Option<T> {
+        self.fields.get(field)?.parse().ok()
+    }
+
     fn renewal_number(&self) -> u64 {
-        self.fields
-            .get(RENEWAL)
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(self.counter)
+        self.number(RENEWAL).unwrap_or(self.counter)
     }
 
     fn no_answer_notes(&self) -> impl Iterator<Item = NoAnswer> + '_ {
@@ -481,6 +485,8 @@ impl Replication {
                         cpu_millicores: c.cpu_millicores.unwrap_or_default(),
                         memory_bytes: c.memory_bytes.unwrap_or_default(),
                         renders_pages: report.renders_pages(),
+                        reliability_step: report.number(RELIABILITY_STEP),
+                        total_step: report.number(TOTAL_STEP),
                         holds_archive: report.holds(HOLDS_ARCHIVE),
                         holds_index: report.holds(HOLDS_INDEX),
                         not_ready: report.not_ready(),
@@ -562,6 +568,9 @@ impl Replication {
                         .collect(),
                     holds_index: report.holds(HOLDS_INDEX),
                     holds_archive: report.holds(HOLDS_ARCHIVE),
+                    reliability_step: report.number(RELIABILITY_STEP),
+                    total_step: report.number(TOTAL_STEP),
+                    named_first_bytes: report.number(NAMED_FIRST),
                 })
                 .collect(),
         }
@@ -640,12 +649,26 @@ impl Replication {
         Some(writer.with_store(|s| (s.holds_archive(), s.holds_index())))
     }
 
+    fn named_first_bytes(&self) -> Option<u64> {
+        let writer = self.archive_writer().ok()?;
+        let board = self.keep.board();
+        let own = self.endpoint.id();
+        let mut bytes = 0;
+        for segment in writer.with_store(|s| s.segments()) {
+            let site = segment.site;
+            if super::keep::holders(&board, &site).first() == Some(&own) {
+                bytes += writer.with_store(|s| s.archive_bytes(&site)).ok()?;
+            }
+        }
+        Some(bytes)
+    }
+
     fn publish(&self, at: impl Into<ReportTime>, contribution: Contribution, usage: Usage) {
         self.publish_report(
             at.into(),
             contribution,
             usage,
-            Post::Renewal,
+            Post::Renewal { named_first: None },
             self.holds_data(),
         );
     }
@@ -756,10 +779,40 @@ impl Replication {
         }
         let own = self.endpoint.id();
         let previous = reports.latest.get(&own);
-        if !matches!(post, Post::Renewal)
-            && let Some(report) = previous
-        {
+        let renewal = matches!(post, Post::Renewal { .. });
+        if !renewal && let Some(report) = previous {
             fields.insert(RENEWAL.into(), report.renewal_number().to_string());
+        }
+        let mut step = previous.and_then(|r| r.number(RELIABILITY_STEP));
+        if renewal || step.is_none() {
+            step = Some(self.uptime.lock().unwrap().step());
+        }
+        let mut total = previous.and_then(|r| r.number(TOTAL_STEP));
+        let mut named_first = previous.and_then(|r| r.number(NAMED_FIRST));
+        if let Post::Renewal {
+            named_first: Some(bytes),
+        } = post
+        {
+            named_first = Some(bytes);
+            if reports.last_match.is_some() {
+                let others = reports
+                    .latest
+                    .iter()
+                    .filter(|&(&id, report)| id != own && !report.leaving())
+                    .map(|(_, report)| (report.usage.stored_bytes, report.number(NAMED_FIRST)));
+                let copy = owc_ranking::one_copy(others.chain([(usage.stored_bytes, named_first)]));
+                total = Some(owc_ranking::next_total_step(total, copy));
+            }
+        }
+        let numbers = [
+            (RELIABILITY_STEP, step.map(u64::from)),
+            (TOTAL_STEP, total.map(u64::from)),
+            (NAMED_FIRST, named_first),
+        ];
+        for (field, number) in numbers {
+            if let Some(number) = number {
+                fields.insert(field.into(), number.to_string());
+            }
         }
         let note = match post {
             Post::NoAnswer(note) => Some(note),
@@ -793,7 +846,7 @@ impl Replication {
             && self.fleets.accepts_report(&signed.author)
         {
             reports.counter = counter;
-            reports.save_due |= matches!(post, Post::Renewal);
+            reports.save_due |= renewal;
             reports.accept(signed);
             self.peer_report_posted.notify_one();
             self.refresh_holders(reports);
@@ -1348,12 +1401,21 @@ impl Discovery {
                 totals.observe(Instant::now(), reading, &contribution);
                 sample = at + 60;
                 if due {
+                    let mut post = Post::Update;
+                    if renewal {
+                        let peer = replication.clone();
+                        let named_first =
+                            tokio::task::spawn_blocking(move || peer.named_first_bytes());
+                        post = Post::Renewal {
+                            named_first: named_first.await.ok().flatten(),
+                        };
+                    }
                     let usage = totals.take(replication.used());
                     replication.publish_report(
                         replication.report_time(),
                         same_offer.unwrap_or(contribution),
                         usage,
-                        if renewal { Post::Renewal } else { Post::Update },
+                        post,
                         holds,
                     );
                 }

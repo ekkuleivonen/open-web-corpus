@@ -1,4 +1,9 @@
+mod plan;
+
 use std::cmp::Ordering;
+
+use plan::{Plan, REST};
+pub use plan::{next_total_step, one_copy, total_bytes};
 
 pub fn is_valid_segment_count(count: u32) -> bool {
     count.is_power_of_two()
@@ -50,6 +55,9 @@ const TABLE_BYTES_PER_CORE: u64 = 64 * GIB;
 const TABLE_BYTES_PER_MEMORY_BYTE: u64 = 32;
 const MEMORY_PER_CORE: u64 = 2 * GIB;
 const ARCHIVE_SHARE: u64 = 5;
+const DISPATCHERS: usize = 3;
+const NEWCOMER: u8 = 1;
+const HIGHEST_STEP: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -79,6 +87,8 @@ pub struct Offer<I> {
     pub cpu_millicores: u64,
     pub memory_bytes: u64,
     pub renders_pages: bool,
+    pub reliability_step: Option<u8>,
+    pub total_step: Option<u16>,
     pub holds_index: Option<bool>,
     pub holds_archive: Option<bool>,
     pub not_ready: Vec<Job>,
@@ -90,7 +100,13 @@ impl<I> Offer<I> {
         self.storage > 0 && (self.renders_pages || matches!(job, Job::Archive | Job::Index))
     }
 
-    pub fn same_for_keeping(&self, other: &Self) -> bool
+    fn step(&self) -> u8 {
+        self.reliability_step
+            .filter(|&step| step <= HIGHEST_STEP)
+            .unwrap_or(NEWCOMER)
+    }
+
+    fn same_for_keeping(&self, other: &Self) -> bool
     where
         I: PartialEq,
     {
@@ -100,6 +116,7 @@ impl<I> Offer<I> {
             && self.cpu_millicores == other.cpu_millicores
             && self.memory_bytes == other.memory_bytes
             && self.renders_pages == other.renders_pages
+            && self.step() == other.step()
             && self.no_answer == other.no_answer
     }
 
@@ -130,14 +147,70 @@ impl<I> Offer<I> {
                     return 0;
                 }
                 let memory = u128::from(self.memory_bytes) * 1000 / u128::from(MEMORY_PER_CORE);
-                self.cpu_millicores.min((memory as u64).max(1))
+                let twice = job == Job::Dispatch && self.step() == HIGHEST_STEP;
+                self.cpu_millicores.min((memory as u64).max(1)) << u32::from(twice)
             }
         }
     }
 }
 
+pub type Weight = (u8, u64);
+
+#[derive(Clone, Debug, Default)]
+pub struct Board<I> {
+    offers: Vec<Offer<I>>,
+    plan: Plan,
+}
+
+impl<I> From<Vec<Offer<I>>> for Board<I> {
+    fn from(offers: Vec<Offer<I>>) -> Self {
+        let plan = Plan::new(&offers);
+        Self { offers, plan }
+    }
+}
+
+impl<I> std::ops::Deref for Board<I> {
+    type Target = [Offer<I>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.offers
+    }
+}
+
+impl<I> Board<I> {
+    pub fn copies(&self) -> usize {
+        self.plan.copies
+    }
+
+    pub fn same_for_keeping(&self, other: &Self) -> bool
+    where
+        I: PartialEq,
+    {
+        self.plan == other.plan
+            && self
+                .iter()
+                .zip(other.iter())
+                .all(|(a, b)| a.same_for_keeping(b))
+    }
+
+    fn weighed(&self, job: Job) -> impl Iterator<Item = (&Offer<I>, Weight)> {
+        self.offers
+            .iter()
+            .zip(&self.plan.weights)
+            .filter(move |(offer, _)| offer.takes(job))
+            .map(move |(offer, &[archive, index])| {
+                let weight = match job {
+                    Job::Archive => archive,
+                    Job::Index => index,
+                    Job::Dispatch | Job::Fetch => (REST, offer.weight(job)),
+                };
+                (offer, weight)
+            })
+    }
+}
+
 pub fn ranking_for<I: AsRef<[u8]> + Clone + PartialEq>(
-    board: &[Offer<I>],
+    board: &Board<I>,
     job: Job,
     key: &[u8],
 ) -> Vec<I> {
@@ -148,16 +221,15 @@ pub fn ranking_for<I: AsRef<[u8]> + Clone + PartialEq>(
 }
 
 fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
-    board: &'a [Offer<I>],
+    board: &'a Board<I>,
     job: Job,
     key: &[u8],
 ) -> Vec<&'a Offer<I>> {
     let key = job.key(key);
     let mut order = rank(
         board
-            .iter()
-            .filter(|offer| offer.takes(job))
-            .map(|offer| (offer, offer.id.as_ref(), offer.weight(job))),
+            .weighed(job)
+            .map(|(offer, weight)| (offer, offer.id.as_ref(), weight)),
         &key,
     );
     if matches!(job, Job::Archive | Job::Dispatch) {
@@ -166,32 +238,32 @@ fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
     order
 }
 
-const HOLDERS: usize = 3;
-
 pub fn job_order<'a, I: AsRef<[u8]> + PartialEq>(
-    board: &'a [Offer<I>],
+    board: &'a Board<I>,
     job: Job,
     key: &[u8],
 ) -> Vec<&'a Offer<I>> {
     let mut ranked = ranked_offers(board, job, key);
-    if job != Job::Fetch {
-        ranked.truncate(HOLDERS);
+    match job {
+        Job::Archive | Job::Index => ranked.truncate(board.plan.copies),
+        Job::Dispatch => ranked.truncate(DISPATCHERS),
+        Job::Fetch => {}
     }
     ranked
 }
 
 pub fn root_archivers<'a, I: AsRef<[u8]> + PartialEq>(
-    board: &'a [Offer<I>],
+    board: &'a Board<I>,
     site: &[u8],
 ) -> [TryNow<'a, I>; 2] {
     let mut current = ranked_offers(board, Job::Archive, site);
-    current.truncate(2 * HOLDERS);
-    let displaced = current.split_off(current.len().min(HOLDERS));
+    current.truncate(2 * board.plan.copies);
+    let displaced = current.split_off(current.len().min(board.plan.copies));
     [current, displaced].map(|group| try_now(group, Purpose::Read))
 }
 
 pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
-    board: &'a [Offer<I>],
+    board: &'a Board<I>,
     key: &[u8],
     own: &I,
 ) -> Vec<&'a Offer<I>> {
@@ -297,13 +369,7 @@ fn second_from_another_fleet<I: PartialEq>(order: &mut [&Offer<I>], job: Job) {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Peer<I> {
-    pub id: I,
-    pub weight: u64,
-}
-
-fn for_question<I>(board: &[Offer<I>], job: Job, peers: &mut Vec<&Offer<I>>) {
+fn for_question<I>(board: &Board<I>, job: Job, peers: &mut Vec<&Offer<I>>) {
     if board
         .iter()
         .any(|p| p.holds(job) == Some(true) && p.takes(job) && p.weight(job) > 0)
@@ -313,7 +379,7 @@ fn for_question<I>(board: &[Offer<I>], job: Job, peers: &mut Vec<&Offer<I>>) {
 }
 
 pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
-    board: &'a [Offer<I>],
+    board: &'a Board<I>,
     job: Job,
     key: &[u8],
 ) -> Vec<&'a Offer<I>> {
@@ -322,15 +388,12 @@ pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
     for_work(holders, job)
 }
 
-pub fn candidates<I>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
-    board
-        .iter()
-        .filter(|peer| peer.takes(job) && peer.weight(job) > 0)
-        .collect()
+pub fn candidates<I>(board: &Board<I>, job: Job) -> impl Iterator<Item = (&Offer<I>, Weight)> {
+    board.weighed(job).filter(|&(_, (_, weight))| weight > 0)
 }
 
-pub fn peers_for_everything<I: Ord>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
-    let mut peers = candidates(board, job);
+pub fn peers_for_everything<I: Ord>(board: &Board<I>, job: Job) -> Vec<&Offer<I>> {
+    let mut peers = candidates(board, job).map(|(offer, _)| offer).collect();
     for_question(board, job, &mut peers);
     peers.sort_unstable_by_key(|peer| &peer.id);
     peers
@@ -338,43 +401,38 @@ pub fn peers_for_everything<I: Ord>(board: &[Offer<I>], job: Job) -> Vec<&Offer<
 
 pub struct Indexer {
     pub id: String,
-    pub weight: u64,
+    pub weight: Weight,
     pub taking_part: bool,
     pub not_ready: bool,
 }
 
-pub fn answering_indexer<'a>(indexers: &'a [Indexer], key: &[u8]) -> Option<&'a str> {
+pub fn answering_indexer<'a>(
+    indexers: &'a [Indexer],
+    copies: usize,
+    key: &[u8],
+) -> Option<&'a str> {
     rank(
         indexers.iter().map(|p| (p, p.id.as_bytes(), p.weight)),
         &Job::Index.key(key),
     )
     .into_iter()
-    .take(HOLDERS)
+    .take(copies)
     .filter(|p| p.taking_part)
     .min_by_key(|p| p.not_ready)
     .map(|p| p.id.as_str())
 }
 
-pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>
-where
-    I: AsRef<[u8]> + Clone,
-{
-    rank(
-        board
-            .iter()
-            .map(|peer| (peer.id.clone(), peer.id.as_ref(), peer.weight)),
-        key,
-    )
-}
-
-fn rank<'a, T>(peers: impl Iterator<Item = (T, &'a [u8], u64)>, key: &[u8]) -> Vec<T> {
+fn rank<'a, T>(peers: impl Iterator<Item = (T, &'a [u8], Weight)>, key: &[u8]) -> Vec<T> {
     let mut draws: Vec<_> = peers
-        .map(|(peer, id, weight)| (Draw::new(key, id, weight), id, peer))
+        .map(|(peer, id, (turn, weight))| (turn, Draw::new(key, id, weight), id, peer))
         .collect();
-    draws.sort_by(|(left, left_id, _), (right, right_id, _)| {
-        left.order(right).then_with(|| left_id.cmp(right_id))
+    draws.sort_by(|(turn, left, left_id, _), (other, right, right_id, _)| {
+        other
+            .cmp(turn)
+            .then_with(|| left.order(right))
+            .then_with(|| left_id.cmp(right_id))
     });
-    draws.into_iter().map(|(_, _, peer)| peer).collect()
+    draws.into_iter().map(|(.., peer)| peer).collect()
 }
 
 pub fn choose<I: Clone>(
@@ -460,6 +518,24 @@ fn log2(value: u128) -> u64 {
 mod tests {
     use super::*;
 
+    fn on(offers: &[Offer<&'static str>]) -> &'static Board<&'static str> {
+        Box::leak(Box::new(offers.to_vec().into()))
+    }
+
+    #[derive(Clone)]
+    struct Peer {
+        id: &'static str,
+        weight: u64,
+    }
+
+    fn ranking(board: &[Peer], key: &[u8]) -> Vec<&'static str> {
+        let peers = board.iter();
+        rank(
+            peers.map(|p| (p.id, p.id.as_bytes(), (REST, p.weight))),
+            key,
+        )
+    }
+
     #[test]
     fn segment_keys_have_one_spelling() {
         for segment in [0, 1, 3, u32::MAX] {
@@ -514,6 +590,8 @@ mod tests {
             cpu_millicores: cores * 1000,
             memory_bytes: ram_gib * GIB,
             renders_pages: true,
+            reliability_step: None,
+            total_step: Some(250),
             holds_archive: None,
             holds_index: None,
             not_ready: Vec::new(),
@@ -528,7 +606,7 @@ mod tests {
             .iter()
             .map(|p| Indexer {
                 id: p.id.into(),
-                weight: p.weight(Job::Index),
+                weight: (REST, p.weight(Job::Index)),
                 taking_part: true,
                 not_ready: true,
             })
@@ -536,12 +614,12 @@ mod tests {
         let mut third = std::collections::BTreeSet::new();
         for site in keys(100) {
             let key = site.as_bytes();
-            let old = job_order(&peers, Job::Index, key);
-            let new = job_order(&peers[..3], Job::Index, key);
+            let old = job_order(on(&peers), Job::Index, key);
+            let new = job_order(on(&peers[..3]), Job::Index, key);
             if !old.contains(&new[2]) {
                 third.insert(new[2].id);
             }
-            let answer = answering_indexer(&staying, key).unwrap();
+            let answer = answering_indexer(&staying, 3, key).unwrap();
             assert_eq!(answer, new[0].id);
             assert!(old.iter().any(|p| p.id == answer));
         }
@@ -552,23 +630,23 @@ mod tests {
     fn a_ready_fourth_indexer_never_replaces_a_holder_for_a_question() {
         let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";
-        let order = ranking_for(&board, Job::Index, key);
+        let order = ranking_for(on(&board), Job::Index, key);
         board.sort_by_key(|p| order.iter().position(|id| id == &p.id).unwrap());
         let mut indexers = board.map(|p| Indexer {
             id: p.id.to_owned(),
-            weight: p.weight(Job::Index),
+            weight: (REST, p.weight(Job::Index)),
             taking_part: true,
             not_ready: p.id != order[3],
         });
         for id in &order[..3] {
-            assert_eq!(answering_indexer(&indexers, key), Some(*id));
+            assert_eq!(answering_indexer(&indexers, 3, key), Some(*id));
             indexers
                 .iter_mut()
                 .find(|p| p.id == *id)
                 .unwrap()
                 .taking_part = false;
         }
-        assert_eq!(answering_indexer(&indexers, key), None);
+        assert_eq!(answering_indexer(&indexers, 3, key), None);
     }
 
     #[test]
@@ -579,14 +657,14 @@ mod tests {
             let ids = |order: Vec<&Offer<&'static str>>| {
                 order.into_iter().map(|p| p.id).collect::<Vec<_>>()
             };
-            let order = ids(job_order(&board, job, key));
+            let order = ids(job_order(on(&board), job, key));
             for peer in &mut board {
                 if peer.id == order[0] {
                     peer.not_ready.push(job);
                 }
                 peer.no_answer = peer.id == order[1];
             }
-            let holders = job_order(&board, job, key);
+            let holders = job_order(on(&board), job, key);
             assert_eq!(ids(holders.clone()), order);
             assert_eq!(
                 ids(for_work(holders.clone(), job)),
@@ -602,7 +680,7 @@ mod tests {
                 );
             } else if job != Job::Fetch {
                 assert_eq!(
-                    ids(read_order(&board, job, key)),
+                    ids(read_order(on(&board), job, key)),
                     [order[2], order[1], order[0]]
                 );
             }
@@ -615,13 +693,13 @@ mod tests {
         board[2].fleet = "other";
         for job in JOBS {
             let key = b"example.com";
-            let order = ranking_for(&board, job, key);
+            let order = ranking_for(on(&board), job, key);
             let count = if job == Job::Fetch { 4 } else { 3 };
             for offer in &mut board {
                 offer.no_answer = offer.id == order[0];
             }
-            assert_eq!(ranking_for(&board, job, key), order);
-            let holders = job_order(&board, job, key);
+            assert_eq!(ranking_for(on(&board), job, key), order);
+            let holders = job_order(on(&board), job, key);
             let ids = |peers: Vec<&Offer<&'static str>>| {
                 peers.into_iter().map(|p| p.id).collect::<Vec<_>>()
             };
@@ -635,7 +713,7 @@ mod tests {
         for offer in &mut board {
             offer.no_answer = true;
         }
-        let all = ranked_offers(&board, Job::Archive, b"site");
+        let all = ranked_offers(on(&board), Job::Archive, b"site");
         let read = try_now(all.clone(), Purpose::Read);
         assert_eq!(read.ask, all);
         assert!(read.unanswered.is_empty());
@@ -648,14 +726,14 @@ mod tests {
     fn notes_change_repair_and_catch_up_within_the_chosen_holders() {
         let mut board = ["a", "b", "c", "d", "e", "f", "g"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";
-        let archives = ranking_for(&board, Job::Archive, key);
-        let indexes = ranking_for(&board, Job::Index, key);
+        let archives = ranking_for(on(&board), Job::Archive, key);
+        let indexes = ranking_for(on(&board), Job::Index, key);
         let ids =
             |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
         for peer in &mut board {
             peer.no_answer = peer.id == archives[0] || peer.id == archives[3];
         }
-        let [current, displaced] = root_archivers(&board, key);
+        let [current, displaced] = root_archivers(on(&board), key);
         assert_eq!(ids(current.ask), archives[1..3]);
         assert_eq!(ids(current.unanswered), archives[..1]);
         assert_eq!(ids(displaced.ask), archives[4..6]);
@@ -663,17 +741,17 @@ mod tests {
         for peer in &mut board {
             peer.no_answer = peer.id == indexes[1];
         }
-        let sources = ids(index_sources(&board, key, &indexes[2]));
+        let sources = ids(index_sources(on(&board), key, &indexes[2]));
         let mut expected = vec![indexes[0]];
         expected.extend(archives[..3].iter().filter(|id| !indexes[..3].contains(id)));
         expected.push(indexes[1]);
         assert_eq!(sources, expected);
-        assert!(index_sources(&board, key, &indexes[3]).is_empty());
-        let dispatchers = ranking_for(&board, Job::Dispatch, key);
+        assert!(index_sources(on(&board), key, &indexes[3]).is_empty());
+        let dispatchers = ranking_for(on(&board), Job::Dispatch, key);
         for peer in &mut board {
             peer.no_answer = peer.id == dispatchers[1];
         }
-        let ranks = job_order(&board, Job::Dispatch, key);
+        let ranks = job_order(on(&board), Job::Dispatch, key);
         let [later, earlier] = repair_order(ranks, &dispatchers[0]);
         assert!(earlier.is_empty());
         assert_eq!(ids(later), [dispatchers[2], dispatchers[1]]);
@@ -683,9 +761,9 @@ mod tests {
     fn an_indexer_tries_a_ready_archiver_first_for_its_inputs() {
         let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";
-        let own = job_order(&board, Job::Index, key)[0].id;
+        let own = job_order(on(&board), Job::Index, key)[0].id;
         let sources = |board: &[Offer<&'static str>]| {
-            index_sources(board, key, &own)
+            index_sources(on(board), key, &own)
                 .into_iter()
                 .map(|p| p.id)
                 .collect::<Vec<_>>()
@@ -711,19 +789,31 @@ mod tests {
             peer.holds_index = Some(false);
         }
         for job in JOBS {
-            assert_eq!(ids(peers_for_everything(&board, job)), ["a", "b", "c", "d"]);
-            assert_eq!(ids(peers_for_everything(&board[..1], job)), ["a"]);
+            assert_eq!(
+                ids(peers_for_everything(on(&board), job)),
+                ["a", "b", "c", "d"]
+            );
+            assert_eq!(ids(peers_for_everything(on(&board[..1]), job)), ["a"]);
         }
         board[0].holds_index = Some(true);
         board[1].holds_archive = Some(true);
         board[0].no_answer = true;
-        assert_eq!(ids(peers_for_everything(&board, Job::Archive)), ["b", "d"]);
-        assert_eq!(ids(peers_for_everything(&board, Job::Index)), ["a", "d"]);
-        let now = try_now(peers_for_everything(&board, Job::Index), Purpose::Read);
+        assert_eq!(
+            ids(peers_for_everything(on(&board), Job::Archive)),
+            ["b", "d"]
+        );
+        assert_eq!(
+            ids(peers_for_everything(on(&board), Job::Index)),
+            ["a", "d"]
+        );
+        let now = try_now(peers_for_everything(on(&board), Job::Index), Purpose::Read);
         assert_eq!(ids(now.ask), ["d"]);
         assert_eq!(ids(now.unanswered), ["a"]);
         for job in [Job::Dispatch, Job::Fetch] {
-            assert_eq!(ids(peers_for_everything(&board, job)), ["a", "b", "c", "d"]);
+            assert_eq!(
+                ids(peers_for_everything(on(&board), job)),
+                ["a", "b", "c", "d"]
+            );
         }
     }
 
@@ -732,7 +822,7 @@ mod tests {
         let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";
         for job in [Job::Archive, Job::Index] {
-            let order = ranking_for(&board, job, key);
+            let order = ranking_for(on(&board), job, key);
             for peer in &mut board {
                 let holds = Some(peer.id != order[0]);
                 peer.holds_archive = if job == Job::Archive {
@@ -743,12 +833,12 @@ mod tests {
                 peer.holds_index = if job == Job::Index { holds } else { Some(true) };
                 peer.no_answer = peer.id == order[1];
             }
-            let read: Vec<_> = read_order(&board, job, key)
+            let read: Vec<_> = read_order(on(&board), job, key)
                 .into_iter()
                 .map(|p| p.id)
                 .collect();
             assert_eq!(read, [order[2], order[1]]);
-            let all = try_now(job_order(&board, job, key), Purpose::Read);
+            let all = try_now(job_order(on(&board), job, key), Purpose::Read);
             assert_eq!(all.ask[0].id, order[0]);
             assert_eq!(all.unanswered[0].id, order[1]);
         }
@@ -769,20 +859,20 @@ mod tests {
             let key = site.as_bytes();
             let orders = |board: &[Offer<&'static str>]| {
                 let jobs = JOBS.map(|job| {
-                    let holders = job_order(board, job, key);
+                    let holders = job_order(on(board), job, key);
                     let handover = try_now(holders.clone(), Purpose::Handover);
                     let repair = repair_order(holders.clone(), &"a");
                     (
-                        ranking_for(board, job, key),
+                        ranking_for(on(board), job, key),
                         ids(holders),
                         ids(handover.ask),
                         repair.map(ids),
                     )
                 });
-                let roots = root_archivers(board, key).map(|now| ids(now.ask));
+                let roots = root_archivers(on(board), key).map(|now| ids(now.ask));
                 let sources = board
                     .iter()
-                    .map(|p| ids(index_sources(board, key, &p.id)))
+                    .map(|p| ids(index_sources(on(board), key, &p.id)))
                     .collect::<Vec<_>>();
                 (jobs, roots, sources)
             };
@@ -805,6 +895,16 @@ mod tests {
     }
 
     #[test]
+    fn dispatch_counts_twice_at_the_highest_step_and_fetch_ignores_it() {
+        let mut peer = offer("a", 64, 4, 8);
+        for (step, dispatch) in [(0, 4000), (1, 4000), (2, 4000), (3, 8000)] {
+            peer.reliability_step = Some(step);
+            assert_eq!(peer.weight(Job::Dispatch), dispatch);
+            assert_eq!(peer.weight(Job::Fetch), 4000);
+        }
+    }
+
+    #[test]
     fn the_smallest_offer_can_do_every_job_alone() {
         let board = [Offer {
             id: "alone",
@@ -813,6 +913,8 @@ mod tests {
             cpu_millicores: 1,
             memory_bytes: 1,
             renders_pages: true,
+            reliability_step: None,
+            total_step: None,
             holds_archive: None,
             holds_index: None,
             not_ready: Vec::new(),
@@ -821,7 +923,7 @@ mod tests {
         let empty = offer("empty", 0, 0, 0);
         for job in JOBS {
             assert_eq!(board[0].weight(job), 1);
-            assert_eq!(ranking_for(&board, job, b"example.com"), ["alone"]);
+            assert_eq!(ranking_for(on(&board), job, b"example.com"), ["alone"]);
             assert_eq!(empty.weight(job), 0);
         }
     }
@@ -837,13 +939,13 @@ mod tests {
         ];
         for site in ["example.com", "example.org", "example.net"] {
             for job in [Job::Dispatch, Job::Fetch] {
-                assert_eq!(ranking_for(&board, job, site.as_bytes()), ["renders"]);
+                assert_eq!(ranking_for(on(&board), job, site.as_bytes()), ["renders"]);
             }
             for job in [Job::Archive, Job::Index] {
-                assert!(ranking_for(&board, job, site.as_bytes()).contains(&"cannot"));
+                assert!(ranking_for(on(&board), job, site.as_bytes()).contains(&"cannot"));
             }
         }
-        let fetchers = peers_for_everything(&board, Job::Fetch);
+        let fetchers = peers_for_everything(on(&board), Job::Fetch);
         assert!(fetchers.iter().all(|peer| peer.id == "renders"));
     }
 
@@ -856,7 +958,7 @@ mod tests {
             offer("leaving", 0, 2, 4),
         ];
         let ids = |job| {
-            peers_for_everything(&board, job)
+            peers_for_everything(on(&board), job)
                 .into_iter()
                 .map(|peer| peer.id)
                 .collect::<Vec<_>>()
@@ -870,7 +972,8 @@ mod tests {
     #[test]
     fn each_job_has_its_own_draw_independent_of_board_order() {
         let mut board = ["a", "b", "c", "d", "e", "f", "g", "h"].map(|id| offer(id, 128, 1, 2));
-        let ranks = |board: &[Offer<_>]| JOBS.map(|job| ranking_for(board, job, b"example.com"));
+        let ranks =
+            |board: &[Offer<_>]| JOBS.map(|job| ranking_for(on(board), job, b"example.com"));
         let before = ranks(&board);
         for (i, order) in before.iter().enumerate() {
             assert!(!before[..i].contains(order));
@@ -890,8 +993,8 @@ mod tests {
         let mut moved = 0;
         for key in keys(500) {
             for job in JOBS {
-                let before = ranking_for(&one_fleet, job, key.as_bytes());
-                let after = ranking_for(&fleets, job, key.as_bytes());
+                let before = ranking_for(on(&one_fleet), job, key.as_bytes());
+                let after = ranking_for(on(&fleets), job, key.as_bytes());
                 if matches!(job, Job::Index | Job::Fetch) {
                     assert_eq!(after, before);
                     continue;
@@ -911,7 +1014,7 @@ mod tests {
         assert!(moved > 0);
     }
 
-    fn board(peers: &[(&'static str, u64)]) -> Vec<Peer<&'static str>> {
+    fn board(peers: &[(&'static str, u64)]) -> Vec<Peer> {
         peers
             .iter()
             .map(|&(id, weight)| Peer { id, weight })
@@ -926,17 +1029,17 @@ mod tests {
             offer("a", 1, 1, 1),
         ];
         for _ in 0..2 {
-            let ids = peers_for_everything(&peers, Job::Index)
+            let ids = peers_for_everything(on(&peers), Job::Index)
                 .into_iter()
                 .map(|peer| peer.id)
                 .collect::<Vec<_>>();
             assert_eq!(ids, ["a", "c"]);
             peers.reverse();
         }
-        assert!(peers_for_everything::<&str>(&[], Job::Index).is_empty());
+        assert!(peers_for_everything(on(&[]), Job::Index).is_empty());
     }
 
-    fn five() -> Vec<Peer<&'static str>> {
+    fn five() -> Vec<Peer> {
         board(&[
             ("a120", 100),
             ("b202", 250),
@@ -962,7 +1065,7 @@ mod tests {
     fn a_peer_that_offers_no_storage_is_leaving_and_takes_no_work() {
         let board = [offer("a", 10, 4, 8), offer("b", 0, 4, 8)];
         for job in JOBS {
-            assert_eq!(ranking_for(&board, job, b"example.com"), ["a"]);
+            assert_eq!(ranking_for(on(&board), job, b"example.com"), ["a"]);
         }
     }
 

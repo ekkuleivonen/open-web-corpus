@@ -501,7 +501,11 @@ impl World {
     }
     async fn captures(&self, site: &str, count: usize) -> Result<()> {
         let initial_index = owc_ranking::choose(
-            &owc_ranking::ranking_for(&self.board, owc_ranking::Job::Index, site.as_bytes()),
+            &owc_ranking::ranking_for(
+                &self.board.clone().into(),
+                owc_ranking::Job::Index,
+                site.as_bytes(),
+            ),
             |taken| taken.len() >= 3,
             |_| true,
         );
@@ -798,8 +802,11 @@ async fn a_displaced_dispatcher_waits_for_the_page_it_lent_before_handing_back()
                 .iter_mut()
                 .find(|offer| offer.id == old.to_string())?
                 .cpu_millicores = 1;
-            let next =
-                owc_ranking::ranking_for(&board, owc_ranking::Job::Dispatch, site.as_bytes());
+            let next = owc_ranking::ranking_for(
+                &board.clone().into(),
+                owc_ranking::Job::Dispatch,
+                site.as_bytes(),
+            );
             (fetcher != old && next[0] != old.to_string())
                 .then_some((site, url, old, fetcher, board))
         })

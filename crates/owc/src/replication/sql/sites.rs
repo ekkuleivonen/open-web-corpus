@@ -171,8 +171,8 @@ impl Replication {
         );
         let view = self.keep.board();
         let handing_over = !named && view.leaving;
-        let different_indexers =
-            !handing_over && matches!(&work, Work::All { peers, .. } if !view.same_indexers(peers));
+        let different_indexers = !handing_over
+            && matches!(&work, Work::All { indexers, .. } if !view.same_indexers(indexers));
         let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
         let (mut segments, mut progress) = self
@@ -351,7 +351,8 @@ impl Replication {
                 );
                 Ok(sites)
             }
-            Work::All { peers, .. } => {
+            Work::All { indexers, .. } => {
+                let peers = &indexers.peers;
                 let own = self.endpoint.id();
                 ensure!(
                     peers.len() <= reports::LIMIT && peers.get(&own).is_some_and(|p| p.taking_part),
@@ -368,7 +369,8 @@ impl Replication {
                     .collect();
                 let own = own.to_string();
                 let include = move |site: &str| {
-                    owc_ranking::answering_indexer(&board, site.as_bytes()) == Some(own.as_str())
+                    let key = site.as_bytes();
+                    owc_ranking::answering_indexer(&board, indexers.copies, key) == Some(&*own)
                 };
                 let writer = self.archive_writer()?;
                 Ok(blocking(move || {
@@ -491,7 +493,7 @@ impl Replication {
                             (
                                 id,
                                 Work::All {
-                                    peers: indexers.clone(),
+                                    indexers: indexers.clone(),
                                     retry_read: report.retry_read,
                                 },
                             )

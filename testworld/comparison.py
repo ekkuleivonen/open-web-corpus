@@ -177,7 +177,9 @@ class ComparisonWorld(World):
             rows = json.loads(self.owc(peer, 'board', '--json'))['board']
             if not all(r.get('rendersPages', True) for r in rows):
                 return {}
-            return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes'), r.get('fleetId')) for r in rows}
+            return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes'), r.get('fleetId'),
+                                   ''.join(' -' if r[field] is None else f' {r[field]}' for field in ('reliabilityStep', 'totalStep') if field in r))
+                    for r in rows}
 
         names = {key: peer for peer, key in ids.items()}
         deadline = time.monotonic() + 90
@@ -191,12 +193,12 @@ class ComparisonWorld(World):
                     raise TimeoutError(f'Expected matching weights for {len(ids)} peers, board sizes: {[len(b) for b in boards]}')
                 time.sleep(0.5)
         self.weights = {names[key]: weight for key, weight in board.items()}
-        if any(cpu is not None or memory is not None for _, cpu, memory, _ in board.values()):
-            lines = ['job archive'] + [f'offer {key} {fleet} {storage or 0} {cpu or 0} {memory or 0} 1' if fleet
+        if any(cpu is not None or memory is not None for _, cpu, memory, _, _ in board.values()):
+            lines = ['job archive'] + [f'offer {key} {fleet} {storage or 0} {cpu or 0} {memory or 0} 1{steps}' if fleet
                                        else f'offer {key} {storage or 0} {cpu or 0} {memory or 0}'
-                                       for key, (storage, cpu, memory, fleet) in board.items()]
+                                       for key, (storage, cpu, memory, fleet, steps) in board.items()]
         else:
-            lines = [f'peer {key} {storage}' for key, (storage, _, _, _) in board.items()]
+            lines = [f'peer {key} {storage}' for key, (storage, *_) in board.items()]
         lines.extend(f'key {site}' for site in sorted(sites))
         output = run('docker', 'exec', '-i', self.container(self.writer), '/target/release/owc-ranking',
                      input='\n'.join(lines) + '\ntake 3\n')

@@ -1,12 +1,11 @@
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-use owc_ranking::{Job, Offer, Peer, choose, ranking, ranking_for};
+use owc_ranking::{Board, Job, Offer, choose, ranking_for};
 
 fn main() -> io::Result<()> {
-    let mut board = Vec::new();
     let mut offers = Vec::new();
-    let mut job = None;
+    let mut job = Job::Archive;
     let mut keys = Vec::new();
     let mut take = 3;
     for line in io::stdin().lock().lines() {
@@ -14,7 +13,7 @@ fn main() -> io::Result<()> {
         let mut words = line.split_whitespace();
         if let Some(line) = line.strip_prefix("offer ") {
             let fields = line.split_whitespace().collect::<Vec<_>>();
-            let [id, fleet, storage, cpu, memory, renders] = fields.as_slice() else {
+            let [id, fleet, storage, cpu, memory, renders, step, total] = fields.as_slice() else {
                 return Err(invalid("invalid offer"));
             };
             offers.push(Offer {
@@ -32,23 +31,21 @@ fn main() -> io::Result<()> {
                     "0" => false,
                     _ => return Err(invalid("renders pages is 0 or 1")),
                 },
+                reliability_step: known(step)?,
+                total_step: known(total)?,
             });
             continue;
         }
         match (words.next(), words.next(), words.next(), words.next()) {
             (Some("job"), Some(name), None, None) => {
-                job = Some(match name {
+                job = match name {
                     "archive" => Job::Archive,
                     "dispatch" => Job::Dispatch,
                     "fetch" => Job::Fetch,
                     "index" => Job::Index,
                     _ => return Err(invalid("unknown job")),
-                })
+                }
             }
-            (Some("peer"), Some(id), Some(weight), None) => board.push(Peer {
-                id: id.to_owned(),
-                weight: weight.parse().map_err(invalid)?,
-            }),
             (Some("key"), Some(key), None, None) => keys.push(key.to_owned()),
             (Some("take"), Some(count), None, None) => take = count.parse().map_err(invalid)?,
             (None, ..) => {}
@@ -56,23 +53,29 @@ fn main() -> io::Result<()> {
         }
     }
     let started = Instant::now();
+    let board = Board::from(offers);
+    let planned = started.elapsed().as_nanos();
+    let started = Instant::now();
     let chosen: Vec<Vec<String>> = keys
         .iter()
         .map(|key| {
-            let order = match job {
-                Some(job) => ranking_for(&offers, job, key.as_bytes()),
-                None => ranking(&board, key.as_bytes()),
-            };
+            let order = ranking_for(&board, job, key.as_bytes());
             choose(&order, |taken| taken.len() >= take, |_| true)
         })
         .collect();
     let each = started.elapsed().as_nanos() / keys.len().max(1) as u128;
     let mut out = io::stdout().lock();
-    writeln!(out, "nanoseconds {each}")?;
+    writeln!(out, "nanoseconds {each} {planned}")?;
     for (key, peers) in keys.iter().zip(&chosen) {
         writeln!(out, "{key}\t{}", peers.join(" "))?;
     }
     Ok(())
+}
+
+fn known<T: std::str::FromStr<Err: ToString>>(field: &str) -> io::Result<Option<T>> {
+    (field != "-")
+        .then(|| field.parse().map_err(invalid))
+        .transpose()
 }
 
 fn invalid(error: impl ToString) -> io::Error {
