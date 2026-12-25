@@ -1,7 +1,6 @@
 import type {
   AgentEvent,
   AgentPromptContext,
-  CrawlWakeupPromptContext,
   HarnessInfo,
 } from "@/features/agent/bridge";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
@@ -177,11 +176,6 @@ export type AgentQueuedPrompt = {
   id: string;
   text: string;
   contexts: AgentContextChip[];
-  crawlWakeup?: {
-    crawlKey: string;
-    summary: string;
-    context: CrawlWakeupPromptContext;
-  };
 };
 
 export type AgentSubmittedDraft = {
@@ -742,29 +736,6 @@ export function editQueuedPrompt(tab: AgentTab, queueId: string): AgentTab {
   };
 }
 
-export function enqueueAgentCrawlWakeup(
-  tab: AgentTab,
-  crawlKey: string,
-  summary: string,
-  context: CrawlWakeupPromptContext,
-): AgentTab {
-  if (tab.queuedPrompts.some((entry) => entry.crawlWakeup?.crawlKey === crawlKey)) return tab;
-  const seq = tab.nextItemSeq;
-  return {
-    ...tab,
-    queuedPrompts: [
-      ...tab.queuedPrompts,
-      {
-        id: `agent-queue-${tab.id}-${seq}`,
-        text: "",
-        contexts: [],
-        crawlWakeup: { crawlKey, summary, context },
-      },
-    ],
-    nextItemSeq: seq + 1,
-  };
-}
-
 export function startAgentCrawlWakeupTurn(
   tab: AgentTab,
   crawlKey: string,
@@ -805,31 +776,22 @@ export function startQueuedAgentTurn(
   const entry = tab.queuedPrompts.find((item) => item.id === queueId);
   if (!entry) return tab;
   const seq = tab.nextItemSeq;
-  const turnItem: AgentUserItem | AgentCrawlWakeupItem = entry.crawlWakeup
-    ? {
-        id: `agent-wakeup-${tab.id}-${seq}`,
-        kind: "crawl-wakeup",
-        crawlKey: entry.crawlWakeup.crawlKey,
-        summary: entry.crawlWakeup.summary,
-        startedAt: now,
-        endedAt: null,
-      }
-    : {
-        id: `agent-user-${tab.id}-${seq}`,
-        kind: "user",
-        text: entry.text,
-        contexts: [...entry.contexts],
-        startedAt: now,
-        endedAt: null,
-      };
+  const userItem: AgentUserItem = {
+    id: `agent-user-${tab.id}-${seq}`,
+    kind: "user",
+    text: entry.text,
+    contexts: [...entry.contexts],
+    startedAt: now,
+    endedAt: null,
+  };
   return {
     ...tab,
     fromStartPage: false,
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
-    items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), turnItem],
+    items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), userItem],
     queuedPrompts: tab.queuedPrompts.filter((item) => item.id !== queueId),
-    lastSubmittedDraft: entry.crawlWakeup ? null : { text: entry.text, contexts: [...entry.contexts] },
+    lastSubmittedDraft: { text: entry.text, contexts: [...entry.contexts] },
     bannerError: null,
     activeTurnStartedAt: now,
     turnHadOutput: false,

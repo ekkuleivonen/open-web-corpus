@@ -2215,7 +2215,7 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
 });
 
-test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-up behind active turn", async (t) => {
+test("toggling eye icon off suppresses wake-up; finishing mid-turn cancels the wake-up", async (t) => {
   const states = {
     "site.one/c1": makeCrawlStatus({ site: "site.one", name: "c1", state: "StillCollecting" }),
     "site.two/c2": makeCrawlStatus({ site: "site.two", name: "c2", state: "StillCollecting" }),
@@ -2304,21 +2304,20 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   await flush();
 
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
-  assert.match(ui.text(), /Queued:/);
-  assert.match(ui.text(), /site\.two\/c2/);
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 0);
+  assert.deepEqual(
+    ui.getResearch().active.agent.items.filter((item) => item.kind === "crawl-status").map((item) => item.state),
+    ["finished", "finished"],
+  );
 
   await act(async () => {
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
   });
   await flush();
 
-  assert.equal(ui.mockAgent.calls.prompt.length, 2);
-  assert.equal(ui.mockAgent.calls.prompt[1].prompt, "");
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].crawlKey, "site.two/c2");
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].outcome, "limitReached");
-  assert.ok(document.querySelector('[data-crawl-wakeup="site.one/c1"]') === null);
-  assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.ok(document.querySelector("[data-crawl-wakeup]") === null);
 });
 
 test("stalled indexing after end note wakes agent with partial-indexing note", async (t) => {

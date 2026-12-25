@@ -1103,7 +1103,7 @@ export function AgentScreen({
                     <div className="flex min-w-0 flex-1 items-center gap-1.5">
                       <span className="shrink-0 font-medium text-muted-foreground">Queued:</span>
                       <span className="min-w-0 flex-1 truncate text-foreground">
-                        {queued.crawlWakeup ? queued.crawlWakeup.summary : queued.text}
+                        {queued.text}
                       </span>
                       {queued.contexts.length > 0 && (
                         <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
@@ -1112,27 +1112,25 @@ export function AgentScreen({
                       )}
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {!queued.crawlWakeup && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          aria-label={`Edit queued message: ${queued.text}`}
-                          onClick={() => {
-                            editQueuedPrompt(currentId, queued.id);
-                            restoreComposerFocus();
-                          }}
-                          className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                        >
-                          <Pencil className="size-3" aria-hidden="true" />
-                          Edit
-                        </Button>
-                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        aria-label={`Edit queued message: ${queued.text}`}
+                        onClick={() => {
+                          editQueuedPrompt(currentId, queued.id);
+                          restoreComposerFocus();
+                        }}
+                        className="h-5 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                      >
+                        <Pencil className="size-3" aria-hidden="true" />
+                        Edit
+                      </Button>
                       <Button
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        aria-label={`Remove queued message: ${queued.crawlWakeup ? queued.crawlWakeup.summary : queued.text}`}
+                        aria-label={`Remove queued message: ${queued.text}`}
                         title="Remove queued message"
                         onClick={() => removeQueuedPrompt(currentId, queued.id)}
                         className="size-5 text-muted-foreground hover:text-foreground"
