@@ -147,7 +147,7 @@ impl Replication {
         self.clock.lock().unwrap().confirmed.is_some()
     }
 
-    fn finish_check(&self, generation: u64, mut check: BrowserCheck) {
+    fn finish_check(&self, generation: u64, mut check: BrowserCheck, retry: bool) {
         let mut clock = self.read_clock();
         if generation != clock.generation {
             return;
@@ -160,6 +160,9 @@ impl Replication {
             clock.checked(check.clock_difference.unwrap_or_default());
         } else {
             let previous = self.browser.borrow();
+            if retry && previous.complete() && check.page.is_none() && !check.sandbox_blocked {
+                return;
+            }
             if clock.rechecking {
                 check.clock_problem.get_or_insert_with(|| {
                     "This computer's clock has changed. The time could not be checked. This peer will try again within a minute.".into()
@@ -244,7 +247,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.sandbox_blocked = false;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
                 check.clock_difference = proof.clock_difference;
-                replication.finish_check(generation, check);
+                replication.finish_check(generation, check, wait > FIRST_WAIT);
                 match browsers.remove_unused().await {
                     Ok(removed) => {
                         for version in removed {
@@ -287,7 +290,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.problem = Some(problem);
                 check.sandbox_blocked = is_sandbox;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
-                replication.finish_check(generation, check);
+                replication.finish_check(generation, check, wait > FIRST_WAIT);
             }
         }
         let delay = wait.min(cap);
@@ -348,11 +351,34 @@ mod tests {
                 clock_difference: Some(93600),
                 ..rendered.clone()
             },
+            false,
         );
         let before = peer.report_now();
-        peer.finish_check(0, rendered);
+        peer.finish_check(0, rendered.clone(), true);
         assert!(!peer.renders_pages());
         assert!(peer.report_now().abs_diff(before) < Duration::from_secs(5));
+        peer.clock.lock().unwrap().wall += Duration::from_secs(93600);
+        let generation = peer.read_clock().generation;
+        peer.finish_check(generation, rendered.clone(), false);
+        assert!(peer.browser_check().refusal().contains("within a minute"));
+        assert!(!peer.renders_pages());
+        let right = BrowserCheck {
+            clock_difference: Some(0),
+            ..rendered
+        };
+        peer.finish_check(0, right.clone(), false);
+        assert!(!peer.renders_pages());
+        peer.finish_check(generation, right, true);
+        assert!(peer.renders_pages());
+        peer.finish_check(
+            generation,
+            BrowserCheck {
+                problem: Some("no check page rendered".into()),
+                ..Default::default()
+            },
+            true,
+        );
+        assert!(peer.renders_pages());
     }
 
     #[test]
