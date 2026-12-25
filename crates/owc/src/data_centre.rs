@@ -69,6 +69,10 @@ mod tests {
             (vec!["73.0.0.1"], false),
             (vec![amazon, "2601::1"], false),
             (vec!["73.0.0.1", hetzner], false),
+            (vec!["::ffff:3.5.140.1"], true),
+            (vec!["::ffff:3.5.140.1", hetzner], true),
+            (vec!["::ffff:73.0.0.1", hetzner], false),
+            (vec!["::ffff:192.168.1.5", hetzner], true),
         ] {
             assert_eq!(known(&address(&ips)), expected, "{ips:?}");
         }
