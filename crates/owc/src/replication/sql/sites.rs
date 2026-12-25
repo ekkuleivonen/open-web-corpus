@@ -173,7 +173,7 @@ impl Replication {
         let handing_over = !named && view.leaving;
         let different_indexers =
             !handing_over && matches!(&work, Work::All { peers, .. } if !view.same_indexers(peers));
-        let sites = self.assigned_sites(work, view).await?;
+        let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
         let (mut segments, mut progress) = self
             .read_sites(sites, named, segment_counts.clone(), searches, guard)
@@ -209,7 +209,7 @@ impl Replication {
         guard: &Arc<ReaderGuard>,
         working: Option<OwnedSemaphorePermit>,
     ) -> Result<Counted> {
-        let sites = self.assigned_sites(count.work, self.keep.board()).await?;
+        let sites = self.assigned_sites(count.work).await?;
         let split = sites
             .iter()
             .filter_map(|key| owc_store::least_segments(key))
@@ -338,7 +338,7 @@ impl Replication {
         Ok((totals, split))
     }
 
-    async fn assigned_sites(&self, work: Work, view: View) -> Result<BTreeSet<String>> {
+    async fn assigned_sites(&self, work: Work) -> Result<BTreeSet<String>> {
         match work {
             Work::Sites { sites } => {
                 ensure!(!sites.is_empty(), "empty SQL assignment");
@@ -354,26 +354,21 @@ impl Replication {
             Work::All { peers, .. } => {
                 let own = self.endpoint.id();
                 ensure!(
-                    peers.len() <= reports::LIMIT && peers.contains_key(&own),
+                    peers.len() <= reports::LIMIT && peers.get(&own).is_some_and(|p| p.taking_part),
                     "invalid SQL peer list"
                 );
                 let board: Vec<_> = peers
                     .iter()
-                    .map(|(id, &weight)| owc_ranking::Peer {
+                    .map(|(id, p)| owc_ranking::Indexer {
                         id: id.to_string(),
-                        weight,
+                        weight: p.weight,
+                        taking_part: p.taking_part,
+                        not_ready: p.not_ready,
                     })
                     .collect();
-                let local = own;
                 let own = own.to_string();
                 let include = move |site: &str| {
-                    view.indexes(site).contains(&local)
-                        && owc_ranking::ranking(
-                            &board,
-                            &owc_ranking::Job::Index.key(site.as_bytes()),
-                        )
-                        .first()
-                            == Some(&own)
+                    owc_ranking::answering_indexer(&board, site.as_bytes()) == Some(own.as_str())
                 };
                 let writer = self.archive_writer()?;
                 Ok(blocking(move || {
@@ -480,8 +475,8 @@ impl Replication {
                 _ => {
                     let (mut peers, expected) = board.peers_for_everything();
                     ensure!(!peers.is_empty(), "the board names no holder");
-                    peers.retain(|id, _| !report.unavailable.contains(id));
-                    let candidates = peers.keys().map(|&id| (id, vec![])).collect();
+                    peers.retain(|id| !report.unavailable.contains(id));
+                    let candidates = peers.iter().map(|&id| (id, vec![])).collect();
                     let mut replies = self.sql_availability(candidates);
                     while let Some((id, _, reply)) = replies.next().await {
                         if !matches!(reply, Reply::Available(..)) {
@@ -489,14 +484,14 @@ impl Replication {
                         }
                     }
                     ensure!(!peers.is_empty(), "0 of {expected} peers answered");
-                    let peers = Arc::new(peers);
+                    let indexers = Arc::new(board.question(&peers));
                     let assigned = peers
-                        .keys()
+                        .iter()
                         .map(|&id| {
                             (
                                 id,
                                 Work::All {
-                                    peers: peers.clone(),
+                                    peers: indexers.clone(),
                                     retry_read: report.retry_read,
                                 },
                             )

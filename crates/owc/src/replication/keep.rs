@@ -86,25 +86,42 @@ impl View {
         !owc_ranking::peers_for_everything(&self.board, Job::Index).is_empty()
     }
 
-    pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, u64>) -> bool {
+    pub(super) fn question(
+        &self,
+        peers: &BTreeSet<EndpointId>,
+    ) -> BTreeMap<EndpointId, super::sql::Indexer> {
+        owc_ranking::candidates(&self.board, Job::Index)
+            .into_iter()
+            .map(|offer| {
+                let id = offer.id.parse().unwrap();
+                (
+                    id,
+                    super::sql::Indexer {
+                        weight: offer.weight(Job::Index),
+                        taking_part: peers.contains(&id),
+                        not_ready: offer.not_ready.contains(&Job::Index),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn same_indexers(&self, peers: &BTreeMap<EndpointId, super::sql::Indexer>) -> bool {
         let offers = owc_ranking::peers_for_everything(&self.board, Job::Index);
-        peers.len() == offers.len()
+        peers.values().filter(|p| p.taking_part).count() == offers.len()
             && offers.into_iter().all(|offer| {
-                peers.get(&offer.id.parse::<EndpointId>().unwrap())
-                    == Some(&offer.weight(Job::Index))
+                peers
+                    .get(&offer.id.parse::<EndpointId>().unwrap())
+                    .is_some_and(|p| p.taking_part && p.weight == offer.weight(Job::Index))
             })
     }
 
-    pub(super) fn peers_for_everything(&self) -> (BTreeMap<EndpointId, u64>, usize) {
+    pub(super) fn peers_for_everything(&self) -> (BTreeSet<EndpointId>, usize) {
         let peers = owc_ranking::peers_for_everything(&self.board, Job::Index);
         let expected = peers.len();
         let now = owc_ranking::try_now(peers, Purpose::Read);
-        let weights = now
-            .ask
-            .into_iter()
-            .map(|p| (p.id.parse().unwrap(), p.weight(Job::Index)))
-            .collect();
-        (weights, expected)
+        let asked = now.ask.into_iter().map(|p| p.id.parse().unwrap()).collect();
+        (asked, expected)
     }
 
     pub(super) fn dispatchers(&self, site: &str) -> Vec<EndpointId> {

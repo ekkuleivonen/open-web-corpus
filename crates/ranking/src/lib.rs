@@ -322,14 +322,37 @@ pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
     for_work(holders, job)
 }
 
-pub fn peers_for_everything<I: Ord>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
-    let mut peers: Vec<_> = board
+pub fn candidates<I>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
+    board
         .iter()
         .filter(|peer| peer.takes(job) && peer.weight(job) > 0)
-        .collect();
+        .collect()
+}
+
+pub fn peers_for_everything<I: Ord>(board: &[Offer<I>], job: Job) -> Vec<&Offer<I>> {
+    let mut peers = candidates(board, job);
     for_question(board, job, &mut peers);
     peers.sort_unstable_by_key(|peer| &peer.id);
     peers
+}
+
+pub struct Indexer {
+    pub id: String,
+    pub weight: u64,
+    pub taking_part: bool,
+    pub not_ready: bool,
+}
+
+pub fn answering_indexer<'a>(indexers: &'a [Indexer], key: &[u8]) -> Option<&'a str> {
+    rank(
+        indexers.iter().map(|p| (p, p.id.as_bytes(), p.weight)),
+        &Job::Index.key(key),
+    )
+    .into_iter()
+    .take(HOLDERS)
+    .filter(|p| p.taking_part)
+    .min_by_key(|p| p.not_ready)
+    .map(|p| p.id.as_str())
 }
 
 pub fn ranking<I>(board: &[Peer<I>], key: &[u8]) -> Vec<I>
@@ -496,6 +519,29 @@ mod tests {
             not_ready: Vec::new(),
             no_answer: false,
         }
+    }
+
+    #[test]
+    fn a_ready_fourth_indexer_never_replaces_a_holder_for_a_question() {
+        let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let order = ranking_for(&board, Job::Index, key);
+        board.sort_by_key(|p| order.iter().position(|id| id == &p.id).unwrap());
+        let mut indexers = board.map(|p| Indexer {
+            id: p.id.to_owned(),
+            weight: p.weight(Job::Index),
+            taking_part: true,
+            not_ready: p.id != order[3],
+        });
+        for id in &order[..3] {
+            assert_eq!(answering_indexer(&indexers, key), Some(*id));
+            indexers
+                .iter_mut()
+                .find(|p| p.id == *id)
+                .unwrap()
+                .taking_part = false;
+        }
+        assert_eq!(answering_indexer(&indexers, key), None);
     }
 
     #[test]

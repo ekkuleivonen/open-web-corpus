@@ -662,6 +662,33 @@ async fn indexed(peer: &Peer) -> Result<Arc<CrawlStore>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_indexer_uses_the_askers_readiness_even_when_all_are_copying() -> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let store = indexed(&first).await?;
+    add_capture(&store, 2)?;
+    build(&first, &store, RowsPolicy::default()).await?;
+    let _stores = [indexed(&second).await?, indexed(&asker).await?];
+    let mut board = offers(&[first.id(), second.id(), asker.id()]);
+    for (n, peer) in [&first, &second, &asker].into_iter().enumerate() {
+        let mut local = board.clone();
+        local[n].not_ready.push(owc_ranking::Job::Index);
+        peer.service.keep.refresh(local);
+    }
+    assert_eq!(asker.service.keep.indexers(SITE)[0], first.id());
+    for (count, expected) in [(1, 1), (3, 2)] {
+        for offer in &mut board[..count] {
+            offer.not_ready = vec![owc_ranking::Job::Index];
+        }
+        asker.service.keep.refresh(board.clone());
+        let run = start(&asker, "SELECT count(*) FROM captures").await?;
+        assert_eq!(run.workers().len(), 2);
+        assert!(run.status.is_complete(), "{}", run.status);
+        assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(expected)]]);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_named_site_uses_the_first_holder_even_with_fewer_free_workers() -> Result<()> {
     let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let _stores = [
