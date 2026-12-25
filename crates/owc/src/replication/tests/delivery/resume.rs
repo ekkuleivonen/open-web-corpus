@@ -63,6 +63,31 @@ async fn once(server: &TestServer) {
 }
 
 #[tokio::test]
+async fn failed_and_cancelled_starts_give_back_their_place_in_the_crawl_list() -> Result<()> {
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&Network::new(None).unwrap(), &lookup).await;
+    let server = TestServer::start().await;
+    let request = request(&server)?;
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    for _ in 0..=1024 {
+        peer.service.keep.refresh(offers(&[silent]));
+        assert!(futures::poll!(Box::pin(peer.service.register(&request, tx.clone()))).is_pending());
+        peer.service.keep.refresh(offers(&[]));
+        let error = peer
+            .service
+            .register(&request, tx.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), "no dispatcher for resume.test");
+    }
+    assert!(peer.service.crawls.keys().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_crawl_started_in_the_future_can_finish_without_misdating_captures() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
