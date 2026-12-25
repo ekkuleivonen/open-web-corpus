@@ -62,7 +62,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
 
-**Data centre** — A place that hosts servers. A peer looks up its public direct IP addresses in a table that comes with OWC. If they all belong to data centres, its peer report says so, and the ranking for Fetch names it after the peers that don’t say so. Otherwise the answer is not known. Nothing in the report says that a peer is in a home.
+**Data centre** — A place that hosts servers. A peer looks up its public direct IP addresses in a table that comes with OWC. If they all belong to data centres, its peer report says so, and the ranking for Fetch names it after the other peers that can fetch. Otherwise the answer is not known. Nothing in the report says that a peer is in a home.
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
@@ -72,7 +72,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **No-answer note** — A line in a peer’s own report saying that another peer gave it no answer, and giving that peer’s renewal number. The **ranking** then names that peer last when choosing who to ask first. When every reply matters, it can leave the peer out and count it as unanswered. It doesn’t change who keeps data. The note stops counting when that peer starts again, clears the note or renews its report on schedule.
 
-**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one. For fetching, peers known to be in a data centre come last.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one. For fetching, peers known to be in a data centre come after the others that can fetch.
 
 ## Keeping sites
 

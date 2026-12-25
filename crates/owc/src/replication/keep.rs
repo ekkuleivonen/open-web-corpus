@@ -397,9 +397,17 @@ impl Keep {
         self.view.borrow().dispatchers(site)
     }
 
-    pub(super) fn fetch_ranking(&self, key: &[u8]) -> Vec<EndpointId> {
+    pub(super) fn fetchers(&self, page: &[u8]) -> (Vec<EndpointId>, Vec<EndpointId>) {
         let view = self.view.borrow();
-        ids(owc_ranking::fetch_order(&view.board, key))
+        let order = owc_ranking::fetch_order(&view.board, page);
+        let now = owc_ranking::try_now(order, Purpose::Read);
+        (ids(now.ask), ids(now.unanswered))
+    }
+
+    #[cfg(test)]
+    pub(super) fn fetch_ranking(&self, page: &[u8]) -> Vec<EndpointId> {
+        let (ask, unanswered) = self.fetchers(page);
+        [ask, unanswered].concat()
     }
 }
 

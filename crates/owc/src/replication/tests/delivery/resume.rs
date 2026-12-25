@@ -278,6 +278,69 @@ async fn starting_a_crawl_does_not_wait_for_a_sleeping_dispatcher() -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn a_full_fetcher_is_waited_for_before_one_with_a_note_but_nobody_is_dropped() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let own = Peer::new(&net, &lookup).await;
+    let noted = Peer::new(&net, &lookup).await;
+    let mut board = offers(&[own.id(), noted.id()]);
+    board[1].no_answer = true;
+    for peer in [&own, &noted] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let (_own, _own_rows) = enable(&own, &server)?;
+    let (_noted, _noted_rows) = enable(&noted, &server)?;
+    for peer in [&own, &noted] {
+        let capacity = crate::contribution::Capacity::controlled(4000, 8 << 30);
+        assert!(peer.service.capacity.set(capacity).is_ok());
+    }
+    let limit = crawl::fetch_concurrency(&own.service.capacity()?);
+    let fill = || {
+        (0..limit)
+            .map(|_| own.service.fetching.try_acquire(limit).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let loans = || {
+        let keep = &noted.service.keep;
+        keep.loans.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let fetch = async |page: &str| {
+        let address = server.url(&format!("{SITE}/{page}"));
+        let job = owc_crawl::work::Job {
+            address: address.clone(),
+            linked: address,
+            crawl: String::new(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+        let started = tokio::time::Instant::now();
+        own.service.visit(job, true, &Default::default()).await?;
+        anyhow::Ok(started.elapsed())
+    };
+    let work = async {
+        let full = fill();
+        let release = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            drop(full);
+        };
+        let (waited, ()) = tokio::join!(fetch("first"), release);
+        assert!(waited? < protocol::HANDSHAKE);
+        assert_eq!(loans(), 0);
+        let _full = fill();
+        assert!(fetch("second").await? >= protocol::HANDSHAKE);
+        assert_eq!(loans(), 1);
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = own.service.run() => unreachable!(),
+        _ = noted.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(30), work) => result?,
+    }
+}
+
 async fn dispatchers() -> Result<[Peer; 3]> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
