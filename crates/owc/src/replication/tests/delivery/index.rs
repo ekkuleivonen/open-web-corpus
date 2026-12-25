@@ -317,7 +317,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
     for p in [i, j] {
         p.service
             .keep
-            .tell_index(&p.service, SITE, false, None)
+            .tell_index(&p.service, SITE, keep::Change::Sealed, None)
             .await;
     }
     assert_eq!(sources(j), [i.id()]);

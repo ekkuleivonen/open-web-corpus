@@ -216,7 +216,7 @@ async fn ahead(n: i64) -> Result<()> {
 async fn offer_open(from: &Peer, to: &Peer) -> Result<()> {
     from.service
         .keep
-        .tell(&from.service, SITE, true, Some(to.id()), None)
+        .tell(&from.service, SITE, keep::Change::Live, Some(to.id()), None)
         .await;
     Ok(())
 }

@@ -255,6 +255,7 @@ impl Replication {
             #[cfg(test)]
             traffic: Mutex::default(),
         };
+        replication.keep.resume_copying(dir);
         replication.load_board();
         Ok(replication)
     }

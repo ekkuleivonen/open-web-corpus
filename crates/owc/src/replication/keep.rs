@@ -1,3 +1,4 @@
+mod copying;
 mod end;
 mod feed;
 mod index;
@@ -185,14 +186,28 @@ struct SegmentState {
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
+#[derive(Clone, Copy, Default, Ord, PartialOrd, Eq, PartialEq)]
+pub(super) enum Change {
+    #[default]
+    Sealed,
+    Live,
+    Copy,
+}
+
+impl Change {
+    fn existing(open: bool) -> Self {
+        if open { Self::Copy } else { Self::Sealed }
+    }
+}
+
 #[derive(Default)]
 struct Announcements {
     cleanup: Queue<BTreeSet<String>>,
     split: Queue<BTreeSet<String>>,
     start_index: Mutex<BTreeSet<String>>,
     unforwarded: Mutex<BTreeSet<String>>,
-    archive: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
-    index: Queue<BTreeMap<(String, Option<EndpointId>), bool>>,
+    archive: Queue<BTreeMap<(String, Option<EndpointId>), Change>>,
+    index: Queue<BTreeMap<(String, Option<EndpointId>), Change>>,
 }
 
 #[derive(Default)]
@@ -210,8 +225,9 @@ impl Announcements {
         if !live && failed.is_none() {
             self.split.push(site);
         }
-        self.archive.push(site, live, failed);
-        self.index.push(site, live, failed);
+        let change = if live { Change::Live } else { Change::Sealed };
+        self.archive.push(site, change, failed);
+        self.index.push(site, change, failed);
     }
 }
 
@@ -229,14 +245,14 @@ impl Queue<BTreeSet<String>> {
     }
 }
 
-impl Queue<BTreeMap<(String, Option<EndpointId>), bool>> {
-    fn push(&self, site: &str, live: bool, failed: Option<EndpointId>) {
-        *self
-            .pending
+impl Queue<BTreeMap<(String, Option<EndpointId>), Change>> {
+    fn push(&self, site: &str, change: Change, failed: Option<EndpointId>) {
+        self.pending
             .lock()
             .unwrap()
             .entry((site.into(), failed))
-            .or_default() |= live;
+            .and_modify(|old| *old = (*old).max(change))
+            .or_insert(change);
         self.ready.notify_one();
     }
 }
@@ -287,6 +303,7 @@ struct Pending {
 }
 
 pub(super) struct Keep {
+    copying: Mutex<copying::Copying>,
     pub(super) delivery_counts: Mutex<BTreeMap<String, (u32, Instant)>>,
     #[cfg(test)]
     pub(super) feed_yielded: tokio::sync::Notify,
@@ -407,6 +424,7 @@ impl Keep {
             break_after_chunk: Default::default(),
             #[cfg(test)]
             received: Default::default(),
+            copying: Mutex::default(),
             links: Mutex::default(),
             dial,
             openings: Mutex::new(Some(openings)),
@@ -564,7 +582,7 @@ impl Keep {
         &self,
         peer: &Replication,
         site: &str,
-        live: bool,
+        change: Change,
         only: Option<EndpointId>,
         failed: Option<EndpointId>,
     ) {
@@ -597,7 +615,7 @@ impl Keep {
         if only.is_some_and(|other| !rest.contains(&other)) {
             return;
         }
-        if !self.queue_site(id, site, live).await
+        if !self.queue_site(id, site, change).await
             && self.offer_sealed(peer, id, site).await.is_err()
         {
             self.announcements.announce(site, false, Some(id));
@@ -697,7 +715,7 @@ impl Keep {
                 .unwrap()
                 .contains(site);
             if waiting {
-                self.tell_index(peer, site, false, None).await;
+                self.tell_index(peer, site, Change::Sealed, None).await;
             }
             return;
         };
@@ -980,7 +998,8 @@ impl Keep {
                             }
                         }
                     }
-                    self.tell(peer, &site, open.is_some(), only, None).await;
+                    self.tell(peer, &site, Change::existing(open.is_some()), only, None)
+                        .await;
                 };
                 tokio::join!(index, archive);
             })
@@ -996,11 +1015,11 @@ impl Keep {
             };
             loop {
                 stream::iter(queue.next().await)
-                    .for_each_concurrent(8, |((site, failed), live)| async move {
+                    .for_each_concurrent(8, |((site, failed), change)| async move {
                         if index {
-                            self.tell_index(peer, &site, live, failed).await;
+                            self.tell_index(peer, &site, change, failed).await;
                         } else {
-                            self.tell(peer, &site, live, None, failed).await;
+                            self.tell(peer, &site, change, None, failed).await;
                         }
                     })
                     .await;
@@ -1053,7 +1072,7 @@ impl Keep {
                 return;
             }
             if open.is_some() {
-                self.tell(peer, site, true, None, None).await;
+                self.tell(peer, site, Change::Live, None, None).await;
             } else if !same && self.offer_sealed(peer, other, site).await.is_err() {
                 continue;
             }
@@ -1092,7 +1111,7 @@ impl Keep {
                 {
                     drop(writer);
                     self.catch_up(peer, &site, None).await;
-                    self.tell_index(peer, &site, false, None).await;
+                    self.tell_index(peer, &site, Change::Sealed, None).await;
                     break;
                 }
                 if ranks.len() < 2
@@ -1428,7 +1447,7 @@ impl Keep {
                     if current.indexes(&site).contains(&own) {
                         s.retain_index(&site, &files)?;
                         if s.transient(&site) {
-                            announcements.index.push(&site, false, None);
+                            announcements.index.push(&site, Change::Sealed, None);
                         }
                         Ok(Some(0))
                     } else {
@@ -1556,7 +1575,7 @@ impl Replication {
                 return Err(error);
             }
             if index && !current.contains(&own) {
-                keep.announcements.index.push(&site, false, None);
+                keep.announcements.index.push(&site, Change::Sealed, None);
             }
         }
         tx.finish()?;
@@ -1769,12 +1788,18 @@ impl Replication {
         let remote = u32::from_le_bytes(remote);
         ensure!(remote.is_power_of_two() && remote >= count);
         if remote > count {
+            let _copying = self.copying_segment(site);
             self.pull_replacement(conn, rx, site, remote, count).await?;
             return Ok(true);
         }
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
+        let _copying = if ready == [0] && sealed.is_empty() && open.is_none() {
+            self.copying_segment(site)
+        } else {
+            None
+        };
         let mut ack = conn.open_uni().await?;
         let missing = if ready == [0] { sealed.as_slice() } else { &[] };
         ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;

@@ -208,7 +208,7 @@ impl Keep {
                             return Ok(0);
                         }
                         if !s.transient(&site) {
-                            announcements.archive.push(&site, false, None);
+                            announcements.archive.push(&site, Change::Sealed, None);
                             return Ok(0);
                         }
                         let count = s.compacted_count(&site)?;
@@ -248,7 +248,7 @@ impl Keep {
                             return s.let_go(&site, &[]);
                         }
                         s.select_storage(&site, true)?;
-                        announcements.archive.push(&site, false, None);
+                        announcements.archive.push(&site, Change::Sealed, None);
                         return Ok(0);
                     }
                     if s.has_tables(&site) {
@@ -297,13 +297,13 @@ impl Keep {
         &self,
         peer: &Replication,
         site: &str,
-        live: bool,
+        change: Change,
         failed: Option<EndpointId>,
     ) {
         let own = peer.endpoint.id();
         let archives = self.archivers(site);
         let indexes = self.indexers(site);
-        if !live {
+        if change == Change::Sealed {
             self.announcements.cleanup.push(site);
         }
         let taking_over =
@@ -328,10 +328,10 @@ impl Keep {
                     if primary && downstream(&archives, id, own) {
                         continue;
                     }
-                    if archives.contains(&own) || live {
+                    if archives.contains(&own) || change != Change::Sealed {
                         break;
                     }
-                } else if self.queue_site(id, site, live).await {
+                } else if self.queue_site(id, site, change).await {
                     break;
                 }
                 if self
@@ -362,7 +362,9 @@ impl Keep {
         let archives = self.archivers(site);
         let indexes = self.indexers(site);
         self.announcements.cleanup.push(site);
-        self.announcements.index.push(site, live, None);
+        self.announcements
+            .index
+            .push(site, Change::existing(live), None);
         if self.feeds_index(peer, site, &archives) {
             for id in indexes {
                 if archives.contains(&id) {

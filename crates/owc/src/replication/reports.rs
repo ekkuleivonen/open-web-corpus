@@ -636,6 +636,7 @@ impl Replication {
 
     fn holds_data(&self) -> Option<(bool, bool)> {
         let writer = self.archive_writer().ok()?;
+        self.check_copies(&writer);
         Some(writer.with_store(|s| (s.holds_archive(), s.holds_index())))
     }
 
@@ -731,8 +732,19 @@ impl Replication {
         let period = self.report_period();
         let connection = reports.checks.take(at, period);
         let mut fields = fields(self.renders_pages(), connection);
+        let [archive, index] = self.keep.copying();
+        let mut jobs = Vec::new();
+        if archive {
+            jobs.push("Archive");
+        }
+        if index {
+            jobs.push("Index");
+        }
         if super::crawl::shortfall(&contribution).is_some() {
-            fields.insert(NOT_READY.into(), "Fetch".into());
+            jobs.push("Fetch");
+        }
+        if !jobs.is_empty() {
+            fields.insert(NOT_READY.into(), jobs.join(","));
         }
         if let Some((archive, index)) = holds {
             for (field, held) in [(HOLDS_ARCHIVE, archive), (HOLDS_INDEX, index)] {
@@ -1296,7 +1308,13 @@ impl Discovery {
                     report.leaving()
                         && report.handed_over() != (replication.sites_held() == Some(0))
                 });
+                let copying_changed = own.is_some_and(|r| {
+                    let jobs = r.not_ready();
+                    replication.keep.copying()
+                        != [jobs.contains(&Job::Archive), jobs.contains(&Job::Index)]
+                });
                 let due = (renew
+                    || copying_changed
                     || reports.revised
                     || own.is_some_and(|r| r.renders_pages() != replication.renders_pages())
                     || clear
