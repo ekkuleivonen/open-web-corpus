@@ -152,9 +152,7 @@ impl Crawls {
                 .or_default()
                 .push((place_of_address(page.address.as_str()), id));
             let summary = &mut entry.summary;
-            if summary.tally.captured == 0 {
-                entry.ready_last_known = true;
-            }
+            entry.ready_last_known = true;
             summary.tally.captured += 1;
             summary.tally.redirects += u64::from(page.redirect.is_some());
             summary.tally.flagged += u64::from(page.redirect.is_none() && page.flag.is_some());
@@ -389,10 +387,11 @@ impl Replication {
             }
             e.captures.clone()
         };
+        let checked = captures.values().map(|part| part.len() as u64).sum::<u64>();
         let ready = self.ready_to_query(captures).await;
         let mut entries = self.crawls.entries.lock().unwrap();
         let entry = entries.get_mut(key).unwrap();
-        entry.ready_last_known = ready.is_err();
+        entry.ready_last_known = ready.is_err() || checked != entry.summary.tally.captured;
         if let Ok(ready) = ready {
             if entry.summary.ready != ready {
                 entry.summary.ready = ready;

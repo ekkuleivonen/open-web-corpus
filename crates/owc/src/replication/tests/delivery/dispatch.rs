@@ -973,3 +973,36 @@ async fn a_first_dispatcher_that_missed_the_handover_gets_it_without_waiting_for
         result = timeout(Duration::from_secs(12), returns) => result?,
     }
 }
+
+fn page(url: &str, id: [u8; 32]) -> owc_crawl::work::CaptureReport {
+    serde_json::from_value(serde_json::json!({
+        "crawl": NAME, "attempt": 0, "address": url, "observed_at_millis": 1,
+        "id": id, "archive": "NotKept", "count": 0, "truncated": false
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_page_on_another_site_arriving_during_a_check_is_still_unchecked() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    a.service.keep.refresh(offers(&[a.id()]));
+    let (store, _rows) = writer(&a.service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(&a.service, 1).await?;
+    let key = "example.com/terms";
+    a.service.start_following(key, &crawl()).await?;
+    a.service.crawls.page(key, &page(TERMS, capture.id()));
+    let check = a.service.follow_crawl(key);
+    tokio::pin!(check);
+    assert!(futures::poll!(&mut check).is_pending());
+    a.service
+        .crawls
+        .page(key, &page("https://other.test/", [2; 32]));
+    check.await;
+    let status = a.service.crawl_status(key).await?;
+    assert_eq!((status.captures, status.ready_captures), (2, 1));
+    assert!(status.ready_last_known);
+    Ok(())
+}
