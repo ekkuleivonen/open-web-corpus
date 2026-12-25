@@ -476,6 +476,11 @@ impl Remove {
     }
 
     async fn hand_over(&self, folder: &Path, files: &str) -> Result<HandedOver, String> {
+        let stalled = if cfg!(debug_assertions) && std::env::var_os("OWC_TEST_STALLED").is_some() {
+            Duration::from_secs(2)
+        } else {
+            STALLED
+        };
         let (mut least, mut moved) = (u64::MAX, Instant::now());
         let mut connection = None;
         loop {
@@ -491,7 +496,7 @@ impl Remove {
                 Reply::Details(details) if details.peer_id == self.peer_id => {
                     details.handover.ok_or(OLDER)?
                 }
-                Reply::Unreachable if moved.elapsed() < STALLED => {
+                Reply::Unreachable if moved.elapsed() < stalled => {
                     connection = None;
                     sleep(Duration::from_secs(1)).await;
                     continue;
@@ -514,7 +519,7 @@ impl Remove {
                 (least, moved) = (held, Instant::now());
                 self.step(json!({ "step": "copying", "sites": held }));
             }
-            if !(progress.alone && first) && moved.elapsed() < STALLED {
+            if !(progress.alone && first) && moved.elapsed() < stalled {
                 continue;
             }
             let names = sites(held, &progress.without_copy_sites);

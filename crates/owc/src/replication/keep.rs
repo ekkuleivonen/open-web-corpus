@@ -687,7 +687,7 @@ impl Keep {
         waiting.entry(None).or_insert_with(|| unforwarded.clone());
     }
 
-    pub(super) async fn repeat_offers(&self, peer: &Replication) {
+    pub(super) async fn repeat_offers(&self, peer: &Replication, limit: usize) {
         let mut retry = tokio::time::interval(Duration::from_secs(10));
         let mut active = stream::FuturesUnordered::new();
         let mut repeating = BTreeSet::<(Option<EndpointId>, String)>::new();
@@ -698,7 +698,7 @@ impl Keep {
                 _ = retry.tick() => self.refill_offers(),
             }
             let mut waiting = self.waiting.pending.lock().unwrap();
-            while active.len() < super::routes::MAX_ROOTS {
+            while active.len() < limit {
                 let next = waiting.iter_mut().find_map(|(&id, sites)| {
                     let turn = match id {
                         Some(id) => Some(peer.requests.place(id, Place::Handover).now_or_never()?),
@@ -1055,6 +1055,11 @@ impl Keep {
     }
 
     pub(super) async fn run(&self, peer: &Replication) {
+        self.run_with_offer_limit(peer, super::routes::MAX_ROOTS)
+            .await;
+    }
+
+    pub(super) async fn run_with_offer_limit(&self, peer: &Replication, limit: usize) {
         let mut submissions = self.submissions.lock().unwrap().take().unwrap();
         let collecting = async {
             let mut active = stream::FuturesUnordered::new();
@@ -1072,7 +1077,7 @@ impl Keep {
             self.splits(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
-            self.repeat_offers(peer),
+            self.repeat_offers(peer, limit),
             self.repair_segment_counts(peer),
             self.cleanup_indexes(peer),
         );
