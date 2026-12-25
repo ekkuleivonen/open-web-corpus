@@ -56,10 +56,7 @@ function CrawlOutputRow({
   const statusQuery = useQuery({
     queryKey: crawlStatusQueryKey(scope, entry.crawlKey ?? ""),
     queryFn: () => control.crawlStatus(scope, entry.crawlKey!),
-    enabled: Boolean(entry.crawlKey && entry.state === "accepted"),
-    networkMode: "always",
-    retry: false,
-    refetchInterval: false,
+    enabled: false,
   });
 
   const live = statusQuery.data;

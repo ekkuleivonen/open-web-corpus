@@ -4,7 +4,7 @@ import { LoadingTiles } from "@/components/loading-progress";
 import type { Tone } from "@/components/state-dot";
 import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
-import { CRAWL_POLL_INTERVAL_MS, crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
+import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
 import type { AgentCrawlApprovalItem, AgentCrawlStatusItem } from "@/features/agent/state";
 import { crawlCounts, crawlLabel } from "@/features/crawls/history";
 import { control, type CrawlStatus, type Scope } from "@/lib/control";
@@ -176,18 +176,10 @@ export function CrawlStatusCard({
   onOpenCrawls: () => void;
   onToggleWatch?: () => void;
 }) {
-  const shouldPoll = Boolean(item.crawlKey && item.state === "accepted");
   const statusQuery = useQuery({
     queryKey: crawlStatusQueryKey(scope, item.crawlKey ?? ""),
     queryFn: () => control.crawlStatus(scope, item.crawlKey!),
-    enabled: shouldPoll,
-    networkMode: "always",
-    retry: false,
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      if (!data) return CRAWL_POLL_INTERVAL_MS;
-      return isCrawlActiveStatus(data) ? CRAWL_POLL_INTERVAL_MS : false;
-    },
+    enabled: false,
   });
 
   if (item.state === "failed") {

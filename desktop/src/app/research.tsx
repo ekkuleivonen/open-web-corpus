@@ -166,13 +166,13 @@ function CrawlWatcherEntry({
 }) {
   const crawlKey = item.crawlKey!;
   const settledRef = useRef(false);
-  const stallRef = useRef<{ready: number; since: number} | null>(null);
+  const stallRef = useRef<{ ready: number; since: number } | null>(null);
   const emitSettled = useEffectEvent(onSettled);
 
   const statusQuery = useQuery({
     queryKey: crawlStatusQueryKey(scope, crawlKey),
     queryFn: () => control.crawlStatus(scope, crawlKey),
-    enabled: item.state === "accepted" && Boolean(crawlKey),
+    refetchIntervalInBackground: item.watch === "watching",
     networkMode: "always",
     retry: false,
     refetchInterval: (query) => {
@@ -201,6 +201,7 @@ function CrawlWatcherEntry({
       settle();
       return;
     }
+    if (item.watch !== "watching") return;
     const now = Date.now();
     if (stallRef.current?.ready !== status.ready_captures) {
       stallRef.current = { ready: status.ready_captures, since: now };
@@ -208,7 +209,7 @@ function CrawlWatcherEntry({
     const remaining = Math.max(0, stallRef.current.since + stallTimeoutMs - now);
     const timer = window.setTimeout(settle, remaining);
     return () => window.clearTimeout(timer);
-  }, [statusQuery.data, statusQuery.isError, item.id, item.state, researchId, crawlKey, stallTimeoutMs]);
+  }, [statusQuery.data, statusQuery.isError, item.id, item.state, item.watch, researchId, crawlKey, stallTimeoutMs]);
 
   return null;
 }
@@ -1353,8 +1354,9 @@ export function ResearchProvider({
   const pollMs = crawlWatchOptions?.pollMs ?? CRAWL_POLL_INTERVAL_MS;
   const activeCrawls: { researchId: string; item: AgentCrawlStatusItem }[] = [];
   for (const research of state.researches) {
+    const visible = state.operationalView === null && research.id === state.activeResearchId && research.view === "agent";
     for (const item of research.agent.items) {
-      if (item.kind === "crawl-status" && item.state === "accepted" && item.crawlKey) {
+      if (item.kind === "crawl-status" && item.state === "accepted" && item.crawlKey && (visible || item.watch === "watching")) {
         activeCrawls.push({ researchId: research.id, item });
       }
     }
@@ -1364,7 +1366,7 @@ export function ResearchProvider({
     <ResearchContext.Provider value={value}>
       {activeCrawls.map(({ researchId, item }) => (
         <CrawlWatcherEntry
-          key={`${scope.generation}:${scope.networkId}:${researchId}:${item.id}`}
+          key={`${scope.generation}:${scope.networkId}:${researchId}:${item.id}:${item.watch}`}
           researchId={researchId}
           item={item}
           scope={scope}

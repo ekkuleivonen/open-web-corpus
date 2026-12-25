@@ -2188,7 +2188,8 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
 });
 
-test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-up behind active turn", async (t) => {
+test("an unwatched crawl refreshes only on the open Agent screen and a watched one queues a wake during a turn", async (t) => {
+  let unwatchedCalls = 0;
   const states = {
     "site.one/c1": makeCrawlStatus({ site: "site.one", name: "c1", state: "collecting" }),
     "site.two/c2": makeCrawlStatus({ site: "site.two", name: "c2", state: "collecting" }),
@@ -2197,7 +2198,10 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   const ui = await mountAgentWorkspace(t, {
     crawlWatchOptions: { pollMs: 15 },
     controlImpl: {
-      crawlStatus: async (_scope, key) => states[key],
+      crawlStatus: async (_scope, key) => {
+        if (key === "site.one/c1") unwatchedCalls += 1;
+        return states[key];
+      },
     },
   });
 
@@ -2253,6 +2257,27 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   );
   assert.ok(reEnableBtn !== null);
   assert.equal(reEnableBtn.getAttribute("aria-pressed"), "false");
+
+  const pause = async () => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 75));
+    });
+    await flush();
+  };
+  const visible = unwatchedCalls;
+  await pause();
+  assert.ok(unwatchedCalls > visible);
+  await act(async () => ui.getResearch().setResearchView("browse", agentTabId));
+  const elsewhere = unwatchedCalls;
+  await pause();
+  assert.ok(unwatchedCalls === elsewhere);
+  await act(async () => ui.getResearch().setResearchView("agent", agentTabId));
+  await flush();
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  const hidden = unwatchedCalls;
+  await pause();
+  assert.ok(unwatchedCalls === hidden);
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
 
   states["site.one/c1"] = makeCrawlStatus({
     site: "site.one",
@@ -2402,6 +2427,60 @@ test("equal last known counts wait for confirmation before the stall timeout", a
   await flush();
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
   assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
+});
+
+test("a hidden window wakes the waiting Agent once while another research is open", async (t) => {
+  let crawlStatus = makeCrawlStatus({ state: "collecting", captures: 4, ready_captures: 2 });
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15 },
+    controlImpl: {
+      crawlStatus: async () => crawlStatus,
+    },
+  });
+
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+
+  const agentTabId = ui.getResearch().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Watch crawl in background");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "bg-crawl",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+      },
+    });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+    ui.getResearch().newResearch({ view: "browse" });
+  });
+  await flush();
+  assert.ok(ui.getResearch().active.id !== agentTabId);
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  assert.ok(!require("@tanstack/react-query").focusManager.isFocused());
+  crawlStatus = makeCrawlStatus({ state: "finished", captures: 10, ready_captures: 10 });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+  await flush();
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].crawlKey, "books.toscrape.com/k9f2a1");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
 });
 
 test("inactive Agent tab shows watching dot while crawl runs and green dot when wake-up finishes, clearing on focus", async (t) => {
