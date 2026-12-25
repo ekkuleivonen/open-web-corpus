@@ -599,6 +599,29 @@ mod tests {
     }
 
     #[test]
+    fn the_first_in_the_whole_ranking_with_tables_reads_a_displaced_segment() {
+        let mut board = ["a", "b", "c", "d", "e"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let order = ranking_for(&board, Job::Index, key);
+        board.sort_by_key(|p| order.iter().position(|id| id == &p.id).unwrap());
+        let mut indexers = board.map(|p| Indexer {
+            id: p.id.to_owned(),
+            weight: p.weight(Job::Index),
+            taking_part: true,
+            not_ready: p.id != order[0],
+        });
+        let first = |indexers: &[Indexer], holders: &[usize]| {
+            first_with_tables(indexers, key, |id| holders.iter().any(|&n| order[n] == id))
+                .map(str::to_owned)
+        };
+        assert_eq!(first(&indexers, &[4, 3, 1]).as_deref(), Some(order[1]));
+        assert_eq!(first(&indexers, &[4, 3]).as_deref(), Some(order[3]));
+        indexers[3].taking_part = false;
+        assert_eq!(first(&indexers, &[4, 3]).as_deref(), Some(order[4]));
+        assert_eq!(first(&indexers, &[]), None);
+    }
+
+    #[test]
     fn readiness_changes_work_only_for_the_named_job() {
         let key = b"example.com";
         for job in JOBS {

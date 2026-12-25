@@ -78,7 +78,12 @@ impl Replication {
         self.start_copying(site, archive, index)
     }
 
-    pub(super) fn start_copying(&self, site: &str, archive: bool, index: bool) -> Option<Transfer> {
+    pub(in crate::replication) fn start_copying(
+        &self,
+        site: &str,
+        archive: bool,
+        index: bool,
+    ) -> Option<Transfer> {
         if !archive && !index {
             return None;
         }
@@ -91,9 +96,32 @@ impl Replication {
         if index {
             copying.index = Some(Instant::now());
             transfer = copying.tables.entry(site.into()).or_default().clone();
+            transfer.store(false, Ordering::Release);
         }
         copying.save(&self.dir, previous);
         Some(transfer)
+    }
+
+    pub(in crate::replication) fn still_copying(
+        &self,
+        writer: &owc_crawl::CrawlStore,
+        site: &str,
+    ) -> bool {
+        {
+            let copying = self.keep.copying.lock().unwrap();
+            let Some(transfer) = copying.tables.get(site) else {
+                return false;
+            };
+            let quiet = copying.index.is_none_or(|at| at.elapsed() >= QUIET);
+            if Arc::strong_count(transfer) > 1 || !(quiet || transfer.load(Ordering::Acquire)) {
+                return true;
+            }
+        }
+        let own = self.endpoint.id();
+        let indexing = self.keep.indexers(site).contains(&own);
+        writer.with_store(|s| s.has_site(site) && !s.damaged(site) && (indexing || s.indexed(site)))
+            && ReadView::open(&self.dir, Segment::from_key(site), None)
+                .is_ok_and(|(progress, _)| progress.ready < progress.committed)
     }
 
     pub(in crate::replication) fn check_copies(&self, writer: &owc_crawl::CrawlStore) {
@@ -116,25 +144,9 @@ impl Replication {
                     }
                 }
             }
-            let quiet = copying.index.is_some_and(|at| at.elapsed() >= QUIET);
-            let tables = copying.tables.iter();
-            tables
-                .filter(|(_, transfer)| {
-                    Arc::strong_count(transfer) == 1 && (quiet || transfer.load(Ordering::Acquire))
-                })
-                .map(|(site, _)| site.clone())
-                .collect::<Vec<_>>()
+            copying.tables.keys().cloned().collect::<Vec<_>>()
         };
-        tables.retain(|site| {
-            let building = writer.with_store(|s| {
-                s.has_site(site)
-                    && !s.damaged(site)
-                    && (s.indexed(site) || view.indexes(site).contains(&own))
-            });
-            !building
-                || ReadView::open(&self.dir, Segment::from_key(site), None)
-                    .is_ok_and(|(progress, _)| progress.ready == progress.committed)
-        });
+        tables.retain(|site| !self.still_copying(writer, site));
         let mut copying = self.keep.copying.lock().unwrap();
         for site in tables {
             let transfer = copying.tables.get(&site);

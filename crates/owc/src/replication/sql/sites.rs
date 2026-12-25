@@ -193,7 +193,6 @@ impl Replication {
         if sites.is_empty() {
             return self.displaced_tables().unwrap_or(Reply::Busy);
         }
-        let held_copying = self.keep.copying_tables();
         let (mut ready, mut damaged, mut copying) = (Vec::new(), Vec::new(), Vec::new());
         for site in sites {
             if !self.may_answer(&site) || !writer.with_store(|s| s.indexed(&site)) {
@@ -201,7 +200,7 @@ impl Replication {
             }
             if writer.with_store(|s| s.damaged(&site)) {
                 damaged.push(site);
-            } else if held_copying.contains(&site) {
+            } else if self.still_copying(&writer, &site) {
                 copying.push(site);
             } else {
                 ready.push(site);

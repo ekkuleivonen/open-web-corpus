@@ -53,10 +53,10 @@ impl Replication {
                     known.entry(site).or_default();
                 }
             }
+            let asked = view.question(&BTreeSet::new()).contains_key(&own);
             known.retain(|site, tables| {
                 tables.ready.clear();
-                let indexes = view.indexes(site);
-                !view.leaving && !indexes.is_empty() && !indexes.contains(&own)
+                asked && !view.indexes(site).contains(&own)
             });
             displaced.tables = known;
         }
@@ -95,18 +95,15 @@ impl Replication {
     ) -> Result<Reply> {
         let own = self.endpoint.id();
         let board = self.keep.board();
-        let copying = self.keep.copying_tables();
         let dir = self.dir.clone();
         let writer = self.archive_writer()?;
+        sites.retain(|(site, _)| !self.still_copying(&writer, site));
         let held = blocking(move || {
             sites.retain_mut(|(site, hashes)| {
                 let inputs = writer.with_store(|s| {
-                    (board.indexes(site).contains(&own)
-                        && !copying.contains(site)
-                        && s.indexed(site)
-                        && !s.damaged(site))
-                    .then(|| s.known_inputs(site).ok())
-                    .flatten()
+                    (board.indexes(site).contains(&own) && s.indexed(site) && !s.damaged(site))
+                        .then(|| s.known_inputs(site).ok())
+                        .flatten()
                 });
                 let Some(inputs) = inputs else { return false };
                 hashes.retain(|hash| inputs.iter().any(|file| file.hash == *hash.as_bytes()));
@@ -138,7 +135,7 @@ impl Replication {
         })
     }
 
-    async fn ask_for_tables(&self, batch: Vec<String>) -> Result<()> {
+    pub(in crate::replication) async fn ask_for_tables(&self, batch: Vec<String>) -> Result<()> {
         let writer = self.archive_writer()?;
         let held = blocking(move || {
             writer.with_store(|s| {
