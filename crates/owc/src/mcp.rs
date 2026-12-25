@@ -1337,6 +1337,25 @@ mod tests {
 
     #[tokio::test]
     async fn handler_guards_enforce_crawl_and_views_independently() {
+        let said = |result: CallToolResult| {
+            assert_eq!(result.is_error, Some(true));
+            result.content[0].as_text().unwrap().text.clone()
+        };
+        let one_crawl = || {
+            Parameters(CrawlParams {
+                crawls: vec![RequestedCrawl {
+                    pattern: "example.com/*".into(),
+                    limit: 1,
+                    from: None,
+                }],
+            })
+        };
+        let dropped = || {
+            Parameters(DeleteViewParams {
+                name: "v".into(),
+                cascade: None,
+            })
+        };
         let crawl_only = OwcMcp::new(
             PeerTarget::Dir(PathBuf::from("/nonexistent")),
             None,
@@ -1352,14 +1371,12 @@ mod tests {
                 replace: None,
             }))
             .await;
-        assert_eq!(save_res.is_error, Some(true));
-        let del_res = crawl_only
-            .delete_view(Parameters(DeleteViewParams {
-                name: "v".into(),
-                cascade: None,
-            }))
-            .await;
-        assert_eq!(del_res.is_error, Some(true));
+        assert_eq!(said(save_res), "save_view is disabled");
+        assert_eq!(
+            said(crawl_only.delete_view(dropped()).await),
+            "delete_view is disabled"
+        );
+        assert!(!said(crawl_only.crawl(one_crawl()).await).contains("disabled"));
 
         let views_only = OwcMcp::new(
             PeerTarget::Dir(PathBuf::from("/nonexistent")),
@@ -1367,15 +1384,10 @@ mod tests {
             false,
             true,
         );
-        let crawl_res = views_only
-            .crawl(Parameters(CrawlParams {
-                crawls: vec![RequestedCrawl {
-                    pattern: "example.com/*".into(),
-                    limit: 1,
-                    from: None,
-                }],
-            }))
-            .await;
-        assert_eq!(crawl_res.is_error, Some(true));
+        assert_eq!(
+            said(views_only.crawl(one_crawl()).await),
+            "crawl is disabled"
+        );
+        assert!(!said(views_only.delete_view(dropped()).await).contains("disabled"));
     }
 }

@@ -307,7 +307,7 @@ fn session_policy_normalizes_harness_variants_and_rejects_unqualified_names() {
 
 #[test]
 fn format_acp_error_gives_harness_specific_sign_in_guidance() {
-    let auth_err = agent_client_protocol::Error::new(-32000, "Authentication required");
+    let auth_err = agent_client_protocol::Error::new(-32000, "failed");
     assert!(format_acp_error(&auth_err, CLAUDE_HARNESS_ID).contains("claude auth login"));
     assert!(format_acp_error(&auth_err, CODEX_HARNESS_ID).contains("codex login"));
     assert!(format_acp_error(&auth_err, CODEX_HARNESS_ID).contains("OPENAI_API_KEY"));

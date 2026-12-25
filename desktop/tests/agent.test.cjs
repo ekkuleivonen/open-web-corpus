@@ -731,7 +731,7 @@ test("Research header switches across Browse, SQL and Agent; sidebar creates new
   const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
     (el) => !el.closest("[hidden]"),
   );
-  assert.ok(textarea !== null);
+  assert.ok(textarea);
   await act(async () => {
     ui.setInputValue(textarea, "Hello corpus");
   });
@@ -1166,8 +1166,8 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   const declineBtn = [...approvalSections[1].querySelectorAll("button")].find((btn) =>
     btn.textContent.trim() === "Decline",
   );
-  assert.ok(approveBtn !== null);
-  assert.ok(declineBtn !== null);
+  assert.ok(approveBtn);
+  assert.ok(declineBtn);
 
   await act(async () => {
     approveBtn.click();
@@ -1223,7 +1223,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   const jumpBtn = [...island.querySelectorAll("button")].find((btn) =>
     btn.textContent.includes("Acme documentation pages"),
   );
-  assert.ok(jumpBtn !== null);
+  assert.ok(jumpBtn);
   await act(async () => {
     jumpBtn.click();
   });
@@ -1258,7 +1258,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   const docsLink = [...document.querySelectorAll("article button")].find((btn) =>
     btn.textContent.includes("Acme Docs"),
   );
-  assert.ok(docsLink !== null);
+  assert.ok(docsLink);
   await act(async () => {
     docsLink.click();
   });
@@ -1435,7 +1435,7 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
   const island = document.querySelector('aside[data-outputs-island="true"][aria-label="Outputs"]');
   assert.ok(island !== null);
   const jumpSql1 = [...island.querySelectorAll("button")].find((btn) => btn.textContent.includes("#1"));
-  assert.ok(jumpSql1 !== null);
+  assert.ok(jumpSql1);
   await act(async () => {
     jumpSql1.click();
   });
@@ -1608,7 +1608,7 @@ test("@ mention menu filters and attaches open Browse and SQL tabs, and removes 
   const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
     (el) => !el.closest("[hidden]"),
   );
-  assert.ok(textarea !== null);
+  assert.ok(textarea);
 
   await act(async () => {
     ui.setInputValue(textarea, "Compare @book");
@@ -1850,8 +1850,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   assert.match(nestedLists[0].textContent, /Nested detail/);
 
   const copyBtn = [...article.querySelectorAll("button")].find((btn) => btn.textContent.trim() === "Copy");
-  assert.ok(copyBtn !== null);
-  assert.match(article.textContent, /SQL/);
+  assert.ok(copyBtn);
   await act(async () => {
     copyBtn.click();
   });
@@ -1861,7 +1860,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   const openSqlBtn = [...article.querySelectorAll("button")].find((btn) =>
     btn.textContent.includes("Open in SQL"),
   );
-  assert.ok(openSqlBtn !== null);
+  assert.ok(openSqlBtn);
   await act(async () => {
     openSqlBtn.click();
   });
@@ -1877,7 +1876,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   const bareLinkBtn = [...document.querySelectorAll("article button")].find((btn) =>
     btn.textContent.includes("https://news.example/top"),
   );
-  assert.ok(bareLinkBtn !== null);
+  assert.ok(bareLinkBtn);
   await act(async () => {
     bareLinkBtn.click();
   });
@@ -2049,11 +2048,8 @@ test("HarnessPicker identifies and renders Claude, Codex, Antigravity, Pi and fa
   await flush();
 
   const menuItems = [...document.querySelectorAll('[role="menuitem"]')];
-  if (menuItems.length > 0) {
-    assert.ok(document.querySelector('[data-harness-icon="codex"]') !== null);
-    assert.ok(document.querySelector('[data-harness-icon="antigravity"]') !== null);
-    assert.ok(document.querySelector('[data-harness-icon="generic"]') !== null);
-  }
+  const shown = menuItems.map((item) => item.querySelector("[data-harness-icon]")?.dataset.harnessIcon).filter(Boolean);
+  assert.deepEqual(shown, ["claude", "codex", "antigravity", "generic"]);
 });
 
 function createMemoryStorage() {
@@ -3025,7 +3021,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
     const codexItem = [...document.querySelectorAll('[role="menuitem"]')].find((el) =>
       el.textContent.includes("Codex"),
     );
-    assert.ok(codexItem !== null);
+    assert.ok(codexItem);
     await act(async () => {
       codexItem.click();
     });
@@ -3069,7 +3065,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
     const moreBtn = [...island.querySelectorAll("button")].find((btn) =>
       btn.textContent.includes("2 more SQL queries"),
     );
-    assert.ok(moreBtn !== null);
+    assert.ok(moreBtn);
     await act(async () => {
       moreBtn.click();
     });

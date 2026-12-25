@@ -171,112 +171,115 @@ async fn names_the_sites_needed_by_every_input_or_declines_the_question() {
     for (sql, expected) in [
         (
             "SELECT count(*) FROM captures WHERE site IN ('a.test','b.test','a.test')",
-            vec!["a.test", "b.test"],
+            Some(vec!["a.test", "b.test"]),
         ),
         (
             "SELECT count(*) FROM captures c JOIN dom d USING(capture_id) WHERE c.site='a.test' OR c.site='b.test'",
-            vec!["a.test", "b.test"],
+            Some(vec!["a.test", "b.test"]),
         ),
         (
             "SELECT * FROM captures WHERE url='https://en.example.org/path'",
-            vec!["example.org"],
+            Some(vec!["example.org"]),
         ),
-        ("SELECT * FROM pages WHERE site='a.test'", vec!["a.test"]),
-        ("SELECT * FROM hosts WHERE site='a.test'", vec!["a.test"]),
+        (
+            "SELECT * FROM pages WHERE site='a.test'",
+            Some(vec!["a.test"]),
+        ),
+        (
+            "SELECT * FROM hosts WHERE site='a.test'",
+            Some(vec!["a.test"]),
+        ),
         (
             "SELECT count(*) FROM captures c JOIN dom d ON c.capture_id=d.capture_id WHERE c.site='a.test'",
-            vec!["a.test"],
+            Some(vec!["a.test"]),
         ),
         (
             "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='a.test' AND css(d.node_index, 'h2')",
-            vec!["a.test"],
+            Some(vec!["a.test"]),
         ),
         (
             "SELECT l.target_url FROM pages p JOIN links l USING(capture_id) WHERE p.site='a.test' AND css(l.node_index, 'nav a')",
-            vec!["a.test"],
+            Some(vec!["a.test"]),
         ),
         (
             "SELECT css(d.node_index, 'h2') FROM (SELECT capture_id, node_index FROM links GROUP BY capture_id, node_index) d JOIN captures c USING(capture_id) WHERE c.site='a.test'",
-            vec!["a.test"],
+            Some(vec!["a.test"]),
         ),
         (
             "SELECT css(d.node_index, 'h2') FROM (SELECT '0a' AS capture_id, node_index FROM links WHERE capture_id IS NOT NULL) d CROSS JOIN captures c WHERE c.site='a.test'",
-            vec![],
+            None,
         ),
         (
             "SELECT css(x.node_index, 'h2') FROM (SELECT lower(capture_id) AS capture_id, 1 AS node_index FROM captures WHERE site='a.test') x",
-            vec![],
+            None,
         ),
         (
             "SELECT url FROM captures WHERE site='a.test' AND capture_id IN (SELECT capture_id FROM dom WHERE css(node_index, 'h2'))",
-            vec!["a.test"],
+            Some(vec!["a.test"]),
         ),
         (
             "SELECT url FROM captures WHERE site='a.test' AND url IN (SELECT c.url FROM captures c JOIN dom d USING(capture_id) WHERE c.site='b.test' AND css(d.node_index, 'h2'))",
-            vec!["a.test", "b.test"],
+            Some(vec!["a.test", "b.test"]),
         ),
         (
             "SELECT d.text FROM search('x') s JOIN dom d USING(capture_id) WHERE s.site='a.test' AND css(d.node_index, 'h2')",
-            vec!["a.test"],
+            Some(vec!["a.test"]),
         ),
         (
             "SELECT url FROM captures WHERE site='a.test' AND EXISTS (SELECT css(v.node_index, 'h2') FROM (VALUES ('0a', 5)) v(capture_id, node_index))",
-            vec![],
+            None,
         ),
         (
             "SELECT * FROM captures WHERE site='a.test' OR http_status=404",
-            vec![],
+            None,
         ),
         (
             "SELECT * FROM captures WHERE site='a.test' UNION ALL SELECT * FROM captures",
-            vec![],
+            None,
         ),
         (
             "SELECT * FROM captures WHERE site='a.test' AND capture_id IN (SELECT capture_id FROM dom)",
-            vec!["a.test"],
+            Some(vec!["a.test"]),
         ),
         (
             "SELECT * FROM captures WHERE site='a.test' AND url IN (SELECT target_url FROM links)",
-            vec![],
+            None,
         ),
         (
             "SELECT * FROM captures WHERE site='a.test' AND capture_id NOT IN (SELECT capture_id FROM dom)",
-            vec![],
+            None,
         ),
         (
             "SELECT url FROM search('x') WHERE site='a.test' AND url IN (SELECT url FROM search('y') WHERE site='b.test')",
-            vec!["a.test", "b.test"],
+            Some(vec!["a.test", "b.test"]),
         ),
         (
             "SELECT (SELECT count(*) FROM search('x') WHERE site='a.test') AS x, (SELECT count(*) FROM search('y') WHERE site='b.test') AS y",
-            vec!["a.test", "b.test"],
+            Some(vec!["a.test", "b.test"]),
         ),
         (
             "SELECT (SELECT count(*) FROM search('x') WHERE site='a.test') AS x, (SELECT count(*) FROM search('y')) AS y",
-            vec![],
+            None,
         ),
         (
             "SELECT (SELECT count(*) FROM captures WHERE site='a.test') IN (SELECT count(*) FROM captures WHERE site='b.test')",
-            vec!["a.test", "b.test"],
+            Some(vec!["a.test", "b.test"]),
         ),
         (
             "SELECT url FROM captures WHERE site='a.test' AND (SELECT count(*) FROM captures WHERE site='b.test') NOT IN (SELECT count(*) FROM captures WHERE site='c.test')",
-            vec!["a.test", "b.test", "c.test"],
+            Some(vec!["a.test", "b.test", "c.test"]),
         ),
         (
             "SELECT * FROM (SELECT path AS site FROM captures) WHERE site='a.test'",
-            vec![],
+            None,
         ),
     ] {
         let q = super::question(sql, super::QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap();
         assert_eq!(
-            q.sites().await.unwrap_or_default(),
-            expected
-                .into_iter()
-                .map(String::from)
-                .collect::<BTreeSet<_>>(),
+            q.sites().await,
+            expected.map(|sites| sites.into_iter().map(String::from).collect()),
             "{sql}"
         );
     }

@@ -381,6 +381,6 @@ mod tests {
     #[test]
     fn an_invitation_with_different_settings_needs_replacing() {
         let error = Network::join("owc3n53wgotjnz3gs5dboruw63r2oyztu6zcnzsxi53pojvseot3ejyhe33umvrxi2lpnyrdu6zcnvqxqx3bm5sv643fmnxw4zdtei5dsmbqfqrhezlqn5zhix3torqxsx3vobpxgzldn5xgi4zchi2h2lbcorxxa2ldei5fwnbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2dexjmejxgc3lfei5cettfo5zselbcmjxw65dtorzgc4bchirgk3teobxws3tumfshmzlvgnsgindln5tgky3wgy3hm2lio5sxu33zpa2hu23sgn3xmmrxnq2dmndtnfuxa33vgjuxk2jtnjrxsylbej6syitgnrswk5bchjxhk3dmpuefixa46rds36d5uwf2kewtie7nb74vkdhcrl4esvbbo77e7x4wxxgley2vgriml5ywmvixyjpgv656rsyqxh3egsh3eebblqe7a6ah").err().unwrap();
-        assert!(error.contains("ask for a new"), "{error}");
+        assert!(error.contains("different network settings"), "{error}");
     }
 }

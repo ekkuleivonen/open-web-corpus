@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
+import re
 import tarfile
 import unittest
 from urllib.parse import urlsplit
@@ -76,7 +78,8 @@ class ReplayBatch(unittest.TestCase):
 
     def test_the_index_links_to_every_response(self):
         index = fetch(f"replay.test:{server().port}", "/").body.decode()
-        self.assertEqual(index.count("<tr><td>batch-001/"), len(self.rows))
+        linked = [html.unescape(href) for href in re.findall(r'<a href="([^"]*)"', index)]
+        self.assertEqual(sorted(linked), sorted(entry["address"] for entry in self.listing))
 
     def test_an_address_that_was_not_saved_is_not_found(self):
         self.assertEqual(fetch("en.wikipedia.org.replay.test", "/wiki/Not_in_the_batch").status, 404)

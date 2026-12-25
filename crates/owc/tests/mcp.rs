@@ -20,9 +20,9 @@ use owc_control::{
     write_frame,
 };
 use owc_fetcher::{Fetcher, Limits, Pace};
-use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ReadResourceRequestParams};
 use rmcp::transport::TokioChildProcess;
+use rmcp::{ServiceError, ServiceExt};
 use serde_json::{Map, Value, json};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::process::Command;
@@ -899,50 +899,35 @@ async fn mcp_isolates_crawl_and_view_flags_across_all_four_combinations() {
             );
         }
 
-        if !allow_crawl {
+        for (tool, arguments, allowed) in [
+            (
+                "crawl",
+                json!({ "crawls": [{ "pattern": "example.com/*", "limit": 5 }] }),
+                allow_crawl,
+            ),
+            (
+                "save_view",
+                json!({ "name": "ok_pages", "sql": "SELECT site FROM pages" }),
+                allow_views,
+            ),
+            ("delete_view", json!({ "name": "ok_pages" }), allow_views),
+        ] {
             let outcome = client
-                .call_tool(
-                    CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                        "crawls": [{ "pattern": "example.com/*", "limit": 5 }],
-                    }))),
-                )
+                .call_tool(CallToolRequestParams::new(tool).with_arguments(args_map(arguments)))
                 .await;
             match outcome {
-                Err(_) => {}
                 Ok(result) => {
-                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
+                    assert!(allowed, "flags={flags:?} {tool}: {result:?}");
+                    assert!(
+                        !result_text(&result).contains("disabled"),
+                        "flags={flags:?} {tool}: {result:?}"
+                    );
                 }
-            }
-        }
-
-        if !allow_views {
-            let save_outcome = client
-                .call_tool(
-                    CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
-                        "name": "ok_pages",
-                        "sql": "SELECT site FROM pages",
-                    }))),
-                )
-                .await;
-            match save_outcome {
-                Err(_) => {}
-                Ok(result) => {
-                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
+                Err(ServiceError::McpError(error)) => {
+                    assert!(!allowed, "flags={flags:?} {tool}: {error:?}");
+                    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
                 }
-            }
-
-            let delete_outcome = client
-                .call_tool(
-                    CallToolRequestParams::new("delete_view").with_arguments(args_map(json!({
-                        "name": "ok_pages",
-                    }))),
-                )
-                .await;
-            match delete_outcome {
-                Err(_) => {}
-                Ok(result) => {
-                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
-                }
+                Err(error) => panic!("flags={flags:?} {tool}: {error:?}"),
             }
         }
 

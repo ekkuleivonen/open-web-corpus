@@ -814,7 +814,7 @@ test("failed query discards prior results and missing holder on omnibar URL auto
   await ui.submit("next query");
   assert.doesNotMatch(ui.text(), /Old Result/);
   assert.match(ui.text(), /Could not complete lookup.*peer connection lost/);
-  assert.equal([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Fetch")), false);
+  assert.equal([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Capture this page")), false);
 
   mode = "missing-holder";
   await ui.submit("text search");
