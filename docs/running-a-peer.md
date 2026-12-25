@@ -558,9 +558,11 @@ The default limit is 24 MiB both before and after gzip decompression. A refused,
 
 ## Check the collection
 
-After a crash, an error message or restoring a backup, start the peer and run `owc doctor`. The peer checks the saved part of each open archive chunk before it discards an unconfirmed tail. If the saved part is damaged, the peer keeps the whole file and pauses writes for that site. Other sites carry on.
+After a crash, an error message or restoring a backup, start the peer and run `owc doctor`. The peer checks the saved part of each open archive chunk before it discards an unconfirmed tail. If the saved part is damaged, the peer keeps the whole file and pauses writes for that site. Other sites carry on. If the site paused at start-up, restart the peer after restoring the file.
 
 `owc status` names each known damaged file and the site it belongs to. For example, you might see **Damaged file for example.com** followed by a path ending in `.warc.gz`. The peer keeps a damaged file and leaves it out when offering or counting copies. It can still answer from readable tables and will warn you about [incomplete answers](schema.md#coverage-and-remote-work).
+
+If the damaged file is a crawl checkpoint, the peer can take a good copy from another dispatcher. It keeps the old file with a name ending in `.damaged` and logs that name. The warning clears when the good copy is in place.
 
 Starting the peer does not check every sealed chunk. After a restart a damaged file may only show up when the peer next reads it, even if it appeared in the previous status report. Run `owc doctor` to check the files now.
 
