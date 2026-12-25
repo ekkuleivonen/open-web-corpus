@@ -183,7 +183,7 @@ impl Keep {
         let view = self.view.subscribe();
         let keeps_tables = peer.keeps_tables(&site).is_some();
         if keeps_tables {
-            peer.refresh_displaced(&site)?;
+            peer.refresh_displaced(&site);
         }
         let used = peer.used.clone();
         let mut forwarded = self

@@ -225,7 +225,7 @@ impl Change {
         .await
     }
 
-    fn listed(&self, n: usize) -> Vec<(BTreeSet<EndpointId>, Vec<Listed>)> {
+    fn listed(&self, n: usize) -> Vec<Listed> {
         match self.nodes[n].peer.service.can_answer(vec![]) {
             Reply::Indexer { displaced, .. } => displaced,
             _ => Vec::new(),
@@ -234,10 +234,8 @@ impl Change {
 
     fn confirmed(&self, by: usize, n: usize, site: &str) -> bool {
         let id = self.nodes[n].id();
-        let listed = self.listed(by);
-        listed
-            .iter()
-            .any(|(ready, sites)| ready.contains(&id) && sites.iter().any(|(s, ..)| s == site))
+        let mut listed = self.listed(by).into_iter();
+        listed.any(|(listed, _, _, ready)| listed == site && ready.contains(&id))
     }
 
     fn held(&self, n: usize, sites: &[String]) -> usize {
@@ -531,9 +529,8 @@ async fn full_peers_drop_spare_tables_first_and_still_warn_after_a_restart() -> 
         unreachable!()
     };
     let listed: BTreeSet<_> = displaced
-        .iter()
-        .flat_map(|(_, sites)| sites)
-        .map(|(site, _, tables)| (site.clone(), *tables))
+        .into_iter()
+        .map(|(site, _, tables, _)| (site, tables))
         .collect();
     assert!(
         early
@@ -571,9 +568,8 @@ async fn an_unsure_displaced_indexer_answers_last_and_never_completely() -> Resu
     change.apply().await?;
     drop(copying);
     let unsure = |n: usize| {
-        let listed = change.listed(n);
-        let mut sites = listed.iter().flat_map(|(_, sites)| sites);
-        sites.all(|(_, _, tables)| tables.is_some_and(|(_, sure)| !sure))
+        let mut listed = change.listed(n).into_iter();
+        listed.all(|(_, _, tables, _)| tables.is_some_and(|(_, sure)| !sure))
     };
     assert!(unsure(3) && !unsure(4));
     let saved = std::fs::read(change.nodes[3].peer.dir.path().join("displaced.json"))?;

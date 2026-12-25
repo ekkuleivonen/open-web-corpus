@@ -35,18 +35,14 @@ class DisplacedTables(RankedWorld):
     def test_questions_miss_nothing_while_new_indexers_build_their_tables(self):
         ids = self.prepare(5)
         del self.world.test_settings['site_requests_per_second']
-        old, new = self.world.peers[:3], self.world.peers[3:]
-        asker = old[0]
         for peer in ids:
-            self.offer(peer, self.strong if peer in old else self.weak)
+            self.offer(peer, self.strong)
             self.world.owc(peer, 'peer', 'start')
-        board = self.board(ids)
-        after = [row | {'cpuMillicores': 1 if row['peerId'] in {ids[p] for p in old} else 100} for row in board]
-        found = ['big.test', 'other.test', 'formats.test', 'status.test', 'trap.test', 'feeds.test']
-        first, then = (self.ranking(asker, rows, found, 'index') for rows in (board, after))
-        sites = [site for site in found if set(first[site]) == {ids[p] for p in old}
-                 and set(then[site]) == {ids[p] for p in new}]
-        self.assertIn('big.test', sites)
+        sites = ['big.test', 'other.test', 'formats.test', 'status.test', 'trap.test', 'feeds.test']
+        first = self.ranking(self.world.peers[0], self.board(ids), sites, 'index')['big.test']
+        old = [p for p in ids if ids[p] in first]
+        new = [p for p in ids if p not in old]
+        asker = old[0]
         for site in sites:
             pages = 1000 if site == 'big.test' else 5
             self.world.run_owc(asker, ['crawl', f'http://{site}/*', '--limit', str(pages)])
@@ -59,6 +55,11 @@ class DisplacedTables(RankedWorld):
             self.assertLess(time.monotonic(), deadline, before)
         expected = {sql: reply[1] for sql, reply in before.items()}
         self.assertEqual(len(expected[every]), len(sites))
+        board = self.board(ids)
+        after = [row | {'cpuMillicores': 1 if row['peerId'] in first else 100} for row in board]
+        then = self.ranking(asker, after, sites, 'index')
+        self.assertFalse({id for group in then.values() for id in group} & set(first), then)
+        self.assertEqual(set(self.ranking(asker, board, ['big.test'], 'index')['big.test']), set(first))
         size = {peer: self.table_bytes(peer) for peer in ids}
         largest = sum(size.values())
 

@@ -12,7 +12,7 @@ const ASK_AGAIN: Duration = if cfg!(test) {
 const BATCH: usize = 256;
 const FILE: &str = "displaced.json";
 pub(in crate::replication) const LISTED: usize = MAX_METADATA / 2;
-pub(in crate::replication) type Listed = (String, u64, Option<(u32, bool)>);
+pub(in crate::replication) type Listed = (String, u64, Option<(u32, bool)>, BTreeSet<EndpointId>);
 
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Tables {
@@ -99,7 +99,9 @@ impl Replication {
                         && !view.indexes(&site).contains(&own)
                         && writer.with_store(|s| s.indexed(&site))
                     {
-                        let (count, chunks) = writer.with_store(|s| read_chunks(s, &site))?;
+                        let read = writer.with_store(|s| read_chunks(s, &site));
+                        let unsure = unsure || read.is_err();
+                        let (count, chunks) = read.unwrap_or_default();
                         let tables = Tables {
                             count,
                             chunks,
@@ -127,29 +129,24 @@ impl Replication {
         .ok()?
     }
 
-    pub(super) fn refresh_displaced(&self, site: &str) -> Result<()> {
-        let held = self
-            .archive_writer()?
-            .with_store(|s| read_chunks(s, site))?;
-        self.displaced(|sites| {
-            if let Some(tables) = sites.get_mut(site).filter(|tables| !tables.dropped) {
-                (tables.count, tables.chunks) = held;
+    pub(super) fn refresh_displaced(&self, site: &str) {
+        let writer = self.archive_writer();
+        let _ = self.displaced(|sites| {
+            if let Some(tables) = sites.get_mut(site).filter(|tables| !tables.dropped)
+                && let Ok(read) = writer.and_then(|w| Ok(w.with_store(|s| read_chunks(s, site))?))
+            {
+                (tables.count, tables.chunks) = read;
             }
-        })
+        });
     }
 
     pub(in crate::replication) fn displaced_tables(&self) -> Result<Reply> {
         let writer = self.archive_writer()?;
-        let mut groups = BTreeMap::<_, Vec<Listed>>::new();
+        let mut displaced = Vec::<Listed>::new();
         let mut bytes = 0;
         let mut more = false;
         self.displaced(|sites| {
             for (site, tables) in sites {
-                bytes += site.len() + 40;
-                more = bytes > LISTED;
-                if more {
-                    break;
-                }
                 let held =
                     !tables.dropped && writer.with_store(|s| s.indexed(site) && !s.damaged(site));
                 let chunks = tables.inventory().as_bytes()[..8].try_into().unwrap();
@@ -158,20 +155,26 @@ impl Replication {
                 } else {
                     tables.ready()
                 };
-                groups.entry(ready).or_default().push((
+                bytes += site.len() + 40 + 70 * ready.len();
+                more = bytes > LISTED;
+                if more {
+                    break;
+                }
+                displaced.push((
                     site.clone(),
                     u64::from_le_bytes(chunks),
                     held.then_some((tables.count, !tables.unsure)),
+                    ready,
                 ));
             }
         })?;
         let not_ready = self.keep.copying()[1];
-        Ok(if groups.is_empty() && !not_ready {
+        Ok(if displaced.is_empty() && !not_ready {
             Reply::Available(Vec::new())
         } else {
             Reply::Indexer {
                 not_ready,
-                displaced: groups.into_iter().collect(),
+                displaced,
                 more,
             }
         })
@@ -229,7 +232,7 @@ impl Replication {
         let mut asks = BTreeMap::<EndpointId, (usize, Vec<_>, Vec<_>)>::new();
         let mut done = false;
         for site in batch {
-            self.refresh_displaced(&site)?;
+            self.refresh_displaced(&site);
             let current = self.keep.indexers(&site);
             let (ask, _) = self.keep.try_now(Job::Index, &site, Purpose::Handover);
             self.displaced(|sites| {
@@ -247,7 +250,10 @@ impl Replication {
                 let size = site.len() + 80 * hashes.len() + 40;
                 for id in ask {
                     let (bytes, asked, chunks) = asks.entry(id).or_default();
-                    if !ready.contains(&id) && !hashes.is_empty() && *bytes + size <= LISTED {
+                    if !ready.contains(&id)
+                        && (tables.dropped || !hashes.is_empty())
+                        && *bytes + size <= LISTED
+                    {
                         *bytes += size;
                         asked.push((site.clone(), tables.count, hashes.clone()));
                         chunks.push((site.clone(), tables.inventory()));

@@ -38,7 +38,7 @@ impl Replication {
         ensure!(owc_ranking::split_segment_key(key).is_some());
         ensure!(match self.can_answer(vec![key.into()]) {
             super::Reply::Available(names) => !names.is_empty(),
-            super::Reply::Partial { copying, .. } => !copying.is_empty(),
+            super::Reply::Partial(_, names) => !names.is_empty(),
             _ => false,
         });
         let writer = self.archive_writer()?;

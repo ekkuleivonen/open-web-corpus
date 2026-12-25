@@ -180,7 +180,7 @@ impl Replication {
         !holders.is_empty()
     }
 
-    pub(in crate::replication) fn can_answer(&self, sites: Vec<String>) -> Reply {
+    pub(in crate::replication) fn can_answer(&self, mut sites: Vec<String>) -> Reply {
         let Ok(writer) = self.archive_writer() else {
             return Reply::Busy;
         };
@@ -193,33 +193,28 @@ impl Replication {
         if sites.is_empty() {
             return self.displaced_tables().unwrap_or(Reply::Busy);
         }
-        let (mut ready, mut damaged, mut copying) = (Vec::new(), Vec::new(), Vec::new());
-        for site in sites {
-            let current = self.keep.indexers(&site).contains(&self.endpoint.id());
-            let sure = if current {
-                Some(!self.keep.still_copying(&site))
+        self.check_copies(&writer);
+        let own = self.endpoint.id();
+        let mut partial = Vec::new();
+        sites.retain(|site| {
+            let sure = if self.keep.indexers(site).contains(&own) {
+                Some(!self.keep.still_copying(site))
             } else {
-                self.keeps_tables(&site)
+                self.keeps_tables(site)
             };
-            let Some(sure) = sure.filter(|_| writer.with_store(|s| s.indexed(&site))) else {
-                continue;
+            let Some(sure) = sure.filter(|_| writer.with_store(|s| s.indexed(site))) else {
+                return false;
             };
-            if writer.with_store(|s| s.damaged(&site)) {
-                damaged.push(site);
-            } else if !sure {
-                copying.push(site);
-            } else {
-                ready.push(site);
+            let whole = sure && !writer.with_store(|s| s.damaged(site));
+            if !whole {
+                partial.push(site.clone());
             }
-        }
-        if damaged.is_empty() && copying.is_empty() {
-            Reply::Available(ready)
+            whole
+        });
+        if partial.is_empty() {
+            Reply::Available(sites)
         } else {
-            Reply::Partial {
-                ready,
-                damaged,
-                copying,
-            }
+            Reply::Partial(sites, partial)
         }
     }
 
@@ -443,31 +438,27 @@ impl Replication {
                 blocking(move || {
                     let board = ranked(&indexers.peers);
                     let own_name = own.to_string();
-                    let listed: BTreeSet<_> = displaced.values().flat_map(BTreeMap::keys).collect();
-                    let mut sites = BTreeSet::new();
-                    for (site, &count) in displaced.get(&own).into_iter().flatten() {
+                    let mine = displaced.get(&own).cloned().unwrap_or_default();
+                    for (site, &count) in &mine {
                         let held = writer.with_store(|s| {
                             s.indexed(site)
                                 && (count == 0 || s.compacted_count(site).is_ok_and(|n| n == count))
                         });
                         ensure!(held, "displaced tables are gone");
-                        sites.insert(site.clone());
                     }
                     let segments = writer.with_store(|s| s.segments()).into_iter();
-                    let whole =
-                        segments.filter(|segment| *segment == Segment::from_key(&segment.site));
-                    sites.extend(whole.map(|segment| segment.site).filter(|site| {
-                        !listed.contains(site)
-                            && owc_ranking::answering_indexer(
-                                &board,
-                                indexers.copies,
-                                site.as_bytes(),
-                            ) == Some(&*own_name)
-                    }));
-                    let before = sites.len();
-                    sites.retain(|site| !moved_from(site, &displaced));
-                    let moved = sites.len() < before;
-                    Ok((sites, moved))
+                    let whole = segments.filter(|s| *s == Segment::from_key(&s.site));
+                    let usual = whole.map(|segment| segment.site).filter(|site| {
+                        let key = site.as_bytes();
+                        !displaced.values().any(|sites| sites.contains_key(site))
+                            && owc_ranking::answering_indexer(&board, indexers.copies, key)
+                                == Some(&*own_name)
+                    });
+                    let (moved, sites): (BTreeSet<_>, _) = mine
+                        .into_keys()
+                        .chain(usual)
+                        .partition(|site| moved_from(site, &displaced));
+                    Ok((sites, !moved.is_empty()))
                 })
                 .await?
             }
@@ -575,31 +566,25 @@ impl Replication {
                             Reply::Available(..) => {}
                             Reply::Indexer {
                                 not_ready,
-                                displaced: groups,
+                                displaced: listed,
                                 more,
                             } => {
                                 if not_ready {
                                     copying.insert(id);
                                 }
                                 unlisted |= more;
-                                for (ready, sites) in groups {
-                                    let ready = ready.iter().map(EndpointId::to_string);
-                                    let ready: Vec<_> = ready.collect();
-                                    for (site, chunks, tables) in sites {
-                                        bytes += site.len() + 40;
-                                        if bytes > LISTED {
-                                            unlisted = true;
-                                            break;
-                                        }
-                                        let copies = displaced.entry(site).or_default();
-                                        let known = copies.ready.entry(chunks).or_default();
-                                        known.extend(ready.iter().cloned());
-                                        if let Some((count, sure)) = tables {
-                                            copies.tables.insert(id.to_string(), count);
-                                            if sure {
-                                                known.insert(id.to_string());
-                                            }
-                                        }
+                                for (site, chunks, tables, ready) in listed {
+                                    bytes += site.len() + 40;
+                                    if bytes > LISTED {
+                                        unlisted = true;
+                                        break;
+                                    }
+                                    let copies = displaced.entry(site).or_default();
+                                    let known = copies.ready.entry(chunks).or_default();
+                                    known.extend(ready.iter().map(EndpointId::to_string));
+                                    if let Some((count, sure)) = tables {
+                                        copies.tables.insert(id.to_string(), count);
+                                        known.extend(sure.then(|| id.to_string()));
                                     }
                                 }
                             }
@@ -769,9 +754,9 @@ impl Replication {
                     candidates.entry(id).or_default().push(site.clone());
                     true
                 } else {
-                    let partial = partial.filter(|(id, _)| !report.unavailable.contains(id));
-                    if let Some((id, copying)) = partial {
-                        unconfirmed |= copying && board.has_displaced();
+                    let partial = partial.filter(|id| !report.unavailable.contains(id));
+                    if let Some(id) = partial {
+                        unconfirmed |= board.has_displaced();
                         assigned.entry(id).or_default().insert(site.clone());
                     } else {
                         missing.push(site.clone());
@@ -781,13 +766,9 @@ impl Replication {
             });
             let mut replies = self.sql_availability(candidates);
             while let Some((id, names, reply)) = replies.next().await {
-                let (available, partial) = match reply {
-                    Reply::Available(sites) => (sites, [vec![], vec![]]),
-                    Reply::Partial {
-                        ready,
-                        damaged,
-                        copying,
-                    } => (ready, [damaged, copying]),
+                let (available, mut partial) = match reply {
+                    Reply::Available(sites) => (sites, Vec::new()),
+                    Reply::Partial(sites, partial) => (sites, partial),
                     _ => {
                         if !assigned.contains_key(&id) {
                             report.unavailable.insert(id);
@@ -795,14 +776,11 @@ impl Replication {
                         continue;
                     }
                 };
-                for (site, copying) in partial
-                    .iter()
-                    .zip([false, true])
-                    .flat_map(|(sites, copying)| sites.iter().map(move |site| (site, copying)))
-                {
+                partial.sort_unstable();
+                for site in &partial {
                     ensure!(names.binary_search(site).is_ok(), "unassigned partial site");
                     if let Some((_, partial)) = remaining.get_mut(site) {
-                        partial.get_or_insert((id, copying));
+                        partial.get_or_insert(id);
                     }
                 }
                 for site in available {
@@ -814,9 +792,7 @@ impl Replication {
                     assigned.entry(id).or_default().insert(site);
                 }
                 for site in names {
-                    if remaining.contains_key(&site)
-                        && !partial.iter().flatten().any(|s| *s == site)
-                    {
+                    if remaining.contains_key(&site) && partial.binary_search(&site).is_err() {
                         report.declined.entry(site).or_default().insert(id);
                     }
                 }

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
@@ -90,14 +90,10 @@ pub(super) enum Reply {
     Archived(Vec<bool>),
     Staying(Vec<(String, Vec<super::Hash>)>),
     Available(Vec<String>),
-    Partial {
-        ready: Vec<String>,
-        damaged: Vec<String>,
-        copying: Vec<String>,
-    },
+    Partial(Vec<String>, Vec<String>),
     Indexer {
         not_ready: bool,
-        displaced: Vec<(BTreeSet<EndpointId>, Vec<super::keep::Listed>)>,
+        displaced: Vec<super::keep::Listed>,
         more: bool,
     },
     WordCounts(super::sql::Counted),
