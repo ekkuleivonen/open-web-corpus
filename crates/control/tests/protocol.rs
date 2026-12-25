@@ -656,3 +656,46 @@ fn all_three_warnings_apply_once_to_an_otherwise_complete_answer() {
         assert_eq!(text.matches(warning).count(), 1, "{text}");
     }
 }
+
+#[test]
+fn the_published_0_1_29_sql_reply_keeps_its_coverage_after_an_update() {
+    let bytes = [
+        0xa3, 0, 0x18, 0x1e, 1, 7, 10, 0x82, 1, 0x85, 1, 0x80, 0xa2, 0, 1, 1, 1, 0xa0, 1,
+    ];
+    let reply: Response = minicbor::decode(&bytes).unwrap();
+    let status = reply.query_status.unwrap();
+    assert!(status.is_complete());
+    assert_eq!(
+        status.to_string(),
+        "1 of 1 peers answered. Coverage: 1 of 1 archived capture."
+    );
+}
+
+#[tokio::test]
+async fn unsupported_crawl_reads_and_handover_ask_for_a_peer_restart() {
+    for request in 0..3 {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        let mut client = Client::from_stream(client);
+        let answer = async {
+            let _: Request = read_frame(&mut peer).await.unwrap().unwrap();
+            write_frame(
+                &mut peer,
+                &Response::error(ErrorCode::UnknownCommand, "unknown command"),
+            )
+            .await
+            .unwrap();
+        };
+        let ask = async {
+            match request {
+                0 => client.list_crawls().await.unwrap_err(),
+                1 => client
+                    .crawl_status("example.com/a".into())
+                    .await
+                    .unwrap_err(),
+                _ => client.leave("peer".into()).await.unwrap_err(),
+            }
+        };
+        let (error, ()) = tokio::join!(ask, answer);
+        assert!(error.to_string().contains("restart the peer"), "{error}");
+    }
+}

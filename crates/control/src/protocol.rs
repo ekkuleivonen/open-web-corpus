@@ -17,14 +17,15 @@ pub const COMMAND_DOCTOR: u32 = 9;
 pub const COMMAND_LOGS: u32 = 10;
 pub const COMMAND_REMOVE: u32 = 11;
 pub const COMMAND_FLEET: u32 = 12;
-pub const COMMAND_CRAWL_STATUS: u32 = 14;
-pub const COMMAND_LIST_CRAWLS: u32 = 15;
 pub const COMMAND_REPORTS: u32 = 13;
 pub const COMMAND_QUERY: u32 = 17;
 pub const COMMAND_BROWSER_SANDBOX: u32 = 18;
 pub const COMMAND_LIST_VIEWS: u32 = 19;
 pub const COMMAND_SAVE_VIEW: u32 = 20;
 pub const COMMAND_DELETE_VIEW: u32 = 21;
+pub const COMMAND_CRAWL_STATUS: u32 = 22;
+pub const COMMAND_LIST_CRAWLS: u32 = 23;
+pub const COMMAND_HANDOVER: u32 = 24;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -47,6 +48,7 @@ pub const RESPONSE_BROWSER_SANDBOX: u32 = 20;
 pub const RESPONSE_VIEWS: u32 = 21;
 pub const RESPONSE_VIEW: u32 = 22;
 pub const RESPONSE_VIEWS_DELETED: u32 = 23;
+pub const RESPONSE_HANDOVER: u32 = 24;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 pub const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
@@ -584,12 +586,15 @@ pub enum QueryStatus {
         #[n(4)]
         expected: u64,
         #[n(5)]
+        #[cbor(default)]
         handing_over: u64,
         #[n(6)]
+        #[cbor(default)]
         unconfirmed_segments: bool,
         #[n(7)]
         damaged: Option<String>,
         #[n(8)]
+        #[cbor(default)]
         different_indexers: bool,
     },
 }
@@ -1139,6 +1144,10 @@ impl Response {
         let mut resp = Response::base(RESPONSE_INVITATION);
         resp.invitation = Some(ticket);
         resp
+    }
+
+    pub fn handover() -> Response {
+        Response::base(RESPONSE_HANDOVER)
     }
 
     pub fn fleet(reply: crate::fleet::Reply) -> Response {

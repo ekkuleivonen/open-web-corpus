@@ -421,6 +421,19 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
         .await
         .unwrap()
         .peer_id;
+    for command in [14, 15, 16, 12] {
+        let mut request = Request::fleet(peer.clone(), Operation::Leave);
+        request.command = command;
+        if command != 12 {
+            request.fleet = None;
+        }
+        let mut socket = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        write_frame(&mut socket, &request).await.unwrap();
+        let response: Response = read_frame(&mut socket).await.unwrap().unwrap();
+        let error = response.error.unwrap();
+        assert_eq!(error.error_code(), ErrorCode::IncompatibleVersion);
+        assert!(error.to_string().contains("restart the peer"));
+    }
     let mut missing = Request::fleet(peer, Operation::Inspect);
     missing.fleet = None;
     for request in [

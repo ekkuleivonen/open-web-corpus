@@ -813,6 +813,21 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             return;
         }
     }
+    if matches!(
+        (request.command, &request.fleet),
+        (14..=16, _)
+            | (
+                owc_control::protocol::COMMAND_FLEET,
+                Some(owc_control::fleet::Operation::Leave)
+            )
+    ) {
+        let response = Response::error(
+            ErrorCode::IncompatibleVersion,
+            "Update this client and restart the peer.",
+        );
+        let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        return;
+    }
     match request.command {
         COMMAND_BROWSER_SANDBOX => {
             let response = match request.allow_no_sandbox {
@@ -851,7 +866,21 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             response.browser = Some(discovery.replication.browser_check());
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
-        owc_control::protocol::COMMAND_FLEET => {
+        owc_control::protocol::COMMAND_FLEET | owc_control::protocol::COMMAND_HANDOVER => {
+            if request.command == owc_control::protocol::COMMAND_HANDOVER {
+                if !matches!(request.fleet, Some(owc_control::fleet::Operation::Leave)) {
+                    let _ = write_bounded(
+                        &mut stream,
+                        &Response::fleet(owc_control::fleet::Reply::Rejected),
+                        write_timeout,
+                    )
+                    .await;
+                    return;
+                }
+                if !write_bounded(&mut stream, &Response::handover(), write_timeout).await {
+                    return;
+                }
+            }
             let (mut reader, mut writer) = stream.split();
             use owc_control::fleet::{Operation, Reply};
             let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {

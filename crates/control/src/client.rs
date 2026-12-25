@@ -128,7 +128,7 @@ impl Client {
         write_frame(&mut self.stream, &request).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
-            RESPONSE_ERROR => Err(remote_error(response)),
+            RESPONSE_ERROR => Err(update_or_error(response)),
             kind if kind == expected => Ok(response),
             _ => Err(ClientError::Protocol("unexpected crawl response".into())),
         }
@@ -193,12 +193,15 @@ impl Client {
     }
 
     pub async fn leave(&mut self, peer_id: String) -> Result<(), ClientError> {
-        write_frame(
-            &mut self.stream,
-            &Request::fleet(peer_id, crate::fleet::Operation::Leave),
-        )
-        .await?;
-        Ok(())
+        let mut request = Request::fleet(peer_id, crate::fleet::Operation::Leave);
+        request.command = crate::protocol::COMMAND_HANDOVER;
+        write_frame(&mut self.stream, &request).await?;
+        let response = Self::read_response(&mut self.stream).await?;
+        match response.kind {
+            crate::protocol::RESPONSE_HANDOVER => Ok(()),
+            RESPONSE_ERROR => Err(update_or_error(response)),
+            _ => Err(ClientError::Protocol("unexpected handover response".into())),
+        }
     }
 
     pub async fn handover(
@@ -546,6 +549,15 @@ impl Client {
             )));
         }
         Ok(())
+    }
+}
+
+fn update_or_error(response: Response) -> ClientError {
+    match remote_error(response) {
+        ClientError::Remote(error) if error.error_code() == crate::ErrorCode::UnknownCommand => {
+            ClientError::Protocol("Update owc on the peer computer and restart the peer.".into())
+        }
+        error => error,
     }
 }
 

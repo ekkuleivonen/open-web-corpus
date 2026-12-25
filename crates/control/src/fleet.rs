@@ -71,7 +71,7 @@ pub enum Operation {
         #[n(2)]
         disk_bytes: Limit,
     },
-    #[n(5)]
+    #[n(3)]
     Leave,
 }
 
