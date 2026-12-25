@@ -2022,7 +2022,12 @@ fn clearing_a_no_answer_note_waits_longer_each_time_until_an_hour_passes() {
 fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> {
     use owc_control::reports::{CpuUsage, MemoryUsage};
     let key = SecretKey::from_bytes(&[4; 32]);
-    let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
+    let fleet_key = SecretKey::from_bytes(&[5; 32]);
+    let network = [255; 32];
+    let proof = fleet_key.sign(&[b"owc:fleet-secret:".as_slice(), &network].concat());
+    let secret = [network, fleet_key.to_bytes()].concat();
+    let fleet = FleetSecret::decode(&[secret.as_slice(), &proof.to_bytes()].concat())?;
+    let author = SignedFleetBinding::new(&key, &fleet);
     let mut fields = fields(true, Some(Connection::Relayed));
     fields.insert("not_ready".into(), "Archive,Index,Dispatch,Fetch".into());
     fields.insert(HOLDS_INDEX.into(), "yes".into());
@@ -2064,13 +2069,22 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
         },
         fields,
     );
-    let size = serde_json::to_vec(&report)?.len();
     let count = report.no_answer_notes().count();
-    println!("{count} no-answer notes in {size} bytes");
-    assert!(size <= 2048, "{size} bytes");
-    assert!(count >= 11);
+    assert!(serde_json::to_vec(&report)?.len() <= MAX_REPORT);
     assert_eq!(report.fields[NO_ANSWER], notes[..count].join(","));
-    report.verify([255; 32], u64::MAX, FRESH)?;
+    report.verify(network, u64::MAX, FRESH)?;
+    let mut more = report;
+    more.fields
+        .insert(NO_ANSWER.into(), notes[..=count].join(","));
+    more.signature = key.sign(&message(
+        &more.author,
+        more.counter,
+        more.published,
+        &more.contribution,
+        &more.usage,
+        &more.fields,
+    ));
+    assert!(serde_json::to_vec(&more)?.len() > MAX_REPORT);
     Ok(())
 }
 
