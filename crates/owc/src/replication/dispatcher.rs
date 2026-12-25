@@ -255,7 +255,7 @@ impl Replication {
             pattern: request.pattern.to_string(),
             from: from.to_string(),
             limit: request.limit,
-            began: self.dispatcher_date()?,
+            began: self.keep.clock(&site).date(self.dispatcher_date()?, &[]),
         };
         let key = format!("{site}/{}", crawl.name);
         self.crawls.reserve_place(&key, &crawl)?;
@@ -654,8 +654,10 @@ impl Replication {
         let frontier = self.keep.frontier(&name)?;
         let mut registration = frontier.register(request)?;
         let mut links = std::collections::VecDeque::new();
+        let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let c = &state.checkpoint;
+        clock.date(self.dispatcher_date()?, &[state.crawl.began, c.clock]);
         if c.clock != 0 {
             pace.restore(
                 c.clock,
@@ -731,7 +733,7 @@ impl Replication {
                 let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
                     let c = &mut dispatch.checkpoint;
                     c.count(&registration.tally);
-                    c.clock = self.dispatcher_date()?;
+                    c.clock = clock.date(self.dispatcher_date()?, &[]);
                     (c.next_at, c.interval_micros, c.recent, c.releases) = pace.snapshot();
                     c.pending = links
                         .iter()
@@ -938,6 +940,7 @@ impl Replication {
             );
             Ok(())
         };
+        let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let mut board = self.keep.board_view();
         let mut last = anyhow::anyhow!("no fetcher available");
@@ -1018,11 +1021,14 @@ impl Replication {
                     );
                 }
                 let result = match fetcher {
-                    Fetcher::Own(_) => self.fetch(job.clone(), CaptureClock::Local, keep).await,
+                    Fetcher::Own(_) => {
+                        self.fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
+                            .await
+                    }
                     Fetcher::Peer(_place, _conn, mut tx, mut rx) => {
                         let until = Instant::now() + helper.fetch_timeout();
                         slot.lent(until);
-                        let lent = self.dispatcher_date()?;
+                        let lent = clock.date(self.dispatcher_date()?, &[]);
                         let started = Instant::now();
                         let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
                             Box::new(job.clone()),
@@ -1044,6 +1050,9 @@ impl Replication {
                                         "missing archive receipt"
                                     );
                                 }
+                                let received =
+                                    lent.saturating_add(started.elapsed().as_nanos().try_into()?);
+                                clock.date(self.dispatcher_date()?, &[received]);
                             }
                             anyhow::Ok(reply)
                         };

@@ -96,6 +96,15 @@ async fn a_crawl_started_in_the_future_can_finish_without_misdating_captures() -
 
 #[tokio::test]
 async fn alone_after_restart() -> Result<()> {
+    resume_after_clock_correction(26 * 3600).await
+}
+
+#[tokio::test]
+async fn a_small_step_back_keeps_the_site_date_after_restart() -> Result<()> {
+    resume_after_clock_correction(240).await
+}
+
+async fn resume_after_clock_correction(seconds: i64) -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -124,7 +133,7 @@ async fn alone_after_restart() -> Result<()> {
         name
     };
     let mut saved = a.service.local_dispatch(SITE, &name).await?.unwrap();
-    let ahead = 26 * 3600 * 1_000_000;
+    let ahead = seconds * 1_000_000;
     saved.checkpoint.clock += ahead * 1000;
     saved.checkpoint.next_at += ahead;
     for release in &mut saved.checkpoint.releases {
@@ -141,13 +150,19 @@ async fn alone_after_restart() -> Result<()> {
         }
         let status = a.service.crawl_status(&key).await?;
         assert_eq!(status.captures, 2);
-        assert!(status.ended.unwrap() < saved.checkpoint.clock);
         let pages = store.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
-        assert!(
-            pages
-                .iter()
-                .all(|page| page.record.observed_at < saved.checkpoint.clock)
-        );
+        assert_eq!(pages.len(), 2);
+        if seconds == 240 {
+            assert_eq!(pages[1].record.observed_at, saved.checkpoint.clock);
+            assert_eq!(status.ended, Some(saved.checkpoint.clock));
+        } else {
+            assert!(status.ended.unwrap() < saved.checkpoint.clock);
+            assert!(
+                pages
+                    .iter()
+                    .all(|page| page.record.observed_at < saved.checkpoint.clock)
+            );
+        }
         assert!(status.ended.is_some() && !status.last_known && !status.ready_last_known);
         anyhow::Ok(())
     };

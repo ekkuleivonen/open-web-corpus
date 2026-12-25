@@ -143,6 +143,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
 
 #[derive(Default)]
 struct SegmentState {
+    clock: Arc<owc_fetcher::fetch::SiteClock>,
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveChunk>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
@@ -400,6 +401,16 @@ impl Keep {
 
     pub(super) fn board(&self) -> View {
         self.view.borrow().clone()
+    }
+
+    pub(super) fn clock(&self, site: &str) -> Arc<owc_fetcher::fetch::SiteClock> {
+        self.segments
+            .lock()
+            .unwrap()
+            .entry(site.into())
+            .or_default()
+            .clock
+            .clone()
     }
 
     pub(super) fn pace(

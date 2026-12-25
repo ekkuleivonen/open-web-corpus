@@ -16,6 +16,8 @@
 
 **Complete peer** — A peer whose browser for its release has rendered a real page since it started and whose clock has not been found to be more than five minutes out. Only a complete peer fetches, dispatches, requests crawls or runs SQL or searches. Any peer can hold and answer. Its peer report says whether it renders pages. The peer is locked while it checks again after a clock jump.
 
+**Site clock** — The newest date the dispatcher uses for a site. It keeps that date across a small backward correction and ignores any date more than five minutes ahead of the computer’s clock, including one in a saved checkpoint.
+
 **Clock difference** — How many seconds this computer is ahead of the web’s time, negative if it is behind. The browser reads the check page’s HTTP Date plus its Age in seconds, if present. Two pages must agree before a clock difference locks the peer.
 
 **Peer ID** — The public key of one peer. Each new peer gets a separate private key, the **peer key**.
