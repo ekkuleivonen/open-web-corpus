@@ -86,6 +86,13 @@ fn a_change_to_who_answers_does_not_restart_copying_or_dispatch() {
     keep.refresh(board.clone());
     assert_eq!(changes.borrow().peers_for_everything().1, 2);
     assert!(!changes.has_changed().unwrap());
+    board[0].not_ready.push(owc_ranking::Job::Index);
+    keep.refresh(board.clone());
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(
+        changes.borrow().read_indexers(b"site")[0].to_string(),
+        board[1].id
+    );
     board[0].storage += 1;
     keep.refresh(board);
     assert!(changes.has_changed().unwrap());

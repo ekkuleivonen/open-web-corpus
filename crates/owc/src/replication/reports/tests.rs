@@ -115,6 +115,14 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     forwarded.verify(network, at, FRESH)?;
     assert_eq!(forwarded.holds(HOLDS_ARCHIVE), None);
     assert_eq!(forwarded.holds(HOLDS_INDEX), None);
+    assert!(forwarded.not_ready().is_empty());
+    forwarded
+        .fields
+        .insert("not_ready".into(), "Index,Fetch,Future,Index".into());
+    assert_eq!(
+        forwarded.not_ready(),
+        [owc_ranking::Job::Index, owc_ranking::Job::Fetch]
+    );
     assert_eq!(forwarded.fields["future"], "kept");
     forwarded.fields.insert("future".into(), "changed".into());
     assert!(forwarded.verify(network, at, FRESH).is_err());
@@ -428,6 +436,24 @@ async fn wait(mut ready: impl FnMut() -> bool) {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn a_contribution_too_small_for_one_page_only_delays_fetch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    for (memory, expected) in [(512 << 20, vec!["Fetch"]), (1 << 30, vec![])] {
+        let contribution = Contribution {
+            cpu_millicores: Some(1000),
+            memory_bytes: Some(memory),
+            disk_bytes: Some(1 << 30),
+            ..Default::default()
+        };
+        service.publish(service.report_time(), contribution, Usage::default());
+        assert_eq!(service.network_view().reports[0].not_ready, expected);
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -1915,6 +1941,7 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     let key = SecretKey::from_bytes(&[4; 32]);
     let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
     let mut fields = fields(true, Some(Connection::Relayed));
+    fields.insert("not_ready".into(), "Archive,Index,Dispatch,Fetch".into());
     fields.insert(HOLDS_INDEX.into(), "yes".into());
     fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());

@@ -146,6 +146,7 @@ pub fn board(
                     "rendersPages": report.renders_pages,
                     "holdsArchive": report.holds_archive,
                     "holdsIndex": report.holds_index,
+                    "notReady": report.not_ready,
                     "connection": report.connection,
                 })
             })
@@ -241,13 +242,20 @@ fn render_board(
             .load_style(presets::NOTHING)
             .set_content_arrangement(ContentArrangement::Disabled);
         table.set_header([
-            "Peer", "Cores", "Memory", "Storage", "Stored", "Version", "Web", "Link", "Holds",
-            "Posted",
+            "Peer",
+            "Cores",
+            "Memory",
+            "Storage",
+            "Stored",
+            "Version",
+            "Connection",
+            "Holds",
+            "Age",
         ]);
 
         for report in shown {
             let id = display_id(&report.peer_id, full);
-            let peer_cell = if report.peer_id == view.connected_peer {
+            let mut peer_cell = if report.peer_id == view.connected_peer {
                 format!("{id} *")
             } else if own_fleet.is_some_and(|fleet| fleet == report.fleet_id) {
                 format!("{id} +")
@@ -276,7 +284,9 @@ fn render_board(
                 .as_deref()
                 .map(|v| v.escape_default().to_string())
                 .unwrap_or_else(|| "—".into());
-            let browser = if report.renders_pages { "yes" } else { "no" };
+            if !report.renders_pages {
+                peer_cell.push('!');
+            }
             let connection = report
                 .connection
                 .map_or("—", |connection| connection.as_str());
@@ -295,7 +305,6 @@ fn render_board(
                 storage,
                 stored,
                 version,
-                browser.to_owned(),
                 connection.to_owned(),
                 format!("{archive}{index}"),
                 posted,
@@ -303,9 +312,9 @@ fn render_board(
         }
 
         for (index, column) in table.column_iter_mut().enumerate() {
-            let right = if index == 9 { 0 } else { 1 };
+            let right = if index == 8 { 0 } else { 1 };
             column.set_padding((0, right));
-            if matches!(index, 1 | 2 | 3 | 4 | 9) {
+            if matches!(index, 1 | 2 | 3 | 4 | 8) {
                 column.set_cell_alignment(CellAlignment::Right);
             }
         }
@@ -319,8 +328,18 @@ fn render_board(
             *header = theme.heading(header.as_str());
         }
         sections.push(table_lines.join("\n"));
-        sections
-            .push(theme.muted("Web: renders pages · Holds: A archive, I index, – none, ? unknown"));
+        for report in shown {
+            if !report.not_ready.is_empty() {
+                sections.push(format!(
+                    "{}  Not ready for {}",
+                    display_id(&report.peer_id, full),
+                    report.not_ready.join(", ")
+                ));
+            }
+        }
+        sections.push(
+            theme.muted("! cannot render pages · Holds: A archive, I index, – none, ? unknown"),
+        );
 
         if !show_all {
             let notice = wrap_prose(
@@ -1301,6 +1320,11 @@ mod tests {
                 renders_pages: renders,
                 holds_archive: [Some(true), Some(true), Some(false), None][i % 4],
                 holds_index: [Some(true), Some(false), Some(true), None][i % 4],
+                not_ready: if i == 0 {
+                    vec!["Archive".into(), "Index".into()]
+                } else {
+                    vec![]
+                },
                 connection: Connection::ALL.get(i % 4).copied(),
             });
         }
@@ -1439,11 +1463,21 @@ mod tests {
 
         let four = render_board(&sample_board(4, 1), false, false, true, 80, now, &plain);
         assert!(four.contains("Holds"), "{four}");
+        assert!(
+            four.contains("Connection ") && !four.contains(" Link "),
+            "{four}"
+        );
+        assert!(four.contains("Not ready for Archive, Index"), "{four}");
         for facts in ["AI", "A–", "–I", "??"] {
             assert!(four.contains(&format!(" {facts} ")), "{four}");
         }
         let json = super::board(sample_board(4, 1), None, true, false, false, false, &plain);
         let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            json["board"][0]["notReady"],
+            serde_json::json!(["Archive", "Index"])
+        );
+        assert_eq!(json["board"][1]["notReady"], serde_json::json!([]));
         assert_eq!(json["board"][1]["holdsArchive"], true);
         assert_eq!(json["board"][1]["holdsIndex"], false);
         assert!(json["board"][3]["holdsIndex"].is_null());

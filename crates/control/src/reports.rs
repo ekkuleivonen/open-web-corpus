@@ -78,6 +78,8 @@ pub struct PeerReport {
     pub holds_archive: Option<bool>,
     #[n(9)]
     pub holds_index: Option<bool>,
+    #[n(10)]
+    pub not_ready: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
