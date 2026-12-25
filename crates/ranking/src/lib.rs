@@ -522,6 +522,33 @@ mod tests {
     }
 
     #[test]
+    fn when_a_holder_leaves_the_new_third_holders_can_still_answer_for_their_old_segments() {
+        let peers = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        let staying = peers[..3]
+            .iter()
+            .map(|p| Indexer {
+                id: p.id.into(),
+                weight: p.weight(Job::Index),
+                taking_part: true,
+                not_ready: true,
+            })
+            .collect::<Vec<_>>();
+        let mut third = std::collections::BTreeSet::new();
+        for site in keys(100) {
+            let key = site.as_bytes();
+            let old = job_order(&peers, Job::Index, key);
+            let new = job_order(&peers[..3], Job::Index, key);
+            if !old.contains(&new[2]) {
+                third.insert(new[2].id);
+            }
+            let answer = answering_indexer(&staying, key).unwrap();
+            assert_eq!(answer, new[0].id);
+            assert!(old.iter().any(|p| p.id == answer));
+        }
+        assert_eq!(third.len(), 3);
+    }
+
+    #[test]
     fn a_ready_fourth_indexer_never_replaces_a_holder_for_a_question() {
         let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";

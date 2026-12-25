@@ -1572,7 +1572,8 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
 }
 
 #[tokio::test]
-async fn a_clock_lock_keeps_the_index_but_a_changed_indexer_can_leave_a_gap() -> Result<()> {
+async fn a_clock_lock_keeps_the_index_and_a_changed_board_warns_without_losing_the_answer()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let holder = Peer::new(&net, &lookup).await;
@@ -1595,7 +1596,7 @@ async fn a_clock_lock_keeps_the_index_but_a_changed_indexer_can_leave_a_gap() ->
     assert_eq!(run.status.handing_over(), 0);
     assert!(run.status.indexer_warning().is_some());
     assert!(run.status.segment_warning().is_none());
-    assert_eq!(collect(run).await?.0, [vec![Value::Integer(0)]]);
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
     Ok(())
 }
 
