@@ -6,7 +6,7 @@ use std::time::Duration;
 use owc::Limits;
 use owc::display::{Theme, short_id, write_stderr, write_stdout};
 use owc::network::{Membership, Network};
-use owc_control::fleet::{Limit, Operation, Reply};
+use owc_control::fleet::Reply;
 use owc_control::remote::{self, Check, Computer, Direction, Peer, PeerState, Preparation, Remote};
 use owc_control::{Client, peer_dir};
 use serde::{Deserialize, Serialize};
@@ -329,13 +329,12 @@ impl Remove {
         let client = async || Client::connect(&folder).await.map_err(|e| e.to_string());
         if let Some(ssh) = &self.over {
             self.reset_key(ssh).await?;
-            if !self.discard {
-                self.hand_over(&client).await?;
-            }
         }
-        if own && !self.discard {
-            self.hand_over(&client).await?;
-        }
+        let _handover = if (self.over.is_some() || own) && !self.discard {
+            Some(self.hand_over(&client).await?)
+        } else {
+            None
+        };
         client()
             .await?
             .remove(self.peer_id.clone())
@@ -382,58 +381,38 @@ impl Remove {
     async fn hand_over(
         &self,
         client: &impl AsyncFn() -> Result<Client, String>,
-    ) -> Result<(), String> {
-        let ask = async |operation| {
-            client()
-                .await?
-                .fleet(self.peer_id.clone(), operation)
-                .await
-                .map_err(|e| e.to_string())
-        };
-        let mut leaving = false;
-        let result = self.empty(&ask, &mut leaving).await;
-        if leaving && result.is_err() {
-            let stay = Operation::Edit {
-                cpu_millicores: Limit::Keep,
-                memory_bytes: Limit::Keep,
-                disk_bytes: Limit::Recommended,
-            };
-            let _ = ask(stay).await;
-        }
-        result
-    }
-
-    async fn empty(
-        &self,
-        ask: &impl AsyncFn(Operation) -> Result<Reply, String>,
-        leaving: &mut bool,
-    ) -> Result<(), String> {
+    ) -> Result<Client, String> {
         let (mut least, mut moved) = (u64::MAX, Instant::now());
+        let mut connection = None;
         loop {
-            let operation = if *leaving {
-                Operation::Inspect
-            } else {
-                Operation::Leave
-            };
-            match ask(operation).await? {
+            if connection.is_none() {
+                let mut next = client().await?;
+                next.leave(self.peer_id.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                connection = Some(next);
+            }
+            let stream = connection.as_mut().unwrap();
+            match stream.fleet_reply().await.map_err(|e| e.to_string())? {
                 Reply::Details(details) => {
-                    let held = details.sites_held.ok_or(OLDER);
-                    if *leaving && held == Ok(0) {
-                        return Ok(());
+                    let held = details.sites_held.ok_or(OLDER)?;
+                    if held == 0 {
+                        return Ok(connection.unwrap());
                     }
-                    *leaving = true;
-                    let held = held?;
                     if held < least {
                         (least, moved) = (held, Instant::now());
                         self.step(json!({ "step": "copying", "sites": held }));
                     }
                 }
-                Reply::Unreachable => (),
+                Reply::Unreachable => {
+                    connection = None;
+                    sleep(Duration::from_secs(1)).await;
+                }
                 Reply::Failed(message) => return Err(message),
                 _ => return Err("That computer isn’t one of yours.".into()),
             }
             if moved.elapsed() > STALLED {
-                if !*leaving {
+                if least == u64::MAX {
                     return Err("The computer didn’t answer, so nothing was removed.".into());
                 }
                 self.step(json!({ "step": "stalled", "sites": least }));
@@ -441,7 +420,6 @@ impl Remove {
                     "Pages from {least} sites on that computer have no other copy yet, so nothing was removed. Free some space on your other computers, or add --discard to delete them."
                 ));
             }
-            sleep(Duration::from_secs(1)).await;
         }
     }
 }

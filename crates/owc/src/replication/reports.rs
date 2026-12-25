@@ -637,10 +637,13 @@ impl Replication {
         &self,
         reports: &mut Reports,
         at: u64,
-        contribution: Contribution,
+        mut contribution: Contribution,
         usage: Usage,
         post: Post,
     ) {
+        if self.leaving.load(super::Ordering::Acquire) {
+            contribution.disk_bytes = Some(0);
+        }
         let counter = match self.next_counter(reports) {
             Ok(counter) => counter,
             Err(error) => {

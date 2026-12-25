@@ -35,6 +35,81 @@ async fn details(from: &Peer, to: &Peer, op: Operation) -> Box<Details> {
 }
 
 #[tokio::test]
+async fn leaving_ends_with_the_connection_and_preserves_the_owners_storage_limit() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let laptop = Peer::new(&net, &lookup).await;
+    let server = laptop.in_fleet(&net, &lookup).await?;
+    laptop
+        .service
+        .fleets
+        .admit(server.id(), server.service.fleets.own)?;
+    let settings = server.dir.path().join("contribution.json");
+    let limits = r#"{"cpu_millicores":1,"disk_bytes":123456}"#;
+    fs::write(&settings, limits)?;
+    for from in [&laptop, &server] {
+        let mut leaving = from.service.leave(server.id()).await.unwrap();
+        let reply = leaving.progress().await;
+        let Reply::Details(current) = reply else {
+            panic!("{reply:?}")
+        };
+        assert_eq!(current.contribution.disk_bytes, Some(0));
+        assert_eq!(current.limits.unwrap().disk_bytes, Some(123456));
+        assert_eq!(fs::read_to_string(&settings)?, limits);
+        server.service.post_for_test();
+        assert!(server.service.keep.archivers("example.com").is_empty());
+        drop(leaving);
+        timeout(Duration::from_secs(2), async {
+            while server.service.leaving.load(Ordering::Acquire) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        server.service.post_for_test();
+        assert_eq!(server.service.keep.archivers("example.com"), [server.id()]);
+        assert_eq!(fs::read_to_string(&settings)?, limits);
+        assert_eq!(
+            details(from, &server, Operation::Inspect)
+                .await
+                .contribution
+                .disk_bytes,
+            Some(123456)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn restarting_after_an_old_removal_restores_storage_and_keeps_the_other_limits() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    fs::write(
+        peer.dir.path().join("contribution.json"),
+        r#"{"cpu_millicores":17,"memory_bytes":42,"disk_bytes":0}"#,
+    )?;
+    let peer = peer.restart(&net, &lookup).await;
+    let limits = peer.service.settings.read()?;
+    assert_eq!(
+        (
+            limits.cpu_millicores,
+            limits.memory_bytes,
+            limits.disk_bytes
+        ),
+        (Some(17), Some(42), None)
+    );
+    assert!(
+        peer.service
+            .settings
+            .write_limits()?
+            .disk_bytes
+            .is_some_and(|n| n > 0)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn non_neighbours_read_and_edit_the_selected_peer_only() -> Result<()> {
     let net = Network::new(Some("Nordic news".into())).unwrap();
     let lookup = MemoryLookup::new();

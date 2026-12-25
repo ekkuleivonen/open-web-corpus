@@ -15,6 +15,7 @@ use iroh::{
 use owc_control::fleet::{Details, Operation, Profile, Reply};
 use tokio::time::timeout;
 
+use super::Ordering;
 use super::{
     Capacity, Replication, disk,
     protocol::{self, MAX_METADATA},
@@ -32,12 +33,74 @@ pub(crate) type ActiveCrawls = Arc<Mutex<Vec<Arc<str>>>>;
 #[derive(Debug)]
 pub(crate) struct Management(pub Arc<Replication>);
 
+pub(crate) struct Leaving {
+    owner: Arc<Replication>,
+    peer: EndpointId,
+    remote: Option<(SendStream, RecvStream)>,
+}
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        if self.remote.is_none() {
+            self.owner.leaving.store(false, Ordering::Release);
+            self.owner.revise_report();
+        }
+    }
+}
+
+impl Leaving {
+    pub(crate) async fn progress(&mut self) -> Reply {
+        let Some((tx, rx)) = &mut self.remote else {
+            return self
+                .owner
+                .local_details(self.peer, Operation::Inspect)
+                .await;
+        };
+        if !self.owner.fleets.in_my_fleet(self.peer) {
+            return Reply::Rejected;
+        }
+        let read = async {
+            tx.write_all(b"?").await?;
+            Ok::<_, anyhow::Error>(owc_control::read_frame_with_limit(rx, MAX_METADATA).await?)
+        };
+        match timeout(DEADLINE, read).await {
+            Ok(Ok(Some(Reply::Details(details))))
+                if details.peer_id == self.peer.to_string() && details.profile.valid() =>
+            {
+                Reply::Details(details)
+            }
+            Ok(Ok(Some(reply @ (Reply::Failed(_) | Reply::Rejected)))) => reply,
+            _ => Reply::Unreachable,
+        }
+    }
+}
+
 impl ProtocolHandler for Management {
     async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
-        timeout(DEADLINE, self.0.answer_fleet(conn))
+        let peer = conn.remote_id();
+        let mut handover = None;
+        timeout(DEADLINE, self.0.answer_fleet(conn, &mut handover))
             .await
             .map_err(AcceptError::from_err)?
-            .map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))
+            .map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))?;
+        if let Some((mut tx, mut rx)) = handover {
+            let mut leaving = self.0.leave_here(peer);
+            let mut request = [0];
+            while rx.read_exact(&mut request).await.is_ok() && &request == b"?" {
+                let reply = match &mut leaving {
+                    Ok(guard) => guard.progress().await,
+                    Err(reply) => reply.clone(),
+                };
+                if !matches!(
+                    timeout(DEADLINE, owc_control::write_frame(&mut tx, &reply)).await,
+                    Ok(Ok(()))
+                ) || !matches!(reply, Reply::Details(_))
+                {
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -57,7 +120,11 @@ fn computer_name() -> String {
 }
 
 impl Replication {
-    async fn answer_fleet(self: &Arc<Self>, conn: Connection) -> Result<()> {
+    async fn answer_fleet(
+        self: &Arc<Self>,
+        conn: Connection,
+        handover: &mut Option<(SendStream, RecvStream)>,
+    ) -> Result<()> {
         let peer = conn.remote_id();
         let (mut tx, mut rx) = conn.accept_bi().await?;
         self.fleets
@@ -67,6 +134,10 @@ impl Replication {
         tx.write_all(b"+").await?;
         let mut tag = [0];
         rx.read_exact(&mut tag).await?;
+        if tag == *b"L" {
+            *handover = Some((tx, rx));
+            return Ok(());
+        }
         if tag == *b"C" {
             let _permit = self.inspections.try_acquire()?;
             let bytes = rx.read_to_end(MAX_METADATA).await?;
@@ -167,6 +238,49 @@ impl Replication {
                 .await
         })
         .await?
+    }
+
+    fn leave_here(self: &Arc<Self>, peer: EndpointId) -> Result<Leaving, Reply> {
+        if !self.fleets.in_my_fleet(peer) {
+            return Err(Reply::Rejected);
+        }
+        if self.leaving.swap(true, Ordering::AcqRel) {
+            return Err(Reply::Failed(
+                "This computer is already handing over its pages.".into(),
+            ));
+        }
+        self.revise_report();
+        Ok(Leaving {
+            owner: self.clone(),
+            peer,
+            remote: None,
+        })
+    }
+
+    pub(crate) async fn leave(self: &Arc<Self>, peer: EndpointId) -> Result<Leaving, Reply> {
+        if peer == self.endpoint.id() {
+            return self.leave_here(peer);
+        }
+        if !self.fleets.in_my_fleet(peer) {
+            return Err(Reply::Rejected);
+        }
+        let open = async {
+            let conn = self
+                .endpoint
+                .connect(self.fleet_address(peer), ALPN)
+                .await?;
+            let (mut tx, rx) = self.open_fleet(&conn).await?;
+            tx.write_all(b"L").await?;
+            Ok::<_, anyhow::Error>((tx, rx))
+        };
+        let Ok(Ok(remote)) = timeout(DEADLINE, open).await else {
+            return Err(Reply::Unreachable);
+        };
+        Ok(Leaving {
+            owner: self.clone(),
+            peer,
+            remote: Some(remote),
+        })
     }
 
     pub(crate) async fn manage(self: &Arc<Self>, peer: EndpointId, operation: Operation) -> Reply {
@@ -295,8 +409,7 @@ impl Replication {
                     self.save_limits(&limits)?;
                 }
                 Operation::Leave => {
-                    limits.disk_bytes = Some(0);
-                    self.save_limits(&limits)?;
+                    return Err("Use a connection that stays open for the handover.".into());
                 }
             }
             let mut value = disk::read::<Profile>(&profile).map_err(|_| SETTINGS)?;
@@ -308,7 +421,10 @@ impl Replication {
             }
             Ok((value, limits))
         })?;
-        let contribution = self.contribution_from(&measured, &limits, None);
+        let mut contribution = self.contribution_from(&measured, &limits, None);
+        if self.leaving.load(Ordering::Acquire) {
+            contribution.disk_bytes = Some(0);
+        }
         let (capacity, available) = measured.readings();
         let logs = owc_logs::recent(&self.dir, 20, tracing::Level::TRACE)
             .ok()

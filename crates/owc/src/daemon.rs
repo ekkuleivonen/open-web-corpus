@@ -831,6 +831,26 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let (mut reader, mut writer) = stream.split();
             let result = async {
                 let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
+                    (Some(id), Some(owc_control::fleet::Operation::Leave)) => {
+                        match discovery.replication.leave(id).await {
+                            Ok(mut leaving) => loop {
+                                let reply = leaving.progress().await;
+                                let ok = matches!(reply, owc_control::fleet::Reply::Details(_));
+                                if !write_bounded(
+                                    &mut writer,
+                                    &Response::fleet(reply),
+                                    write_timeout,
+                                )
+                                .await
+                                    || !ok
+                                {
+                                    return false;
+                                }
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                            },
+                            Err(reply) => reply,
+                        }
+                    }
                     (Some(id), Some(operation)) => {
                         discovery.replication.manage(id, operation).await
                     }

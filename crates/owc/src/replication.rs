@@ -22,11 +22,9 @@ mod transfer;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::atomic::AtomicBool;
 use std::sync::{
     Arc, Mutex, OnceLock, Weak,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use anyhow::{Result, ensure};
@@ -74,6 +72,7 @@ pub(crate) struct Replication {
     pub(crate) peer_report_posted: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
+    leaving: AtomicBool,
     pub(crate) settings: Settings,
     inspections: Arc<Semaphore>,
     pub fleets: Arc<fleet::Fleets>,
@@ -167,6 +166,15 @@ impl Replication {
             + views_size
             + disk::stored(dir, network.network_id())?
             + segments.values().sum::<u64>();
+        if let Ok(mut limits) = Limits::read(dir)
+            && limits.disk_bytes == Some(0)
+        {
+            limits.disk_bytes = None;
+            disk::save(&dir.join("contribution.json"), &limits)?;
+            tracing::warn!(
+                "An earlier removal left storage at zero. This computer now offers the recommended storage."
+            );
+        }
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
         let replication = Self {
             fleet_crawls,
@@ -191,6 +199,7 @@ impl Replication {
             fleets,
             active_crawls: Default::default(),
             limits_changed: Notify::new(),
+            leaving: AtomicBool::new(false),
             settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
             policy: network.protection,
