@@ -288,3 +288,20 @@ async fn a_connected_home_relay_is_enough_and_a_lone_direct_peer_is_off() {
     relay.shutdown().await.unwrap();
     tokio::time::timeout(limit, becomes(false)).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_running_peer_saves_its_record_within_five_minutes() {
+    let dir = tempfile::tempdir().unwrap();
+    let network = Network::new(None).unwrap();
+    let peer = Discovery::with_builder(dir.path(), network, Endpoint::builder(presets::Minimal))
+        .await
+        .unwrap();
+    let saved = || dir.path().join(FILE).exists();
+    tokio::time::pause();
+    let mut running = Box::pin(peer.reporting());
+    for (seconds, expected) in [(290, false), (15, true)] {
+        let time = Duration::from_secs(seconds);
+        assert!(tokio::time::timeout(time, &mut running).await.is_err());
+        assert_eq!(saved(), expected);
+    }
+}
