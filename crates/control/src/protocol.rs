@@ -212,14 +212,19 @@ pub struct BrowserCheck {
     #[n(6)]
     #[serde(default)]
     pub allow_no_sandbox: bool,
+    #[n(7)]
+    pub clock_problem: Option<String>,
 }
 
 impl BrowserCheck {
     pub fn complete(&self) -> bool {
-        self.page.is_some()
+        self.page.is_some() && self.clock_problem.is_none()
     }
 
     pub fn refusal(&self) -> String {
+        if let Some(message) = &self.clock_problem {
+            return message.clone();
+        }
         let why = self
             .problem
             .as_deref()

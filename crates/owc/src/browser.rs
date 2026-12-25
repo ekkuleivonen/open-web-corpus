@@ -1,9 +1,8 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use owc_browser::{Browsers, DidNotStart, SandboxUnavailable, pin};
 use owc_control::BrowserCheck;
-use tokio::sync::Notify;
 
 use crate::replication::Replication;
 
@@ -11,18 +10,126 @@ const FIRST_WAIT: Duration = Duration::from_secs(5);
 const SANDBOX_LONGEST_WAIT: Duration = Duration::from_secs(15);
 const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
 
-pub(crate) async fn keep_checking(
-    browsers: Browsers,
-    replication: Arc<Replication>,
-    recheck: Arc<Notify>,
-) {
-    let mut initial = replication.browser_check();
-    initial.allow_no_sandbox = browsers.allows_no_sandbox();
-    replication.set_browser_check(initial);
+pub(crate) struct Clock {
+    wall: Duration,
+    steady: Instant,
+    reports: Duration,
+    generation: u64,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        let wall = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
+        Self {
+            wall,
+            steady: Instant::now(),
+            reports: wall,
+            generation: 0,
+        }
+    }
+}
+
+impl Clock {
+    fn read(&mut self, wall: Duration, steady: Instant) -> bool {
+        let elapsed = steady.duration_since(self.steady);
+        let jumped = wall.abs_diff(self.wall + elapsed) > Duration::from_secs(5)
+            || elapsed > Duration::from_secs(120);
+        self.reports = if jumped {
+            self.generation += 1;
+            self.reports + elapsed
+        } else if self.wall >= self.reports {
+            wall.saturating_sub(self.wall - self.reports)
+        } else {
+            wall + (self.reports - self.wall)
+        };
+        self.wall = wall;
+        self.steady = steady;
+        jumped
+    }
+
+    fn checked(&mut self, difference: i64) {
+        self.reports = if difference > 0 {
+            self.wall
+                .saturating_sub(Duration::from_secs(difference as u64))
+        } else {
+            self.wall + Duration::from_secs(difference.unsigned_abs())
+        };
+    }
+}
+
+fn clock_problem(seconds: i64) -> Option<String> {
+    let amount = seconds.unsigned_abs();
+    if amount <= owc_browser::CLOCK_LIMIT {
+        return None;
+    }
+    let direction = if seconds > 0 { "ahead" } else { "behind" };
+    let minutes = (amount + 30) / 60;
+    let time = if minutes < 60 {
+        format!("{minutes} minutes")
+    } else if minutes < 120 && minutes != 60 {
+        format!(
+            "1 hour and {} minute{}",
+            minutes - 60,
+            if minutes == 61 { "" } else { "s" }
+        )
+    } else if minutes == 60 {
+        "1 hour".into()
+    } else {
+        format!("{} hours", (minutes + 30) / 60)
+    };
+    Some(format!(
+        "This computer's clock is {time} {direction}. Set it to the right time."
+    ))
+}
+
+impl Replication {
+    pub(crate) fn read_clock(&self) -> std::sync::MutexGuard<'_, Clock> {
+        let mut clock = self.clock.lock().unwrap();
+        if clock.read(
+            SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default(),
+            Instant::now(),
+        ) {
+            self.browser.send_modify(|check| {
+                check.clock_problem =
+                    Some("This computer's clock has changed. Checking the time again.".into());
+            });
+            self.browser_recheck.notify_one();
+            self.report_changed.notify_one();
+            self.compare_board_now.notify_one();
+        }
+        clock
+    }
+
+    pub(crate) fn report_now(&self) -> Duration {
+        self.read_clock().reports
+    }
+
+    fn finish_check(&self, generation: u64, check: BrowserCheck, difference: Option<i64>) {
+        let mut clock = self.read_clock();
+        if generation != clock.generation {
+            return;
+        }
+        if let Some(difference) = difference {
+            clock.checked(difference);
+        }
+        let old = self.browser.send_replace(check);
+        drop(clock);
+        if old.complete() != self.renders_pages() || old.clock_problem.is_some() {
+            self.revise_report();
+        }
+    }
+}
+
+pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replication>) {
+    replication
+        .browser
+        .send_modify(|check| check.allow_no_sandbox = browsers.allows_no_sandbox());
+    let recheck = &replication.browser_recheck;
     let mut wait = FIRST_WAIT;
     let mut reinstalled = false;
     let mut held = None;
     loop {
+        let generation = replication.read_clock().generation;
         let result = async {
             if held.is_none() {
                 held = Some(browsers.hold().await?);
@@ -48,10 +155,12 @@ pub(crate) async fn keep_checking(
                 }
             }
         }
-        let checked_at = SystemTime::UNIX_EPOCH
-            .elapsed()
-            .map(|elapsed| elapsed.as_secs())
-            .ok();
+        let checked_at = Some(
+            SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs(),
+        );
         let mut check = BrowserCheck {
             version: pin().version.into(),
             checked_at,
@@ -60,11 +169,23 @@ pub(crate) async fn keep_checking(
         match result {
             Ok(proof) => {
                 tracing::info!(page = %proof.page, browser = %proof.browser, "browser checked");
+                let difference = proof.clock_difference.unwrap_or_default();
+                check.clock_problem = clock_problem(difference);
+                if let Some(problem) = &check.clock_problem {
+                    tracing::warn!(%problem, "clock check failed");
+                } else if proof.clock_difference.is_none() {
+                    check.problem = Some("This computer's clock could not be checked.".into());
+                }
                 check.page = Some(proof.page);
                 check.browser = Some(proof.browser);
                 check.sandbox_blocked = false;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
-                replication.set_browser_check(check);
+                let correction = if check.clock_problem.is_some() {
+                    difference
+                } else {
+                    0
+                };
+                replication.finish_check(generation, check, Some(correction));
                 match browsers.remove_unused().await {
                     Ok(removed) => {
                         for version in removed {
@@ -98,10 +219,15 @@ pub(crate) async fn keep_checking(
                     retry_in_seconds = delay.as_secs(),
                     "browser check failed"
                 );
+                if problem.contains("ERR_CERT_DATE_INVALID") {
+                    check.clock_problem = Some(
+                        "This computer's clock is probably wrong. Set it to the right time.".into(),
+                    );
+                }
                 check.problem = Some(problem);
                 check.sandbox_blocked = is_sandbox;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
-                replication.set_browser_check(check);
+                replication.finish_check(generation, check, None);
                 tokio::select! {
                     _ = recheck.notified() => {
                         wait = FIRST_WAIT;
@@ -120,4 +246,49 @@ async fn damaged(browsers: &Browsers) -> bool {
     tokio::task::spawn_blocking(move || !browsers.intact())
         .await
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_minutes_is_allowed_in_either_direction() {
+        for sign in [-1, 1] {
+            assert_eq!(clock_problem(sign * 300), None);
+            assert!(clock_problem(sign * 301).unwrap().contains("5 minutes"));
+        }
+        assert_eq!(
+            clock_problem(93601).unwrap(),
+            "This computer's clock is 26 hours ahead. Set it to the right time."
+        );
+        assert_eq!(
+            clock_problem(-3599).unwrap(),
+            "This computer's clock is 1 hour behind. Set it to the right time."
+        );
+    }
+
+    #[test]
+    fn reports_follow_the_steady_clock_during_a_jump_and_recover_after_correction() {
+        let start = Instant::now();
+        let at = |s: u64| Duration::from_secs(1_800_000_000 + s);
+        let mut clock = Clock {
+            steady: start,
+            wall: at(0),
+            reports: at(0),
+            generation: 0,
+        };
+        let tick = |s| start + Duration::from_secs(s);
+        assert!(!clock.read(at(2), tick(1)));
+        assert!(clock.read(at(93603), tick(2)));
+        assert_eq!(clock.reports, at(3));
+        clock.checked(93600);
+        assert!(!clock.read(at(93604), tick(3)));
+        assert_eq!(clock.reports, at(4));
+        assert!(clock.read(at(5), tick(4)));
+        clock.checked(0);
+        assert_eq!(clock.reports, at(5));
+        assert!(clock.read(at(605), tick(604)));
+        assert_eq!(clock.generation, 3);
+    }
 }

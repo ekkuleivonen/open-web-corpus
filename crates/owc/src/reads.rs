@@ -1207,6 +1207,7 @@ mod tests {
                 checked_at: Some(1_800_000_000),
                 sandbox_blocked: false,
                 allow_no_sandbox: false,
+                clock_problem: None,
             }),
             solo: Some(false),
             moving: None,

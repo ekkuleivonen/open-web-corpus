@@ -183,7 +183,9 @@ impl Discovery {
             .bind()
             .await
             .unwrap();
-        Self::run(dir, network, false, endpoint, fleets, admission)
+        let discovery = Self::run(dir, network, false, endpoint, fleets, admission)?;
+        discovery.replication.load_board();
+        Ok(discovery)
     }
 
     fn run(

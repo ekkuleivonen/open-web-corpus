@@ -92,7 +92,6 @@ struct ConnectionContext {
     doctor: Arc<tokio::sync::Mutex<()>>,
     folder: Arc<PathBuf>,
     browsers: owc_browser::Browsers,
-    browser_recheck: Arc<tokio::sync::Notify>,
     shutdown_browser: ShutdownBrowser,
 }
 
@@ -225,11 +224,9 @@ where
     };
     let fetcher = Arc::new(fetcher);
     discovery.replication.enable_crawling(fetcher.clone());
-    let browser_recheck = Arc::new(tokio::sync::Notify::new());
     let browser_check = tokio::spawn(crate::browser::keep_checking(
         browsers.clone(),
         Arc::clone(&discovery.replication),
-        Arc::clone(&browser_recheck),
     ));
     let shutdown_fetcher = Arc::clone(&fetcher);
     let shutdown_browser: ShutdownBrowser = Arc::new(move || {
@@ -289,13 +286,16 @@ where
         doctor: Arc::default(),
         folder: Arc::clone(&data),
         browsers,
-        browser_recheck,
         shutdown_browser,
     };
 
     let exchange = discovery.exchange(&data);
     let mut replicate = Box::pin(discovery.replicate());
-    let mut reporting = Box::pin(discovery.reporting());
+    let mut reporting = Box::pin(async {
+        discovery.replication.wait_for_check().await;
+        discovery.replication.load_board();
+        discovery.reporting().await
+    });
     let mut sealing = Box::pin(seal_when_due(
         Arc::clone(&crawl_store),
         due.clone(),
@@ -731,7 +731,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         doctor,
         folder,
         browsers,
-        browser_recheck,
         shutdown_browser,
     } = ctx;
     let mut checked = false;
@@ -810,11 +809,12 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                             if !allow {
                                 let _ = timeout(Duration::from_secs(7), (shutdown_browser)()).await;
                             }
-                            let mut check = discovery.replication.browser_check();
-                            check.allow_no_sandbox = allow;
-                            discovery.replication.set_browser_check(check.clone());
-                            browser_recheck.notify_one();
-                            Response::browser_sandbox(check)
+                            discovery
+                                .replication
+                                .browser
+                                .send_modify(|check| check.allow_no_sandbox = allow);
+                            discovery.replication.browser_recheck.notify_one();
+                            Response::browser_sandbox(discovery.replication.browser_check())
                         }
                         Ok(Err(error)) => {
                             Response::error(ErrorCode::StorageFailed, format!("{error:#}"))

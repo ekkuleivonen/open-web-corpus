@@ -6,7 +6,9 @@ mod usage;
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::collections::BTreeMap;
 use std::sync::{Arc, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
+#[cfg(test)]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
@@ -64,6 +66,7 @@ enum Post {
 const MAX_BYTES: u64 = (1 << 53) - 1;
 const MAX_CORES: u64 = 8192;
 
+#[cfg(test)]
 fn now() -> u64 {
     SystemTime::UNIX_EPOCH
         .elapsed()
@@ -260,6 +263,7 @@ pub(super) struct Reports {
     last_match: Option<(EndpointId, u64, blake3::Hash)>,
     repair_from: BTreeMap<EndpointId, blake3::Hash>,
     board_digest_only: BTreeMap<EndpointId, Instant>,
+    loaded: bool,
     save_due: bool,
     revised: bool,
     connection_known: bool,
@@ -346,10 +350,10 @@ impl Replication {
         if let Some(at) = self.peer_reports.lock().unwrap().time {
             return at;
         }
-        now()
+        self.report_now().as_secs()
     }
 
-    pub(super) fn load_board(&self) {
+    pub(crate) fn load_board(&self) {
         let path = self.dir.join(BOARD);
         let read = || -> Result<Vec<Signed>> {
             if let Ok(meta) = path.metadata() {
@@ -385,12 +389,13 @@ impl Replication {
                 }
             }
         }
+        self.peer_reports.lock().unwrap().loaded = true;
     }
 
     pub(crate) fn save_board(&self, stopping: bool) {
         let board = {
             let mut reports = self.peer_reports.lock().unwrap();
-            if !std::mem::take(&mut reports.save_due) && !stopping {
+            if !reports.loaded || (!std::mem::take(&mut reports.save_due) && !stopping) {
                 return;
             }
             reports.latest.values().cloned().collect::<Vec<_>>()
@@ -566,11 +571,7 @@ impl Replication {
         let path = self.dir.join(COUNTER);
         let saved: u64 = disk::read(&path)?;
         let previous = reports.counter.max(saved);
-        let floor = SystemTime::UNIX_EPOCH
-            .elapsed()
-            .unwrap_or_default()
-            .as_micros()
-            .try_into()?;
+        let floor = self.report_now().as_micros().try_into()?;
         let counter = previous
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("peer report counter exhausted"))?
@@ -1199,6 +1200,7 @@ impl Discovery {
                 });
                 let due = (renew
                     || reports.revised
+                    || own.is_some_and(|r| r.renders_pages() != replication.renders_pages())
                     || clear
                     || handover_changed
                     || reports.connection_known)
@@ -1225,7 +1227,7 @@ impl Discovery {
                 if due {
                     let usage = totals.take(replication.used());
                     replication.publish_report(
-                        at,
+                        replication.report_time(),
                         same_offer.unwrap_or(contribution),
                         usage,
                         if renewal { Post::Renewal } else { Post::Update },

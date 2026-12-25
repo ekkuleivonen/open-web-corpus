@@ -71,7 +71,7 @@ pub(crate) struct Replication {
     pub(crate) repair_board_now: Notify,
     pub(crate) board_changed: Notify,
     pub(crate) board_matched: Notify,
-    report_changed: Notify,
+    pub(crate) report_changed: Notify,
     pub(crate) peer_report_posted: Notify,
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
@@ -88,7 +88,9 @@ pub(crate) struct Replication {
     dials: Arc<Semaphore>,
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
-    browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
+    pub(crate) clock: Mutex<crate::browser::Clock>,
+    pub(crate) browser_recheck: Notify,
+    pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
     inviter: Option<EndpointAddr>,
     checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
@@ -121,16 +123,22 @@ impl fmt::Debug for Replication {
 
 impl Replication {
     pub(crate) fn browser_check(&self) -> owc_control::BrowserCheck {
+        drop(self.read_clock());
         self.browser.borrow().clone()
     }
 
-    pub(crate) async fn first_browser_check(&self) {
+    pub(crate) async fn wait_for_check(&self) {
         let _ = self
             .browser
             .subscribe()
             .wait_for(|check| check.checked_at.is_some())
             .await;
-        while self.own_report_renders_pages() != self.renders_pages()
+    }
+
+    pub(crate) async fn first_browser_check(&self) {
+        self.wait_for_check().await;
+        while self.renders_pages()
+            && !self.own_report_renders_pages()
             && !self.fleets.removed(self.endpoint.id())
         {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -138,9 +146,11 @@ impl Replication {
     }
 
     pub(crate) fn renders_pages(&self) -> bool {
+        drop(self.read_clock());
         self.browser.borrow().complete()
     }
 
+    #[cfg(test)]
     pub(crate) fn set_browser_check(&self, check: owc_control::BrowserCheck) {
         let changed = self.renders_pages() != check.complete();
         self.browser.send_replace(check);
@@ -168,7 +178,7 @@ impl Replication {
             + disk::stored(dir, network.network_id())?
             + segments.values().sum::<u64>();
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
-        let replication = Self {
+        Ok(Self {
             crawls,
             fleet_views,
             dir: dir.to_owned(),
@@ -179,6 +189,8 @@ impl Replication {
             board_matched: Notify::new(),
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
+            clock: Mutex::default(),
+            browser_recheck: Notify::new(),
             browser: tokio::sync::watch::Sender::new(owc_control::BrowserCheck {
                 version: owc_browser::pin().version.into(),
                 ..Default::default()
@@ -226,9 +238,7 @@ impl Replication {
             lookups: Mutex::default(),
             #[cfg(test)]
             traffic: Mutex::default(),
-        };
-        replication.load_board();
-        Ok(replication)
+        })
     }
 
     pub(crate) fn contribution_from(
