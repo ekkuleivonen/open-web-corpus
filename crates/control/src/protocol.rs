@@ -187,8 +187,6 @@ pub struct Uptime {
     pub last_7_days: TimeOn,
     #[n(2)]
     pub last_30_days: TimeOn,
-    #[n(3)]
-    pub waiting_seconds: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]

@@ -320,11 +320,11 @@ This describes how a peer reaches its own neighbours, not how it reaches you. It
 - The peer is on while it runs and has internet. Asleep, switched off or without internet is off.
 - A restart for an update counts as on if it takes up to two minutes. So does the time a peer is locked for a wrong clock or a missing browser.
 - To tell whether it has internet, the peer looks for a connection to its relay or to a neighbour. With `OWC_DIRECT_ONLY=1` it can only look for a neighbour, so a peer alone there counts as off.
-- **Not known yet** means the peer has not checked the time since it joined. It is recording already. After a restart, new time is added once the clock has been checked.
+- **Not known yet** means the peer has not checked the time since it started. It is recording already, and shows its uptime again within about a minute of checking the clock.
 
-In `owc status --json`, `peer.uptime` gives `last7Days` and `last30Days`, each with `share`, `onSeconds` and `offSeconds`. `sinceSeconds` is when the record began, and `waitingSeconds` is time not added yet.
+In `owc status --json`, `peer.uptime` gives `last7Days` and `last30Days`, each with `share`, `onSeconds` and `offSeconds`. `sinceSeconds` is when the record began. `peer.uptime` is `null` while the uptime is not known.
 
-The peer keeps the record in `peer/uptime.json` and saves it every five minutes and when it stops cleanly. It holds when the computer was on and off over the last 30 days, to the minute. After a crash, the time since the last save counts as off. If the file cannot be read, for example because of its permissions, the peer leaves it alone, records nothing and says so in `owc status`. Restart the peer once the file is readable. Nobody else sees the record. It begins when the peer joins its network, or when you first upgrade to a version that has it. Moving to another network starts a new one. Solo mode keeps none.
+The peer keeps the record in `peer/uptime.json` and saves it every five minutes and when it stops cleanly. It holds when the computer was on and off over the last 30 days, to the minute. After a crash, the time since the last save counts as off. If the file cannot be read, for example because of its permissions, the peer leaves it alone, records nothing and says so in `owc status`. Restart the peer once the file is readable. Nobody else sees the record. It begins when the peer creates or joins its network, or when you first upgrade to a version that has it. Moving to another network starts a new one. Solo mode keeps none.
 
 Once a day the peer works out its **reliability step** from the record, and puts it in its next regular report. Others see the step but not the hours.
 

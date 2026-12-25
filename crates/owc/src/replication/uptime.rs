@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::ensure;
 use iroh::Watcher;
@@ -21,7 +21,7 @@ const NEWCOMER: u8 = 1;
 const UP: [u64; 4] = [0, 25, 55, 95];
 const DOWN: [u64; 4] = [0, 15, 45, 85];
 const POOR_DAYS: u32 = 5;
-const LATEST: i64 = u32::MAX as i64;
+const MOST_WAITING: usize = 5000;
 
 fn length(stretches: &[i32]) -> i64 {
     stretches.iter().map(|s| i64::from(s.unsigned_abs())).sum()
@@ -63,25 +63,17 @@ struct Record {
     stretches: Vec<i32>,
     waiting: Vec<Run>,
     step: Option<u8>,
-    #[serde(default)]
     step_day: i64,
 }
 
 impl Record {
+    fn hash(&self) -> anyhow::Result<String> {
+        Ok(blake3::hash(&serde_json::to_vec(self)?).to_string())
+    }
+
     fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
-        let record: Self = serde_json::from_slice(bytes)?;
-        let kept = record
-            .since
-            .map_or(0, |since| record.until.saturating_sub(since).min(KEPT));
-        let times = record.waiting.iter().map(|run| &run.gap);
-        ensure!(
-            length(&record.stretches) == kept
-                && times
-                    .chain([&record.until])
-                    .all(|time| (0..=LATEST).contains(time))
-                && record.step.is_none_or(|step| step <= 3),
-            "the times do not add up"
-        );
+        let (hash, record): (String, Self) = serde_json::from_slice(bytes)?;
+        ensure!(hash == record.hash()?, "the record does not match its hash");
         Ok(record)
     }
 
@@ -97,6 +89,30 @@ impl Record {
             let on = i64::from(hours.min(24)) * 3600;
             self.place(on);
             self.place(on - DAY as i64);
+        }
+    }
+
+    fn save(&self, path: &Path) -> anyhow::Result<()> {
+        disk::save(path, &(self.hash()?, self))
+    }
+
+    fn join_oldest(&mut self) {
+        let entries = |run: &Run| 1 + run.stretches.len();
+        while self.waiting.iter().map(entries).sum::<usize>() > MOST_WAITING {
+            let first = &mut self.waiting[0].stretches;
+            if first.len() > 2 {
+                let oldest = first.remove(0);
+                first[1] += oldest;
+                continue;
+            }
+            let mut joined = self.waiting.remove(0);
+            let next = &mut self.waiting[0];
+            for &seconds in &next.stretches {
+                add(&mut joined.stretches, seconds);
+            }
+            joined.gap += next.gap;
+            joined.update = false;
+            *next = joined;
         }
     }
 
@@ -142,10 +158,19 @@ impl Record {
     }
 }
 
+pub(crate) fn begin(dir: &Path) -> anyhow::Result<()> {
+    let now = SystemTime::UNIX_EPOCH.elapsed()?;
+    let record = Record {
+        version: VERSION.into(),
+        clock: Some(now.as_secs() as i64),
+        ..Record::default()
+    };
+    record.save(&dir.join(FILE))
+}
+
 pub(crate) struct Uptime {
     path: PathBuf,
     record: Record,
-    stopped: Option<i64>,
     problem: Option<String>,
     sampled: Duration,
 }
@@ -165,24 +190,25 @@ impl Uptime {
             }
         };
         let (sampled, wall) = clock.times();
+        let wall = wall.as_secs() as i64;
         if let Some(days) = days {
-            record.set_days(days, wall.as_secs() as i64);
+            record.set_days(days, wall);
         }
         let update = std::mem::replace(&mut record.version, VERSION.into()) != VERSION;
-        record.waiting.push(Run {
-            update,
-            ..Run::default()
-        });
-        let stopped = record.clock;
-        record.clock.get_or_insert(wall.as_secs() as i64);
+        let stopped = record.clock.replace(wall).unwrap_or(wall);
         let mut uptime = Self {
             path,
             record,
-            stopped,
             problem,
             sampled,
         };
         uptime.update_step();
+        uptime.record.waiting.push(Run {
+            gap: (wall - stopped).max(0),
+            update,
+            stretches: vec![],
+        });
+        uptime.record.join_oldest();
         uptime
     }
 
@@ -192,17 +218,13 @@ impl Uptime {
         self.sampled += Duration::from_secs(passed);
         let on = online && passed <= LONGEST_SAMPLE;
         let seconds = if on { passed as i64 } else { -(passed as i64) };
-        let wall = wall.as_secs() as i64;
-        self.record.clock = Some(wall);
+        self.record.clock = Some(wall.as_secs() as i64);
         let Some(run) = self.record.waiting.last_mut() else {
             self.record.place(seconds);
             return self.update_step();
         };
         add(&mut run.stretches, seconds as i32);
-        if let Some(stopped) = self.stopped {
-            let gap = wall.saturating_sub(stopped) - length(&run.stretches);
-            run.gap = gap.clamp(0, LATEST);
-        }
+        self.record.join_oldest();
         if let Some(now) = clock.true_time() {
             self.record.confirm(now.as_secs() as i64);
             self.update_step();
@@ -214,6 +236,9 @@ impl Uptime {
     }
 
     fn update_step(&mut self) {
+        if !self.known() {
+            return;
+        }
         let record = &self.record;
         let day = (record.until - record.since.unwrap_or(record.until)) / DAY as i64;
         if day > record.step_day {
@@ -238,7 +263,10 @@ impl Uptime {
         let up = highest(UP, true);
         if up > step {
             up
-        } else if self.days_below(DOWN[usize::from(step)]) >= POOR_DAYS {
+        } else if self
+            .days_below(DOWN[usize::from(step)])
+            .is_some_and(|days| days >= POOR_DAYS)
+        {
             step.min(highest(DOWN, false))
         } else {
             step
@@ -247,7 +275,7 @@ impl Uptime {
 
     fn save(&self) {
         if self.problem.is_none()
-            && let Err(error) = disk::save(&self.path, &self.record)
+            && let Err(error) = self.record.save(&self.path)
         {
             tracing::warn!(
                 error = format!("{error:#}"),
@@ -274,23 +302,24 @@ impl Uptime {
         }
     }
 
-    fn days_below(&self, percent: u64) -> u32 {
+    fn known(&self) -> bool {
+        self.problem.is_none() && self.record.waiting.is_empty()
+    }
+
+    fn days_below(&self, percent: u64) -> Option<u32> {
         let full_days = length(&self.record.stretches) as u64 / DAY;
-        (0..full_days)
-            .filter(|day| self.last((day + 1) * DAY, day * DAY).on_seconds * 100 < percent * DAY)
-            .count() as u32
+        let below =
+            |day: &u64| self.last((day + 1) * DAY, day * DAY).on_seconds * 100 < percent * DAY;
+        self.known()
+            .then(|| (0..full_days).filter(below).count() as u32)
     }
 
     pub(crate) fn info(&self) -> Option<owc_control::Uptime> {
-        if self.problem.is_some() {
-            return None;
-        }
-        let waiting = &self.record.waiting;
+        let since = self.record.since.filter(|_| self.known())?;
         Some(owc_control::Uptime {
-            since_seconds: self.record.since? as u64,
+            since_seconds: since as u64,
             last_7_days: self.last(7 * DAY, 0),
             last_30_days: self.last(30 * DAY, 0),
-            waiting_seconds: waiting.iter().map(|r| length(&r.stretches) as u64).sum(),
         })
     }
 }
@@ -315,18 +344,12 @@ impl Discovery {
         if self.is_solo() {
             return;
         }
-        {
-            let uptime = self.replication.uptime.lock().unwrap();
-            if uptime.stopped.is_none() {
-                uptime.save();
-            }
-        }
         loop {
+            self.replication.uptime.lock().unwrap().save();
             for _ in 0..SAMPLES_PER_SAVE {
                 tokio::time::sleep(SAMPLED_EVERY).await;
                 self.sample_uptime().await;
             }
-            self.replication.uptime.lock().unwrap().save();
         }
     }
 
