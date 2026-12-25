@@ -467,6 +467,16 @@ impl Keep {
             if old.board.as_ref() == view {
                 return false;
             }
+            if old.board.len() == view.len()
+                && old
+                    .board
+                    .iter()
+                    .zip(&view)
+                    .all(|(a, b)| a.same_for_keeping(b))
+            {
+                old.board = view.into();
+                return false;
+            }
             for (site, segment) in self.segments.lock().unwrap().iter_mut() {
                 if old.indexes(site) != ranks(&view, Job::Index, site) {
                     segment.forwarded.clear();

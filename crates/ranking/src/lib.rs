@@ -89,6 +89,19 @@ impl<I> Offer<I> {
         self.storage > 0 && (self.renders_pages || matches!(job, Job::Archive | Job::Index))
     }
 
+    pub fn same_for_keeping(&self, other: &Self) -> bool
+    where
+        I: PartialEq,
+    {
+        self.id == other.id
+            && self.fleet == other.fleet
+            && self.storage == other.storage
+            && self.cpu_millicores == other.cpu_millicores
+            && self.memory_bytes == other.memory_bytes
+            && self.renders_pages == other.renders_pages
+            && self.no_answer == other.no_answer
+    }
+
     fn holds(&self, job: Job) -> Option<bool> {
         match job {
             Job::Index => self.holds_index,
