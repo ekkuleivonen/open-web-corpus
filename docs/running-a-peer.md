@@ -367,7 +367,7 @@ Some sites block data centres, so OWC fetches from them last. The peer looks up 
 
 **The answer is yes or not known.** The table misses many data centres. A home, a company, a mobile connection, an address reached only through a relay and IPv4 and IPv6 that disagree all count as not known. After the answer stops being yes, the peer waits ten minutes before it says so, so a changing address doesn’t cause a stream of reports.
 
-The table is made from a dated [OpenASN](https://github.com/openasn/openasn) release. See the [notices](../crates/owc/data-centres/NOTICES.md). Running peers don’t download updates. A new OWC release can bring a newer table, which `make data-centres RELEASE=v2026.12.20` makes from the OpenASN release you name. See [Contributing](../CONTRIBUTING.md#choose-checks).
+The table is made from a dated [OpenASN](https://github.com/openasn/openasn) release. `owc notices` prints the [credits and licences](../crates/owc/data-centres/NOTICES.md), which are part of the program. Running peers don’t download updates. A new OWC release can bring a newer table, which `make data-centres RELEASE=v2026.12.20` makes from the OpenASN release you name. See [Contributing](../CONTRIBUTING.md#choose-checks).
 
 ### The browser and a complete peer
 

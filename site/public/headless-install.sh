@@ -120,9 +120,6 @@ main() {
   install_browser "${tmp}/owc"
 
   mkdir -p "$INSTALL_DIR"
-  if [ -f "${tmp}/NOTICES.md" ]; then
-    cp "${tmp}/NOTICES.md" "${INSTALL_DIR}/owc-NOTICES.md"
-  fi
   cp "${tmp}/owc" "${INSTALL_DIR}/owc.tmp.$$"
   chmod 755 "${INSTALL_DIR}/owc.tmp.$$"
   stop_peer "${INSTALL_DIR}/owc"
