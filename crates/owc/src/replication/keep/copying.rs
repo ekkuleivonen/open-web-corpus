@@ -98,6 +98,12 @@ impl Replication {
         Some(transfer)
     }
 
+    pub(super) fn copied(&self, site: &str) {
+        if let Some(transfer) = self.keep.copying.lock().unwrap().tables.get(site) {
+            transfer.store(true, Ordering::Release);
+        }
+    }
+
     pub(in crate::replication) fn still_copying(
         &self,
         writer: &owc_crawl::CrawlStore,

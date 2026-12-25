@@ -86,6 +86,16 @@ impl Change {
             sites,
         };
         change.wait(3..6, true).await?;
+        timeout(Duration::from_secs(60), async {
+            while change.nodes[3..6].iter().any(|node| {
+                let service = &node.peer.service;
+                let mut sites = change.sites.iter();
+                sites.any(|site| service.still_copying(&node.store, site))
+            }) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
         Ok(change)
     }
 
@@ -308,7 +318,17 @@ async fn a_full_peer_first_drops_the_tables_that_others_can_answer_for() -> Resu
     }
     change.build(6..9, &change.sites);
     change.wait(6..9, true).await?;
-    change.ask().await
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let run = start(&change.nodes[0].peer, PER_SITE).await?;
+            let complete = run.status.is_complete();
+            assert_eq!(collect(run).await?.0, change.expected());
+            if complete {
+                return Ok(());
+            }
+        }
+    })
+    .await?
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

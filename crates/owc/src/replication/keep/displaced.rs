@@ -190,7 +190,7 @@ impl Replication {
                     tables.dropped = true;
                     self.keep.announcements.cleanup.push(&site);
                 }
-                if current.iter().all(|id| tables.ready.contains(id)) {
+                if !current.is_empty() && current.iter().all(|id| tables.ready.contains(id)) {
                     self.keep.announcements.cleanup.push(&site);
                     sites.remove(&site);
                     return;

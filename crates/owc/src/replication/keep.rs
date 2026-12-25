@@ -1003,8 +1003,8 @@ impl Keep {
                     return;
                 };
                 if build {
-                    peer.start_copying(&site, false, true)
-                        .inspect(|transfer| transfer.store(true, super::Ordering::Release));
+                    peer.start_copying(&site, false, true);
+                    peer.copied(&site);
                 }
                 self.announcements.split.push(&site);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
@@ -1826,17 +1826,15 @@ impl Replication {
         let remote = u32::from_le_bytes(remote);
         ensure!(remote.is_power_of_two() && remote >= count);
         if remote > count {
-            let copying = self.copying_segment(site);
+            let _copying = self.copying_segment(site);
             self.pull_replacement(conn, rx, site, remote, count).await?;
-            if let Some(transfer) = copying {
-                transfer.store(true, super::Ordering::Release);
-            }
+            self.copied(site);
             return Ok(true);
         }
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
-        let copying = if ready == [0] && sealed.is_empty() && open.is_none() {
+        let _copying = if ready == [0] && sealed.is_empty() && open.is_none() {
             self.copying_segment(site)
         } else {
             None
@@ -1855,9 +1853,7 @@ impl Replication {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
-                if let Some(transfer) = copying {
-                    transfer.store(true, super::Ordering::Release);
-                }
+                self.copied(site);
                 if indexing || keep.archivers(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
