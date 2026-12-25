@@ -522,6 +522,7 @@ mod tests {
             moving: None,
             damaged_files: vec![],
             connections: Default::default(),
+            uptime: None,
         })
     }
 

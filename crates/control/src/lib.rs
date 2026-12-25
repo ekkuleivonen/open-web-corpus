@@ -28,7 +28,7 @@ pub use protocol::{
     RESPONSE_ANSWER_DONE, RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
     RESPONSE_ERROR, RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED, RESPONSE_VIEW,
     RESPONSE_VIEWS, RESPONSE_VIEWS_DELETED, RecentLogs, Request, Response, SaveViewRequest,
-    SealedFile, StatusInfo, Value, ViewColumn, ViewInfo,
+    SealedFile, StatusInfo, TimeOn, Uptime, Value, ViewColumn, ViewInfo,
 };
 
 #[cfg(unix)]

@@ -86,7 +86,7 @@ pub(super) fn read_list<T: Default>(
     let list = if meta.len() <= super::protocol::MAX_METADATA as u64 {
         decode(&fs::read(path)?)
     } else {
-        Err(anyhow::anyhow!("the list is too large"))
+        Err(anyhow::anyhow!("the file is too large"))
     };
     match list {
         Ok(entries) => Ok((entries, meta.len())),
@@ -95,7 +95,7 @@ pub(super) fn read_list<T: Default>(
             fs::rename(path, &kept)
                 .with_context(|| format!("cannot set aside {}", path.display()))?;
             File::open(path.parent().unwrap())?.sync_all()?;
-            tracing::warn!(%error, file = %kept.display(), "set aside a damaged list");
+            tracing::warn!(%error, file = %kept.display(), "set aside a damaged file");
             Ok((T::default(), 0))
         }
     }
@@ -111,6 +111,7 @@ pub(super) fn damaged_lists(
         let detail = match list {
             "fleet-views" => "The saved views are in the file set aside at",
             "crawls" => "The crawl list was set aside at",
+            "uptime" => "The uptime record was set aside at",
             _ => return None,
         };
         Some((entry.path(), detail))
