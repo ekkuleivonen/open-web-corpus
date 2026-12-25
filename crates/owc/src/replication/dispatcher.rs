@@ -114,8 +114,21 @@ enum Event {
     End(Result<Report, String>),
 }
 
+struct Starter<'a> {
+    peer: &'a Replication,
+    key: String,
+    crawl: SavedCrawl,
+    updates: mpsc::Sender<Update>,
+}
+
+impl Drop for Starter<'_> {
+    fn drop(&mut self) {
+        self.peer.crawls.disconnected(&self.key);
+    }
+}
+
 enum Progress<'a> {
-    Here(&'a Replication, SavedCrawl, mpsc::Sender<Update>),
+    Here(Starter<'a>),
     Observer(Option<mpsc::Sender<Update>>),
     Remote(&'a mut SendStream),
     Link(&'a mut Option<Box<CaptureReport>>),
@@ -132,26 +145,41 @@ async fn send(tx: &mut SendStream, event: Event) -> Result<()> {
 impl Progress<'_> {
     async fn update(&mut self, update: Update) -> Result<()> {
         match self {
-            Self::Here(peer, crawl, tx) => {
-                if let Update::Saved { name, .. } = &update {
-                    let site = crawl.site()?;
-                    ensure!(*name == format!("{site}/{}", crawl.name));
-                    peer.remember_start(&site, crawl)
-                        .await
-                        .map_err(|error| {
-                            anyhow::anyhow!(
-                                "crawl {name} saved but could not add it to the fleet’s crawl list: {error}"
-                            )
-                        })?;
+            Self::Here(starter) => {
+                let Starter {
+                    peer,
+                    key,
+                    crawl,
+                    updates,
+                } = starter;
+                match &update {
+                    Update::Saved { name, copies, .. } => {
+                        ensure!(name == key.as_str());
+                        if *copies == 1 {
+                            peer.remember_start(&crawl.site()?, crawl).await?;
+                            peer.start_following(key, crawl).await.with_context(|| {
+                                format!("crawl {name} saved but could not add it to the crawl list")
+                            })?;
+                        }
+                    }
+                    Update::Page(page) => peer.crawls.page(key, page),
+                    Update::CatchUp => {
+                        peer.crawls.disconnected(key);
+                        return Ok(());
+                    }
                 }
-                tx.send(update)
-                    .await
-                    .map_err(|_| anyhow::anyhow!("observer disconnected"))
+                let _ = updates.try_send(update);
+                Ok(())
             }
             Self::Remote(tx) => send(tx, Event::Update(update)).await,
             Self::Observer(slot) => {
                 if let Some(tx) = slot {
-                    let _ = tx.try_send(update);
+                    if tx.capacity() <= 1 {
+                        let _ = tx.try_send(Update::CatchUp);
+                        *slot = None;
+                    } else {
+                        let _ = tx.try_send(update);
+                    }
                 }
                 Ok(())
             }
@@ -215,11 +243,16 @@ impl Replication {
             limit: request.limit,
             began: dispatcher_date(&self.keep.clock(&site)),
         };
-        self.route_crawl(
-            &Crawl::Start(crawl.clone()),
-            &mut Progress::Here(self, crawl, progress),
-        )
-        .await
+        let key = format!("{site}/{}", crawl.name);
+        let mut here = Progress::Here(Starter {
+            peer: self,
+            key: key.clone(),
+            crawl: crawl.clone(),
+            updates: progress,
+        });
+        let report = self.route_crawl(&Crawl::Start(crawl), &mut here).await?;
+        self.crawls.finish(&key, &report);
+        Ok(report)
     }
 
     async fn route_crawl(&self, crawl: &Crawl, progress: &mut Progress<'_>) -> Result<Report> {
@@ -281,6 +314,7 @@ impl Replication {
                 Event::Update(mut update) => {
                     *accepted = true;
                     match &mut update {
+                        Update::CatchUp => ensure!(is_start),
                         Update::Page(page) => {
                             count += 1;
                             finished += u64::from(page.redirect.is_none());
@@ -434,18 +468,23 @@ impl Replication {
             .lock()
             .unwrap()
             .insert(running.1.clone(), updates.clone().try_reserve_owned().ok());
-        let result = self
-            .collect_crawl(&request, &mut Progress::Observer(Some(updates)), state)
-            .await;
+        let mut progress = Progress::Observer(Some(updates));
+        let result = self.collect_crawl(&request, &mut progress, state).await;
         drop(running);
         if let Some(report) = result? {
             return Ok(report);
         }
+        progress.update(Update::CatchUp).await?;
+        drop(progress);
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let (state, answered, ..) = self.dispatch_coverage(&site, &name).await?;
+            let state = self.first_dispatch(&site, &name).await;
+            #[cfg(test)]
+            if state.is_none() {
+                self.reached_gate.notify_one();
+            }
             ensure!(
-                answered > 0 || !self.keep.dispatchers(&site).is_empty(),
+                state.is_some() || !self.keep.dispatchers(&site).is_empty(),
                 "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
             );
             if let Some(state) = state
@@ -698,7 +737,9 @@ impl Replication {
                 progress.update(Update::Page(capture)).await?;
             }
         }
-        Ok(Some(registration.tally.clone().into()))
+        let mut report = Report::from(registration.tally.clone());
+        report.ended = state.end.map(|note| note.ended);
+        Ok(Some(report))
     }
 
     async fn collect_address(
@@ -1048,19 +1089,21 @@ impl Replication {
 }
 
 #[tokio::test]
-async fn a_full_observer_can_catch_up() -> Result<()> {
-    let (tx, mut rx) = mpsc::channel(1);
+async fn a_full_observer_learns_to_catch_up_without_delaying_collection() -> Result<()> {
+    let (tx, mut rx) = mpsc::channel(2);
     let mut observer = Progress::Observer(Some(tx));
-    let update = |copies| Update::Saved {
-        name: "site/news".into(),
-        copies,
-        holders: 3,
-        local: true,
-    };
-    observer.update(update(1)).await?;
-    observer.update(update(2)).await?;
+    for copies in 1..=3 {
+        observer
+            .update(Update::Saved {
+                name: "site/news".into(),
+                copies,
+                holders: 3,
+                local: true,
+            })
+            .await?;
+    }
     assert!(matches!(rx.try_recv()?, Update::Saved { copies: 1, .. }));
-    observer.update(update(3)).await?;
-    assert!(matches!(rx.try_recv()?, Update::Saved { copies: 3, .. }));
+    assert!(matches!(rx.try_recv()?, Update::CatchUp));
+    assert!(rx.recv().await.is_none());
     Ok(())
 }

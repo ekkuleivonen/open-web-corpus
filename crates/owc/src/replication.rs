@@ -1,5 +1,6 @@
 mod capture;
 mod crawl;
+mod crawls;
 mod disk;
 mod dispatch;
 mod dispatcher;
@@ -55,6 +56,7 @@ struct SealedChunk {
 }
 
 pub(crate) struct Replication {
+    crawls: Arc<crawls::Crawls>,
     fleet_crawls: Arc<fleet_crawls::FleetCrawls>,
     fleet_views: Arc<fleet_views::FleetViews>,
     keep: keep::Keep,
@@ -157,18 +159,21 @@ impl Replication {
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
         let segments = segments::inventory(dir)?;
+        let (crawls, size) = crawls::Crawls::open(dir)?;
         let (fleet_crawls, crawls_size) =
             fleet_crawls::FleetCrawls::open(dir, fleets.own.binding.fleet_id)?;
         let (fleet_views, views_size) =
             fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
         let index_bytes = disk::index_bytes(dir)?;
         let used = index_bytes
+            + size
             + crawls_size
             + views_size
             + disk::stored(dir, network.network_id())?
             + segments.values().sum::<u64>();
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
         Ok(Self {
+            crawls,
             fleet_crawls,
             fleet_views,
             dir: dir.to_owned(),
@@ -266,6 +271,7 @@ impl Replication {
             self.keep.run(self),
             self.run_dispatch(),
             self.share_crawls(),
+            self.follow_crawls(),
             self.share_views(),
             self.keep_measuring_index()
         );

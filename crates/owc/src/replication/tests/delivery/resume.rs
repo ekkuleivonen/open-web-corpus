@@ -85,7 +85,14 @@ async fn alone_after_restart() -> Result<()> {
     };
     let a = with_board(a, &board, &net, &lookup).await?;
     let (_store, _rows) = enable(&a, &server)?;
-    tokio::select! {_=a.service.run()=>unreachable!(),r=timeout(Duration::from_secs(10),wait(&a,SITE,&name,2,true))=>r??}
+    let check = async {
+        wait(&a, SITE, &name, 2, true).await?;
+        while a.service.crawls.count(&format!("{SITE}/{name}")) != Some((2, true, false)) {
+            tokio::task::yield_now().await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {_=a.service.run()=>unreachable!(),r=timeout(Duration::from_secs(10),check)=>r??}
     once(&server).await;
     Ok(())
 }

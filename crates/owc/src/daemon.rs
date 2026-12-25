@@ -607,6 +607,7 @@ async fn run_crawl_worker(
         signal.subscribe(),
         |capture| {
             let response = match capture {
+                owc_crawl::Update::CatchUp => return,
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
                     name,

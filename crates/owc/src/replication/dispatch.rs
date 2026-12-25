@@ -373,7 +373,7 @@ impl Replication {
         Ok(saved)
     }
 
-    async fn fetch_dispatch(
+    pub(super) async fn fetch_dispatch(
         &self,
         id: EndpointId,
         site: &str,

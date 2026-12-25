@@ -43,6 +43,8 @@ pub enum Ending {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Report {
+    pub ended: Option<i64>,
+    pub places: u64,
     pub captured: u64,
     pub redirects: u64,
     pub flagged: u64,
@@ -62,6 +64,8 @@ impl Report {
 impl From<Tally> for Report {
     fn from(tally: Tally) -> Self {
         Self {
+            ended: None,
+            places: tally.matched,
             captured: tally.captured,
             redirects: tally.redirects,
             flagged: tally.flagged,
@@ -78,6 +82,7 @@ impl From<Tally> for Report {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum Update {
+    CatchUp,
     Page(Box<CaptureReport>),
     Saved {
         name: String,

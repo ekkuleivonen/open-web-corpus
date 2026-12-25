@@ -1038,12 +1038,16 @@ async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new
             assert!(error.contains("dispatcher stopped"), "{error}");
             key
         };
+        assert!(starter.service.crawls.count(&key).unwrap().2);
         starter.service.unreachable.lock().unwrap().insert(a.id());
         starter.service.note_other_version(&b.service);
         let answer = starter.service.crawl_status(&key).await?.text;
         assert!(answer.contains("2 of 2"), "{answer}");
-        starter.router.shutdown().await?;
         ready(&a.service, 2).await?;
+        while starter.service.crawls.count(&key) != Some((2, true, false)) {
+            tokio::task::yield_now().await;
+        }
+        starter.router.shutdown().await?;
         assert!(
             b.service
                 .crawl_status(&key)
@@ -1073,7 +1077,7 @@ async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new
         assert_eq!(server.log().await.len(), 4);
         Ok::<_, anyhow::Error>(())
     };
-    tokio::select! {_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
+    tokio::select! {_=starter.service.follow_crawls()=>unreachable!(),_=a.service.run()=>unreachable!(),_=b.service.run()=>unreachable!(),result=timeout(Duration::from_secs(15),work)=>result?}
 }
 
 #[tokio::test]
