@@ -41,7 +41,9 @@ pub(super) const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
 const OVERDUE_ASKED: usize = 4;
-pub(crate) const MAX_REPORT: usize = 2048;
+pub(crate) const MAX_REPORT: usize = 3328;
+const MAX_NOTES: usize = 12;
+const NO_ANSWER: &str = "no_answer:";
 const MAX_BYTES: u64 = (1 << 53) - 1;
 const MAX_CORES: u64 = 8192;
 
@@ -128,6 +130,18 @@ impl Signed {
         }
     }
 
+    fn no_answer_notes(&self) -> impl Iterator<Item = (EndpointId, u64)> + '_ {
+        self.fields
+            .iter()
+            .filter_map(|(key, value)| {
+                Some((
+                    key.strip_prefix(NO_ANSWER)?.parse().ok()?,
+                    value.parse().ok()?,
+                ))
+            })
+            .take(MAX_NOTES)
+    }
+
     fn renders_pages(&self) -> bool {
         self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
     }
@@ -197,8 +211,28 @@ pub(super) struct Reports {
     connection_known: bool,
     counter: u64,
     checks: connection::Checks,
+    clearing: Option<Clearing>,
     #[cfg(test)]
     time: Option<u64>,
+}
+
+struct Clearing {
+    counter: u64,
+    at: u64,
+    delay: u64,
+}
+
+impl Clearing {
+    fn next(previous: Option<&Self>, counter: u64, at: u64, period: u64) -> Self {
+        let delay = previous
+            .filter(|last| at.saturating_sub(last.at.saturating_add(last.delay)) < 3600)
+            .map_or(0, |last| (last.delay * 2).max(60).min(period));
+        Self { counter, at, delay }
+    }
+
+    fn due(&self, counter: u64, at: u64) -> bool {
+        self.counter == counter && at >= self.at.saturating_add(self.delay)
+    }
 }
 
 #[derive(Default)]
@@ -208,6 +242,18 @@ pub(super) struct Pull {
 }
 
 impl Reports {
+    fn current_note(&self, (id, counter): (EndpointId, u64)) -> bool {
+        self.latest
+            .get(&id)
+            .is_some_and(|report| report.counter == counter)
+    }
+
+    fn noted(&self, id: EndpointId, counter: u64) -> bool {
+        self.latest
+            .values()
+            .any(|r| r.no_answer_notes().any(|note| note == (id, counter)))
+    }
+
     fn digest(&self) -> blake3::Hash {
         let mut hash = blake3::Hasher::new();
         for report in self.latest.values() {
@@ -305,6 +351,13 @@ impl Replication {
     }
 
     fn refresh_holders(&self, reports: &Reports) {
+        let noted: std::collections::BTreeSet<_> = reports
+            .latest
+            .values()
+            .flat_map(Signed::no_answer_notes)
+            .filter(|&note| reports.current_note(note))
+            .map(|(id, _)| id)
+            .collect();
         self.keep.refresh(
             reports
                 .latest
@@ -318,6 +371,7 @@ impl Replication {
                         cpu_millicores: c.cpu_millicores.unwrap_or_default(),
                         memory_bytes: c.memory_bytes.unwrap_or_default(),
                         renders_pages: report.renders_pages(),
+                        no_answer: noted.contains(id),
                     }
                 })
                 .collect(),
@@ -428,10 +482,10 @@ impl Replication {
         self.report_changed.notify_one();
     }
 
-    fn next_counter(&self) -> Result<u64> {
+    fn next_counter(&self, reports: &Reports) -> Result<u64> {
         let path = self.dir.join(COUNTER);
         let saved: u64 = disk::read(&path)?;
-        let previous = self.peer_reports.lock().unwrap().counter.max(saved);
+        let previous = reports.counter.max(saved);
         let floor = SystemTime::UNIX_EPOCH
             .elapsed()
             .unwrap_or_default()
@@ -451,16 +505,75 @@ impl Replication {
         }
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
-        let counter = match self.next_counter() {
+        let mut reports = self.current_reports(at);
+        self.post(&mut reports, at, contribution, usage, None);
+    }
+
+    pub(super) fn report_counter(&self, id: EndpointId) -> Option<u64> {
+        self.peer_reports
+            .lock()
+            .unwrap()
+            .latest
+            .get(&id)
+            .map(|r| r.counter)
+    }
+
+    pub(super) fn no_answer(&self, id: EndpointId, counter: Option<u64>) {
+        let Some(counter) = counter else { return };
+        let at = self.report_time();
+        let mut reports = self.current_reports(at);
+        let own = self.endpoint.id();
+        if own == id || !reports.current_note((id, counter)) || reports.noted(id, counter) {
+            return;
+        }
+        let Some(report) = reports.latest.get(&own) else {
+            return;
+        };
+        if report
+            .no_answer_notes()
+            .filter(|&note| reports.current_note(note))
+            .count()
+            >= MAX_NOTES
+        {
+            return;
+        }
+        let contribution = report.contribution.clone();
+        let usage = Usage {
+            stored_bytes: self.used(),
+            ..Default::default()
+        };
+        self.post(&mut reports, at, contribution, usage, Some((id, counter)));
+    }
+
+    fn post(
+        &self,
+        reports: &mut Reports,
+        at: u64,
+        contribution: Contribution,
+        usage: Usage,
+        note: Option<(EndpointId, u64)>,
+    ) {
+        let counter = match self.next_counter(reports) {
             Ok(counter) => counter,
             Err(error) => {
                 tracing::warn!(%error, "cannot save peer report counter");
-                self.peer_reports.lock().unwrap().revised = true;
+                reports.revised = true;
                 return;
             }
         };
         let period = self.report_period();
-        let connection = self.peer_reports.lock().unwrap().checks.take(at, period);
+        let connection = reports.checks.take(at, period);
+        let mut fields = fields(self.renders_pages(), connection);
+        let own = self.endpoint.id();
+        let previous = reports
+            .latest
+            .get(&own)
+            .into_iter()
+            .flat_map(Signed::no_answer_notes)
+            .filter(|&note| reports.current_note(note));
+        for (id, number) in previous.chain(note) {
+            fields.insert(format!("{NO_ANSWER}{id}"), number.to_string());
+        }
         let signed = Signed::new(
             self.endpoint.secret_key(),
             self.fleets.own,
@@ -468,23 +581,18 @@ impl Replication {
             at,
             contribution,
             usage,
-            fields(self.renders_pages(), connection),
+            fields,
         );
         if signed
             .verify(self.fleets.own.binding.network_id, at, self.stay_up())
             .is_ok()
             && self.fleets.accepts_report(&signed.author)
         {
-            let mut reports = self.peer_reports.lock().unwrap();
-            if reports.counter >= counter {
-                return;
-            }
-            self.retain_reports(&mut reports, at);
             reports.counter = counter;
             reports.latest.insert(self.endpoint.id(), signed);
-            self.save_board(&reports);
+            self.save_board(reports);
             self.peer_report_posted.notify_one();
-            self.refresh_holders(&reports);
+            self.refresh_holders(reports);
             self.board_changed.notify_one();
         }
     }
@@ -611,6 +719,22 @@ impl Replication {
         if progress {
             self.save_board(&reports);
             self.refresh_holders(&reports);
+            let own = self.endpoint.id();
+            if let Some(report) = reports.latest.get(&own)
+                && reports
+                    .clearing
+                    .as_ref()
+                    .is_none_or(|last| last.counter != report.counter)
+                && reports.noted(own, report.counter)
+            {
+                reports.clearing = Some(Clearing::next(
+                    reports.clearing.as_ref(),
+                    report.counter,
+                    at,
+                    self.report_period(),
+                ));
+                self.report_changed.notify_one();
+            }
             if upgraded {
                 self.keep.reconnected();
             }
@@ -953,8 +1077,15 @@ impl Discovery {
                 let renew = published.is_none_or(|time| {
                     at < time || at >= next(time, offset, period) || reports.revised
                 });
+                let clear = own.is_some_and(|report| {
+                    reports
+                        .clearing
+                        .as_ref()
+                        .is_some_and(|note| note.due(report.counter, at))
+                        && reports.noted(replication.endpoint.id(), report.counter)
+                });
                 let same_offer = own.filter(|_| !renew).map(|r| r.contribution.clone());
-                let due = (renew || reports.connection_known)
+                let due = (renew || clear || reports.connection_known)
                     && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;

@@ -79,6 +79,7 @@ pub struct Offer<I> {
     pub cpu_millicores: u64,
     pub memory_bytes: u64,
     pub renders_pages: bool,
+    pub no_answer: bool,
 }
 
 impl<I> Offer<I> {
@@ -127,6 +128,17 @@ pub fn ranking_for<I: AsRef<[u8]> + Clone + PartialEq>(
     job: Job,
     key: &[u8],
 ) -> Vec<I> {
+    ranked_offers(board, job, key)
+        .into_iter()
+        .map(|offer| offer.id.clone())
+        .collect()
+}
+
+pub fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a [Offer<I>],
+    job: Job,
+    key: &[u8],
+) -> Vec<&'a Offer<I>> {
     let key = job.key(key);
     let mut order = rank(
         board
@@ -138,7 +150,32 @@ pub fn ranking_for<I: AsRef<[u8]> + Clone + PartialEq>(
     if matches!(job, Job::Archive | Job::Dispatch) {
         second_from_another_fleet(&mut order, job);
     }
-    order.into_iter().map(|offer| offer.id.clone()).collect()
+    order
+}
+
+pub fn ask_first<I>(mut order: Vec<&Offer<I>>) -> Vec<&Offer<I>> {
+    order.sort_by_key(|offer| offer.no_answer);
+    order
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Read,
+    Handover,
+}
+
+pub struct TryNow<'a, I> {
+    pub ask: Vec<&'a Offer<I>>,
+    pub unanswered: Vec<&'a Offer<I>>,
+}
+
+pub fn try_now<I>(order: Vec<&Offer<I>>, purpose: Purpose) -> TryNow<'_, I> {
+    let (mut ask, mut unanswered): (Vec<_>, Vec<_>) =
+        order.into_iter().partition(|offer| !offer.no_answer);
+    if ask.is_empty() && purpose == Purpose::Read {
+        std::mem::swap(&mut ask, &mut unanswered);
+    }
+    TryNow { ask, unanswered }
 }
 
 fn second_from_another_fleet<I: PartialEq>(order: &mut [&Offer<I>], job: Job) {
@@ -324,7 +361,44 @@ mod tests {
             cpu_millicores: cores * 1000,
             memory_bytes: ram_gib * GIB,
             renders_pages: true,
+            no_answer: false,
         }
+    }
+
+    #[test]
+    fn a_no_answer_note_changes_who_is_asked_but_moves_no_copy() {
+        let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
+        board[2].fleet = "other";
+        for job in JOBS {
+            let key = b"example.com";
+            let order = ranking_for(&board, job, key);
+            let count = if job == Job::Fetch { 4 } else { 3 };
+            for offer in &mut board {
+                offer.no_answer = offer.id == order[0];
+            }
+            assert_eq!(ranking_for(&board, job, key), order);
+            let mut holders = ranked_offers(&board, job, key);
+            holders.truncate(count);
+            let ids = |peers: Vec<&Offer<&'static str>>| {
+                peers.into_iter().map(|p| p.id).collect::<Vec<_>>()
+            };
+            let mut expected = order[..count].to_vec();
+            expected.rotate_left(1);
+            assert_eq!(ids(ask_first(holders.clone())), expected);
+            let now = try_now(holders, Purpose::Read);
+            assert_eq!(ids(now.ask), order[1..count]);
+            assert_eq!(ids(now.unanswered), order[..1]);
+        }
+        for offer in &mut board {
+            offer.no_answer = true;
+        }
+        let all = ranked_offers(&board, Job::Archive, b"site");
+        let read = try_now(all.clone(), Purpose::Read);
+        assert_eq!(read.ask, all);
+        assert!(read.unanswered.is_empty());
+        let handover = try_now(all.clone(), Purpose::Handover);
+        assert!(handover.ask.is_empty());
+        assert_eq!(handover.unanswered, all);
     }
 
     #[test]
@@ -350,6 +424,7 @@ mod tests {
             cpu_millicores: 1,
             memory_bytes: 1,
             renders_pages: true,
+            no_answer: false,
         }];
         let empty = offer("empty", 0, 0, 0);
         for job in JOBS {

@@ -173,6 +173,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     .await;
     let mut offers = offers(&board);
     offers.push(owc_ranking::Offer {
+        no_answer: false,
         id: reader.id().to_string(),
         fleet: reader.id().to_string(),
         storage: 0,
@@ -212,6 +213,41 @@ fn post_to(peer: &Peer, reader: &Peer) -> Result<()> {
     reader
         .service
         .receive_peer_report(peer.id(), &peer.service.own_peer_report().unwrap())
+}
+
+#[tokio::test]
+async fn only_silence_counts_even_when_a_peer_refuses_work_or_runs_another_version() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    post_to(&a, &b)?;
+    post_to(&b, &a)?;
+    let before = a.service.own_peer_report().unwrap();
+    assert!(matches!(
+        a.service
+            .ask(b.id().into(), Request::CanAnswer(vec![]))
+            .await?,
+        Reply::Busy
+    ));
+    assert!(matches!(
+        a.service
+            .ask(b.id().into(), Request::EmptySegment(String::new()))
+            .await?,
+        Reply::Refused
+    ));
+    b.service
+        .requests
+        .other_version
+        .store(true, Ordering::Relaxed);
+    assert!(
+        a.service
+            .ask(b.id().into(), Request::CanAnswer(vec![]))
+            .await
+            .is_err()
+    );
+    assert_eq!(a.service.own_peer_report().unwrap(), before);
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -902,6 +938,7 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
     let equal_offers: Vec<_> = board
         .iter()
         .map(|id| owc_ranking::Offer {
+            no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,
@@ -1053,6 +1090,7 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
     let equal_offers: Vec<_> = [a.id(), b.id()]
         .iter()
         .map(|id| owc_ranking::Offer {
+            no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,

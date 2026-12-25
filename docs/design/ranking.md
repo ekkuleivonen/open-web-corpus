@@ -206,10 +206,13 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
                                                     the note was about 41, so it no longer counts
 ```
 
-- **The ranking answers two questions.** Who keeps this does not look at notes, so a note moves no data and changes no holder. Who to ask first names the same peers, with those that have a note last.
-- **For a question about everything,** the ranking leaves out peers with a note unless every peer has one. They still count as peers that should have answered, so the answer says "2 of 3 peers answered".
+- **Who keeps this?** The ranking ignores notes. A note moves no data and changes no holder, the order of the chain or when a holder can let go.
+- **Who to ask first?** For work that stops at the first good reply, the ranking names the same peers, with those that have a note last. This includes starting a crawl, lending an address, delivering a capture and asking an indexer. A dispatcher taking over a crawl still checks whether a later dispatcher is running it, even one with a note.
+- **Who to try now?** For work that needs every reply, the ranking names the peers without a note and says which it left out. Each left out counts as unanswered. It has confirmed nothing, even that a segment is empty.
+- **When reading,** if every peer has a note, the ranking names them all. This applies to segment counts, saved crawls and questions about everything. For a question about everything a peer left out still counts in the number expected, so the answer says "2 of 3 peers answered".
+- **When handing over,** a peer keeps its copy until all the holders confirm, even if every holder has a note. It tries again when a note stops counting.
 - **Only silence counts.** A peer that is busy, refuses or runs another version has answered.
-- **A note names one report.** It stops counting as soon as that peer posts a newer one. A peer posts a note only if its board has none about that report yet.
+- **A note names one report.** It stops counting as soon as that peer posts a newer one. A peer posts a note only if its board has none about that report yet. Each report has room for up to 12 notes. When those places are full, another silent peer can still cost a wait.
 - **A peer clears a note about itself by posting a new report.** The first time it does so at once. If it gets another within the hour, it waits a minute, then twice as long each time, up to its usual repeat. Until then it is asked last and nobody waits for it. This stops two peers that can never reach each other from answering back and forth.
 - **Nothing else remembers who did not answer.** Lists of silent peers kept outside the ranking go.
 
@@ -256,7 +259,7 @@ In the test world, with real admission and five runs at each size, measured on a
 - **Looking for lost peers costs at most four requests each time a peer renews its report.** With the default of three days that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
-- **One signed report is about 1.4 KB.**
+- **One signed report is about 1.4 KB without notes.** With all 12 no-answer notes and the largest usage figures it measured about 2.8 KB. The limit is 3,328 bytes.
 
 ### Tried and set aside
 

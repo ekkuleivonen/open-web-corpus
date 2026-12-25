@@ -414,6 +414,7 @@ impl Replication {
         mut remember_failure: bool,
     ) -> Result<ConnectionRef> {
         let id = peer.id;
+        let counter = self.report_counter(id);
         let fresh = self.requests.hint(peer);
         let mut refreshed = false;
         let mut backoff = Duration::from_millis(5);
@@ -455,6 +456,9 @@ impl Replication {
                     self.unreachable.lock().unwrap().insert(id);
                 }
                 _ => (),
+            }
+            if matches!(opening, Err(_) | Ok(Err(PoolConnectError::Timeout { .. }))) {
+                self.no_answer(id, counter);
             }
             return Ok(opening??);
         }
@@ -522,7 +526,9 @@ impl Replication {
             Ok::<_, anyhow::Error>(rx)
         })
         .await??;
-        let bytes = timeout(request.reply_timeout(), read_reply(&mut rx, remaining)).await??;
+        let bytes = self
+            .wait_for_answer(id, request.reply_timeout(), read_reply(&mut rx, remaining))
+            .await??;
         #[cfg(test)]
         if matches!(request, Request::Recommend) {
             &self.lookups
@@ -547,6 +553,18 @@ impl Replication {
         Ok(reply)
     }
 
+    pub(super) async fn wait_for_answer<T>(
+        &self,
+        id: EndpointId,
+        limit: Duration,
+        answer: impl Future<Output = T>,
+    ) -> Result<T, tokio::time::error::Elapsed> {
+        let counter = self.report_counter(id);
+        timeout(limit, answer)
+            .await
+            .inspect_err(|_| self.no_answer(id, counter))
+    }
+
     pub(super) async fn frontier_stream(
         &self,
         peer: EndpointAddr,
@@ -559,7 +577,15 @@ impl Replication {
             let opening = self.requests.opening(id).await;
             ensure!(!self.fleets.removed(id), "unavailable frontier peer");
             let deadline = Instant::now() + HANDSHAKE;
-            let conn = match timeout_at(deadline, self.requests.pool.get_or_connect(id)).await? {
+            let counter = self.report_counter(id);
+            let conn = match timeout_at(deadline, self.requests.pool.get_or_connect(id))
+                .await
+                .inspect_err(|_| self.no_answer(id, counter))?
+            {
+                Err(error @ PoolConnectError::Timeout { .. }) => {
+                    self.no_answer(id, counter);
+                    return Err(error.into());
+                }
                 Err(
                     PoolConnectError::TooManyPendingConnections { .. }
                     | PoolConnectError::TooManyConnections { .. },
@@ -598,9 +624,10 @@ impl Replication {
         peer: EndpointAddr,
         request: FrontierRequest,
     ) -> Result<(ConnectionRef, RecvStream)> {
+        let id = peer.id;
         let (conn, mut tx, mut rx) = self.frontier_stream(peer).await?;
         let crawl = matches!(request, FrontierRequest::Crawl(_));
-        timeout(HANDSHAKE, async {
+        self.wait_for_answer(id, HANDSHAKE, async {
             self.requests
                 .send_request(&mut tx, &Request::Frontier(Box::new(request)))
                 .await?;

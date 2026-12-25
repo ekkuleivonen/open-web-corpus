@@ -76,6 +76,7 @@ pub(super) fn downstream(ranks: &[EndpointId], from: EndpointId, to: EndpointId)
 fn the_same_board_in_any_order_names_the_same_holders_in_order() {
     let mut board: Board = (1..=6)
         .map(|i| Offer {
+            no_answer: false,
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
             fleet: "fleet".into(),
             storage: u64::from(i),

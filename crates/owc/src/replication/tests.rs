@@ -33,6 +33,7 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
     board
         .iter()
         .map(|id| owc_ranking::Offer {
+            no_answer: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,

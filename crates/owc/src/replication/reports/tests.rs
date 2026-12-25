@@ -1594,6 +1594,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         service.fleets.admit(id, binding)?;
         service.neighbours.lock().unwrap().connected(id);
         let offer = Offer {
+            no_answer: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -1826,5 +1827,113 @@ async fn at_most_four_of_a_hundred_known_peers_are_asked_and_none_before_their_r
         service.neighbours.lock().unwrap().connected(key.public());
     }
     assert_eq!(asked_at(120), 0);
+    Ok(())
+}
+
+#[test]
+fn clearing_a_no_answer_note_waits_longer_each_time_until_an_hour_passes() {
+    let mut clear = None;
+    let mut at = 100;
+    for (counter, delay) in [0, 60, 120, 240, 300, 300].into_iter().enumerate() {
+        let counter = counter as u64;
+        let next = Clearing::next(clear.as_ref(), counter, at, 300);
+        assert!(!next.due(counter, at + delay - 1));
+        assert!(next.due(counter, at + delay));
+        assert!(!next.due(counter + 1, at + delay));
+        clear = Some(next);
+        at += delay;
+    }
+    assert!(Clearing::next(clear.as_ref(), 9, at + 3600, 300).due(9, at + 3600));
+}
+
+#[test]
+fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> {
+    use owc_control::reports::{CpuUsage, MemoryUsage};
+    let key = SecretKey::from_bytes(&[4; 32]);
+    let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
+    let mut fields = fields(true, Some(Connection::Relayed));
+    for n in 1..=MAX_NOTES {
+        let peer = SecretKey::from_bytes(&[n as u8; 32]).public();
+        fields.insert(format!("{NO_ANSWER}{peer}"), u64::MAX.to_string());
+    }
+    let elapsed_ms = (MAX_PERIOD + 120) * 1000;
+    let report = Signed::new(
+        &key,
+        author,
+        u64::MAX,
+        u64::MAX,
+        Contribution {
+            cpu_millicores: Some(MAX_CORES * 1000),
+            memory_bytes: Some(MAX_BYTES),
+            disk_bytes: Some(MAX_BYTES),
+            ip_country: Some("FI".into()),
+            ..Default::default()
+        },
+        Usage {
+            stored_bytes: MAX_BYTES,
+            cpu: Some(CpuUsage {
+                elapsed_ms,
+                cpu_ms: elapsed_ms * MAX_CORES,
+                contributed_millicore_ms: elapsed_ms * MAX_CORES * 1000,
+            }),
+            memory: Some(MemoryUsage {
+                elapsed_ms,
+                resident_bytes: MAX_BYTES,
+                contributed_bytes: MAX_BYTES,
+            }),
+        },
+        fields,
+    );
+    let size = serde_json::to_vec(&report)?.len();
+    println!("{MAX_NOTES} no-answer notes in {size} bytes");
+    assert_eq!(report.no_answer_notes().count(), MAX_NOTES);
+    report.verify([255; 32], u64::MAX, FRESH)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_note_about_a_report_is_enough_and_the_next_report_cancels_it() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = peer(dir.path(), Network::new(None).unwrap()).await;
+    let join = || Network::join(&first.invite()).unwrap().network;
+    let b = tempfile::tempdir()?;
+    let c = tempfile::tempdir()?;
+    let second = peer(b.path(), join()).await;
+    let third = peer(c.path(), join()).await;
+    let [a, b, c] = [&first.replication, &second.replication, &third.replication];
+    let share = |from: &Replication, to: &Replication| -> Result<()> {
+        let id = from.endpoint.id();
+        to.fleets.admit(id, from.fleets.own)?;
+        to.neighbours.lock().unwrap().connected(id);
+        to.receive_peer_report(id, &from.own_peer_report().unwrap())
+    };
+    for p in [a, b, c] {
+        p.post_for_test();
+    }
+    share(c, a)?;
+    share(c, b)?;
+    let id = c.endpoint.id();
+    let counter = c.report_counter(id);
+    a.no_answer(id, counter);
+    a.post_for_test();
+    share(a, b)?;
+    let before = b.own_peer_report();
+    b.no_answer(id, counter);
+    assert_eq!(b.own_peer_report(), before);
+    assert!(b.current_reports(now()).noted(id, counter.unwrap()));
+    share(a, c)?;
+    assert!(
+        c.current_reports(now())
+            .clearing
+            .as_ref()
+            .unwrap()
+            .due(counter.unwrap(), now())
+    );
+    c.post_for_test();
+    share(c, b)?;
+    b.no_answer(id, counter);
+    assert_eq!(b.own_peer_report(), before);
+    b.no_answer(id, c.report_counter(id));
+    assert_ne!(b.own_peer_report(), before);
     Ok(())
 }
