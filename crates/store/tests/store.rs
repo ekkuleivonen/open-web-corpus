@@ -881,7 +881,10 @@ fn a_holder_resumes_at_its_checkpoint_and_checks_the_file_before_sealing() {
     damaged[1] ^= 1;
     fs::write(&path, damaged).unwrap();
     assert!(holder.seal_followed(site, end).is_err());
-    fs::write(&path, &bytes).unwrap();
+    assert!(holder.paused(site).is_some());
+    let replacement = b.path().join("replacement");
+    fs::write(&replacement, &bytes).unwrap();
+    fs::rename(replacement, &path).unwrap();
     let copy = holder.seal_followed(site, end).unwrap();
     assert_eq!(sealed.file_name(), copy.file_name());
     assert_eq!(fs::read(copy).unwrap(), bytes);
@@ -1386,4 +1389,37 @@ fn a_replay_check_keeps_published_ids_and_continues_past_a_damaged_original() {
     );
     assert_eq!(fs::read(published).unwrap(), first);
     assert_eq!(fs::read(unpublished).unwrap(), second);
+}
+
+#[test]
+fn finding_damage_while_writing_stops_appends_and_sealing_for_that_site_only() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    let file = open_warc(dir.path()).unwrap();
+    let damaged = damage_file(&file, &[]);
+    assert!(store.verify().is_err());
+    assert!(store.open_bytes("example.com").unwrap().is_none());
+    assert!(
+        store
+            .record_response(
+                &segment(),
+                CaptureRecord::new("https://example.com/b", 2, "r1"),
+                None,
+                None
+            )
+            .is_err()
+    );
+    store
+        .record_response(
+            &Segment::from_key("other.test"),
+            CaptureRecord::new("https://other.test/", 2, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(store.seal().unwrap().is_some());
+    assert!(store.seal().unwrap().is_none());
+    assert_eq!(store.sealed_chunks("other.test").unwrap().len(), 1);
+    assert_eq!(fs::read(file).unwrap(), damaged);
 }

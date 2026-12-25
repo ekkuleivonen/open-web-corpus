@@ -38,11 +38,15 @@ impl Replication {
                     }
                     store.with_store(|s| {
                         if s.open_chunk(&site) == Some(file) && s.following(&site) {
-                            if takeover {
-                                s.seal_site(&site)?;
+                            let sealed = if takeover {
+                                s.seal_site(&site)
                             } else {
-                                s.seal_followed(&site, file)?;
+                                s.seal_followed(&site, file).map(drop)
+                            };
+                            if sealed.is_err() && s.paused(&site).is_some() {
+                                return Ok(());
                             }
+                            sealed?;
                             announcements.committed(&site, false);
                         }
                         Ok(())

@@ -534,7 +534,10 @@ impl Store {
     fn notify_deadline(&self, sealed: Option<&str>) {
         if let Some(tell) = &self.deadline {
             tell(
-                self.writers.values().next().map(|w| w.deadline),
+                self.writers
+                    .values()
+                    .find(|w| !self.open_damaged(w.id))
+                    .map(|w| w.deadline),
                 self.writers.len() as u64,
                 sealed,
             );
@@ -615,10 +618,18 @@ impl Store {
         }
     }
 
+    fn open_damaged(&self, id: u64) -> bool {
+        self.damage.contains(&crate::writer::opened(&self.dir, id))
+    }
+
     pub fn paused(&self, site: &str) -> Option<&str> {
         self.broken_rows
             .iter()
             .find_map(|(s, reason)| (s.site == site).then_some(reason.as_deref()?))
+            .or_else(|| {
+                self.open_damaged(*self.open_writers.get(site)?)
+                    .then_some("the open WARC is damaged")
+            })
     }
 
     pub fn has_site(&self, site: &str) -> bool {
@@ -1226,6 +1237,9 @@ impl Store {
 
     pub fn open_chunk(&self, site: &str) -> Option<crate::ArchiveChunk> {
         let id = self.open_writers.get(site)?;
+        if self.open_damaged(*id) {
+            return None;
+        }
         let commit = self.writers[id].commit();
         Some(crate::ArchiveChunk {
             id: *id,
@@ -1384,7 +1398,8 @@ impl Store {
     fn free_archive_id(&self, mut id: u64) -> io::Result<u64> {
         const DAY: u64 = 86_400_000_000_000;
         let day = id / DAY * DAY;
-        while crate::writer::manifest(&self.dir, id).try_exists()? || self.writers.contains_key(&id)
+        while crate::writer::manifest(&self.dir, id).try_exists()?
+            || crate::writer::opened(&self.dir, id).try_exists()?
         {
             id = if id == i64::MAX as u64 || id + 1 == day + DAY {
                 day
@@ -1428,8 +1443,12 @@ impl Store {
             return Err(corrupt("wrong archive end or hash".into()));
         }
         let mut hash = blake3::Hasher::new();
-        hash.update_reader(File::open(crate::writer::opened(&self.dir, file.id))?)?;
+        let path = crate::writer::opened(&self.dir, file.id);
+        let source = File::open(&path)?;
+        let stamp = crate::Stamp::of(&source.metadata()?);
+        hash.update_reader(source)?;
         if hash.finalize().as_bytes() != &file.hash {
+            self.damage.record(site, &path, stamp);
             return Err(corrupt("followed archive hash mismatch".into()));
         }
         let path = self.seal_writer(file.id)?;
@@ -1549,7 +1568,10 @@ impl Store {
 
     pub fn seal_due(&mut self) -> io::Result<()> {
         let now = (self.policy.now)();
-        while let Some((&id, writer)) = self.writers.iter().find(|(_, w)| !w.following())
+        while let Some((&id, writer)) = self
+            .writers
+            .iter()
+            .find(|(_, w)| !w.following() && !self.open_damaged(w.id))
             && writer.due(now)
         {
             self.seal_writer(id)?;
@@ -1558,7 +1580,11 @@ impl Store {
     }
 
     pub fn seal(&mut self) -> io::Result<Option<PathBuf>> {
-        let Some((&id, _)) = self.writers.iter().find(|(_, w)| !w.following()) else {
+        let Some((&id, _)) = self
+            .writers
+            .iter()
+            .find(|(_, w)| !w.following() && !self.open_damaged(w.id))
+        else {
             return Ok(None);
         };
         self.seal_writer(id).map(Some)

@@ -335,7 +335,10 @@ impl Builder {
     fn gather(&self, segment: &Segment, batch: &mut Batch, stop: &AtomicBool) -> io::Result<bool> {
         let _guard = self.readers.enter();
         let tables = Index::load(&self.dir, segment)?.through;
-        let chunks = index_chunks_in(&self.dir.join("parts").join(segment.dir()))?;
+        let mut chunks = index_chunks_in(&self.dir.join("parts").join(segment.dir()))?;
+        for chunk in &mut chunks {
+            chunk.damage = Some(self.readers.damage.clone());
+        }
         let mut progress = self.progress.get(segment).cloned().unwrap_or_default();
         let mut cursor = self.cursors.get(segment).cloned();
         let mut stale = !starts_with(&chunks, &tables, &progress);
