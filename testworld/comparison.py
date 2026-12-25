@@ -202,9 +202,10 @@ class ComparisonWorld(World):
             lines = [f'peer {key} {storage}' for key, (storage, *_) in board.items()]
         lines.extend(f'key {site}' for site in sorted(sites))
         output = run('docker', 'exec', '-i', self.container(self.writer), '/target/release/owc-ranking',
-                     input='\n'.join(lines) + '\ntake 3\n')
+                     input='\n'.join(lines) + '\n')
         holders = {site: [names[key] for key in keys] for site, *keys in (line.split() for line in output.splitlines()[1:])}
-        if holders.keys() != set(sites) or any(len(set(group)) != min(3, len(ids)) for group in holders.values()):
+        if holders.keys() != set(sites) or any(
+                len(set(group)) != len(group) or len(group) < min(3, len(ids)) for group in holders.values()):
             raise ValueError('The ranking did not name the expected number of holders for each site')
         return holders
 

@@ -771,7 +771,7 @@ class WorldTest(unittest.TestCase):
         lines += [offer_line(row) for row in board]
         lines += [f'key {site}' for site in sites]
         result = run('docker', 'exec', '-i', self.world.container(first), '/target/debug/owc-ranking',
-                     input='\n'.join(lines) + '\ntake 3\n')
+                     input='\n'.join(lines) + '\n')
         return {site: group for site, *group in (line.split() for line in result.splitlines()[1:])}
 
     def wait_for_count(self, peer, query, expected, timeout=5):

@@ -30,6 +30,8 @@ PAIRS = {
     "disk": (("fast", ""), ("slow", "slow-disk")),
 }
 HOLDERS = 3
+DAYS = 364
+DAYTIME = range(8, 20)
 GIB = 1 << 30
 
 
@@ -49,7 +51,6 @@ def holders(board, sites, job, size=None):
         for peer, (storage, cores, memory, fleet, step, *facts) in board.items()
     ]
     lines += [f"key {site}" for site in sites]
-    lines.append(f"take {HOLDERS}")
     done = subprocess.run(
         [PROGRAM], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True
     )
@@ -124,6 +125,67 @@ def pairs(sites):
             for peer in (first, second):
                 cells = "".join(f"{share[peer]:.1%}".ljust(11) for share in shares.values())
                 print(f"  {f'{load}% full':11}{peer:11}{cells}".rstrip())
+    print()
+
+
+def hours_on(peers, seed):
+    draw = random.Random(seed)
+    hours = {}
+    for peer in peers:
+        hours[peer] = set()
+        for day in range(DAYS):
+            start, length = draw.randint(8, 15), draw.randint(5, 11)
+            if draw.random() >= (0.25 if day % 7 >= 5 else 0.1):
+                hours[peer].update(range(24 * day + start, 24 * day + start + length))
+    return hours
+
+
+def reach(chosen, hours, window):
+    window = [24 * day + hour for day in range(DAYS) for hour in window]
+    known = {}
+    for peers in chosen.values():
+        if peers not in known:
+            on = set().union(*(hours[peer] for peer in peers))
+            known[peers] = sum(hour in on for hour in window) / len(window)
+    return sum(known[peers] for peers in chosen.values()) / len(chosen)
+
+
+def only_laptops(sites, seed):
+    print("Laptops alone, each on for 5 to 11 hours on most days. Day is from 8 to 20 h. Full means three copies as a share of all offers.")
+    print("Each pair is three to six copies, then three for everyone. Data moved counts every copy that arrives, in GiB.")
+    print("                               data that a question reaches   data moved when")
+    print("  laptops  data       copies   by day         at night        first placed     it grows 10%     a server joins")
+    for count in (6, 40):
+        draw = random.Random(seed)
+        offers = [(draw.choice(KINDS["laptop"][0]), *draw.choice(KINDS["laptop"][1])) for _ in range(count)]
+        hours = hours_on([f"laptop-{i}" for i in range(count)], seed)
+        for load in (10, 30, 50, 80):
+            results = []
+            for step in (KINDS["laptop"][2], 3):
+                board = {f"laptop-{i}": (*offer, f"laptop-{i}", step) for i, offer in enumerate(offers)}
+                size = sum(offer[0] for offer in offers) * GIB * load // 100 // HOLDERS
+
+                def place(peers=board, size=size):
+                    return [holders(peers, sites, job, size)[0] for job in ("archive", "index")]
+
+                def gib(before, after):
+                    archive, index = (arrivals(old, new) for old, new in zip(before, after))
+                    return (archive + 4 * index) / 5 / len(sites) * size / GIB
+
+                before = place()
+                if step < 3:
+                    joined = place(board | {"server": (1000, 4, 16, "server", 3)})
+                results.append((
+                    sum(map(len, before[1].values())) / len(sites),
+                    reach(before[1], hours, DAYTIME), reach(before[1], hours, set(range(24)) - set(DAYTIME)),
+                    gib([dict.fromkeys(sites, ())] * 2, before), gib(before, place(size=size * 11 // 10)),
+                    gib(before, joined),
+                ))
+            six, three = results
+            cells = [f"{six[0]:.1f}"] + [f"{a:.0%}, {b:.0%}" for a, b in zip(six[1:3], three[1:3])]
+            cells += [f"{a:.0f}, {b:.0f}" for a, b in zip(six[3:], three[3:])]
+            widths = (9, 15, 16, 17, 17, 0)
+            print(f"  {count:<9}{f'{load}% full':11}" + "".join(cell.ljust(width) for cell, width in zip(cells, widths)))
     print()
 
 
@@ -205,6 +267,7 @@ def main():
     sites = [f"site-{index:06}.test" for index in range(arguments.sites)]
     fleet_networks(sites)
     pairs(sites)
+    only_laptops(sites, arguments.seed)
     print("Full means three copies as a share of the servers’ room, or of everyone’s without a server.")
     print("Offers alone is the ranking for a board without any step or total. Moves count tables as four fifths.")
     print()
