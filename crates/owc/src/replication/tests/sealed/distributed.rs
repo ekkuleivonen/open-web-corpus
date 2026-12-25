@@ -244,46 +244,48 @@ async fn restarted_neighbours_still_expect_the_peer_that_stayed_off() -> Result<
     let c = Peer::new(&net, &lookup).await;
     post_to(&a, &b)?;
     post_to(&b, &a)?;
-    post_to(&c, &a)?;
-    post_to(&c, &b)?;
     let only = attach(&c)?;
     add_capture(&only, 1)?;
     build(&c, &only, RowsPolicy::default()).await?;
     assert_eq!(only.with_store(|s| s.verify())?, 1);
+    post_to(&c, &a)?;
+    post_to(&c, &b)?;
     c.router.shutdown().await?;
     let a = a.restart(&net, &lookup).await;
     let b = b.restart(&net, &lookup).await;
     let _a = attach(&a)?;
-    let _b = attach(&b)?;
+    let other = attach(&b)?;
+    wikipedia(&other, 2, 1)?;
+    build(&b, &other, RowsPolicy::default()).await?;
     post_to(&a, &b)?;
     post_to(&b, &a)?;
     let run = start(&a, "SELECT count(*) FROM captures").await?;
     assert!(
-        run.status.to_string().starts_with("2 of 3 peers answered"),
+        run.status.to_string().starts_with("1 of 2 peers answered"),
         "{}",
         run.status
     );
     assert!(!run.status.is_complete());
     let status = run.status.clone();
     let rows = collect(run).await?.0;
-    assert_eq!(rows, [vec![Value::Integer(0)]]);
+    assert_eq!(rows, [vec![Value::Integer(1)]]);
     let answer = owc_control::QueryAnswer {
         columns: vec!["count(*)".into()],
-        rows: vec![vec![owc_control::Value::Integer(0)]],
+        rows: vec![vec![owc_control::Value::Integer(1)]],
     };
     let terminal = crate::format::answer_table(&answer, Duration::ZERO, status.clone());
-    assert!(terminal.contains("2 of 3 peers answered"), "{terminal}");
+    assert!(terminal.contains("1 of 2 peers answered"), "{terminal}");
     let json: serde_json::Value = serde_json::from_str(&crate::format::answer_json(
         &answer,
         Duration::ZERO,
         &status,
     ))?;
     assert_eq!(json["status"]["complete"], false);
-    assert_eq!(json["status"]["expected"], 3);
+    assert_eq!(json["status"]["expected"], 2);
     let coverage = crate::mcp::coverage_to_json(&status);
     assert_eq!(coverage["complete"], false);
-    assert_eq!(coverage["expected"], 3);
-    assert_eq!(coverage["answered"], 2);
+    assert_eq!(coverage["expected"], 2);
+    assert_eq!(coverage["answered"], 1);
     Ok(())
 }
 
@@ -934,6 +936,12 @@ async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_s
     let store = indexed(reader).await?;
     let _other = other.attach()?;
     let last_store = last.attach()?;
+    let mut board = offers(&peers.each_ref().map(Peer::id));
+    for offer in &mut board {
+        offer.holds_archive = Some(offer.id == reader.id().to_string());
+        offer.holds_index = Some(offer.id == reader.id().to_string());
+    }
+    reader.service.keep.refresh(board);
     reader.service.raise_segment_count(SITE, 2).await?;
     let run = start(reader, COUNT_SITE).await?;
     assert!(matches!(&run.status, QueryStatus::Holders { missing, .. } if missing.is_empty()));
@@ -1461,6 +1469,7 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
     staying.with_store(|s| s.select_storage(SITE, true))?;
     staying.with_store(|s| s.archive_group(&[other]))?;
     staying.with_store(|s| s.seal())?;
+    build(&a, &leaving, RowsPolicy::default()).await?;
     build(&b, &staying, RowsPolicy::default()).await?;
     post_to(&b, &a)?;
     post_to(&a, &b)?;
