@@ -57,6 +57,8 @@ export type CrawlWakeupPromptContext = {
   redirects?: number;
   flagged?: number;
   readyCaptures: number;
+  readyLastKnown: boolean;
+  stalledIndexing: boolean;
   moved?: string | null;
   lost?: boolean;
 };

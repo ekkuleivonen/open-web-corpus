@@ -2292,7 +2292,65 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
 });
 
-test("equal last known counts cannot wake the Agent", async (t) => {
+for (const lastKnown of [false, true]) {
+test(`stalled indexing after end note wakes agent with partial-indexing note (last known ${lastKnown})`, async (t) => {
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 40 },
+    controlImpl: {
+      crawlStatus: async () =>
+        makeCrawlStatus({
+          state: "limit_reached",
+          captures: 50,
+          ready_captures: 47,
+          ready_last_known: lastKnown,
+        }),
+    },
+  });
+
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+
+  const agentTabId = ui.getResearch().active.id;
+  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea, "Crawl books");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+  await act(async () => {
+    ui.mockAgent.emit({
+      sessionId,
+      tabId: agentTabId,
+      event: {
+        type: "toolCallUpdate",
+        id: "crawl-stall",
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+      },
+    });
+    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 90));
+  });
+  await flush();
+
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyCaptures, 47);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyLastKnown, lastKnown);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].stalledIndexing, true);
+});
+
+}
+
+test("equal last known counts wait for confirmation before the stall timeout", async (t) => {
   let status = makeCrawlStatus({ state: "limit_reached", captures: 50, ready_captures: 50, ready_last_known: true });
   const ui = await mountAgentWorkspace(t, {
     crawlWatchOptions: { pollMs: 15 },

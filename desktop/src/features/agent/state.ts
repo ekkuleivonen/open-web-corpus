@@ -855,6 +855,7 @@ export function settleAgentCrawl(
   itemId: string,
   captured: number,
   capped: boolean,
+  stalled: boolean,
 ): AgentTab {
   let changed = false;
   const items = tab.items.map((item) => {
@@ -863,7 +864,7 @@ export function settleAgentCrawl(
     changed = true;
     return {
       ...item,
-      state: "finished" as const,
+      state: stalled ? item.state : ("finished" as const),
       captured,
       capped,
       watch: item.watch === "watching" ? ("triggered" as const) : ("none" as const),

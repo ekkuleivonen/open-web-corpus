@@ -72,6 +72,8 @@ pub enum ContextItem {
         #[serde(default)]
         flagged: u64,
         ready_captures: u64,
+        ready_last_known: bool,
+        stalled_indexing: bool,
         #[serde(default)]
         moved: Option<String>,
         #[serde(default)]
@@ -240,6 +242,8 @@ fn format_crawl_wakeup_fact(
     redirects: u64,
     flagged: u64,
     ready_captures: u64,
+    ready_last_known: bool,
+    stalled_indexing: bool,
     moved: Option<&str>,
     lost: bool,
 ) -> String {
@@ -248,9 +252,17 @@ fn format_crawl_wakeup_fact(
         CrawlWakeupOutcome::LimitReached => "reached its page limit",
         CrawlWakeupOutcome::Finished => "finished",
     };
+    let confirmation = if ready_last_known {
+        "last known"
+    } else {
+        "confirmed"
+    };
     let mut parts = vec![format!(
-        "Crawl {key} {outcome_text} · {captures} collected · {ready_captures} ready to query."
+        "Crawl {key} {outcome_text} · {captures} collected · {ready_captures} ready to query ({confirmation})."
     )];
+    if stalled_indexing {
+        parts.push("Indexing made no confirmed progress for 30 seconds. Results may be incomplete. Check coverage before drawing conclusions.".to_owned());
+    }
     if redirects.saturating_add(flagged) > 0 {
         parts.push(format!(
             "These include {} and {}.",
@@ -394,6 +406,8 @@ fn render_context_item(item: &ContextItem) -> String {
             redirects,
             flagged,
             ready_captures,
+            ready_last_known,
+            stalled_indexing,
             moved,
             lost,
         } => {
@@ -407,6 +421,8 @@ fn render_context_item(item: &ContextItem) -> String {
                     *redirects,
                     *flagged,
                     *ready_captures,
+                    *ready_last_known,
+                    *stalled_indexing,
                     moved.as_deref(),
                     *lost,
                 )
@@ -576,6 +592,8 @@ mod tests {
                 redirects: 0,
                 flagged: 0,
                 ready_captures: 20,
+                ready_last_known: false,
+                stalled_indexing: false,
                 moved: None,
                 lost: false,
             }],
@@ -588,7 +606,7 @@ mod tests {
         );
         assert!(
             finished.contains(
-                "Crawl books.toscrape.com/k9f2a1 finished · 20 collected · 20 ready to query."
+                "Crawl books.toscrape.com/k9f2a1 finished · 20 collected · 20 ready to query (confirmed)."
             ),
             "{finished}"
         );
@@ -608,7 +626,9 @@ mod tests {
                 captures: 10,
                 redirects: 2,
                 flagged: 1,
-                ready_captures: 10,
+                ready_captures: 7,
+                ready_last_known: true,
+                stalled_indexing: true,
                 moved: Some(huge_moved),
                 lost: true,
             }],
@@ -622,7 +642,7 @@ mod tests {
         );
         assert!(
             capped.contains(
-                "Crawl site.two/c2 reached its page limit · 10 collected · 10 ready to query."
+                "Crawl site.two/c2 reached its page limit · 10 collected · 7 ready to query (last known). Indexing made no confirmed progress"
             ),
             "{capped}"
         );
@@ -674,6 +694,8 @@ mod tests {
                 "redirects": 2,
                 "flagged": 1,
                 "readyCaptures": 50,
+                "readyLastKnown": false,
+                "stalledIndexing": false,
                 "moved": null,
                 "lost": false,
             }

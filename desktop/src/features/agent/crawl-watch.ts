@@ -1,12 +1,14 @@
 import type { CrawlWakeupPromptContext } from "@/features/agent/bridge";
 import type { CrawlStatus, Scope } from "@/lib/control";
-import { crawlCounts } from "@/features/crawls/history";
+import { crawlCounts, following } from "@/features/crawls/history";
 export { following as isCrawlActiveStatus } from "@/features/crawls/history";
 
+export const INDEXING_STALL_TIMEOUT_MS = 30_000;
 export const CRAWL_POLL_INTERVAL_MS = 2000;
 
 export type CrawlWatchOptions = {
   pollMs?: number;
+  stallTimeoutMs?: number;
 };
 
 export function crawlStatusQueryKey(scope: Scope, crawlKey: string) {
@@ -25,6 +27,8 @@ export function buildCrawlWakeupContext(
     redirects: status.redirects,
     flagged: status.flagged,
     readyCaptures: status.ready_captures,
+    readyLastKnown: status.ready_last_known,
+    stalledIndexing: following(status),
     moved: status.moved ?? null,
     lost: Boolean(status.lost),
   };

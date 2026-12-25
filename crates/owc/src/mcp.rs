@@ -37,7 +37,7 @@ Rules:
 - Report evidence completeness from `sql` coverage: `ready_captures` vs `archived_captures` are captures known to answering peers (not matching rows and not the size of the real website). Captures not yet received can be absent from both counts, zero matches do not rule out unindexed or uncollected captures, and full peer replies do not prove every site was present.
 - Never mention internal holder peer IDs or who holds data. Fetcher attribution (`captures.peer`, `captures.fleet_id`) is evidence of who collected a capture and may be reported when asked.
 - Use `pages` for the latest unflagged capture of each URL and `captures` for full history including failed or flagged fetches. Check `documents.parse_error` before treating empty parsed tables as empty pages.
-- Only crawl public pages with permission. OWC ignores `robots.txt`. Check background crawls with `status`. Wait until finished or limit reached, with ready_captures equal to captures and both last_known and ready_last_known false, before querying the results.
+- Only crawl public pages with permission. OWC ignores `robots.txt`. Check background crawls with `status`. Full results need finished or limit reached, ready_captures equal to captures and both last_known and ready_last_known false. Flag incomplete results if indexing stalls.
 Tables: hosts, pages, captures, documents, links, dom, json, csv, and fleet views (`views.<name>`). Read `owc://schema` or run `SHOW TABLES` / `DESCRIBE <table>`.";
 
 pub fn schema_tables() -> &'static str {
