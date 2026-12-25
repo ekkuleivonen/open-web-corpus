@@ -1063,6 +1063,40 @@ async fn pages_held_by_two_moving_computers_arrive_once() {
 }
 
 #[tokio::test]
+async fn pages_moved_while_the_other_computer_is_off_are_all_kept_when_they_meet() {
+    let dirs: [tempfile::TempDir; 2] = std::array::from_fn(|_| short_dir());
+    let [home, moving] = dirs.each_ref().map(|dir| dir.path());
+    start_network(home, "Home").await;
+    start_network(moving, "Old").await;
+    let invitation = fleet_invitation(home).await;
+    for data in [home, moving] {
+        stop_peer(data).await;
+    }
+    record_page(&peer_dir(home), "https://example.com/one", 1);
+    record_page(&peer_dir(moving), "https://example.com/two", 2);
+    record_page(&peer_dir(moving), "https://example.com/three", 3);
+    let start = async |data: &Path| {
+        succeed(&["--data", data.to_str().unwrap(), "peer", "start"], b"").await;
+        wait_complete(&peer_dir(data)).await;
+    };
+    start(moving).await;
+    join(moving, &invitation).await;
+    stop_peer(moving).await;
+    start(home).await;
+    start(moving).await;
+    for data in [home, moving] {
+        let rows = wait_rows(&peer_dir(data), URLS, 3).await;
+        assert_eq!(rows, [page("one"), page("two"), page("three")]);
+    }
+    for data in [home, moving] {
+        stop_peer(data).await;
+    }
+    for data in [home, moving] {
+        assert_eq!(held_captures(&peer_dir(data)), 3);
+    }
+}
+
+#[tokio::test]
 async fn a_copy_that_is_still_being_written_moves_too() {
     let dirs: [tempfile::TempDir; 3] = std::array::from_fn(|_| short_dir());
     let [home, writer, follower] = dirs.each_ref().map(|dir| dir.path());

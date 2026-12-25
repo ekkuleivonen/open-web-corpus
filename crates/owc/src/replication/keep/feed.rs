@@ -710,7 +710,7 @@ impl Replication {
                     },
                 )
                 .await?,
-                "cannot discard confirmed captures"
+                "another holder has confirmed more of this file"
             );
         }
         if previous.is_some_and(|f| Some(f.id) != file) {

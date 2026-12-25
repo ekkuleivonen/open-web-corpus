@@ -1039,32 +1039,45 @@ fn takeover_checks_the_boundary_and_keeps_the_suffix_once() -> std::io::Result<(
 }
 
 #[test]
-fn a_set_aside_copy_received_before_the_takeover_still_counts() -> std::io::Result<()> {
-    let home = test_peer::folder()?;
-    let mut writer = Store::open(home.path())?;
+fn a_takeover_keeps_the_writers_own_captures_and_counts_each_once() -> std::io::Result<()> {
     let site = "example.com";
-    record_pages(&mut writer, &[("/one", 1)]);
-    let prefix = writer.open_chunk(site).unwrap();
-    record_pages(&mut writer, &[("/two", 1)]);
-    let two = writer.open_chunk(site).unwrap();
-    record_pages(&mut writer, &[("/three", 1)]);
-    let bytes = fs::read(writer.seal()?.unwrap())?;
-    let tail = &bytes[prefix.end as usize..two.end as usize];
-    let aside = owc_store::ArchiveChunk {
-        id: prefix.id + 1,
-        end: tail.len() as u64,
-        hash: *blake3::hash(tail).as_bytes(),
-    };
-    writer.receive_sealed(site, aside, tail)?;
-    assert_eq!(writer.verify()?, 3);
-    writer.take_seal(site, prefix)?;
-    drop(writer);
-    let writer = Store::open(home.path())?;
-    assert_eq!(writer.verify()?, 2);
-    assert_eq!(
-        urls(&writer),
-        ["https://example.com/one", "https://example.com/two"]
-    );
+    for confirmed in [0, 1] {
+        for received in [0, 2, 3] {
+            let home = test_peer::folder()?;
+            let mut writer = Store::open(home.path())?;
+            let mut ends = Vec::new();
+            for path in ["/one", "/two", "/three"] {
+                record_pages(&mut writer, &[(path, 1)]);
+                ends.push(writer.open_chunk(site).unwrap());
+            }
+            let bytes = fs::read(writer.seal()?.unwrap())?;
+            let end = |count: usize| ends[..count].last().map_or(0, |file| file.end);
+            let part = |id, bytes: &[u8]| owc_store::ArchiveChunk {
+                id,
+                end: bytes.len() as u64,
+                hash: *blake3::hash(bytes).as_bytes(),
+            };
+            let id = ends[0].id;
+            let start = end(confirmed) as usize;
+            if received > 0 {
+                let copy = &bytes[start..end(received) as usize];
+                writer.receive_sealed(site, part(id + 1, copy), copy)?;
+            }
+            writer.take_seal(site, part(id, &bytes[..start]))?;
+            drop(writer);
+            let writer = Store::open(home.path())?;
+            assert_eq!(writer.verify()?, 3);
+            let mut kept = urls(&writer);
+            kept.sort();
+            assert_eq!(
+                kept,
+                ["one", "three", "two"].map(|path| format!("https://example.com/{path}"))
+            );
+            let own = part(id, &bytes[start..]).hash;
+            let files = writer.sealed_chunks(site)?;
+            assert!(files.iter().any(|file| file.hash == own));
+        }
+    }
     Ok(())
 }
 
