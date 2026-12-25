@@ -134,24 +134,23 @@ struct OmniboxReply {
 impl From<owc_control::QueryReply> for OmniboxReply {
     fn from(reply: owc_control::QueryReply) -> Self {
         let coverage = reply.status.to_string();
-        let (answered, expected, missing, captures_ready, captures_archived, indexing_uncertain) =
-            match reply.status {
-                owc_control::QueryStatus::Local => (0, 0, Vec::new(), 0, 0, false),
-                owc_control::QueryStatus::Holders {
-                    answered,
-                    expected,
-                    missing,
-                    captures,
-                    ..
-                } => (
-                    answered,
-                    expected,
-                    missing,
-                    captures.ready,
-                    captures.archived,
-                    answered < expected || captures.ready < captures.archived,
-                ),
-            };
+        let indexing_uncertain = !reply.status.is_complete();
+        let (answered, expected, missing, captures_ready, captures_archived) = match reply.status {
+            owc_control::QueryStatus::Local => (0, 0, Vec::new(), 0, 0),
+            owc_control::QueryStatus::Holders {
+                answered,
+                expected,
+                missing,
+                captures,
+                ..
+            } => (
+                answered,
+                expected,
+                missing,
+                captures.ready,
+                captures.archived,
+            ),
+        };
         Self {
             mode: reply.mode,
             target_url: reply.target_url,
@@ -198,15 +197,7 @@ async fn collect(client: Client, sql: String) -> Result<Answer, ClientError> {
             );
         })
         .await?;
-    answer.indexing_uncertain = match status {
-        owc_control::QueryStatus::Local => false,
-        owc_control::QueryStatus::Holders {
-            captures,
-            answered,
-            expected,
-            ..
-        } => answered < expected || captures.ready < captures.archived,
-    };
+    answer.indexing_uncertain = !status.is_complete();
     answer.coverage = status.to_string();
     Ok(answer)
 }

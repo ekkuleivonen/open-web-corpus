@@ -1053,6 +1053,7 @@ impl Keep {
             })
         })
         .await??;
+        peer.report_changed.notify_one();
         Ok(())
     }
 }

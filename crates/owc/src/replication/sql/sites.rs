@@ -393,6 +393,7 @@ impl Replication {
             return Ok((answer, vec![], QueryStatus::Local));
         }
         let own = self.endpoint.id();
+        let handing_over = self.handing_over();
         let mut segment_counts = SegmentCounts::new();
         let (mut assigned, missing, expected) = match question.site_targets().await {
             Some(targets) if !targets.is_empty() => {
@@ -449,6 +450,7 @@ impl Replication {
         }
         let mut status = QueryStatus::Holders {
             expected: expected as u64,
+            handing_over,
             answered: assigned.len() as u64,
             missing,
             captures: Default::default(),

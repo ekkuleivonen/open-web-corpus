@@ -369,6 +369,7 @@ async fn stale_socket_is_replaced_when_unbound() {
 async fn an_empty_answer_only_succeeds_with_its_coverage() {
     use owc_control::{CaptureCoverage, QueryStatus};
     let status = QueryStatus::Holders {
+        handing_over: 0,
         answered: 1,
         expected: 1,
         missing: vec![],
@@ -422,6 +423,7 @@ async fn query_request_and_reply_round_trip_over_the_wire() {
             snippet: Some("A Light in the Attic".into()),
         }],
         status: QueryStatus::Holders {
+            handing_over: 0,
             answered: 1,
             expected: 1,
             missing: vec![],

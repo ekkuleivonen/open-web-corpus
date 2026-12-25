@@ -257,7 +257,7 @@ async fn restarted_neighbours_still_expect_the_peer_that_stayed_off() -> Result<
         "{}",
         run.status
     );
-    assert!(!crate::format::is_complete_status(&run.status));
+    assert!(!run.status.is_complete());
     assert_eq!(collect(run).await?.0, [vec![Value::Integer(0)]]);
     Ok(())
 }
@@ -1329,6 +1329,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         missing,
         captures,
         holders,
+        handing_over: 0,
     } = &prices_run.status
     else {
         panic!("expected holders status, got {:?}", prices_run.status);
@@ -1389,5 +1390,88 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         "{c_tables_rows:?}"
     );
     fails(&c, "SELECT * FROM views.product_prices", "product_prices").await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let leaving = attach(&a)?;
+    let staying = attach(&b)?;
+    let only = delivery::prepare_capture(&leaving, "https://example.com/only", 1);
+    leaving.with_store(|s| s.select_storage(SITE, true))?;
+    leaving.with_store(|s| s.archive_group(&[only]))?;
+    leaving.with_store(|s| s.seal())?;
+    assert_eq!(a.service.sites_held(), Some(1));
+    let other = delivery::prepare_capture(&staying, "https://example.com/other", 2);
+    staying.with_store(|s| s.select_storage(SITE, true))?;
+    staying.with_store(|s| s.archive_group(&[other]))?;
+    staying.with_store(|s| s.seal())?;
+    build(&b, &staying, RowsPolicy::default()).await?;
+    post_to(&b, &a)?;
+    a.service.post_with_storage(Some(0));
+    share_report(&a, &b)?;
+    for peer in [&a, &b] {
+        for sql in [
+            "SELECT count(*) FROM captures",
+            "SELECT count(*) FROM captures WHERE site='example.com'",
+        ] {
+            let run = start(peer, sql).await?;
+            assert!(matches!(
+                run.status,
+                QueryStatus::Holders {
+                    answered: 1,
+                    expected: 1,
+                    ..
+                }
+            ));
+            assert!(!run.status.is_complete(), "{}", run.status);
+            assert!(
+                run.status
+                    .to_string()
+                    .contains("1 computer is still handing over its pages")
+            );
+            let json: serde_json::Value = serde_json::from_str(&crate::format::answer_json(
+                &owc_control::QueryAnswer {
+                    columns: vec![],
+                    rows: vec![],
+                },
+                Duration::ZERO,
+                &run.status,
+            ))?;
+            assert_eq!(json["status"]["complete"], false);
+            assert_eq!(json["status"]["handingOver"], 1);
+            assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+        }
+    }
+    assert_eq!(a.service.sites_held(), Some(1));
+    let handed = async {
+        while a.service.sites_held() != Some(0) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        _ = b.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(10), handed) => result?,
+    }
+    assert_eq!(staying.with_store(|s| s.verify())?, 2);
+    a.service.post_with_storage(Some(0));
+    share_report(&a, &b)?;
+    for peer in [&a, &b] {
+        assert_eq!(peer.service.handing_over(), 0);
+        assert_eq!(peer.service.board_peers(), 2);
+    }
+    let more = delivery::prepare_capture(&leaving, "https://other.test/again", 2);
+    leaving.with_store(|s| s.select_storage("other.test", true))?;
+    leaving.with_store(|s| s.archive_group(&[more]))?;
+    a.service.post_with_storage(Some(0));
+    share_report(&a, &b)?;
+    assert_eq!(b.service.handing_over(), 1);
+    post_to(&a, &b)?;
+    assert_eq!(b.service.handing_over(), 0);
     Ok(())
 }

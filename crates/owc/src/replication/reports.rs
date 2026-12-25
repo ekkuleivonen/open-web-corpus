@@ -55,6 +55,7 @@ fn now() -> u64 {
 }
 
 const RENDERS_PAGES: &str = "renders_pages";
+const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -140,6 +141,16 @@ impl Signed {
                 ))
             })
             .take(MAX_NOTES)
+    }
+
+    fn leaving(&self) -> bool {
+        self.contribution.disk_bytes == Some(0)
+    }
+
+    fn handed_over(&self) -> bool {
+        self.fields
+            .get(HANDED_OVER)
+            .is_some_and(|value| value == "yes")
     }
 
     fn renders_pages(&self) -> bool {
@@ -397,6 +408,14 @@ impl Replication {
             .collect()
     }
 
+    pub(super) fn handing_over(&self) -> u64 {
+        self.current_reports(self.report_time())
+            .latest
+            .values()
+            .filter(|report| report.leaving() && !report.handed_over())
+            .count() as u64
+    }
+
     pub(crate) fn board_peers(&self) -> u32 {
         self.current_reports(self.report_time()).latest.len() as u32
     }
@@ -564,6 +583,9 @@ impl Replication {
         let period = self.report_period();
         let connection = reports.checks.take(at, period);
         let mut fields = fields(self.renders_pages(), connection);
+        if contribution.disk_bytes == Some(0) && self.sites_held() == Some(0) {
+            fields.insert(HANDED_OVER.into(), "yes".into());
+        }
         let own = self.endpoint.id();
         let previous = reports
             .latest
@@ -1085,7 +1107,11 @@ impl Discovery {
                         && reports.noted(replication.endpoint.id(), report.counter)
                 });
                 let same_offer = own.filter(|_| !renew).map(|r| r.contribution.clone());
-                let due = (renew || clear || reports.connection_known)
+                let handover_changed = own.is_some_and(|report| {
+                    report.leaving()
+                        && report.handed_over() != (replication.sites_held() == Some(0))
+                });
+                let due = (renew || clear || handover_changed || reports.connection_known)
                     && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;

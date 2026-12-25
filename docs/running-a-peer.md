@@ -124,6 +124,8 @@ Read the line below the rows. **1 of 1 peers answered. Coverage: 97 of 100 archi
 
 Try `owc sql "SELECT count(*) FROM captures"` for all sites. The peer checks which peers with a positive Index weight on its [board](#read-the-board) are available. Everyone available gets the same list of peers and Index weights. Each counts only the segments it holds for which it ranks first on that list. **3 of 4 peers answered** means the fourth peer’s rows are unknown, not zero. Even **4 of 4** can miss a segment if the peer that ranks first hasn’t received it yet. A peer alone counts all its own sites.
 
+**1 computer is still handing over its pages, so some may be missing.** You can see this even when everyone answered. A computer being removed may hold the only copy of a page. It is no longer asked or counted in the replies. Until it reports that it has handed over its last site, answers about the collection are incomplete, even for one named site. `owc sql --require-complete` then returns an error after printing the answer.
+
 The peer you ask reads its own captures only when the ranking names it. If the board names no holder, a question about the collection fails, even if the peer has a local copy. `SHOW TABLES` and `DESCRIBE captures` still work locally.
 
 ### Share a fleet view

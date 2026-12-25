@@ -155,6 +155,21 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
         (QueryStatus::Local, false),
         (
             QueryStatus::Holders {
+                handing_over: 1,
+                expected: 1,
+                answered: 1,
+                missing: Vec::new(),
+                captures: CaptureCoverage {
+                    ready: 1,
+                    archived: 1,
+                },
+                holders: Default::default(),
+            },
+            true,
+        ),
+        (
+            QueryStatus::Holders {
+                handing_over: 0,
                 expected: 1,
                 answered: 1,
                 missing: Vec::new(),

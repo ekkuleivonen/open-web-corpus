@@ -136,11 +136,19 @@ where
 fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
     if let (
         QueryStatus::Holders {
-            expected, missing, ..
+            expected,
+            missing,
+            handing_over,
+            ..
         },
-        QueryStatus::Holders { missing: more, .. },
+        QueryStatus::Holders {
+            missing: more,
+            handing_over: other,
+            ..
+        },
     ) = (status, counted)
     {
+        *handing_over = (*handing_over).max(*other);
         for site in more {
             if !missing.contains(site) {
                 missing.push(site.clone());
@@ -966,6 +974,7 @@ mod tests {
             ]
         };
         let status = |missing: &[&str]| QueryStatus::Holders {
+            handing_over: 0,
             expected: 1 + missing.len() as u64,
             answered: 1,
             missing: missing.iter().map(|&site| site.to_owned()).collect(),

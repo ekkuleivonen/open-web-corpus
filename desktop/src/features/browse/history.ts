@@ -239,6 +239,10 @@ export type CoverageSummary = {
   metrics: CoverageMetrics;
 };
 
+function handoverWarning(coverage: string): string | null {
+  return /\d+ computers? (?:is|are) still handing over [^.]+\./.exec(coverage)?.[0] ?? null;
+}
+
 export function formatCoverage(reply: OmniboxReply): CoverageSummary {
   const uncertain =
     reply.indexingUncertain ||
@@ -277,7 +281,9 @@ export function formatCoverage(reply: OmniboxReply): CoverageSummary {
   const awaiting = pending > 0 ? `${count(pending, "capture")} awaiting indexing` : null;
   const missing = reply.missing.length > 0 ? `Missing sites: ${reply.missing.join(", ")}` : null;
 
-  const parts = [indexers, captures, awaiting, missing].filter((part): part is string => part !== null);
+  const parts = [indexers, captures, awaiting, missing, handoverWarning(reply.coverage)].filter(
+    (part): part is string => part !== null,
+  );
   const text = parts.join(" · ");
 
   return {
@@ -348,7 +354,7 @@ function parseSqlCoverageEntry(reply: Pick<QueryResult, "coverage" | "indexingUn
     captures,
     awaiting,
     missing,
-    fallback: !matchedAny && raw ? raw : null,
+    fallback: !matchedAny && raw ? raw : handoverWarning(raw),
     uncertain,
   };
 }

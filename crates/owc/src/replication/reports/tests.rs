@@ -1941,3 +1941,39 @@ async fn one_note_about_a_report_is_enough_and_the_next_report_cancels_it() -> R
     assert_ne!(b.own_peer_report(), before);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_leaving_peer_posts_again_when_it_gains_or_hands_over_its_last_site() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    service.own_contribution.lock().unwrap().disk_bytes = Some(0);
+    let reporting = local.reporting();
+    assert_eq!(service.handing_over(), 0);
+    let changes = async {
+        let site = "example.com";
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new("https://example.com/", 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])?;
+            s.seal()
+        })?;
+        service.report_changed.notify_one();
+        wait(|| service.handing_over() == 1).await;
+        store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
+        service.report_changed.notify_one();
+        wait(|| service.handing_over() == 0).await;
+        assert_eq!(service.board_peers(), 1);
+        Ok(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = changes => result,
+    }
+}

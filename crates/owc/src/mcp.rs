@@ -161,6 +161,10 @@ fn coverage_summary(status: &QueryStatus) -> String {
             } else {
                 text.push_str(&captures.to_string());
             }
+            if let Some(warning) = status.handover_warning() {
+                text.push(' ');
+                text.push_str(&warning);
+            }
             text
         }
     }
@@ -180,6 +184,8 @@ fn coverage_to_json(status: &QueryStatus) -> serde_json::Value {
             ..
         } => json!({
             "kind": "collection",
+            "complete": status.is_complete(),
+            "handing_over": status.handing_over(),
             "summary": coverage_summary(status),
             "answered": answered,
             "expected": expected,

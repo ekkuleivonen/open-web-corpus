@@ -262,6 +262,12 @@ impl Replication {
         Ok(())
     }
 
+    pub(super) fn sites_held(&self) -> Option<u64> {
+        self.archive_writer()
+            .ok()
+            .map(|writer| writer.with_store(|store| store.sites_held() as u64))
+    }
+
     fn details(&self, peer: EndpointId, operation: Operation) -> Result<Details, String> {
         let profile = self.dir.join("peer-profile.json");
         let measured = Capacity::measure(&self.dir);
@@ -334,10 +340,7 @@ impl Replication {
                 .collect(),
             logs,
             stored_bytes,
-            sites_held: self
-                .archive_writer()
-                .ok()
-                .map(|writer| writer.with_store(|store| store.sites_held() as u64)),
+            sites_held: self.sites_held(),
         })
     }
 }

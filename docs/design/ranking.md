@@ -158,6 +158,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 - When its contribution or IP country changes, or its browser first renders a page.
 - Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no ranking.
 - When another peer gives it no answer, and when it finds a no-answer note about its own latest report. [No-answer notes](#no-answer-notes) sets this out.
+- When a leaving peer hands over its last site or holds a site again.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
 Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
@@ -289,6 +290,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Connection | Whether the peer mostly reaches its neighbours directly or through a relay. Added 24 December 2026 | It shows how much a network depends on relays. No ranking uses it |
 | Renders pages | Whether the peer’s browser for its release has rendered a real page since the peer started. Added 20 December 2026 | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
 | No-answer notes | Peers that gave this one no answer, each with the number of their latest report. Added 25 December 2026 | The rankings ask those peers last. See [section 2](#no-answer-notes) |
+| Handed over | Only a peer offering no storage can sign `handed_over`. It does so when it holds no more sites, using the same count as `owc fleet remove` | Until then a question can miss pages that only this peer has |
 
 The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not current report fields. Section 6 describes the proposed use of fullness and running hours.
 
@@ -532,6 +534,8 @@ This counts a segment at most once. For a question about everything, if the firs
 - **The asker discards the previous rows on a retry.** For a named site it skips failed holders for this question only. For a question about everything the remaining peers rank again.
 
 Indexers follow the archive as section 15 sets out. An answer covers what the holder’s tables include so far, and says so.
+
+**While a peer is leaving,** a question that reads the collection is incomplete until the peer says it has handed over its last site. This includes named sites, because the asker cannot tell which sites the peer still holds. The leaving peer is outside every ranking and adds nothing to the expected replies. The answer says how many computers are still handing over pages. A removal, an expired report or a new offer of storage also ends the warning.
 
 ### What a tool does
 

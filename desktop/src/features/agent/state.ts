@@ -1080,7 +1080,7 @@ function coverageFromObject(value: unknown): { summary: string | null; uncertain
     const missing = Array.isArray(value.missing_sites) ? value.missing_sites.length : 0;
     return {
       summary,
-      uncertain: missing > 0 || awaiting > 0 || answered < expected,
+      uncertain: value.complete === false || missing > 0 || awaiting > 0 || answered < expected,
     };
   }
   return { summary, uncertain: false };
@@ -1096,6 +1096,7 @@ function visualCoverageInfo(coverage: VisualCoverage | string | undefined): {
   return {
     summary: coverage.summary,
     uncertain:
+      coverage.complete === false ||
       coverage.missing_sites.length > 0 ||
       coverage.awaiting_indexing > 0 ||
       coverage.answered < coverage.expected,

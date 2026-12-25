@@ -40,6 +40,7 @@ export type VisualCoverage =
       ready_captures: number;
       archived_captures: number;
       awaiting_indexing: number;
+      complete?: boolean;
     };
 
 type VisualBase = {
@@ -152,6 +153,7 @@ function parseCoverage(value: unknown): VisualCoverage | string | undefined | nu
       ready_captures: value.ready_captures,
       archived_captures: value.archived_captures,
       awaiting_indexing: value.awaiting_indexing,
+      ...(typeof value.complete === "boolean" ? { complete: value.complete } : {}),
     };
   }
   return null;

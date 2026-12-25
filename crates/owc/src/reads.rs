@@ -32,24 +32,23 @@ fn now_secs() -> u64 {
 }
 
 pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) -> String {
-    let (answered, expected, missing, captures_ready, captures_archived, indexing_uncertain) =
-        match &reply.status {
-            QueryStatus::Local => (0, 0, Vec::new(), 0, 0, false),
-            QueryStatus::Holders {
-                answered,
-                expected,
-                missing,
-                captures,
-                ..
-            } => (
-                *answered,
-                *expected,
-                missing.clone(),
-                captures.ready,
-                captures.archived,
-                answered < expected || captures.ready < captures.archived,
-            ),
-        };
+    let indexing_uncertain = !reply.status.is_complete();
+    let (answered, expected, missing, captures_ready, captures_archived) = match &reply.status {
+        QueryStatus::Local => (0, 0, Vec::new(), 0, 0),
+        QueryStatus::Holders {
+            answered,
+            expected,
+            missing,
+            captures,
+            ..
+        } => (
+            *answered,
+            *expected,
+            missing.clone(),
+            captures.ready,
+            captures.archived,
+        ),
+    };
     let status_text = reply.status.to_string();
     if json_output {
         return json!({
@@ -58,6 +57,8 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
             "results": reply.results,
             "coverage": {
                 "status": status_text,
+                "handingOver": reply.status.handing_over(),
+                "complete": !indexing_uncertain,
                 "answered": answered,
                 "expected": expected,
                 "missing": missing,
@@ -1551,6 +1552,7 @@ mod tests {
 
         let plain = Theme::plain();
         let status = QueryStatus::Holders {
+            handing_over: 2,
             answered: 1,
             expected: 2,
             missing: vec!["other.test".into()],
@@ -1582,6 +1584,8 @@ mod tests {
         assert_eq!(parsed["results"].as_array().unwrap().len(), 1);
         assert_eq!(parsed["results"][0]["title"], "A Light in the Attic");
         assert_eq!(parsed["results"][0]["captures"], 2);
+        assert_eq!(parsed["coverage"]["complete"], false);
+        assert_eq!(parsed["coverage"]["handingOver"], 2);
         assert_eq!(parsed["coverage"]["answered"], 1);
         assert_eq!(parsed["coverage"]["expected"], 2);
         assert_eq!(

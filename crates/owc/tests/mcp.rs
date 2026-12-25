@@ -465,6 +465,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         let _ = write_frame(
                             &mut stream,
                             &Response::answer_done(QueryStatus::Holders {
+                                handing_over: 1,
                                 answered: 1,
                                 expected: 1,
                                 missing: Vec::new(),
@@ -681,6 +682,14 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
     assert!(big_text.len() <= MAX_OUTPUT_BYTES, "len={}", big_text.len());
     assert!(!big_text.contains("secret-holder-peer-id"), "{big_text}");
     let big_json: Value = serde_json::from_str(&big_text).unwrap();
+    assert_eq!(big_json["coverage"]["complete"], false);
+    assert_eq!(big_json["coverage"]["handing_over"], 1);
+    assert!(
+        big_json["coverage"]["summary"]
+            .as_str()
+            .unwrap()
+            .contains("still handing over")
+    );
     assert_eq!(big_json["returned_rows"], 0);
     assert_eq!(big_json["total_rows"], 1);
     assert_eq!(big_json["truncated"], true);

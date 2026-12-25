@@ -17,7 +17,7 @@ use owc::daemon::{DaemonOptions, FleetAutoUpdate, ServeOutcome, serve_with_updat
 use owc::display::{Theme, short_id, write_stderr, write_stdout};
 use owc::format::{
     answer_delimited, answer_json, answer_jsonl, answer_table, crawl_file, crawl_summary,
-    doctor_report, format_client_error, is_complete_status, log_line, parse_crawl_request,
+    doctor_report, format_client_error, log_line, parse_crawl_request,
 };
 use owc::network::{Membership, Network, Protection, SOLO_REFUSAL};
 use owc_control::{
@@ -807,7 +807,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                     answer_delimited(&answer, '\t')
                 }
             };
-            if require_complete && !is_complete_status(&status) {
+            if require_complete && !status.is_complete() {
                 write_stdout(&format!("{output}\n"));
                 return Err(format!("incomplete coverage: {status}"));
             }

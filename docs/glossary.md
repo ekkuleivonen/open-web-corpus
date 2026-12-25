@@ -8,7 +8,7 @@
 
 **Move** — What happens when a computer changes network. It gets a new peer ID, and the captures its fleet fetched are signed again and delivered through the new network’s ranking. Captures other fleets fetched stay in the network it leaves. In the desktop app all your computers move together.
 
-**Leaving peer** — A peer that reports it offers no storage. Every ranking leaves it out. It hands its sites to the current holders, and lets go when they have confirmed every capture. Removing a computer waits for this before resetting it.
+**Leaving peer** — A peer that reports it offers no storage. Every ranking leaves it out. It hands its sites to the current holders, and lets go when they have confirmed every capture. Until it reports that it holds no more sites, answers about the collection may be incomplete. Removing a computer waits for the handover before resetting it.
 
 **Network ID** — The public identifier of one network. It doesn’t grant access to the network.
 

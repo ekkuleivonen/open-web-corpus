@@ -627,7 +627,47 @@ pub enum QueryStatus {
         holders: std::collections::BTreeMap<String, String>,
         #[n(4)]
         expected: u64,
+        #[n(5)]
+        handing_over: u64,
     },
+}
+
+impl QueryStatus {
+    pub fn is_complete(&self) -> bool {
+        match self {
+            Self::Local => true,
+            Self::Holders {
+                answered,
+                expected,
+                missing,
+                captures,
+                handing_over,
+                ..
+            } => {
+                *handing_over == 0
+                    && answered >= expected
+                    && missing.is_empty()
+                    && captures.ready >= captures.archived
+            }
+        }
+    }
+
+    pub fn handing_over(&self) -> u64 {
+        match self {
+            Self::Holders { handing_over, .. } => *handing_over,
+            Self::Local => 0,
+        }
+    }
+
+    pub fn handover_warning(&self) -> Option<String> {
+        match self.handing_over() {
+            0 => None,
+            1 => Some("1 computer is still handing over its pages, so some may be missing.".into()),
+            n => Some(format!(
+                "{n} computers are still handing over their pages, so some may be missing."
+            )),
+        }
+    }
 }
 
 impl fmt::Display for QueryStatus {
@@ -639,6 +679,7 @@ impl fmt::Display for QueryStatus {
                 captures,
                 holders,
                 expected,
+                ..
             } => {
                 write!(f, "{answered} of {expected} peers answered. ")?;
                 if !missing.is_empty() {
@@ -648,6 +689,9 @@ impl fmt::Display for QueryStatus {
                     f.write_str("No captures on the answering holders.")?;
                 } else {
                     captures.fmt(f)?;
+                }
+                if let Some(warning) = self.handover_warning() {
+                    write!(f, " {warning}")?;
                 }
                 for (site, id) in holders {
                     write!(f, " Holder for {site}: {id}.")?;

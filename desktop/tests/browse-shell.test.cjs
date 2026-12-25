@@ -345,7 +345,7 @@ test("history stack supports push, back, forward, replace and forward truncation
 });
 
 test("URL candidate detection and coverage formatting match navigation rules", () => {
-  const { detectUrlCandidate, formatCoverage, isMissingHolderError } = loader({})("@/features/browse/history");
+  const { detectUrlCandidate, formatCoverage, formatSqlCoverage, isMissingHolderError } = loader({})("@/features/browse/history");
 
   assert.equal(detectUrlCandidate("acme.example/terms"), "https://acme.example/terms");
   assert.equal(detectUrlCandidate("https://Acme.Example/path#frag"), "https://acme.example/path");
@@ -360,11 +360,18 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   assert.equal(isMissingHolderError("0 of 1 peers answered; no holder could be read for acme.example"), true);
   assert.equal(isMissingHolderError("peer stopped"), false);
 
+  const warning = "1 computer is still handing over its pages, so some may be missing.";
+  const handingOver = formatSqlCoverage([{
+    coverage: `1 of 1 peers answered. Coverage: 1 of 1 archived capture. ${warning}`,
+    indexingUncertain: true,
+  }]);
+  assert.equal(handingOver.uncertain, true);
+  assert.ok(handingOver.text.includes(warning));
   const partial = formatCoverage({
     mode: "search",
     targetUrl: null,
     results: [],
-    coverage: "2/3 indexers answered",
+    coverage: `2/3 indexers answered. ${warning}`,
     indexingUncertain: true,
     answered: 2,
     expected: 3,
@@ -374,6 +381,7 @@ test("URL candidate detection and coverage formatting match navigation rules", (
     elapsedMs: 12,
   });
   assert.equal(partial.uncertain, true);
+  assert.ok(partial.text.includes(warning));
   assert.match(partial.text, /2\/3 indexers answered.*97 of 100 archived captures.*3 captures awaiting indexing.*Missing sites: news\.example/);
 });
 
