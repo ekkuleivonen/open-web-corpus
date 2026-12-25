@@ -624,3 +624,30 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
     handle.await.unwrap();
     assert_eq!(received, deleted);
 }
+
+#[test]
+fn all_three_warnings_apply_once_to_an_otherwise_complete_answer() {
+    use owc_control::{CaptureCoverage, QueryStatus};
+    let status = QueryStatus::Holders {
+        answered: 1,
+        expected: 1,
+        holders: Default::default(),
+        missing: vec![],
+        captures: CaptureCoverage {
+            ready: 1,
+            archived: 1,
+        },
+        handing_over: 1,
+        unconfirmed_segments: true,
+        damaged: Some("example.com".into()),
+    };
+    assert!(!status.is_complete());
+    let text = status.to_string();
+    for warning in [
+        "still handing over",
+        "didn’t answer",
+        "A file for example.com is damaged",
+    ] {
+        assert_eq!(text.matches(warning).count(), 1, "{text}");
+    }
+}
