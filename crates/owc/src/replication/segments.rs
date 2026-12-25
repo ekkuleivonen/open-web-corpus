@@ -160,15 +160,14 @@ impl Replication {
         board: &super::keep::View,
     ) -> Result<(SegmentRecord, bool)> {
         let own = self.endpoint.id();
-        let (mut whole, mut unknown, mut failed) = (0, 0, 0);
+        let (mut whole, mut unknown, mut failed) = (0, 0, [0; 2]);
         for (group, (ask, unanswered)) in
             board.read_archivers(root(site)?.0).into_iter().enumerate()
         {
-            if group == 0 {
-                failed += unanswered.len();
-            } else if unknown == 0 {
+            if group == 1 && unknown == 0 && failed[0] != 1 {
                 break;
             }
+            failed[group] = unanswered.len();
             for id in ask {
                 let reply = if id == own {
                     self.answer_segments(own, site, Action::Read).await
@@ -180,8 +179,8 @@ impl Replication {
                         return Ok((record, true));
                     }
                     Ok(Reply::Segments(_)) => whole += 1,
-                    Ok(_) => unknown += 1,
-                    Err(_) => failed += usize::from(group == 0),
+                    Ok(_) => unknown += usize::from(group == 0),
+                    Err(_) => failed[group] += 1,
                 }
             }
         }
@@ -190,11 +189,13 @@ impl Replication {
             "no root archiver confirmed the segment count for {site}"
         );
         ensure!(
-            whole > 0 || failed == 0,
+            whole > 0 || failed[0] == 0,
             "some archivers did not answer and the others hold nothing; \
              no holder could be read for {site}"
         );
-        Ok((SegmentRecord::new(1), failed == 0))
+        let [current, displaced] = failed;
+        let confirmed = current <= 1 && (unknown == 0 || displaced == 0);
+        Ok((SegmentRecord::new(1), confirmed))
     }
 
     pub(super) async fn answer_segments(

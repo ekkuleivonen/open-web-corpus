@@ -240,7 +240,7 @@ export type CoverageSummary = {
 };
 
 function coverageWarnings(coverage: string): string | null {
-  const warnings = coverage.match(/\d+ computers? (?:is|are) still handing over [^.]+\.|The number of segments is unconfirmed[^.]*\./g);
+  const warnings = coverage.match(/\d+ computers? (?:is|are) still handing over [^.]+\.|Some computers that keep this site didn’t answer[^.]*\./g);
   return warnings?.join(" ") ?? null;
 }
 

@@ -1501,8 +1501,7 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
 }
 
 #[tokio::test]
-async fn an_unsigned_segment_count_with_a_silent_archiver_leaves_the_answer_incomplete()
--> Result<()> {
+async fn one_silent_archiver_cannot_hide_a_split_but_two_can() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -1514,9 +1513,19 @@ async fn an_unsigned_segment_count_with_a_silent_archiver_leaves_the_answer_inco
     post_to(&b, &a)?;
     a.service
         .no_answer(b.id(), a.service.renewal_number(b.id()));
-    let run = start(&a, "SELECT count(*) FROM captures WHERE site='example.com'").await?;
+    let sql = "SELECT count(*) FROM captures WHERE site='example.com'";
+    let run = start(&a, sql).await?;
+    assert!(run.status.is_complete(), "{}", run.status);
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+    let c = Peer::new(&net, &lookup).await;
+    post_to(&c, &a)?;
+    a.service
+        .no_answer(c.id(), a.service.renewal_number(c.id()));
+    let run = start(&a, sql).await?;
     assert!(!run.status.is_complete(), "{}", run.status);
-    assert!(run.status.to_string().contains("number of segments"));
+    assert!(run.status.to_string().contains(
+        "Some computers that keep this site didn’t answer, so some pages may be missing."
+    ));
     assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
     Ok(())
 }

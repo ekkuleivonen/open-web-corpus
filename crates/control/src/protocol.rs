@@ -671,7 +671,9 @@ impl QueryStatus {
                 ..
             }
         )
-        .then_some("The number of segments is unconfirmed, so some pages may be missing.")
+        .then_some(
+            "Some computers that keep this site didn’t answer, so some pages may be missing.",
+        )
     }
 
     pub fn handover_warning(&self) -> Option<String> {

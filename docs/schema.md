@@ -14,7 +14,7 @@ A stopped peer can still appear on the board until its report expires. Check the
 
 A [leaving peer](glossary.md) is outside the count of expected replies. While it may still hold pages, even a named-site answer is incomplete. `owc sql --json` reports `complete: false` and the number of computers still copying pages in `handingOver`. MCP calls that count `handing_over`.
 
-A named site may have more than one segment. If a root archiver knows it as one segment, no signed count is available and another root archiver did not answer, you can read that segment but the answer is incomplete. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
+A named site may have more than one segment. Without a signed count, a question can read one segment but warn that pages may be missing. This happens if at least two current root archivers did not answer, or if one has nothing yet and a displaced archiver asked in its place did not answer. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
 
 If the board names no holder or no holder answers, the question fails. The asking peer reads its own captures only in ranking order, even on a network of one.
 

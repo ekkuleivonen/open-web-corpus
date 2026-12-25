@@ -377,7 +377,7 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   assert.equal(isMissingHolderError("peer stopped"), false);
 
   const warning = "1 computer is still handing over its pages, so some may be missing.";
-  const segments = "The number of segments is unconfirmed, so some pages may be missing.";
+  const segments = "Some computers that keep this site didn’t answer, so some pages may be missing.";
   const handingOver = formatSqlCoverage([{
     coverage: `1 of 1 peers answered. Coverage: 1 of 1 archived capture. ${segments} ${warning}`,
     indexingUncertain: true,
