@@ -1702,3 +1702,40 @@ async fn one_damaged_checkpoint_survives_restart_and_a_good_copy_replaces_it() -
     assert!(first.doctor().await?.problems.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn an_unanswered_check_restarts_the_minute_before_a_crawl_is_gone() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    let key = "example.com/terms";
+    service.start_following(key, &crawl()).await?;
+    service.crawls.disconnected(key);
+    let board = offers(&[peer.id()]);
+    service.keep.refresh(board.clone());
+    service.follow_crawl(key).await;
+    let state = || service.saved_status(key).unwrap().state;
+    assert_eq!(state(), owc_control::CrawlState::Waiting);
+    let advance = async |seconds| {
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        tokio::time::resume();
+    };
+    advance(59).await;
+    service.keep.refresh(Vec::new());
+    service.follow_crawl(key).await;
+    service.keep.refresh(board);
+    service.follow_crawl(key).await;
+    advance(59).await;
+    service.follow_crawl(key).await;
+    assert_eq!(state(), owc_control::CrawlState::Waiting);
+    advance(2).await;
+    assert_eq!(state(), owc_control::CrawlState::Waiting);
+    service.follow_crawl(key).await;
+    assert_eq!(state(), owc_control::CrawlState::Gone);
+    service
+        .save_dispatch(&service.new_dispatch(crawl()))
+        .await?;
+    service.follow_crawl(key).await;
+    assert_ne!(state(), owc_control::CrawlState::Gone);
+    Ok(())
+}

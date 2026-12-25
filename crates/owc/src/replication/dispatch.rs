@@ -452,7 +452,8 @@ impl Replication {
                 _ => continue,
             };
             if state.end.is_some() || matches!(activity, Activity::Collecting) {
-                return Ok(Some((state, activity)));
+                newest = Some((state, activity));
+                break;
             }
             if newest.as_ref().is_none_or(|(old, previous)| {
                 state.priority(&ranks) > old.priority(&ranks)
@@ -461,11 +462,12 @@ impl Replication {
                 newest = Some((state, activity));
             }
         }
-        ensure!(
-            newest.is_some()
-                || (missing > 0 && missing == ranks.len() && self.keep.dispatchers(site) == ranks),
-            owc_crawl::Waiting::Dispatcher
-        );
+        let board = self.keep.board();
+        let everyone = missing > 0 && missing == ranks.len() && board.dispatchers(site) == ranks;
+        let gone = self
+            .crawls
+            .missing_for_a_minute(site, name, everyone.then_some(board));
+        ensure!(newest.is_some() || gone, owc_crawl::Waiting::Dispatcher);
         Ok(newest)
     }
 

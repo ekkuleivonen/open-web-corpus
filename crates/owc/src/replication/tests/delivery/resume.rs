@@ -1819,7 +1819,7 @@ async fn handover_checks_every_few_seconds_and_passes_on_a_fetch_wait() -> Resul
 }
 
 #[tokio::test]
-async fn handover_ends_when_every_dispatcher_confirms_the_crawl_is_missing() -> Result<()> {
+async fn handover_waits_for_a_minute_of_missing_replies_before_ending() -> Result<()> {
     handover_wait(Handover::Missing).await
 }
 
@@ -1830,6 +1830,11 @@ enum Handover {
 }
 
 async fn handover_wait(case: Handover) -> Result<()> {
+    let seconds = if matches!(case, Handover::Missing) {
+        75
+    } else {
+        12
+    };
     let listening = !matches!(case, Handover::Closed);
     let mut net = Network::new(None).unwrap();
     net.test_settings.site_requests_per_second = 1.try_into()?;
@@ -1873,6 +1878,13 @@ async fn handover_wait(case: Handover) -> Result<()> {
         }
         if matches!(case, Handover::Missing) {
             starter.service.keep.refresh(offers(&[starter.id()]));
+            assert!(timeout(Duration::from_secs(3), &mut run).await.is_err());
+            let key = format!("{SITE}/{name}");
+            let status = starter.service.saved_status(&key)?;
+            assert_eq!(status.reason.as_deref(), Some("waiting for a dispatcher"));
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::time::resume();
             assert_eq!(
                 timeout(Duration::from_secs(5), run)
                     .await?
@@ -1880,7 +1892,6 @@ async fn handover_wait(case: Handover) -> Result<()> {
                     .to_string(),
                 "No computer has this crawl any more."
             );
-            let key = format!("{SITE}/{name}");
             let status = starter.service.saved_status(&key)?;
             assert_eq!(serde_json::to_value(status.state)?, "gone");
             assert!(status.last_known && status.ready_last_known);
@@ -1899,7 +1910,7 @@ async fn handover_wait(case: Handover) -> Result<()> {
         assert_eq!(status.reason.as_deref(), Some("waiting for a fetcher"));
         Ok(())
     };
-    tokio::select! {_=old.service.keep.run(&old.service)=>unreachable!(),result=timeout(Duration::from_secs(12),work)=>result?}
+    tokio::select! {_=old.service.keep.run(&old.service)=>unreachable!(),result=timeout(Duration::from_secs(seconds),work)=>result?}
 }
 
 #[tokio::test]

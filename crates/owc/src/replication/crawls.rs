@@ -54,6 +54,7 @@ struct Entry {
     captures: Captures,
     summary: Summary,
     streaming: bool,
+    missing: Option<(Instant, super::keep::View)>,
     gone: bool,
     last_known: bool,
 }
@@ -217,6 +218,7 @@ impl Crawls {
                         checked: None,
                         waiting: None,
                         streaming: false,
+                        missing: None,
                         gone: false,
                         captures: Captures::new(),
                         last_known: summary.ended.is_none(),
@@ -236,6 +238,30 @@ impl Crawls {
             }),
             size,
         ))
+    }
+
+    pub(super) fn missing_for_a_minute(
+        &self,
+        site: &str,
+        name: &str,
+        board: Option<super::keep::View>,
+    ) -> bool {
+        let mut entries = self.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(&format!("{site}/{name}")) else {
+            return false;
+        };
+        if let Some(board) = board {
+            if let Some((since, previous)) = &entry.missing
+                && previous.dispatchers(site) == board.dispatchers(site)
+            {
+                return since.elapsed() >= Duration::from_secs(60);
+            }
+            entry.missing = Some((Instant::now(), board));
+        } else {
+            entry.missing = None;
+        }
+        entry.gone = false;
+        false
     }
 
     pub(super) fn keys(&self) -> Vec<String> {
@@ -459,6 +485,7 @@ impl Replication {
                     checked: None,
                     waiting: None,
                     streaming: true,
+                    missing: None,
                     gone: false,
                     captures: Captures::new(),
                     last_known: false,

@@ -102,7 +102,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Ready to query** — How many of those captures are in the tables an indexer can answer from. A **last known** count is the most recent one the starting peer could confirm.
 
-**Gone** — The state of a crawl when every dispatcher in the current ranking has answered that it has no copy. The starting peer shows the last known counts.
+**Gone** — The state of a crawl when all dispatchers in the same non-empty ranking have confirmed in checks spanning at least a minute that they have no copy. A missing reply starts the minute again. The starting peer shows the last known counts.
 
 **Status lost** — This computer had to set aside a damaged crawl list and can no longer tell what happened to a crawl. The crawl may still be running.
 
