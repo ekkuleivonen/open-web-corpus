@@ -126,15 +126,23 @@ impl PromptTurn {
             return Ok(trimmed.to_owned());
         }
         if trimmed.is_empty()
-            && self.contexts.len() == 1
-            && let ContextItem::CrawlWakeup {
-                awaiting_indexing,
-                stalled_indexing,
-                ..
-            } = &self.contexts[0]
+            && self
+                .contexts
+                .iter()
+                .all(|item| matches!(item, ContextItem::CrawlWakeup { .. }))
         {
             let envelope = format_context_envelope(&self.contexts);
-            let instruction = if *stalled_indexing && *awaiting_indexing > 0 {
+            let stalled = self.contexts.iter().any(|item| {
+                matches!(
+                    item,
+                    ContextItem::CrawlWakeup {
+                        awaiting_indexing: 1..,
+                        stalled_indexing: true,
+                        ..
+                    }
+                )
+            });
+            let instruction = if stalled {
                 "Indexing has not progressed recently; continue with the ready captures and note what is still awaiting indexing."
             } else {
                 "Continue with the user's request using the newly indexed pages."
@@ -671,6 +679,38 @@ mod tests {
         );
         assert!(
             stalled.ends_with("Indexing has not progressed recently; continue with the ready captures and note what is still awaiting indexing."),
+            "{stalled}"
+        );
+    }
+
+    #[test]
+    fn one_wakeup_reports_every_crawl_and_says_if_any_stalled() {
+        let ended = |crawl_key: &str, awaiting_indexing| ContextItem::CrawlWakeup {
+            crawl_key: crawl_key.into(),
+            outcome: CrawlWakeupOutcome::Finished,
+            captures: 5,
+            redirects: 0,
+            flagged: 0,
+            ready_captures: 5 - awaiting_indexing,
+            awaiting_indexing,
+            moved: None,
+            lost: false,
+            stalled_indexing: awaiting_indexing > 0,
+            partial: false,
+        };
+        let render = |contexts| PromptTurn::new("", contexts).render().unwrap();
+
+        let ready = render(vec![ended("site.one/c1", 0), ended("site.two/c2", 0)]);
+        assert!(ready.contains("Crawl site.one/c1 finished"), "{ready}");
+        assert!(ready.contains("Crawl site.two/c2 finished"), "{ready}");
+        assert!(
+            ready.ends_with("Continue with the user's request using the newly indexed pages."),
+            "{ready}"
+        );
+
+        let stalled = render(vec![ended("site.one/c1", 0), ended("site.two/c2", 2)]);
+        assert!(
+            stalled.ends_with("note what is still awaiting indexing."),
             "{stalled}"
         );
     }

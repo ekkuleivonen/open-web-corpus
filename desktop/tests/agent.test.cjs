@@ -2400,8 +2400,76 @@ test("a crawl the agent saw finished in status does not wake it, and any other f
 
   const crawlCards = ui.getResearch().active.agent.items.filter((item) => item.kind === "crawl-status");
   assert.deepEqual(crawlCards.map((item) => item.state), ["finished", "finished", "finished", "finished"]);
-  const woken = ui.mockAgent.calls.prompt.slice(1).map((call) => call.contexts[0].crawlKey);
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  const woken = ui.mockAgent.calls.prompt[1].contexts.map((context) => context.crawlKey);
   assert.deepEqual(woken.sort(), [keys[2], keys[3]].sort());
+});
+
+test("the agent wakes once, after its last watched crawl ends, and queued messages do not wait for crawls", async (t) => {
+  const keys = ["site.one/first", "site.two/second", "site.three/slow"];
+  const states = Object.fromEntries(keys.map((key) => [key, makeCrawlStatus({ state: "StillCollecting" })]));
+  const finished = makeCrawlStatus({ state: "Finished", captures: 5, ready_captures: 5, awaiting_indexing: 0 });
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    controlImpl: { crawlStatus: async (_scope, key) => states[key] },
+  });
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+
+  const tabId = ui.getResearch().active.id;
+  const textarea = () => document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea(), "Start three crawls");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+  const prompts = ui.mockAgent.calls.prompt;
+  const emit = async (...events) => {
+    await act(async () => {
+      for (const event of events) ui.mockAgent.emit({ sessionId, tabId, event });
+    });
+    await flush();
+  };
+  const finish = async (key) => {
+    states[key] = finished;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    await flush();
+  };
+
+  await emit(
+    ...keys.map((key) => ({
+      type: "toolCallUpdate",
+      id: `crawl-${key}`,
+      name: "mcp__owc__crawl",
+      status: "completed",
+      outputText: JSON.stringify({ state: "accepted", crawl: key }),
+    })),
+  );
+  await finish(keys[0]);
+  await act(async () => {
+    ui.getResearch().enqueueAgentPrompt(tabId, "Meanwhile, count the pages");
+  });
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].prompt, "Meanwhile, count the pages");
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+
+  await finish(keys[1]);
+  assert.equal(prompts.length, 2);
+
+  await finish(keys[2]);
+  assert.equal(prompts.length, 3);
+  assert.deepEqual(prompts[2].contexts.map((context) => context.crawlKey), keys);
+  assert.equal(document.querySelectorAll("[data-crawl-wakeup]").length, 1);
+  assert.match(document.querySelector("[data-crawl-wakeup]").textContent, /3 crawls ended · 15 indexed/);
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 0);
+
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  assert.equal(prompts.length, 3);
 });
 
 test("stalled indexing after end note wakes agent with partial-indexing note", async (t) => {

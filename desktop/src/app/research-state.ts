@@ -21,7 +21,6 @@ import {
   removeAgentContext,
   removeQueuedPrompt,
   settleAgentCrawl,
-  startAgentCrawlWakeupTurn,
   startAgentTurn,
   startQueuedAgentTurn,
   toggleAgentCrawlWatch,
@@ -182,7 +181,7 @@ export type ResearchAction =
   | {
       type: "agent-start-queued-turn";
       id: string;
-      queueId: string;
+      queueIds: string[];
       startingSession: boolean;
     }
   | { type: "agent-cancel-turn"; id: string }
@@ -201,13 +200,6 @@ export type ResearchAction =
   | { type: "agent-visual-resolved"; id: string; itemId: string; summary: VisualResolvedSummary }
   | { type: "agent-toggle-crawl-watch"; id: string; itemId: string }
   | { type: "agent-settle-crawl"; id: string; itemId: string; captured: number; capped: boolean }
-  | {
-      type: "agent-start-crawl-wakeup";
-      id: string;
-      crawlKey: string;
-      summary: string;
-      startingSession: boolean;
-    }
   | {
       type: "agent-enqueue-crawl-wakeup";
       id: string;
@@ -825,7 +817,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
     case "agent-start-queued-turn": {
       return updateResearch(state, action.id, (item) => ({
         ...item,
-        agent: startQueuedAgentTurn(item.agent, action.queueId, action.startingSession),
+        agent: startQueuedAgentTurn(item.agent, action.queueIds, action.startingSession),
       }));
     }
     case "agent-cancel-turn": {
@@ -910,17 +902,6 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       return updateResearch(state, action.id, (item) => ({
         ...item,
         agent: settleAgentCrawl(item.agent, action.itemId, action.captured, action.capped),
-      }));
-    }
-    case "agent-start-crawl-wakeup": {
-      return updateResearch(state, action.id, (item) => ({
-        ...item,
-        agent: startAgentCrawlWakeupTurn(
-          item.agent,
-          action.crawlKey,
-          action.summary,
-          action.startingSession,
-        ),
       }));
     }
     case "agent-enqueue-crawl-wakeup": {

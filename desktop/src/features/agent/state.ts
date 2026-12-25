@@ -4,6 +4,7 @@ import type {
   CrawlWakeupPromptContext,
   HarnessInfo,
 } from "@/features/agent/bridge";
+import { formatCrawlWakeupsSummary } from "@/features/agent/crawl-watch";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
 import type { Value } from "@/lib/control";
 
@@ -140,7 +141,7 @@ export type AgentCrawlStatusItem = {
 export type AgentCrawlWakeupItem = {
   id: string;
   kind: "crawl-wakeup";
-  crawlKey: string;
+  crawlKeys: string[];
   summary: string;
   startedAt?: number;
   endedAt?: number | null;
@@ -769,52 +770,36 @@ export function enqueueAgentCrawlWakeup(
   };
 }
 
-export function startAgentCrawlWakeupTurn(
-  tab: AgentTab,
-  crawlKey: string,
-  summary: string,
-  startingSession: boolean,
-  now = Date.now(),
-): AgentTab {
-  const seq = tab.nextItemSeq;
-  const wakeupItem: AgentCrawlWakeupItem = {
-    id: `agent-wakeup-${tab.id}-${seq}`,
-    kind: "crawl-wakeup",
-    crawlKey,
-    summary,
-    startedAt: now,
-    endedAt: null,
-  };
-  return {
-    ...tab,
-    fromStartPage: false,
-    sessionStatus: startingSession ? "starting" : "streaming",
-    statusMessage: startingSession ? "Starting AI harness…" : null,
-    items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), wakeupItem],
-    lastSubmittedDraft: null,
-    bannerError: null,
-    activeTurnStartedAt: now,
-    turnHadOutput: false,
-    lastTurnOutcome: null,
-    nextItemSeq: seq + 1,
-  };
+export function nextQueuedTurn(tab: AgentTab): AgentQueuedPrompt[] {
+  if (tab.sessionStatus !== "ready") return [];
+  const crawlsRunning = hasWatchedCrawl(tab);
+  const next = tab.queuedPrompts.find((entry) =>
+    entry.crawlWakeup ? !crawlsRunning : tab.lastTurnOutcome === "completed",
+  );
+  if (!next) return [];
+  return next.crawlWakeup ? tab.queuedPrompts.filter((entry) => entry.crawlWakeup) : [next];
 }
 
 export function startQueuedAgentTurn(
   tab: AgentTab,
-  queueId: string,
+  queueIds: readonly string[],
   startingSession: boolean,
   now = Date.now(),
 ): AgentTab {
-  const entry = tab.queuedPrompts.find((item) => item.id === queueId);
+  const entries = tab.queuedPrompts.filter((item) => queueIds.includes(item.id));
+  const entry = entries[0];
   if (!entry) return tab;
+  const wakeups = entries.flatMap((item) => item.crawlWakeup ?? []);
   const seq = tab.nextItemSeq;
   const turnItem: AgentUserItem | AgentCrawlWakeupItem = entry.crawlWakeup
     ? {
         id: `agent-wakeup-${tab.id}-${seq}`,
         kind: "crawl-wakeup",
-        crawlKey: entry.crawlWakeup.crawlKey,
-        summary: entry.crawlWakeup.summary,
+        crawlKeys: wakeups.map((wakeup) => wakeup.crawlKey),
+        summary:
+          wakeups.length === 1
+            ? entry.crawlWakeup.summary
+            : formatCrawlWakeupsSummary(wakeups.map((wakeup) => wakeup.context)),
         startedAt: now,
         endedAt: null,
       }
@@ -832,7 +817,7 @@ export function startQueuedAgentTurn(
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
     items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), turnItem],
-    queuedPrompts: tab.queuedPrompts.filter((item) => item.id !== queueId),
+    queuedPrompts: tab.queuedPrompts.filter((item) => !queueIds.includes(item.id)),
     lastSubmittedDraft: entry.crawlWakeup ? null : { text: entry.text, contexts: [...entry.contexts] },
     bannerError: null,
     activeTurnStartedAt: now,
