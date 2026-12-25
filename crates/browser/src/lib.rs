@@ -556,6 +556,7 @@ fn launch_config(
         .launch_timeout(timeout)
         .arg(format!("--proxy-server=http://{proxy_addr}"))
         .arg("--proxy-bypass-list=<-loopback>")
+        .arg(("force-gpu-mem-available-mb", "64"))
         .arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
     if no_sandbox {
         config = config.no_sandbox();
@@ -913,6 +914,33 @@ fn blank(png: &[u8]) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_browser_receives_the_drawing_memory_limit() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir()?;
+        let executable = folder.path().join(EXECUTABLE);
+        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\" >&2\n")?;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))?;
+        let config = launch_config(
+            folder.path(),
+            folder.path(),
+            "127.0.0.1:1234".parse()?,
+            (1280, 800),
+            PAGE_TIMEOUT,
+            false,
+        )?;
+        let output = config.launch()?.into_inner().wait_with_output().await?;
+        assert!(output.status.success());
+        let args = String::from_utf8(output.stderr)?;
+        assert!(
+            args.lines()
+                .any(|arg| arg == "--force-gpu-mem-available-mb=64"),
+            "{args}"
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_profile_argument_is_found_whole_in_either_form_of_a_command_line() {

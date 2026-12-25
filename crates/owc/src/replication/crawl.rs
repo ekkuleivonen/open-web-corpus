@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 
 use super::Replication;
 
-pub(super) const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
+pub(super) const FETCH_MEMORY: u64 = 768 << 20;
 
 pub(super) trait Helper: Send + Sync {
     fn fetch_timeout(&self) -> std::time::Duration;
@@ -132,8 +132,12 @@ mod tests {
         assert_eq!(fetch_concurrency(&contribution(None, Some(4 << 30))), 0);
         assert_eq!(fetch_concurrency(&contribution(Some(0), Some(4 << 30))), 0);
         assert_eq!(
-            fetch_concurrency(&contribution(Some(2000), Some(FETCH_MEMORY - 1))),
+            fetch_concurrency(&contribution(Some(2000), Some((768 << 20) - 1))),
             0
+        );
+        assert_eq!(
+            fetch_concurrency(&contribution(Some(2000), Some(768 << 20))),
+            1
         );
         assert_eq!(
             fetch_concurrency(&contribution(Some(500), Some(2 << 30))),
@@ -145,7 +149,7 @@ mod tests {
         );
         assert_eq!(
             fetch_concurrency(&contribution(Some(8000), Some(4 << 30))),
-            3
+            5
         );
         assert_eq!(
             fetch_concurrency(&contribution(Some(64_000), Some(128 << 30))),

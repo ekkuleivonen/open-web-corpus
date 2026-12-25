@@ -1352,7 +1352,7 @@ async fn equal_copies_prefer_a_waiting_dispatcher_and_losing_contact_clears_its_
     b.service.dispatch.activity.lock().unwrap().insert(
         (SITE.into(), NAME.into()),
         crate::replication::dispatch::Activity::Waiting(owc_crawl::Waiting::Memory {
-            needed: 1152 << 20,
+            needed: 768 << 20,
             available: 512 << 20,
         }),
     );
@@ -1363,7 +1363,7 @@ async fn equal_copies_prefer_a_waiting_dispatcher_and_losing_contact_clears_its_
     let status = c.service.crawls.saved_status(key)?;
     assert_eq!(
         status.reason.as_deref(),
-        Some("waiting for memory (1152 MiB needed, 512 MiB available to fetch)")
+        Some("waiting for memory (768 MiB needed, 512 MiB available to fetch)")
     );
     c.service.keep.refresh(Vec::new());
     c.service.follow_crawl(key).await;
