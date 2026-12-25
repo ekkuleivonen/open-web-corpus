@@ -6,7 +6,11 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream};
 use owc_control::{CrawlState, CrawlStatus};
-use owc_crawl::{Report, frontier::Tally, work::CaptureReport};
+use owc_crawl::{
+    Report,
+    frontier::{MAX_REDIRECTS, Tally},
+    work::CaptureReport,
+};
 use owc_ranking::{place_of_address, segment_key, segment_of_place};
 use owc_store::SavedCrawl;
 use serde::{Deserialize, Serialize};
@@ -62,20 +66,47 @@ impl Summary {
         }
     }
 
+    fn reserved_bytes(&self) -> Result<usize> {
+        if self.complete() {
+            return Ok(serde_json::to_vec(self)?.len());
+        }
+        let mut largest = self.clone();
+        if self.ended.is_none() {
+            let most = self
+                .crawl
+                .limit
+                .saturating_mul(u64::from(MAX_REDIRECTS) + 1);
+            largest.tally.captured = most;
+            largest.tally.matched = most;
+            largest.tally.redirects = most;
+            largest.tally.flagged = most;
+            largest.tally.lost = false;
+            largest.tally.capped = false;
+            largest.updated = i64::MIN;
+            largest.ended = Some(i64::MIN);
+        }
+        largest.ready = largest.ready.max(largest.tally.captured);
+        largest.ready_last_known = false;
+        Ok(serde_json::to_vec(&largest)?.len())
+    }
+
     fn complete(&self) -> bool {
         self.ended.is_some() && !self.ready_last_known && self.ready == self.tally.captured
     }
 }
 
 fn make_room(list: &mut Vec<Summary>) -> Result<Vec<String>> {
-    let mut bytes = serde_json::to_vec(&list)?.len();
+    let mut bytes = 1;
+    for summary in list.iter() {
+        bytes += summary.reserved_bytes()? + 1;
+    }
     let mut removed = Vec::new();
     while list.len() > 1024 || bytes > MAX_METADATA {
         let (index, _) = list.iter().enumerate().filter(|(_,s)|s.complete())
             .min_by_key(|(_,s)|s.crawl.began)
             .context("Crawl list full. Wait until a crawl finishes and all its captures are ready to query.")?;
         let old = list.swap_remove(index);
-        bytes -= serde_json::to_vec(&old)?.len() + 1;
+        bytes -= old.reserved_bytes()? + 1;
         removed.push(format!("{}/{}", old.crawl.site()?, old.crawl.name));
     }
     Ok(removed)

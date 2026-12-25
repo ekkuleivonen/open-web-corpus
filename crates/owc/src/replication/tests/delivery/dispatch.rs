@@ -1247,3 +1247,37 @@ async fn equal_copies_prefer_a_waiting_dispatcher_and_losing_contact_clears_its_
     assert!(status.last_known && status.ready_last_known);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_crawl_list_reservation_allows_another_count_to_grow_a_digit() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let current = SavedCrawl {
+        began: 1_000_000,
+        limit: 10,
+        ..crawl()
+    };
+    let key = "example.com/terms";
+    let service = &a.service;
+    service.start_following(key, &current).await?;
+    for i in 0..9 {
+        service.crawls.page(key, &page(TERMS, [i; 32]));
+    }
+    let mut next = SavedCrawl {
+        name: "books".into(),
+        ..current
+    };
+    let size = fs::metadata(a.dir.path().join("crawls.json"))?.len() as usize;
+    let room = protocol::MAX_METADATA - (size * 2 - 1);
+    next.pattern.push_str(&"x".repeat(room));
+    let new_key = "example.com/books";
+    assert!(service.crawls.reserve_place(new_key, &next).is_err());
+    next.pattern.truncate(next.pattern.len() - 256);
+    service.crawls.reserve_place(new_key, &next)?;
+    service.crawls.page(key, &page(TERMS, [9; 32]));
+    service.start_following(new_key, &next).await?;
+    let saved: Vec<serde_json::Value> = disk::read(&a.dir.path().join("crawls.json"))?;
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().any(|s| s["tally"]["captured"] == 10));
+    Ok(())
+}
