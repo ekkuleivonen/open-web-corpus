@@ -84,6 +84,7 @@ impl From<Tally> for Report {
 pub enum Waiting {
     Dispatcher,
     Fetcher,
+    DamagedFile,
     Memory { needed: u64, available: u64 },
 }
 
@@ -92,6 +93,9 @@ impl std::fmt::Display for Waiting {
         match self {
             Self::Dispatcher => f.write_str("waiting for a dispatcher"),
             Self::Fetcher => f.write_str("waiting for a fetcher"),
+            Self::DamagedFile => f.write_str(
+                "waiting for an archiver because a local file is damaged (see owc status)",
+            ),
             Self::Memory { needed, available } => write!(
                 f,
                 "waiting for memory ({} MiB needed, {} MiB available to fetch)",

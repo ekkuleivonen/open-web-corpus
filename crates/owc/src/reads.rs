@@ -499,6 +499,9 @@ fn describe_status(
         ),
         format!("  Active crawls: {}", info.active_crawls),
     ]);
+    for (site, file) in &info.damaged_files {
+        peer_lines.push(theme.warn(format!("  Damaged file for {site}: {file}")));
+    }
     let peer_section = peer_lines.join("\n");
 
     let mut contribution_lines = vec![
@@ -858,6 +861,7 @@ pub async fn status(
         "fleetIds": status.as_ref().map(|s| &s.fleet_ids),
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
+        "damagedFiles": status.as_ref().map(|s| &s.damaged_files),
         "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
         "protection": protection,
@@ -1210,6 +1214,7 @@ mod tests {
             }),
             solo: Some(false),
             moving: None,
+            damaged_files: vec![],
             connections,
         }
     }

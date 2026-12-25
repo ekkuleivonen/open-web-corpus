@@ -80,10 +80,17 @@ impl Replication {
         'route: for _ in 0..=8 {
             let segment = segment_of_address(&capture.record().url, count);
             let key = segment_key(&site, segment);
-            for id in self
+            let archivers = self
                 .keep
-                .ask_first(owc_ranking::Job::Archive, key.as_bytes())
+                .ask_first(owc_ranking::Job::Archive, key.as_bytes());
+            if archivers == [self.endpoint.id()]
+                && self
+                    .archive_writer()?
+                    .with_store(|s| s.paused(&key).is_some())
             {
+                return Err(owc_crawl::Waiting::DamagedFile.into());
+            }
+            for id in archivers {
                 match self.send_capture(id, capture, count).await {
                     Ok(Receipt::Saved(copies)) => return Ok((id, count, copies)),
                     Ok(Receipt::WrongSegment(actual))

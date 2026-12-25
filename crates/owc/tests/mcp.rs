@@ -556,6 +556,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             software_version: None,
                             solo: None,
                             moving: None,
+                            damaged_files: vec![],
                             connections: Default::default(),
                         }),
                     )

@@ -164,6 +164,9 @@ pub struct StatusInfo {
     #[n(19)]
     #[cbor(default)]
     pub connections: std::collections::BTreeMap<String, crate::reports::Connection>,
+    #[n(20)]
+    #[cbor(default)]
+    pub damaged_files: Vec<(String, String)>,
 }
 
 impl StatusInfo {

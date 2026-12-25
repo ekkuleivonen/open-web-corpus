@@ -1725,3 +1725,55 @@ async fn handover_wait(listening: bool) -> Result<()> {
     };
     tokio::select! {_=old.service.keep.run(&old.service)=>unreachable!(),result=timeout(Duration::from_secs(12),work)=>result?}
 }
+
+#[tokio::test]
+async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peer = Peer::new(&net, &lookup).await;
+    let other = Peer::new(&net, &lookup).await;
+    let server = TestServer::start().await;
+    let file = {
+        let mut store = Store::open(peer.dir.path())?;
+        store.record_response(
+            &Segment::from_key(SITE),
+            CaptureRecord::new("http://resume.test/old", 1, "old"),
+            None,
+            None,
+        )?;
+        let id = store.open_chunk(SITE).unwrap().id;
+        peer.dir.path().join(format!("archive/open-{id}.warc.gz"))
+    };
+    let mut damaged = fs::read(&file)?;
+    let at = damaged.len() / 2;
+    damaged[at] ^= 1;
+    fs::write(&file, &damaged)?;
+    let store = peer.attach()?;
+    let _other = other.attach()?;
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let error = peer
+            .service
+            .register(&request(&server)?, tx)
+            .await
+            .unwrap_err();
+        let key = format!("{SITE}/{}", saved_name(&mut rx, SITE).await?);
+        assert!(error.to_string().contains("damaged"), "{error:#}");
+        assert_eq!(
+            peer.service.crawl_status(&key).await?.reason,
+            Some(error.to_string())
+        );
+        for p in [&peer, &other] {
+            p.service.keep.refresh(offers(&[peer.id(), other.id()]));
+        }
+        assert_eq!(peer.service.keep.archivers(SITE)[0], peer.id());
+        let capture = prepare_capture(&store, "http://resume.test/new", 2);
+        let (holder, ..) = peer.service.deliver_capture(&capture).await?;
+        assert_eq!(holder, other.id());
+        assert_eq!(fs::read(file)?, damaged);
+        anyhow::Ok(())
+    };
+    tokio::select! { _=peer.service.run()=>unreachable!(), _=other.service.run()=>unreachable!(), r=timeout(Duration::from_secs(15),work)=>r? }
+}

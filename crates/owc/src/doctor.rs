@@ -29,6 +29,13 @@ pub(crate) async fn examine(
                 next: crate::replication::health::KEEP.into(),
             });
         }
+        for (site, file) in store.with_store(|s| s.damaged_files()) {
+            problems.push(Problem {
+                what: format!("damaged file for {site}"),
+                detail: file,
+                next: crate::replication::health::KEEP.into(),
+            });
+        }
         files.check_segment_files(&mut problems);
         let captures = captures(&store, &mut problems);
         let sql_segments = {

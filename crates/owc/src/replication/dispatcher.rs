@@ -1085,8 +1085,11 @@ impl Replication {
                             error = format!("{e:#}"),
                             "a loan failed"
                         );
-                        last = e;
                         slot.lost();
+                        if e.is::<Waiting>() {
+                            return Err(e);
+                        }
+                        last = e;
                         failed_peers.insert(id);
                         job.attempt += 1;
                         if job.attempt >= MAX_ATTEMPTS {

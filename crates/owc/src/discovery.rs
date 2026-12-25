@@ -279,6 +279,7 @@ impl Discovery {
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
             moving: self.moving.lock().unwrap().clone(),
+            damaged_files: vec![],
             connections: BTreeMap::new(),
         }
     }

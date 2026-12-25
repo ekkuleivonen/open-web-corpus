@@ -519,6 +519,7 @@ mod tests {
             neighbours: Default::default(),
             solo: None,
             moving: None,
+            damaged_files: vec![],
             connections: Default::default(),
         })
     }
