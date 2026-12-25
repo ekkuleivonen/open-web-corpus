@@ -13,6 +13,8 @@ use tokio::{
     time::timeout,
 };
 
+const DAMAGED: u8 = u8::MAX;
+
 struct Snapshot {
     _connection: iroh_util::connection_pool::ConnectionRef,
     stream: RecvStream,
@@ -100,24 +102,29 @@ impl Replication {
                 ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
                 ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
                 let path = store::path(&self.dir, &site, &name);
-                ensure!(!self.dispatch.damaged(&path), "damaged crawl checkpoint");
-                match File::open(path).await {
-                    Ok(file) => {
-                        #[cfg(test)]
-                        {
-                            self.reached_gate.notify_one();
-                            drop(self.reply_gate.lock().await);
+                if self.dispatch.damaged(&path) {
+                    tx.write_u8(DAMAGED).await?;
+                    tx.finish()?;
+                } else {
+                    match File::open(path).await {
+                        Ok(file) => {
+                            #[cfg(test)]
+                            {
+                                self.reached_gate.notify_one();
+                                drop(self.reply_gate.lock().await);
+                            }
+                            let bytes = serde_json::to_vec(&self.dispatch.activity((site, name)))?;
+                            ensure!(bytes.len() < usize::from(DAMAGED));
+                            tx.write_u8(bytes.len().try_into()?).await?;
+                            tx.write_all(&bytes).await?;
+                            timeout(TRANSFER, send_file(tx, file)).await??;
                         }
-                        let bytes = serde_json::to_vec(&self.dispatch.activity((site, name)))?;
-                        tx.write_u8(bytes.len().try_into()?).await?;
-                        tx.write_all(&bytes).await?;
-                        timeout(TRANSFER, send_file(tx, file)).await??;
+                        Err(e) if e.kind() == ErrorKind::NotFound => {
+                            tx.write_u8(0).await?;
+                            tx.finish()?;
+                        }
+                        Err(e) => return Err(e.into()),
                     }
-                    Err(e) if e.kind() == ErrorKind::NotFound => {
-                        tx.write_u8(0).await?;
-                        tx.finish()?;
-                    }
-                    Err(e) => return Err(e.into()),
                 }
             }
         }
@@ -177,6 +184,7 @@ impl Replication {
             let length = self
                 .wait_for_answer(&connection, &tx, HANDSHAKE, rx.read_u8())
                 .await??;
+            ensure!(length != DAMAGED, super::DamagedCheckpoint);
             if length == 0 {
                 ensure!(rx.read_to_end(0).await?.is_empty());
                 return Ok(None);

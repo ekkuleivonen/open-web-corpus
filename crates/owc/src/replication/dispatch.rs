@@ -41,6 +41,17 @@ impl Activity {
 }
 
 #[derive(Debug)]
+struct DamagedCheckpoint;
+
+impl std::fmt::Display for DamagedCheckpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("damaged crawl checkpoint")
+    }
+}
+
+impl std::error::Error for DamagedCheckpoint {}
+
+#[derive(Debug)]
 pub(super) struct RankingChanged;
 
 impl std::fmt::Display for RankingChanged {
@@ -468,7 +479,7 @@ impl Replication {
             let state = self.local_dispatch(site, name).await?;
             ensure!(
                 state.is_some() || !self.dispatch.damaged(&store::path(&self.dir, site, name)),
-                "damaged crawl checkpoint"
+                DamagedCheckpoint
             );
             return Ok(
                 state.map(|state| (state, self.dispatch.activity((site.into(), name.into()))))
@@ -482,14 +493,19 @@ impl Replication {
         let mut found: Option<Crawl> = None;
         let mut answered = 0;
         for id in order {
-            let reply = self.fetch_dispatch(id, site, name).await;
-            if let Err(error) = &reply
-                && error.is::<super::protocol::NoAnswer>()
-            {
-                continue;
-            }
+            let reply = match self.fetch_dispatch(id, site, name).await {
+                Err(error)
+                    if error.is::<super::protocol::NoAnswer>()
+                        || error.is::<DamagedCheckpoint>() =>
+                {
+                    continue;
+                }
+                Err(_) => self.fetch_dispatch(id, site, name).await,
+                reply => reply,
+            };
+            let Ok(reply) = reply else { continue };
             answered += 1;
-            if let Some((state, _)) = reply? {
+            if let Some((state, _)) = reply {
                 if let Some(old) = &found {
                     ensure!(
                         old.crawl == state.crawl

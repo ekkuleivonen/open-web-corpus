@@ -598,21 +598,23 @@ impl Replication {
                     continue;
                 }
                 Err(PoolConnectError::ConnectError { source, .. })
-                    if !searched
-                        && matches!(
-                            source.as_ref(),
-                            ConnectError::Connect {
-                                source: ConnectWithOptsError::NoAddress { .. },
-                                ..
-                            }
-                        ) =>
+                    if matches!(
+                        source.as_ref(),
+                        ConnectError::Connect {
+                            source: ConnectWithOptsError::NoAddress { .. },
+                            ..
+                        }
+                    ) =>
                 {
-                    searched = true;
-                    let Some(addr) = timeout_at(deadline, self.holder_address(id)).await? else {
-                        return Err(anyhow::anyhow!(source));
-                    };
-                    self.requests.hint(addr);
-                    continue;
+                    if !searched
+                        && let Ok(Some(addr)) = timeout_at(deadline, self.holder_address(id)).await
+                    {
+                        searched = true;
+                        self.requests.hint(addr);
+                        continue;
+                    }
+                    self.no_answer(id, counter);
+                    return Err(anyhow::anyhow!(source).context(NoAnswer));
                 }
                 result => result?,
             };

@@ -850,8 +850,12 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
     assert_eq!(here(&b).await?, None);
     assert!(b.service.pass_dispatch(SITE, &file, c.id()).await.is_err());
     assert_eq!(here(&c).await?, None);
-    assert!(c.service.dispatch_status(SITE, NAME).await.is_err());
-    assert!(b.service.dispatch_status(SITE, NAME).await.is_err());
+    for peer in [&b, &c] {
+        assert_eq!(
+            peer.service.dispatch_status(SITE, NAME).await?,
+            here(&a).await?
+        );
+    }
     let readable = c
         .service
         .first_dispatch(SITE, NAME, |_| true)
@@ -1485,11 +1489,25 @@ async fn a_failed_read_must_not_hide_a_newer_checkpoint_at_takeover() -> Result<
         .next()
         .unwrap()?
         .path();
-    let saved = fs::read(&path)?;
+    let saved = second.dir.path().join("readable");
+    fs::rename(&path, &saved)?;
     fs::write(&path, b"{")?;
-    assert!(resume(&first).await.is_err());
-    fs::write(path, saved)?;
-    assert_eq!(resume(&first).await?, Some(latest));
+    assert_eq!(
+        first.service.dispatch_status(SITE, NAME).await?,
+        here(&first).await?
+    );
+    second.service.reached_gate.notified().await;
+    let gate = second.service.reply_gate.lock().await;
+    let takeover = resume(&first);
+    tokio::pin!(takeover);
+    tokio::select! {
+        result = &mut takeover => panic!("early takeover: {result:?}"),
+        ready = timeout(protocol::HANDSHAKE, second.service.reached_gate.notified()) => ready?,
+    }
+    fs::remove_file(&path)?;
+    fs::rename(saved, path)?;
+    drop(gate);
+    assert_eq!(takeover.await?, Some(latest));
     Ok(())
 }
 
@@ -1504,12 +1522,13 @@ async fn a_silent_dispatcher_does_not_stop_takeover() -> Result<()> {
             break id;
         }
     };
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
-    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
     let saved = peer
         .service
         .save_dispatch(&peer.service.new_dispatch(crawl()))
         .await?;
+    assert_eq!(resume(&peer).await?, Some(saved.clone()));
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
     assert_eq!(
         timeout(protocol::HANDSHAKE * 2, resume(&peer)).await??,
         Some(saved)
