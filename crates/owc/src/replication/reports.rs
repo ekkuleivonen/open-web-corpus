@@ -1236,16 +1236,21 @@ impl Discovery {
         let mut totals = usage::Totals::default();
         let mut sample = 0;
         let mut clock = (replication.report_time().seconds, Instant::now());
+        let mut check_data = tokio::time::Instant::now();
+        let mut holds = None;
         loop {
             let at = replication.report_time().seconds;
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
-            let peer = replication.clone();
-            let holds = tokio::task::spawn_blocking(move || peer.holds_data())
-                .await
-                .ok()
-                .flatten();
+            if tokio::time::Instant::now() >= check_data {
+                let peer = replication.clone();
+                holds = tokio::task::spawn_blocking(move || peer.holds_data())
+                    .await
+                    .ok()
+                    .flatten();
+                check_data = tokio::time::Instant::now() + Duration::from_secs(1);
+            }
             let (published, due, same_offer, renewal) = {
                 let mut reports = replication.peer_reports.lock().unwrap();
                 let own = reports.latest.get(&replication.endpoint.id());
@@ -1313,7 +1318,7 @@ impl Discovery {
                 replication.compare_board_now.notify_one();
             }
             tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(1)) => (),
+                _ = tokio::time::sleep_until(check_data) => (),
                 _ = replication.report_changed.notified() => (),
             }
         }

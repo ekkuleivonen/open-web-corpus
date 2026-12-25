@@ -2238,8 +2238,11 @@ async fn the_first_and_last_archive_and_tables_change_the_report() -> Result<()>
             |error| panic!("{error}"),
         );
         wait(|| holds("yes", "yes")).await;
+        let posted = Instant::now();
         store.with_store(|s| s.retain_index(site, &s.sealed_chunks(site)?))?;
+        service.report_changed.notify_one();
         wait(|| holds("no", "yes")).await;
+        assert!(posted.elapsed() >= Duration::from_millis(500));
         store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
         wait(|| holds("no", "no")).await;
         Ok(())
