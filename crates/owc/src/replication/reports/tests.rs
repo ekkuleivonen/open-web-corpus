@@ -2705,3 +2705,43 @@ async fn a_peer_forgets_old_segments_once_its_clock_is_checked_without_a_report(
         result = tokio::time::timeout(Duration::from_secs(30), changes) => result?,
     }
 }
+
+#[tokio::test]
+async fn a_segment_that_cannot_be_read_counts_as_last_known_beside_the_rest() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let sites = ["missing.com", "damaged.com", "fine.com"];
+    for site in sites {
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new(&format!("https://{site}/"), 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])?;
+            s.seal_site(site)
+        })?;
+    }
+    let whole = service.archive_sketch().unwrap();
+    let file = |site| Ok::<_, anyhow::Error>(store.with_store(|s| s.sealed_files(site))?.remove(0));
+    std::fs::remove_file(file("missing.com")?)?;
+    let damaged = file("damaged.com")?;
+    let bytes = std::fs::read(&damaged)?;
+    std::fs::write(&damaged, [&[bytes[0] ^ 1], &bytes[1..]].concat())?;
+    let stamp = owc_store::Stamp::read(&damaged)?;
+    store.with_store(|s| s.report_damage(&damaged, stamp));
+    assert!(store.with_store(|s| s.damaged("damaged.com")));
+    assert_eq!(service.archive_sketch().unwrap(), whole);
+
+    std::fs::remove_file(dir.path().join(HELD))?;
+    *service.held.lock().unwrap() = None;
+    let mut fine = Box::new([0; owc_ranking::PLACES]);
+    let bytes = store.with_store(|s| s.archive_bytes("fine.com"))?;
+    owc_ranking::add_segment(&mut fine, "fine.com", bytes);
+    assert_eq!(service.archive_sketch().unwrap(), fine);
+    Ok(())
+}

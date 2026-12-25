@@ -679,25 +679,33 @@ impl Replication {
 
     fn archive_sketch(&self) -> Option<Box<Sketch>> {
         let writer = self.archive_writer().ok()?;
-        let mut now = BTreeMap::new();
-        for segment in writer.with_store(|s| s.segments()) {
-            let bytes = writer.with_store(|s| s.archive_bytes(&segment.site)).ok()?;
-            if bytes > 0 {
-                now.insert(segment.site, bytes);
-            }
-        }
         let path = self.dir.join(HELD);
         let mut held = self.held.lock().unwrap();
         let held = held.get_or_insert_with(|| {
-            let ((now, let_go), _) =
-                disk::read_list(&path, |bytes| Ok(serde_json::from_slice(bytes)?)).unwrap_or_else(
-                    |error| {
-                        tracing::warn!(%error, "cannot read which segments this peer held");
-                        Default::default()
-                    },
-                );
+            let decode = |bytes: &[u8]| Ok(serde_json::from_slice(bytes)?);
+            let ((now, let_go), _) = disk::read_list(&path, decode).unwrap_or_else(|error| {
+                tracing::warn!(%error, "cannot read which segments this peer held");
+                Default::default()
+            });
             Held { now, let_go }
         });
+        let mut now = BTreeMap::new();
+        for segment in writer.with_store(|s| s.segments()) {
+            let site = segment.site;
+            let known = held.now.get(&site).copied();
+            let (read, damaged) = writer.with_store(|s| {
+                let read = s.archive_bytes(&site).ok();
+                (read, s.damaged(&site) && !s.transient(&site))
+            });
+            let bytes = if damaged {
+                known.or(read)
+            } else {
+                read.or(known)
+            };
+            if let Some(bytes @ 1..) = bytes {
+                now.insert(site, bytes);
+            }
+        }
         let time = self.report_time();
         let forget_after = time.confirmed.then(|| self.stay_up());
         held.update(now, time.seconds, forget_after);
