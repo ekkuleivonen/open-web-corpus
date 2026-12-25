@@ -530,3 +530,21 @@ async fn queuing_to_open_a_checkpoint_transfer_is_not_a_silent_dispatcher() -> R
     drop(gate);
     Ok(())
 }
+
+#[tokio::test]
+async fn two_checkpoint_streams_share_the_wait_for_a_silent_dispatcher() -> Result<()> {
+    let a = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let silent = SecretKey::generate().public();
+    a.service.keep.refresh(offers(&[silent]));
+    a.service
+        .requests
+        .hint(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let read = || a.service.first_dispatch("example.com", "terms", |_| true);
+    let both = async {
+        let (first, second) = tokio::join!(read(), read());
+        assert!(first.is_err() && second.is_err());
+    };
+    timeout(protocol::HANDSHAKE + Duration::from_secs(2), both).await?;
+    Ok(())
+}

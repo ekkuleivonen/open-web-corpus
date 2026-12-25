@@ -128,6 +128,7 @@ pub(super) fn blocking<T: Send + 'static>(
 #[derive(Clone, Copy, Ord, PartialOrd, Eq, PartialEq)]
 pub(super) enum Place {
     Opening,
+    Checkpoint,
     Crawl,
     Link,
     Borrow,
@@ -266,6 +267,7 @@ impl Requests {
             entry.upgrade().unwrap_or_else(|| {
                 let count = match kind {
                     Place::Opening | Place::Handover => 1,
+                    Place::Checkpoint => 2,
                     Place::Borrow => routes::CONTACTS,
                     Place::Crawl | Place::Link | Place::Offer => routes::FANOUT,
                 };
@@ -280,8 +282,9 @@ impl Requests {
     async fn opening(
         &self,
         id: EndpointId,
+        kind: Place,
     ) -> (OwnedSemaphorePermit, tokio::sync::SemaphorePermit<'_>) {
-        let peer = self.place(id, Place::Opening).await;
+        let peer = self.place(id, kind).await;
         (peer, self.openings.acquire().await.unwrap())
     }
 
@@ -553,12 +556,20 @@ impl Replication {
         &self,
         peer: EndpointAddr,
     ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
+        self.open_frontier(peer, Place::Opening).await
+    }
+
+    pub(super) async fn open_frontier(
+        &self,
+        peer: EndpointAddr,
+        kind: Place,
+    ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
         let id = peer.id;
         self.requests.hint(peer);
         let mut backoff = Duration::from_millis(5);
         let mut searched = false;
         loop {
-            let opening = self.requests.opening(id).await;
+            let opening = self.requests.opening(id, kind).await;
             ensure!(!self.fleets.removed(id), "unavailable frontier peer");
             let deadline = Instant::now() + HANDSHAKE;
             let counter = self.renewal_number(id);
@@ -654,7 +665,7 @@ impl Replication {
             request,
             Session::Feed | Session::Follow(..) | Session::Split(_)
         ) {
-            Some(self.requests.opening(peer.id).await)
+            Some(self.requests.opening(peer.id, Place::Opening).await)
         } else {
             None
         };

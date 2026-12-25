@@ -333,19 +333,12 @@ impl Replication {
         bytes: u64,
         peers: Vec<EndpointId>,
     ) -> Option<EndpointId> {
-        use futures::{StreamExt, stream::FuturesUnordered};
-        let mut replies: FuturesUnordered<_> = peers
-            .into_iter()
-            .map(|id| async move {
-                (
-                    id,
-                    self.dispatch_request(id, Message::Available(site.into(), bytes))
-                        .await,
-                )
-            })
-            .collect();
-        while let Some((id, reply)) = replies.next().await {
-            if matches!(reply, Ok(Reply::Ready)) {
+        for id in peers {
+            if matches!(
+                self.dispatch_request(id, Message::Available(site.into(), bytes))
+                    .await,
+                Ok(Reply::Ready)
+            ) {
                 return Some(id);
             }
         }

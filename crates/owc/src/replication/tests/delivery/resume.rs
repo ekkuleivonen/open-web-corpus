@@ -985,7 +985,7 @@ async fn interrupted_handback(first_returns: bool) -> Result<()> {
     };
     tokio::select! {
         _ = old.service.keep.run(&old.service) => unreachable!(),
-        result = timeout(Duration::from_secs(45), work) => result?,
+        result = timeout(Duration::from_secs(25), work) => result?,
     }
 }
 

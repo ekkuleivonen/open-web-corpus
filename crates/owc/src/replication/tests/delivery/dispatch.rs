@@ -1521,3 +1521,22 @@ async fn a_late_index_reply_cannot_confirm_a_replacement_capture() -> Result<()>
     assert_eq!((status.captures, status.ready_captures), (1, 0));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_quicker_dispatcher_cannot_take_the_first_dispatchers_turn() -> Result<()> {
+    let (_, _, [first, second, third]) = ranked().await?;
+    let slots = &first.service.requests.streams;
+    let held = slots.try_acquire_many(slots.available_permits() as u32)?;
+    let check = third
+        .service
+        .earlier_dispatcher_available(SITE, 1, vec![first.id(), second.id()]);
+    tokio::pin!(check);
+    assert!(
+        timeout(Duration::from_millis(400), &mut check)
+            .await
+            .is_err()
+    );
+    drop(held);
+    assert_eq!(check.await, Some(first.id()));
+    Ok(())
+}

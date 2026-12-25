@@ -1,5 +1,5 @@
 use super::{Activity, Crawl, Replication, Reply, store};
-use crate::replication::protocol::{HANDSHAKE, MAX_METADATA, TRANSFER, blocking, send};
+use crate::replication::protocol::{HANDSHAKE, MAX_METADATA, Place, TRANSFER, blocking, send};
 use anyhow::{Result, ensure};
 use iroh::{
     EndpointId,
@@ -129,7 +129,9 @@ impl Replication {
         path: &Path,
         id: EndpointId,
     ) -> Result<Reply> {
-        let (conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
+        let (conn, mut tx, mut rx) = self
+            .open_frontier(self.address(id).await, Place::Checkpoint)
+            .await?;
         timeout(TRANSFER, async {
             header(
                 &mut tx,
@@ -159,7 +161,9 @@ impl Replication {
         site: &str,
         name: &str,
     ) -> Result<Option<Snapshot>> {
-        let (connection, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
+        let (connection, mut tx, mut rx) = self
+            .open_frontier(self.address(id).await, Place::Checkpoint)
+            .await?;
         timeout(TRANSFER, async {
             header(
                 &mut tx,
