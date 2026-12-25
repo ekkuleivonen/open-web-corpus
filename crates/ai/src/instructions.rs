@@ -218,7 +218,7 @@ fn format_task_section(task: &TaskProfile, policy: &SessionPolicy) -> Option<Str
         TaskProfile::Chat { crawl_watch } => {
             if *crawl_watch && owc_tool_enabled(policy, "crawl") {
                 Some(
-                    "Task context (Chat):\n- Accepted crawls are watched automatically unless the user turns off Resume when done. Tell the user you will resume after collection ends when all captures are ready to query or indexing stalls for 30 seconds. If indexing stalls, explain any missing or unconfirmed results."
+                    "Task context (Chat):\n- Accepted crawls are watched automatically unless the user turns off Resume when done in the Outputs island. Tell the user you will resume after collection ends when all captures are ready to query or indexing stalls for 30 seconds. If indexing stalls, explain any missing or unconfirmed results."
                         .to_owned(),
                 )
             } else {
