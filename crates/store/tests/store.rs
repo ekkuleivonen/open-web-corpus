@@ -1502,3 +1502,78 @@ fn a_wrong_offset_does_not_disqualify_a_good_sealed_warc() {
     );
     assert_eq!(store.sealed_files("example.com").unwrap(), [file]);
 }
+
+#[test]
+fn an_open_warc_path_that_is_a_directory_pauses_only_its_site() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    drop(store);
+    let path = open_warc(dir.path()).unwrap();
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    assert!(
+        store
+            .paused("example.com")
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
+    assert!(!store.is_broken());
+    assert!(path.is_dir());
+}
+
+#[test]
+fn a_broken_site_folder_cannot_stop_another_sites_overdue_warc_from_sealing() {
+    for restart in [true, false] {
+        let dir = test_peer::folder().unwrap();
+        let now = Arc::new(AtomicU64::new(1234));
+        let open = || {
+            let clock = now.clone();
+            Store::open_with(
+                dir.path(),
+                ArchivePolicy {
+                    now: Box::new(move || {
+                        UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::Relaxed))
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let mut store = open();
+        record_pages(&mut store, &[("/a", 12)]);
+        let file = open_warc(dir.path()).unwrap();
+        let before = fs::read(&file).unwrap();
+        let other = Segment::from_key("other.test");
+        store
+            .record_response(
+                &other,
+                CaptureRecord::new("https://other.test/", 2, "r1"),
+                None,
+                None,
+            )
+            .unwrap();
+        let pieces = dir.path().join("locations/pieces");
+        fs::create_dir_all(&pieces).unwrap();
+        let path = pieces.join(blake3::hash(b"example.com").to_hex().as_str());
+        fs::write(&path, b"broken").unwrap();
+        now.store(3600, Ordering::Relaxed);
+        if restart {
+            drop(store);
+            store = open();
+        } else {
+            store.seal_due().unwrap();
+        }
+        assert_eq!(store.sealed_chunks("other.test").unwrap().len(), 1);
+        assert!(
+            store
+                .paused("example.com")
+                .unwrap()
+                .contains(path.to_str().unwrap())
+        );
+        assert!(!store.is_broken());
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(fs::read(path).unwrap(), b"broken");
+    }
+}

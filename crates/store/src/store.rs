@@ -1047,7 +1047,7 @@ impl Store {
             }
         }
         let kept = self.append(segment, signed, write, group, last);
-        if kept.is_err() {
+        if kept.is_err() && self.paused(&segment.site).is_none() {
             if matches!(write, Write::Rows(_)) && parsed(segment) {
                 self.broken_rows.insert(segment.clone(), None);
             } else {
@@ -1661,7 +1661,11 @@ impl Store {
             .find(|(_, w)| !w.following() && !self.open_damaged(w.id))
             && writer.due(now)
         {
-            self.seal_writer(id)?;
+            if let Err(error) = self.seal_writer(id)
+                && self.broken
+            {
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -1683,9 +1687,21 @@ impl Store {
         }
         let writer = self.writers.remove(&id).unwrap();
         self.open_writers.remove(writer.segment_key());
-        let sealed = writer.seal(&self.dir, false);
-        self.broken |= sealed.is_err();
-        let path = sealed?;
+        let path = match writer.seal(&self.dir, false) {
+            Ok(path) => path,
+            Err(error) => {
+                if error.kind() == io::ErrorKind::InvalidData {
+                    self.broken_rows.insert(
+                        Segment::from_key(writer.segment_key()),
+                        Some(error.to_string()),
+                    );
+                    self.notify_deadline(None);
+                } else {
+                    self.broken = true;
+                }
+                return Err(error);
+            }
+        };
         self.notify_deadline((!writer.following()).then_some(writer.segment_key()));
         Ok(path)
     }

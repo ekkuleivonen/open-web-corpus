@@ -374,9 +374,6 @@ impl Writer {
                     .and_then(|s| s.parse::<u64>().ok())
                     .filter(|n| *n <= i64::MAX as u64 && opened(root, *n) == entry.path())
                     .ok_or_else(|| corrupt("invalid open WARC name".into()))?;
-                if !entry.file_type()?.is_file() {
-                    return Err(corrupt("invalid open WARC file".into()));
-                }
                 let active = match Active::load(root, id) {
                     Ok(active) => active,
                     Err(error) => {
@@ -407,6 +404,9 @@ impl Writer {
                     .max_by_key(|c| c.end);
                 let head = root.join("parts").join(segment.dir());
                 let result = Checkpoint::read(&head).and_then(|head| {
+                    if !entry.file_type()?.is_file() {
+                        return Err(corrupt("expected an open WARC file".into()));
+                    }
                     head.ok_or_else(|| corrupt("missing site checkpoint".into()))?;
                     writer.resume(root, latest)
                 });
@@ -424,7 +424,12 @@ impl Writer {
                     || manifest(root, id).try_exists()?
                     || writer.due((policy.now)())
                 {
-                    writer.seal(root, true)?;
+                    if let Err(error) = writer.seal(root, true) {
+                        if error.kind() != io::ErrorKind::InvalidData {
+                            return Err(error);
+                        }
+                        paused.insert(segment, Some(error.to_string()));
+                    }
                 } else {
                     writers.insert(id, writer);
                 }
@@ -534,6 +539,21 @@ impl Writer {
             return Err(corrupt(format!("refusing to overwrite {}", path.display())));
         }
         make_dirs(&root.join("locations"))?;
+        let folder = self
+            .active
+            .segment_key
+            .as_ref()
+            .map(|key| segment_dir(root, key));
+        if let Some(dir) = &folder
+            && let Err(error) = make_dirs(dir)
+        {
+            return Err(match error.kind() {
+                io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => {
+                    corrupt(format!("{}: {error}", dir.display()))
+                }
+                _ => error,
+            });
+        }
         let location = manifest(root, self.id);
         if !self.following() {
             let mut mark = File::create(written(root, self.id))?;
@@ -546,9 +566,7 @@ impl Writer {
         map.write_all(hash.as_bytes())?;
         map.sync_all()?;
         sync_dir(location.parent().unwrap())?;
-        if let Some(segment_key) = &self.active.segment_key {
-            let dir = segment_dir(root, segment_key);
-            make_dirs(&dir)?;
+        if let Some(dir) = folder {
             let mut offsets = File::create(dir.join(format!("{}-{hash}", self.id)))?;
             for offset in &self.crawls {
                 offsets.write_all(&offset.to_le_bytes())?;
