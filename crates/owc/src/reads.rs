@@ -162,7 +162,12 @@ pub fn board(
         all,
         is_tty,
         terminal_prose_width(is_tty),
-        now_secs(),
+        now_secs().saturating_add_signed(
+            check
+                .and_then(|check| check.clock_difference)
+                .unwrap_or_default()
+                .saturating_neg(),
+        ),
         theme,
     );
     match clock {
@@ -1221,6 +1226,7 @@ mod tests {
                 sandbox_blocked: false,
                 allow_no_sandbox: false,
                 clock_problem: None,
+                clock_difference: None,
             }),
             solo: Some(false),
             moving: None,

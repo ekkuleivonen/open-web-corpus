@@ -90,6 +90,8 @@ impl Replication {
             Instant::now(),
         ) {
             self.browser.send_modify(|check| {
+                check.clock_difference =
+                    Some(clock.wall.as_secs() as i64 - clock.reports.as_secs() as i64);
                 check.clock_problem =
                     Some("This computer's clock has changed. Checking the time again.".into());
             });
@@ -111,13 +113,13 @@ impl Replication {
         self.read_clock().reports
     }
 
-    fn finish_check(&self, generation: u64, check: BrowserCheck, difference: Option<i64>) {
+    fn finish_check(&self, generation: u64, check: BrowserCheck) {
         let mut clock = self.read_clock();
         if generation != clock.generation {
             return;
         }
-        if let Some(difference) = difference {
-            clock.checked(difference);
+        if check.page.is_some() {
+            clock.checked(check.clock_difference.unwrap_or_default());
         }
         let old = self.browser.send_replace(check);
         drop(clock);
@@ -187,12 +189,8 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.browser = Some(proof.browser);
                 check.sandbox_blocked = false;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
-                let correction = if check.clock_problem.is_some() {
-                    difference
-                } else {
-                    0
-                };
-                replication.finish_check(generation, check, Some(correction));
+                check.clock_difference = check.clock_problem.as_ref().map(|_| difference);
+                replication.finish_check(generation, check);
                 match browsers.remove_unused().await {
                     Ok(removed) => {
                         for version in removed {
@@ -234,7 +232,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.problem = Some(problem);
                 check.sandbox_blocked = is_sandbox;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
-                replication.finish_check(generation, check, None);
+                replication.finish_check(generation, check);
                 tokio::select! {
                     _ = recheck.notified() => {
                         wait = FIRST_WAIT;

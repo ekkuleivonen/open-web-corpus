@@ -762,6 +762,7 @@ async fn browser_sandbox_setting_and_status_use_the_verified_control_connection(
         sandbox_blocked: true,
         allow_no_sandbox: false,
         clock_problem: None,
+        clock_difference: None,
     };
     let mut with_browser = status("peer");
     with_browser.status.as_mut().unwrap().browser = Some(blocked.clone());

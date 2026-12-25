@@ -214,6 +214,8 @@ pub struct BrowserCheck {
     pub allow_no_sandbox: bool,
     #[n(7)]
     pub clock_problem: Option<String>,
+    #[n(8)]
+    pub clock_difference: Option<i64>,
 }
 
 impl BrowserCheck {
