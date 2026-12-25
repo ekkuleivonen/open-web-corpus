@@ -94,7 +94,7 @@ impl std::fmt::Display for Waiting {
             Self::Dispatcher => f.write_str("waiting for a dispatcher"),
             Self::Fetcher => f.write_str("waiting for a fetcher"),
             Self::DamagedFile => f.write_str(
-                "waiting for an archiver because a local file is damaged (see owc status)",
+                "waiting for an archiver because a file is damaged (run owc status on the archiver)",
             ),
             Self::Memory { needed, available } => write!(
                 f,

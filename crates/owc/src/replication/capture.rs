@@ -11,11 +11,13 @@ use owc_store::SignedCapture;
 use tokio::time::{Duration, Instant, timeout};
 
 pub(super) const CAPTURE: u8 = 0;
+const DAMAGED: &[u8] = b"Damaged";
 const SAVED: &[u8] = b"Saved";
 const WRONG_SEGMENT: &[u8] = b"Segment";
 
 pub(super) enum Receipt<T = u8> {
     Saved(T),
+    DamagedFile,
     WrongSegment(u32),
 }
 
@@ -83,16 +85,11 @@ impl Replication {
             let archivers = self
                 .keep
                 .ask_first(owc_ranking::Job::Archive, key.as_bytes());
-            if archivers == [self.endpoint.id()]
-                && self
-                    .archive_writer()?
-                    .with_store(|s| s.paused(&key).is_some())
-            {
-                return Err(owc_crawl::Waiting::DamagedFile.into());
-            }
+            let mut damaged = false;
             for id in archivers {
                 match self.send_capture(id, capture, count).await {
                     Ok(Receipt::Saved(copies)) => return Ok((id, count, copies)),
+                    Ok(Receipt::DamagedFile) => damaged = true,
                     Ok(Receipt::WrongSegment(actual))
                         if is_valid_segment_count(actual) && actual > count =>
                     {
@@ -101,6 +98,9 @@ impl Replication {
                     }
                     _ => (),
                 }
+            }
+            if damaged {
+                return Err(owc_crawl::Waiting::DamagedFile.into());
             }
             anyhow::bail!("no archiver confirmed saving the capture for {key}")
         }
@@ -155,6 +155,9 @@ impl Replication {
             Ok::<_, anyhow::Error>(rx.read_to_end(WRONG_SEGMENT.len() + 4).await?)
         })
         .await??;
+        if reply == DAMAGED {
+            return Ok(Receipt::DamagedFile);
+        }
         if let Some(&[copies]) = reply.strip_prefix(SAVED) {
             ensure!(copies > 0);
             return Ok(Receipt::Saved(copies));
@@ -214,6 +217,7 @@ impl Replication {
                 tx.write_all(SAVED).await?;
                 tx.write_all(&[copies]).await?;
             }
+            Receipt::DamagedFile => tx.write_all(DAMAGED).await?,
             Receipt::WrongSegment(actual) => {
                 tx.write_all(WRONG_SEGMENT).await?;
                 tx.write_all(&actual.to_le_bytes()).await?;

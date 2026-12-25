@@ -104,7 +104,7 @@ If several people or screens ask together, they share one check. Your peer reuse
 
 If the dispatcher reports **waiting for memory (1152 MiB needed, 512 MiB available to fetch)**, no fetcher has enough memory available. Collection can resume when more memory is available. **Waiting for a fetcher** means the dispatcher could not get a fetcher to take the work.
 
-On a peer running alone, **waiting for an archiver because a local file is damaged (see owc status)** means this peer has paused writes for the site. [Check the collection](#check-the-collection) to find the file. If another archiver is available, it can save new captures.
+**Waiting for an archiver because a file is damaged (run owc status on the archiver)** means an archiver has paused writes for the site and no other archiver has confirmed saving the capture. [Check the collection](#check-the-collection) on the affected peer to find the file.
 
 The first time you look after a restart or a lost connection, your peer asks the site’s dispatchers for saved progress in ranking order. If another dispatcher took over from an earlier checkpoint, the final count can be lower than the one you saw while collecting. If none can confirm progress, both counts are marked **(last known)**. If no dispatcher answers, you see **waiting for a dispatcher**. A reason such as **waiting for memory** lasts only while a dispatcher reports it. If only the indexers cannot confirm their count, just **Ready to query** is marked **(last known)**.
 

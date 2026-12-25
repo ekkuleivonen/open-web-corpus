@@ -769,6 +769,7 @@ impl Keep {
                     .count();
                 Ok(Receipt::Saved(1 + copies as u8))
             }
+            Receipt::DamagedFile => Ok(Receipt::DamagedFile),
             Receipt::WrongSegment(actual) => Ok(Receipt::WrongSegment(actual)),
         }
     }
@@ -816,6 +817,12 @@ impl Keep {
                                 .sum();
                             let space = Reservation::new(&used, &settings, bytes)?;
                             ensure!(space.fits_capture(&settings), "insufficient contribution");
+                            if store.paused(&site).is_some() {
+                                for item in group.drain(..) {
+                                    let _ = item.reply.send(Ok(Receipt::DamagedFile));
+                                }
+                                return Ok(Vec::new());
+                            }
                             store.select_storage(&site, true)?;
                             let actual = count.max(store.compacted_count(&site)?);
                             for item in group.extract_if(.., |item| {

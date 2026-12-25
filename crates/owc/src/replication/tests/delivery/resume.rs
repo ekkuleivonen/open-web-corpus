@@ -1772,6 +1772,41 @@ async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save
         let capture = prepare_capture(&store, "http://resume.test/new", 2);
         let (holder, ..) = peer.service.deliver_capture(&capture).await?;
         assert_eq!(holder, other.id());
+        other.service.keep.refresh(offers(&[peer.id()]));
+        other.service.enable_crawling(Arc::new(server.fetcher()));
+        let url = server.url("resume.test/loan");
+        let job = owc_crawl::work::Job {
+            address: url.clone(),
+            linked: url,
+            crawl: "loan".into(),
+            follows: None,
+            attempt: 1,
+            render_hint: None,
+        };
+        let sent = std::time::SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as i64;
+        let started = tokio::time::Instant::now();
+        let request = protocol::FrontierRequest::Borrow(Box::new(job), sent, true);
+        let (_conn, mut rx) = peer
+            .service
+            .frontier_request(other.id().into(), request)
+            .await?;
+        let error = Replication::loan_reply(&mut rx, sent, started)
+            .await
+            .err()
+            .expect("expected the fetcher to report damage");
+        assert_eq!(
+            error.downcast_ref::<owc_crawl::Waiting>(),
+            Some(&owc_crawl::Waiting::DamagedFile),
+            "{error:#}"
+        );
+        other.router.shutdown().await?;
+        let capture = prepare_capture(&store, "http://resume.test/next", 3);
+        let error = peer.service.deliver_capture(&capture).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<owc_crawl::Waiting>(),
+            Some(&owc_crawl::Waiting::DamagedFile),
+            "{error:#}"
+        );
         assert_eq!(fs::read(file)?, damaged);
         anyhow::Ok(())
     };

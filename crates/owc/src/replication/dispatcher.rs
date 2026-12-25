@@ -36,6 +36,7 @@ use url::Url;
 pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
 
 const LOAN_BUSY: u32 = 0;
+const LOAN_DAMAGED: u32 = u32::MAX - 2;
 const LOAN_MEMORY: u32 = u32::MAX - 1;
 const LOAN_REFUSED: u32 = u32::MAX;
 const MAX_ATTEMPTS: u64 = 16;
@@ -1131,6 +1132,9 @@ impl Replication {
         if tag == LOAN_BUSY {
             return Ok(LoanReply::Busy);
         }
+        if tag == LOAN_DAMAGED {
+            return Err(Waiting::DamagedFile.into());
+        }
         if tag == LOAN_MEMORY {
             let mut bytes = [0; 8];
             rx.read_exact(&mut bytes).await?;
@@ -1205,10 +1209,19 @@ impl Replication {
             }
             anyhow::Ok(visit)
         };
-        let (page, outcome) = tokio::select! {
-            visit = fetch => visit?,
+        let visit = tokio::select! {
+            visit = fetch => visit,
             _ = tx.stopped() => return Ok(()),
         };
+        if let Err(error) = &visit
+            && error.downcast_ref::<Waiting>() == Some(&Waiting::DamagedFile)
+        {
+            tx.write_all(&LOAN_DAMAGED.to_le_bytes()).await?;
+            tx.finish()?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        }
+        let (page, outcome) = visit?;
         let report = page.encode()?;
         let outcome = serde_json::to_vec(&outcome)?;
         tx.write_all(&(report.len() as u32).to_le_bytes()).await?;
