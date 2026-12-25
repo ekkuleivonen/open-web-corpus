@@ -1,9 +1,11 @@
+import { cn } from "cn";
 import { useQuery } from "@tanstack/react-query";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ArrowLeft, Mail } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useRef, useState } from "react";
 import { autoOpen } from "@/app/session";
 import { OwcLogo } from "@/components/brand/owc-logo";
+import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Row } from "@/features/computers/parts";
@@ -13,16 +15,41 @@ import { replacingPeer, useChangeConnection } from "@/features/network/queries";
 import { control, type SetupInput, type SetupReview } from "@/lib/control";
 import { amount } from "@/lib/text";
 
-export function SetupPage({ children }: { children: ReactNode }) {
+function Page({ className, children }: { className: string; children: ReactNode }) {
   return (
     <main className="flex h-screen flex-col bg-background text-sm text-foreground">
       <div data-tauri-drag-region className="flex h-10 shrink-0 items-center px-3 mac:pl-24">
         <OwcLogo className="pointer-events-none h-3.5 w-auto" />
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,20vh-4rem,9rem)]">
-        <SetupColumn>{children}</SetupColumn>
-      </div>
+      <div className={cn("min-h-0 flex-1 overflow-y-auto", className)}>{children}</div>
     </main>
+  );
+}
+
+export function SetupPage({ children }: { children: ReactNode }) {
+  return (
+    <Page className="pt-[clamp(1rem,20vh-4rem,9rem)]">
+      <SetupColumn>{children}</SetupColumn>
+    </Page>
+  );
+}
+
+export function MessagePage({ children }: { children: ReactNode }) {
+  return (
+    <Page className="flex px-6 pb-10">
+      <div className="m-auto flex max-w-md min-w-0 flex-col items-center gap-5 text-center wrap-anywhere" aria-live="polite">
+        {children}
+      </div>
+    </Page>
+  );
+}
+
+export function WaitingPage({ children }: { children: ReactNode }) {
+  return (
+    <MessagePage>
+      <LoadingTiles />
+      <h1 role="status" className="text-lg font-semibold tracking-tight">{children}</h1>
+    </MessagePage>
   );
 }
 

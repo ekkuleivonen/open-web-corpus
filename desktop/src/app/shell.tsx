@@ -14,6 +14,7 @@ import { useStatus } from "@/features/peer/queries";
 import { useFleetUpdateWatcher } from "@/features/update/use-app-update";
 import { QueryScreen } from "@/features/query/query-screen";
 import { ViewsScreen } from "@/features/views/views-screen";
+import { MessagePage, WaitingPage } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { replacingPeer, useChoices, useChangeConnection } from "@/features/network/queries";
@@ -46,30 +47,25 @@ export function Shell() {
       <NewCrawlDialog />
       <MenuBar state={state} />
       {action && current?.selected ? (
-        <main className="flex h-screen overflow-y-auto bg-background p-8 text-sm text-foreground">
-          <div className="m-auto max-w-md space-y-4 wrap-anywhere" aria-live="polite">
-            {change.error ? (
-              <>
-                <p role="alert" className="text-destructive-foreground select-text">
-                  {String(change.error)}
-                </p>
-                <Button
-                  onClick={() =>
-                    change.mutate(() => control.selectConnection(current.selected!), {
-                      onSuccess: () => setAction(null),
-                    })
-                  }
-                >
-                  Check again
-                </Button>
-              </>
-            ) : (
-              <h1 className="text-2xl font-semibold">
-                {{ start: "Starting", stop: "Stopping", restart: "Restarting" }[action]} OWC…
-              </h1>
-            )}
-          </div>
-        </main>
+        change.error ? (
+          <MessagePage>
+            <p role="alert" className="text-destructive-foreground select-text">
+              {String(change.error)}
+            </p>
+            <Button
+              variant="outline"
+              onClick={() =>
+                change.mutate(() => control.selectConnection(current.selected!), {
+                  onSuccess: () => setAction(null),
+                })
+              }
+            >
+              Check again
+            </Button>
+          </MessagePage>
+        ) : (
+          <WaitingPage>{{ start: "Starting", stop: "Stopping", restart: "Restarting" }[action]} OWC…</WaitingPage>
+        )
       ) : (state === "workspace" || replacing) && status.data?.peer ? (
         <Workspace
           scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}

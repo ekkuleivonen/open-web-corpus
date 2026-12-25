@@ -1,12 +1,11 @@
 import { Mail } from "lucide-react";
 import { type ReactNode, useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 import { autoOpen } from "@/app/session";
-import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Problem } from "@/features/computers/parts";
 import type { connectionState } from "@/features/network/connection-state";
 import { useChangeConnection, type useChoices } from "@/features/network/queries";
-import { DeletePeer, Heading, JoinNetwork, SetupPage } from "@/features/network/setup";
+import { DeletePeer, Heading, JoinNetwork, MessagePage, SetupPage, WaitingPage } from "@/features/network/setup";
 import { RunPeerAction } from "@/features/peer/peer-action";
 import type { useStatus } from "@/features/peer/queries";
 import { control, type Choices } from "@/lib/control";
@@ -20,20 +19,14 @@ type Props = {
 
 export function StartPage({ choices, status, state }: Props) {
   if (!choices.data)
-    return (
-      <SetupPage>
-        {choices.error ? (
-          <>
-            <Heading>Couldn’t read your computers</Heading>
-            <Problem error={choices.error} />
-            <Button variant="outline" onClick={() => void choices.refetch()}>
-              Try again
-            </Button>
-          </>
-        ) : (
-          <Waiting>Opening…</Waiting>
-        )}
-      </SetupPage>
+    return choices.error ? (
+      <Stuck title="Couldn’t read your computers" error={choices.error}>
+        <Button variant="outline" onClick={() => void choices.refetch()}>
+          Try again
+        </Button>
+      </Stuck>
+    ) : (
+      <WaitingPage>Opening…</WaitingPage>
     );
   return choices.data.selected ? (
     <Trouble choices={choices.data} status={status} state={state} />
@@ -62,11 +55,7 @@ function SetUp({ choices }: { choices: Choices }) {
   }, [auto, generation]);
 
   if (auto || change.isPending)
-    return (
-      <SetupPage>
-        <Waiting>{here ? "Opening…" : "Setting up this computer…"}</Waiting>
-      </SetupPage>
-    );
+    return <WaitingPage>{here ? "Opening…" : "Setting up this computer…"}</WaitingPage>;
   if (joining)
     return (
       <SetupPage>
@@ -76,19 +65,15 @@ function SetUp({ choices }: { choices: Choices }) {
       </SetupPage>
     );
   return (
-    <SetupPage>
-      <Heading>OWC isn’t set up on this computer</Heading>
-      <Problem error={change.error} />
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" onClick={start}>
-          Set it up
-        </Button>
-        <Button variant="ghost" onClick={() => join(true)}>
-          <Mail />
-          I have an invitation
-        </Button>
-      </div>
-    </SetupPage>
+    <Stuck title="OWC isn’t set up on this computer" error={change.error}>
+      <Button variant="outline" onClick={start}>
+        Set it up
+      </Button>
+      <Button variant="ghost" onClick={() => join(true)}>
+        <Mail />
+        I have an invitation
+      </Button>
+    </Stuck>
   );
 }
 
@@ -102,11 +87,7 @@ function Trouble({ choices, status, state }: Omit<Props, "choices"> & { choices:
   const gone = state === "local-error" && String(status.error).includes("The peer id changed");
 
   if (updating || state === "connecting" || (change.isPending && !resetting))
-    return (
-      <SetupPage>
-        <Waiting>{updating ? "Updating OWC…" : "Opening…"}</Waiting>
-      </SetupPage>
-    );
+    return <WaitingPage>{updating ? "Updating OWC…" : "Opening…"}</WaitingPage>;
   if (resetting)
     return (
       <SetupPage>
@@ -178,19 +159,10 @@ function Trouble({ choices, status, state }: Omit<Props, "choices"> & { choices:
 
 function Stuck({ title, error, children }: { title: string; error: unknown; children: ReactNode }) {
   return (
-    <SetupPage>
+    <MessagePage>
       <Heading>{title}</Heading>
       <Problem error={error} />
-      <div className="flex flex-wrap items-center gap-2">{children}</div>
-    </SetupPage>
-  );
-}
-
-function Waiting({ children }: { children: string }) {
-  return (
-    <div className="flex flex-col items-center gap-4 pt-[14vh] text-center" role="status">
-      <LoadingTiles />
-      <h1 className="text-lg font-semibold tracking-tight">{children}</h1>
-    </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">{children}</div>
+    </MessagePage>
   );
 }
