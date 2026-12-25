@@ -161,6 +161,10 @@ fn coverage_summary(status: &QueryStatus) -> String {
             } else {
                 text.push_str(&captures.to_string());
             }
+            if let Some(warning) = status.segment_warning() {
+                text.push(' ');
+                text.push_str(warning);
+            }
             if let Some(warning) = status.handover_warning() {
                 text.push(' ');
                 text.push_str(&warning);
@@ -170,7 +174,7 @@ fn coverage_summary(status: &QueryStatus) -> String {
     }
 }
 
-fn coverage_to_json(status: &QueryStatus) -> serde_json::Value {
+pub(crate) fn coverage_to_json(status: &QueryStatus) -> serde_json::Value {
     match status {
         QueryStatus::Local => json!({
             "kind": "local",
@@ -186,6 +190,7 @@ fn coverage_to_json(status: &QueryStatus) -> serde_json::Value {
             "kind": "collection",
             "complete": status.is_complete(),
             "handing_over": status.handing_over(),
+            "unconfirmed_segments": status.segment_warning().is_some(),
             "summary": coverage_summary(status),
             "answered": answered,
             "expected": expected,

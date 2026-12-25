@@ -629,6 +629,8 @@ pub enum QueryStatus {
         expected: u64,
         #[n(5)]
         handing_over: u64,
+        #[n(6)]
+        unconfirmed_segments: bool,
     },
 }
 
@@ -642,9 +644,11 @@ impl QueryStatus {
                 missing,
                 captures,
                 handing_over,
+                unconfirmed_segments,
                 ..
             } => {
-                *handing_over == 0
+                !unconfirmed_segments
+                    && *handing_over == 0
                     && answered >= expected
                     && missing.is_empty()
                     && captures.ready >= captures.archived
@@ -657,6 +661,17 @@ impl QueryStatus {
             Self::Holders { handing_over, .. } => *handing_over,
             Self::Local => 0,
         }
+    }
+
+    pub fn segment_warning(&self) -> Option<&'static str> {
+        matches!(
+            self,
+            Self::Holders {
+                unconfirmed_segments: true,
+                ..
+            }
+        )
+        .then_some("The number of segments is unconfirmed, so some pages may be missing.")
     }
 
     pub fn handover_warning(&self) -> Option<String> {
@@ -689,6 +704,9 @@ impl fmt::Display for QueryStatus {
                     f.write_str("No captures on the answering holders.")?;
                 } else {
                     captures.fmt(f)?;
+                }
+                if let Some(warning) = self.segment_warning() {
+                    write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.handover_warning() {
                     write!(f, " {warning}")?;

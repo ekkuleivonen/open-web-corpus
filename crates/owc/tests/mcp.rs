@@ -466,6 +466,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             &mut stream,
                             &Response::answer_done(QueryStatus::Holders {
                                 handing_over: 1,
+                                unconfirmed_segments: false,
                                 answered: 1,
                                 expected: 1,
                                 missing: Vec::new(),

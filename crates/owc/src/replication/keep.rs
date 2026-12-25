@@ -39,12 +39,55 @@ type Opening = (EndpointId, Arc<feed::Feed>);
 type Board = Vec<Offer<String>>;
 type SiteMethodCache = (Arc<Mutex<owc_crawl::MethodCache>>, Instant);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct View {
-    board: Board,
+    board: Arc<[Offer<String>]>,
+    pub(super) handing_over: u64,
 }
 
 impl View {
+    pub(super) fn ask_first(&self, job: Job, key: &[u8]) -> Vec<EndpointId> {
+        let order = order(&self.board, job, key);
+        ids(owc_ranking::ask_first(order))
+    }
+
+    pub(super) fn try_now(
+        &self,
+        job: Job,
+        site: &str,
+        purpose: Purpose,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        let order = order(&self.board, job, site.as_bytes());
+        let now = owc_ranking::try_now(order, purpose);
+        (ids(now.ask), ids(now.unanswered))
+    }
+
+    pub(super) fn read_archivers(&self, site: &str) -> [(Vec<EndpointId>, Vec<EndpointId>); 2] {
+        let mut order = ranked_offers(&self.board, Job::Archive, site.as_bytes());
+        order.truncate(2 * HOLDERS);
+        let displaced = order.split_off(order.len().min(HOLDERS));
+        [order, displaced].map(|peers| {
+            let now = owc_ranking::try_now(peers, Purpose::Read);
+            (ids(now.ask), ids(now.unanswered))
+        })
+    }
+
+    pub(super) fn has_holders(&self) -> bool {
+        self.board.iter().any(|offer| offer.weight(Job::Index) > 0)
+    }
+
+    pub(super) fn peers_for_everything(&self) -> (BTreeMap<EndpointId, u64>, usize) {
+        let peers = owc_ranking::peers_for_everything(&self.board, Job::Index);
+        let expected = peers.len();
+        let now = owc_ranking::try_now(peers, Purpose::Read);
+        let weights = now
+            .ask
+            .into_iter()
+            .map(|p| (p.id.parse().unwrap(), p.weight(Job::Index)))
+            .collect();
+        (weights, expected)
+    }
+
     pub(super) fn dispatchers(&self, site: &str) -> Vec<EndpointId> {
         ranks(&self.board, Job::Dispatch, site)
     }
@@ -285,9 +328,7 @@ impl Keep {
     }
 
     pub(super) fn ask_first(&self, job: Job, key: &[u8]) -> Vec<EndpointId> {
-        let view = self.view.borrow();
-        let order = order(&view.board, job, key);
-        ids(owc_ranking::ask_first(order))
+        self.view.borrow().ask_first(job, key)
     }
 
     pub(super) fn try_now(
@@ -296,21 +337,7 @@ impl Keep {
         site: &str,
         purpose: Purpose,
     ) -> (Vec<EndpointId>, Vec<EndpointId>) {
-        let view = self.view.borrow();
-        let order = order(&view.board, job, site.as_bytes());
-        let now = owc_ranking::try_now(order, purpose);
-        (ids(now.ask), ids(now.unanswered))
-    }
-
-    pub(super) fn read_archivers(&self, site: &str) -> [(Vec<EndpointId>, Vec<EndpointId>); 2] {
-        let view = self.view.borrow();
-        let mut order = ranked_offers(&view.board, Job::Archive, site.as_bytes());
-        order.truncate(2 * HOLDERS);
-        let displaced = order.split_off(order.len().min(HOLDERS));
-        [order, displaced].map(|peers| {
-            let now = owc_ranking::try_now(peers, Purpose::Read);
-            (ids(now.ask), ids(now.unanswered))
-        })
+        self.view.borrow().try_now(job, site, purpose)
     }
 
     pub(super) fn indexers(&self, site: &str) -> Vec<EndpointId> {
@@ -375,25 +402,8 @@ impl Keep {
         self.view.subscribe()
     }
 
-    pub(super) fn has_holders(&self) -> bool {
-        self.view
-            .borrow()
-            .board
-            .iter()
-            .any(|offer| offer.weight(Job::Index) > 0)
-    }
-
-    pub(super) fn peers_for_everything(&self) -> (BTreeMap<EndpointId, u64>, usize) {
-        let view = self.view.borrow();
-        let peers = owc_ranking::peers_for_everything(&view.board, Job::Index);
-        let expected = peers.len();
-        let now = owc_ranking::try_now(peers, Purpose::Read);
-        let weights = now
-            .ask
-            .into_iter()
-            .map(|p| (p.id.parse().unwrap(), p.weight(Job::Index)))
-            .collect();
-        (weights, expected)
+    pub(super) fn board(&self) -> View {
+        self.view.borrow().clone()
     }
 
     pub(super) fn pace(
@@ -422,9 +432,15 @@ impl Keep {
         Ok(frontier)
     }
 
+    #[cfg(test)]
     pub(super) fn refresh(&self, view: Board) {
+        self.refresh_board(view, 0);
+    }
+
+    pub(super) fn refresh_board(&self, view: Board, handing_over: u64) {
         if self.view.send_if_modified(|old| {
-            if old.board == view {
+            old.handing_over = handing_over;
+            if old.board.as_ref() == view {
                 return false;
             }
             for (site, segment) in self.segments.lock().unwrap().iter_mut() {
@@ -436,7 +452,7 @@ impl Keep {
                     segment.receipts.send_replace(BTreeMap::new());
                 }
             }
-            old.board = view;
+            old.board = view.into();
             true
         }) {
             self.warned.lock().unwrap().clear();

@@ -1,5 +1,5 @@
 use super::*;
-use crate::replication::{Request, protocol::blocking, reports};
+use crate::replication::{Request, keep::View, protocol::blocking, reports};
 use owc_ranking::{Job, Purpose};
 use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles, WordCounts};
 use tokio::sync::OwnedSemaphorePermit;
@@ -76,8 +76,8 @@ impl Replication {
         }
     }
 
-    async fn confirmed_empty(&self, key: &str) -> bool {
-        let (holders, unanswered) = self.keep.try_now(Job::Archive, key, Purpose::Read);
+    async fn confirmed_empty(&self, key: &str, board: &View) -> bool {
+        let (holders, unanswered) = board.try_now(Job::Archive, key, Purpose::Read);
         if !unanswered.is_empty() {
             return false;
         }
@@ -393,45 +393,46 @@ impl Replication {
             return Ok((answer, vec![], QueryStatus::Local));
         }
         let own = self.endpoint.id();
-        let handing_over = self.handing_over();
+        self.expire_reports();
+        let board = self.keep.board();
         let mut segment_counts = SegmentCounts::new();
-        let (mut assigned, missing, expected) = match question.site_targets().await {
-            Some(targets) if !targets.is_empty() => {
-                ensure!(self.keep.has_holders(), "the board names no holder");
-                let (assigned, missing) = self
-                    .named_sites(targets, &mut segment_counts, report)
-                    .await?;
-                let expected = assigned.len() + missing.len();
-                (assigned, missing, expected)
-            }
-            _ => {
-                self.expire_reports();
-                let (mut peers, expected) = self.keep.peers_for_everything();
-                ensure!(!peers.is_empty(), "the board names no holder");
-                peers.retain(|id, _| !report.unavailable.contains(id));
-                let candidates = peers.keys().map(|&id| (id, vec![])).collect();
-                let mut replies = self.sql_availability(candidates);
-                while let Some((id, _, reply)) = replies.next().await {
-                    if !matches!(reply, Reply::Available(..)) {
-                        peers.remove(&id);
-                    }
+        let (mut assigned, missing, expected, unconfirmed_segments) =
+            match question.site_targets().await {
+                Some(targets) if !targets.is_empty() => {
+                    ensure!(board.has_holders(), "the board names no holder");
+                    let (assigned, missing, unconfirmed) = self
+                        .named_sites(&board, targets, &mut segment_counts, report)
+                        .await?;
+                    let expected = assigned.len() + missing.len();
+                    (assigned, missing, expected, unconfirmed)
                 }
-                ensure!(!peers.is_empty(), "0 of {expected} peers answered");
-                let peers = Arc::new(peers);
-                let assigned = peers
-                    .keys()
-                    .map(|&id| {
-                        (
-                            id,
-                            Work::All {
-                                peers: peers.clone(),
-                            },
-                        )
-                    })
-                    .collect();
-                (assigned, vec![], expected)
-            }
-        };
+                _ => {
+                    let (mut peers, expected) = board.peers_for_everything();
+                    ensure!(!peers.is_empty(), "the board names no holder");
+                    peers.retain(|id, _| !report.unavailable.contains(id));
+                    let candidates = peers.keys().map(|&id| (id, vec![])).collect();
+                    let mut replies = self.sql_availability(candidates);
+                    while let Some((id, _, reply)) = replies.next().await {
+                        if !matches!(reply, Reply::Available(..)) {
+                            peers.remove(&id);
+                        }
+                    }
+                    ensure!(!peers.is_empty(), "0 of {expected} peers answered");
+                    let peers = Arc::new(peers);
+                    let assigned = peers
+                        .keys()
+                        .map(|&id| {
+                            (
+                                id,
+                                Work::All {
+                                    peers: peers.clone(),
+                                },
+                            )
+                        })
+                        .collect();
+                    (assigned, vec![], expected, false)
+                }
+            };
         let question = self
             .add_word_counts(
                 question,
@@ -450,7 +451,8 @@ impl Replication {
         }
         let mut status = QueryStatus::Holders {
             expected: expected as u64,
-            handing_over,
+            handing_over: board.handing_over,
+            unconfirmed_segments,
             answered: assigned.len() as u64,
             missing,
             captures: Default::default(),
@@ -520,21 +522,24 @@ impl Replication {
 
     async fn named_sites(
         &self,
+        board: &View,
         targets: distributed::SiteTargets,
         segment_counts: &mut SegmentCounts,
         report: &mut Report,
-    ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>)> {
+    ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>, bool)> {
         let mut counts = futures::stream::iter(targets)
             .map(|(site, scope)| async move {
-                self.segment_count_to_read(&site)
+                self.read_segments(&site, board)
                     .await
-                    .map(|count| (site, scope, count))
+                    .map(|(record, confirmed)| (site, scope, record.count, confirmed))
             })
             .buffer_unordered(CONTACTS);
+        let mut unconfirmed = false;
         let mut remaining = BTreeMap::new();
         let mut bytes = 0;
         while let Some(result) = counts.next().await {
-            let (site, scope, count) = result?;
+            let (site, scope, count, confirmed) = result?;
+            unconfirmed |= !confirmed;
             if count > 1 {
                 segment_counts.insert(site.clone(), count);
             }
@@ -553,7 +558,7 @@ impl Replication {
                 ensure!(bytes <= MAX_METADATA, "SQL request limit exceeded");
                 remaining.insert(
                     key.clone(),
-                    self.keep.ask_first(Job::Index, key.as_bytes()).into_iter(),
+                    board.ask_first(Job::Index, key.as_bytes()).into_iter(),
                 );
             }
         }
@@ -600,7 +605,7 @@ impl Replication {
         let mut unknown = Vec::new();
         for key in missing {
             if !segment_counts.contains_key(owc_ranking::root_site(&key))
-                || !self.confirmed_empty(&key).await
+                || !self.confirmed_empty(&key, board).await
             {
                 unknown.push(key);
             }
@@ -618,6 +623,7 @@ impl Replication {
                 .map(|(id, sites)| (id, Work::Sites { sites }))
                 .collect(),
             missing,
+            unconfirmed,
         ))
     }
 }

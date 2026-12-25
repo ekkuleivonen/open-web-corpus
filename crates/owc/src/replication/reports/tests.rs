@@ -1616,7 +1616,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         board.push(offer);
     }
     let keep = &service.keep;
-    assert_eq!(keep.peers_for_everything().0.len(), 4);
+    assert_eq!(keep.board().peers_for_everything().0.len(), 4);
     let laptop = SecretKey::from_bytes(&[2; 32]).public();
     for n in 0..16 {
         let site = format!("site-{n}.test");

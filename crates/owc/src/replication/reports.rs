@@ -410,7 +410,7 @@ impl Replication {
             .values()
             .flat_map(Signed::no_answer_notes)
             .collect();
-        self.keep.refresh(
+        self.keep.refresh_board(
             reports
                 .latest
                 .iter()
@@ -427,6 +427,11 @@ impl Replication {
                     }
                 })
                 .collect(),
+            reports
+                .latest
+                .values()
+                .filter(|report| report.leaving() && !report.handed_over())
+                .count() as u64,
         );
     }
 
@@ -449,12 +454,9 @@ impl Replication {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn handing_over(&self) -> u64 {
-        self.current_reports(self.report_time())
-            .latest
-            .values()
-            .filter(|report| report.leaving() && !report.handed_over())
-            .count() as u64
+        self.keep.board().handing_over
     }
 
     pub(crate) fn board_peers(&self) -> u32 {

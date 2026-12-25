@@ -58,6 +58,7 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
             "coverage": {
                 "status": status_text,
                 "handingOver": reply.status.handing_over(),
+                "unconfirmedSegments": reply.status.segment_warning().is_some(),
                 "complete": !indexing_uncertain,
                 "answered": answered,
                 "expected": expected,
@@ -1553,6 +1554,7 @@ mod tests {
         let plain = Theme::plain();
         let status = QueryStatus::Holders {
             handing_over: 2,
+            unconfirmed_segments: false,
             answered: 1,
             expected: 2,
             missing: vec!["other.test".into()],

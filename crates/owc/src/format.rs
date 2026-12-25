@@ -352,10 +352,12 @@ fn status_json(status: &owc_control::QueryStatus) -> serde_json::Value {
             captures,
             holders,
             handing_over,
+            unconfirmed_segments,
         } => serde_json::json!({
             "kind": "holders",
             "complete": status.is_complete(),
             "handingOver": handing_over,
+            "unconfirmedSegments": unconfirmed_segments,
             "answered": answered,
             "expected": expected,
             "missing": missing,

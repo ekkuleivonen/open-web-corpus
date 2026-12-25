@@ -139,16 +139,27 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
             expected,
             missing,
             handing_over,
+            unconfirmed_segments,
+            captures,
             ..
         },
         QueryStatus::Holders {
             missing: more,
             handing_over: other,
+            unconfirmed_segments: uncertain,
+            captures: additional,
             ..
         },
     ) = (status, counted)
     {
         *handing_over = (*handing_over).max(*other);
+        *unconfirmed_segments |= *uncertain;
+        let awaiting = captures
+            .archived
+            .saturating_sub(captures.ready)
+            .max(additional.archived.saturating_sub(additional.ready));
+        captures.archived = captures.archived.max(additional.archived);
+        captures.ready = captures.archived - awaiting;
         for site in more {
             if !missing.contains(site) {
                 missing.push(site.clone());
@@ -975,6 +986,7 @@ mod tests {
         };
         let status = |missing: &[&str]| QueryStatus::Holders {
             handing_over: 0,
+            unconfirmed_segments: false,
             expected: 1 + missing.len() as u64,
             answered: 1,
             missing: missing.iter().map(|&site| site.to_owned()).collect(),
@@ -995,6 +1007,16 @@ mod tests {
         let captures: Vec<u64> = reply.results.iter().map(|hit| hit.captures).collect();
         assert_eq!(captures, [1, 5]);
         assert_eq!(reply.status, status(&["a.test"]));
+        let mut counted = status(&[]);
+        let QueryStatus::Holders { captures, .. } = &mut counted else {
+            unreachable!()
+        };
+        captures.ready = 4;
+        captures.archived = 6;
+        let mut first = status(&[]);
+        add_missing(&mut first, &counted);
+        assert!(!first.is_complete());
+        assert!(first.to_string().contains("2 awaiting indexing"));
     }
 
     #[tokio::test]

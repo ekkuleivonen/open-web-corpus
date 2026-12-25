@@ -329,6 +329,7 @@ choose(ranking, enough, fits = any) -> [peer ID]
 
 `enough` can be a plain count, or a rule about the peers taken so far.
 
+- A question uses one reading of the board to choose the holders, decide who to ask first and count the computers handing over pages.
 - The same board and the same purpose give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
 - "Who should hold it" and "who probably has it" are the same call.
 - With one peer on the board, the answer is that peer.
@@ -365,7 +366,7 @@ All of this happens inside the algorithm. Code outside it only asks who holds an
 
 ### A big site is cut into segments
 
-**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A saved number settles it. Without one, a question needs a reply from each root archiver. The ranking [says which to try now](#no-answer-notes). If one of them does not hold the site, places have just changed, so it also asks the next three in the ranking, where joining peers push the earlier archivers. If no archiver that answers holds the site and one did not answer, the question fails. An archiver left out because of a note counts as unanswered. A delivery uses the first answer in the order to ask. An archiver that knows better redirects it. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
+**The site’s root archivers keep the number of segments.** They are the holders the ranking names for `example.com` itself. They pass the number down their chain. A saved number settles it. Without one, a question needs a reply from each root archiver. The ranking [says which to try now](#no-answer-notes). If one of them does not hold the site, places have just changed, so it also asks the next three in the ranking, where joining peers push the earlier archivers. If no archiver that answers holds the site and one did not answer, the question fails. An archiver left out because of a note counts as unanswered. If an archiver holds the site but has no signed count, the asker can read it as one segment. If any root archiver failed to confirm that count, the answer warns that there may be more segments. A delivery uses the first answer in the order to ask. An archiver that knows better redirects it. The board still carries just one report per peer, however many sites there are. A displaced root archiver passes the signed count to every current root archiver and keeps it until all confirm. A missing count can come from any network member with a valid signature, even after several changes of board. A handover can raise an existing count only if at least one archiver signed both counts.
 
 **The archive and the tables have the same segments.** We size them for the tables. On 125 saved pages the tables took 4.2 times the space of the archive, or 3.3 times without the largest page. The table of page elements, `dom`, took 88% of the table space. So the network setting starts at 256 MiB of sealed archive bytes per segment, about 0.9 to 1.1 GiB of tables.
 
@@ -534,6 +535,8 @@ This counts a segment at most once. For a question about everything, if the firs
 - **The asker discards the previous rows on a retry.** For a named site it skips failed holders for this question only. For a question about everything the remaining peers rank again.
 
 Indexers follow the archive as section 15 sets out. An answer covers what the holder’s tables include so far, and says so.
+
+When a search asks a second question to count captures, the answer keeps warnings from either question, including the larger number of captures awaiting indexing. The same captures can occur in both questions. An unconfirmed segment count makes the answer incomplete, even if every indexer answered. JSON calls this warning `unconfirmedSegments` and MCP calls it `unconfirmed_segments`.
 
 **While a peer is leaving,** a question that reads the collection is incomplete until the peer says it has handed over its last site. This includes named sites, because the asker cannot tell which sites the peer still holds. The leaving peer is outside every ranking and adds nothing to the expected replies. The answer says how many computers are still handing over pages. A removal, an expired report or a new offer of storage also ends the warning.
 

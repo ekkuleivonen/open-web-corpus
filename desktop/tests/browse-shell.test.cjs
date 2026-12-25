@@ -361,12 +361,14 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   assert.equal(isMissingHolderError("peer stopped"), false);
 
   const warning = "1 computer is still handing over its pages, so some may be missing.";
+  const segments = "The number of segments is unconfirmed, so some pages may be missing.";
   const handingOver = formatSqlCoverage([{
-    coverage: `1 of 1 peers answered. Coverage: 1 of 1 archived capture. ${warning}`,
+    coverage: `1 of 1 peers answered. Coverage: 1 of 1 archived capture. ${segments} ${warning}`,
     indexingUncertain: true,
   }]);
   assert.equal(handingOver.uncertain, true);
   assert.ok(handingOver.text.includes(warning));
+  assert.ok(handingOver.text.includes(segments));
   const partial = formatCoverage({
     mode: "search",
     targetUrl: null,

@@ -244,6 +244,10 @@ async fn restarted_neighbours_still_expect_the_peer_that_stayed_off() -> Result<
     post_to(&b, &a)?;
     post_to(&c, &a)?;
     post_to(&c, &b)?;
+    let only = attach(&c)?;
+    add_capture(&only, 1)?;
+    build(&c, &only, RowsPolicy::default()).await?;
+    assert_eq!(only.with_store(|s| s.verify())?, 1);
     c.router.shutdown().await?;
     let a = a.restart(&net, &lookup).await;
     let b = b.restart(&net, &lookup).await;
@@ -258,7 +262,26 @@ async fn restarted_neighbours_still_expect_the_peer_that_stayed_off() -> Result<
         run.status
     );
     assert!(!run.status.is_complete());
-    assert_eq!(collect(run).await?.0, [vec![Value::Integer(0)]]);
+    let status = run.status.clone();
+    let rows = collect(run).await?.0;
+    assert_eq!(rows, [vec![Value::Integer(0)]]);
+    let answer = owc_control::QueryAnswer {
+        columns: vec!["count(*)".into()],
+        rows: vec![vec![owc_control::Value::Integer(0)]],
+    };
+    let terminal = crate::format::answer_table(&answer, Duration::ZERO, status.clone());
+    assert!(terminal.contains("2 of 3 peers answered"), "{terminal}");
+    let json: serde_json::Value = serde_json::from_str(&crate::format::answer_json(
+        &answer,
+        Duration::ZERO,
+        &status,
+    ))?;
+    assert_eq!(json["status"]["complete"], false);
+    assert_eq!(json["status"]["expected"], 3);
+    let coverage = crate::mcp::coverage_to_json(&status);
+    assert_eq!(coverage["complete"], false);
+    assert_eq!(coverage["expected"], 3);
+    assert_eq!(coverage["answered"], 2);
     Ok(())
 }
 
@@ -1330,6 +1353,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         captures,
         holders,
         handing_over: 0,
+        unconfirmed_segments: false,
     } = &prices_run.status
     else {
         panic!("expected holders status, got {:?}", prices_run.status);
@@ -1473,5 +1497,26 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
     assert_eq!(b.service.handing_over(), 1);
     post_to(&a, &b)?;
     assert_eq!(b.service.handing_over(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unsigned_segment_count_with_a_silent_archiver_leaves_the_answer_incomplete()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let store = attach(&a)?;
+    add_capture(&store, 1)?;
+    build(&a, &store, RowsPolicy::default()).await?;
+    post_to(&a, &b)?;
+    post_to(&b, &a)?;
+    a.service
+        .no_answer(b.id(), a.service.renewal_number(b.id()));
+    let run = start(&a, "SELECT count(*) FROM captures WHERE site='example.com'").await?;
+    assert!(!run.status.is_complete(), "{}", run.status);
+    assert!(run.status.to_string().contains("number of segments"));
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
     Ok(())
 }

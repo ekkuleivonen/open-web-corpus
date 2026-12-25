@@ -146,22 +146,23 @@ impl Replication {
     }
 
     pub(super) async fn segment_count_to_read(&self, site: &str) -> Result<u32> {
-        Ok(self.read_segments(site).await?.count)
+        Ok(self.read_segments(site, &self.keep.board()).await?.0.count)
     }
 
     pub(super) async fn saved_segment_count(&self, site: &str) -> Result<Option<u32>> {
-        let record = self.read_segments(site).await?;
+        let (record, _) = self.read_segments(site, &self.keep.board()).await?;
         Ok((!record.witnesses.is_empty()).then_some(record.count))
     }
 
-    async fn read_segments(&self, site: &str) -> Result<SegmentRecord> {
+    pub(super) async fn read_segments(
+        &self,
+        site: &str,
+        board: &super::keep::View,
+    ) -> Result<(SegmentRecord, bool)> {
         let own = self.endpoint.id();
         let (mut whole, mut unknown, mut failed) = (0, 0, 0);
-        for (group, (ask, unanswered)) in self
-            .keep
-            .read_archivers(root(site)?.0)
-            .into_iter()
-            .enumerate()
+        for (group, (ask, unanswered)) in
+            board.read_archivers(root(site)?.0).into_iter().enumerate()
         {
             if group == 0 {
                 failed += unanswered.len();
@@ -176,7 +177,7 @@ impl Replication {
                 };
                 match reply {
                     Ok(Reply::Segments(record)) if !record.witnesses.is_empty() => {
-                        return Ok(record);
+                        return Ok((record, true));
                     }
                     Ok(Reply::Segments(_)) => whole += 1,
                     Ok(_) => unknown += 1,
@@ -193,7 +194,7 @@ impl Replication {
             "some archivers did not answer and the others hold nothing; \
              no holder could be read for {site}"
         );
-        Ok(SegmentRecord::new(1))
+        Ok((SegmentRecord::new(1), failed == 0))
     }
 
     pub(super) async fn answer_segments(
