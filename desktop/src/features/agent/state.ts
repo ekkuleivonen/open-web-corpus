@@ -542,20 +542,6 @@ export function isLatestTurnCrawlWakeup(tab: AgentTab): boolean {
   return false;
 }
 
-export function agentTabTitle(tab: AgentTab): string {
-  if (isBlankAgentStartPage(tab)) {
-    return "New tab";
-  }
-  const firstUser = tab.items.find((item): item is AgentUserItem => item.kind === "user");
-  if (firstUser && firstUser.text.trim().length > 0) {
-    return `Agent · ${compactText(firstUser.text)}`;
-  }
-  if (tab.contexts.length > 0) {
-    return `Agent · ${compactText(tab.contexts[0].label)}`;
-  }
-  return "Agent";
-}
-
 export function addAgentContext(tab: AgentTab, context: AgentContextChip): AgentTab {
   const index = tab.contexts.findIndex((existing) => existing.id === context.id);
   if (index >= 0) {

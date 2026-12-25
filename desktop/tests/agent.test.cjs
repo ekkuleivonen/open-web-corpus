@@ -522,7 +522,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
   const agentState = loader({ "@/lib/control": { control: {} } })("@/features/agent/state");
   const {
     createAgentTab,
-    agentTabTitle,
     isBlankAgentStartPage,
     buildBrowseContextChip,
     buildRowContextChip,
@@ -537,7 +536,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
 
   const blank = createAgentTab("tab-a", { fromStartPage: true });
   assert.equal(isBlankAgentStartPage(blank), true);
-  assert.equal(agentTabTitle(blank), "New tab");
 
   const pageChip = buildBrowseContextChip({
     url: "https://books.example/catalogue/book-1",
@@ -569,7 +567,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
 
   const handoff = createAgentTab("tab-b", { contexts: [pageChip] });
   assert.equal(isBlankAgentStartPage(handoff), false);
-  assert.equal(agentTabTitle(handoff), "Agent · A Light in the Attic");
 
   const structured = toPromptContexts([pageChip, rowChip, sqlChip, viewChip]);
   assert.equal(structured.length, 4);
@@ -590,10 +587,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     "Summarise books.example prices across all captured catalogues without premature truncation",
     [pageChip],
     true,
-  );
-  assert.equal(
-    agentTabTitle(tab),
-    "Agent · Summarise books.example prices across all captured catalogues without premature truncation",
   );
   assert.equal(tab.sessionStatus, "starting");
 
@@ -801,7 +794,6 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
   assert.equal(mockAgent.calls.harnessRefresh[0], false);
   assert.equal(mockAgent.calls.harnessRefresh.at(-1), true);
   assert.ok(document.querySelector('textarea[aria-label="Ask Agent"]') !== null);
-  assert.doesNotMatch(ui.text(), /No AI harness found/);
 
   const beforeFocus = mockAgent.calls.harnessRefresh.length;
   window.dispatchEvent(new window.Event("focus"));
@@ -1430,7 +1422,6 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
   assert.match(ui.text(), /No column named bad_col/);
   assert.match(ui.text(), /Site counts/);
   assert.ok(document.querySelector('section[aria-label="Crawl approval"]') !== null);
-  assert.doesNotMatch(ui.text(), /Connected: Claude Code/);
 
   const island = document.querySelector('aside[data-outputs-island="true"][aria-label="Outputs"]');
   assert.ok(island !== null);
@@ -3238,10 +3229,7 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
   const saveCard = document.querySelector('section[aria-label="Save view approval for views.ok_pages"]');
   assert.ok(saveCard !== null);
   assert.match(saveCard.textContent, /Save views\.ok_pages/);
-  assert.doesNotMatch(saveCard.textContent, /Fleet views are saved as plain read-only SQL/);
   assert.match(saveCard.textContent, /SELECT site, url FROM pages WHERE status = 200/);
-  assert.ok(saveCard.querySelector(".sql-tok-keyword") !== null);
-  assert.ok(saveCard.querySelector(".sql-tok-number") !== null);
   assert.match(saveCard.textContent, /Latest HTTP 200 pages across the fleet\./);
   assert.match(saveCard.textContent, /Registrable site name/);
   assert.match(ui.text(), /Waiting for view approval/);

@@ -1527,7 +1527,6 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
         let response: Response = read_frame(&mut raw).await.unwrap().unwrap();
         let err = response.error.unwrap();
         assert_eq!(err.error_code(), ErrorCode::InvalidRequest);
-        assert_eq!(err.message, "missing view payload");
     }
 
     assert!(

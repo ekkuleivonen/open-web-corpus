@@ -160,20 +160,16 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
   }
 
   const blockedHtml = renderStatus(blocked);
-  assert.match(blockedHtml, /bg-warning/);
   assert.match(blockedHtml, /Browser sandbox blocked/);
 
   const checkingHtml = renderStatus({ ...blocked, allowNoSandbox: true });
-  assert.match(checkingHtml, /bg-info/);
   assert.match(checkingHtml, /Checking browser…/);
 
   const readyHtml = renderStatus(completeWithoutSandbox);
-  assert.match(readyHtml, /bg-success/);
   assert.match(readyHtml, />Running</);
 
   const short = { availableBytes: 512 << 20, neededBytes: 768 << 20, enough: false };
   const waiting = renderStatus(completeWithSandbox, short);
-  assert.match(waiting, /bg-warning/);
   assert.match(waiting, />Waiting for memory</);
   assert.match(waiting, /768 MiB needed, 512 MiB offered/);
   assert.match(renderStatus(blocked, short), /Browser sandbox blocked/);

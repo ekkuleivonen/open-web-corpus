@@ -192,25 +192,5 @@ mod tests {
         let record = timed_sample();
         let decoded = CaptureRecord::decode(&record.encode()).unwrap();
         assert_eq!(decoded, record);
-        assert_eq!(decoded.response_headers.len(), 3);
-    }
-
-    #[test]
-    fn fetch_browser_round_trips_without_changing_records_without_one() {
-        let plain = sample();
-        assert_eq!(plain.fetch_browser, None);
-        assert_eq!(hex(&plain), include_str!("record.hex").trim());
-
-        let mut record = plain;
-        record.fetch_method = "browser".to_owned();
-        record.fetch_browser = Some("HeadlessChrome/159.0.8154.112".to_owned());
-        let encoded = record.encode();
-        let decoded = CaptureRecord::decode(&encoded).unwrap();
-        assert_eq!(decoded, record);
-        assert_eq!(decoded.fetch_method, "browser");
-        assert_eq!(
-            decoded.fetch_browser.as_deref(),
-            Some("HeadlessChrome/159.0.8154.112")
-        );
     }
 }

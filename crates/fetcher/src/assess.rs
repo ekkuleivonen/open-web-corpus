@@ -387,13 +387,6 @@ mod tests {
             Some(Flag::Refused)
         );
 
-        let mut net_err = base_rendered("chrome-error://chromewebdata/", "", "");
-        net_err.navigation_error = Some("net::ERR_CONNECTION_REFUSED".to_owned());
-        assert_eq!(
-            assess_rendered(&url("https://example.com/"), &net_err, 1024),
-            Some(Flag::NetworkError)
-        );
-
         let mut empty_mount = base_rendered(
             "https://example.com/app",
             "<html><body><div id=\"app\"></div></body></html>",

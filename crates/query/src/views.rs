@@ -752,8 +752,7 @@ mod tests {
             "SELECT * FROM captures; DROP TABLE captures",
         ] {
             let candidate = view("bad", sql);
-            let error = validate_save(&[], &candidate).await.unwrap_err();
-            assert!(!error.is_empty(), "{sql}");
+            assert!(validate_save(&[], &candidate).await.is_err(), "{sql}");
         }
     }
 

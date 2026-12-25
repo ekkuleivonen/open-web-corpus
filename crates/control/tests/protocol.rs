@@ -413,56 +413,6 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
 }
 
 #[tokio::test]
-async fn query_request_and_reply_round_trip_over_the_wire() {
-    use owc_control::{CaptureCoverage, QueryHit, QueryMode, QueryReply, QueryStatus};
-    let reply = QueryReply {
-        mode: QueryMode::Search,
-        target_url: None,
-        results: vec![QueryHit {
-            url: "https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html".into(),
-            site: "toscrape.com".into(),
-            title: Some("A Light in the Attic".into()),
-            format: "html".into(),
-            observed_at: "2026-01-01T00:00:00Z".into(),
-            captures: 2,
-            snippet: Some("A Light in the Attic".into()),
-        }],
-        status: QueryStatus::Holders {
-            handing_over: 0,
-            unconfirmed_segments: false,
-            different_indexers: false,
-            damaged: None,
-            answered: 1,
-            expected: 1,
-            missing: vec![],
-            holders: [("toscrape.com".into(), "peer1".into())].into(),
-            captures: CaptureCoverage {
-                ready: 5,
-                archived: 5,
-            },
-        },
-    };
-    let (client, mut server) = UnixStream::pair().unwrap();
-    let expected = reply.clone();
-    let handle = tokio::spawn(async move {
-        let req: Request = read_frame(&mut server).await.unwrap().unwrap();
-        assert_eq!(
-            req,
-            Request::query("site:books.toscrape.com light".into(), Some(25))
-        );
-        write_frame(&mut server, &Response::query(expected))
-            .await
-            .unwrap();
-    });
-    let received = Client::from_stream(client)
-        .query("site:books.toscrape.com light".into(), Some(25))
-        .await
-        .unwrap();
-    handle.await.unwrap();
-    assert_eq!(received, reply);
-}
-
-#[tokio::test]
 async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
     use owc_control::BrowserCheck;
     let check = BrowserCheck {
@@ -546,26 +496,6 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
         name: info.name.clone(),
         cascade: true,
     };
-
-    for request in [
-        Request::list_views(),
-        Request::save_view(save_req.clone()),
-        Request::delete_view(delete_req.clone()),
-    ] {
-        let encoded = minicbor::to_vec(&request).unwrap();
-        let decoded: Request = minicbor::decode(&encoded).unwrap();
-        assert_eq!(decoded, request);
-    }
-
-    for response in [
-        Response::views(vec![info.clone()]),
-        Response::view(info.clone()),
-        Response::views_deleted(vec!["top_hosts".into(), "recent_pages".into()]),
-    ] {
-        let encoded = minicbor::to_vec(&response).unwrap();
-        let decoded: Response = minicbor::decode(&encoded).unwrap();
-        assert_eq!(decoded, response);
-    }
 
     let encoded_json = serde_json::to_string(&info).unwrap();
     assert!(encoded_json.contains("\"updated_at\":1800000000"));

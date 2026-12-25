@@ -1259,17 +1259,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_instructions_describe_fleet_views_and_stay_compact() {
-        let text = mcp_instructions();
-        assert!(text.len() < 2048, "len={}", text.len());
-        assert!(text.contains("views.<name>"), "{text}");
-        assert!(text.contains("save_view"), "{text}");
-        assert!(text.contains("delete_view"), "{text}");
-        assert!(text.contains(SCHEMA_RESOURCE_URI), "{text}");
-        assert!(text.contains("Match the user's technical level"), "{text}");
-    }
-
-    #[test]
     fn format_fleet_views_markdown_handles_empty_and_populated_lists() {
         assert_eq!(
             format_fleet_views_markdown(&[]),

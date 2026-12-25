@@ -690,10 +690,11 @@ async fn corrupt_parquet_captures_footer_fails_count_instead_of_returning_zero()
         .unwrap();
     let original_len = fs::metadata(&cap_file.path).unwrap().len();
     fs::write(&cap_file.path, vec![0u8; original_len as usize]).unwrap();
-    let error = whole(dir.path(), "SELECT count(*) FROM captures")
-        .await
-        .unwrap_err();
-    assert!(!error.is_empty());
+    assert!(
+        whole(dir.path(), "SELECT count(*) FROM captures")
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

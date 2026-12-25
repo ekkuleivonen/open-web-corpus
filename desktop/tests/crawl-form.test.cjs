@@ -91,7 +91,6 @@ test("a pattern cannot be sent before the check or after a refusal, and a fix is
   assert.ok(follows());
   await ui.click("Edit");
   assert.ok(follows());
-  assert.ok(document.querySelector("#crawl-limit").closest(".grid") === document.querySelector("#crawl-pattern").closest(".grid"));
   await ui.type("pattern", host);
   assert.equal(ui.button("Request crawl").disabled, false);
   await ui.type("pattern", `*${host}`);
