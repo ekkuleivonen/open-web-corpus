@@ -103,6 +103,10 @@ class ConnectionsAndDisks(RankedWorld):
                       f'cat {self.root}/disk-level.json 2>/dev/null || true')
         return json.loads(printed or 'null')
 
+    def measured(self, peer):
+        return int(run('docker', 'exec', self.world.container(peer), 'sh', '-c',
+                       f'cat {self.root}/logs/* | grep -c "tested the disk" || true'))
+
     def test_a_slow_disk_gets_fewer_tables_and_a_test_on_a_busy_computer_moves_nothing(self):
         self.begin([{'slow_disk': False}] * 3 + [{}, {'slow_disk': True}])
         *_, fast, slow = self.ids
@@ -111,7 +115,8 @@ class ConnectionsAndDisks(RankedWorld):
         self.assertGreater(tables[fast], 4 * tables[slow])
         self.assertGreater(archive[slow], archive[fast])
 
-        level = self.until(lambda: self.level(fast), 120)
+        self.until(lambda: self.measured(fast) == 1, 120)
+        level = self.level(fast)
         self.assertIs(level['slow'], False)
         self.board_with(lambda row: row['slowDisk'] is (row['peerId'] == self.ids[slow]))
         files, rankings = self.settled(), self.rankings()
@@ -122,5 +127,6 @@ class ConnectionsAndDisks(RankedWorld):
         run('docker', 'exec', '--detach', self.world.container(fast), 'timeout', '100', 'sh', '-c',
             'while :; do dd if=/dev/zero of=/root/busy bs=1M count=500 conv=fsync; done')
         self.start(fast)
-        self.until(lambda: self.level(fast) == level, 120)
+        self.until(lambda: self.measured(fast) == 2, 120)
+        self.assertEqual({**self.level(fast), 'disagreed': 0}, level)
         self.nothing_moves(12, rankings, files)
