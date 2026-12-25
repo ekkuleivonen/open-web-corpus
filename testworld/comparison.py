@@ -163,6 +163,8 @@ class ComparisonWorld(World):
 
     def placement(self, way, ids, pages):
         self.crawls = way == 'holders'
+        if self.crawls:
+            self.test_settings['uptime_days'] = [24] * 30
         self.start()
         status = self.status_of(self.writer)
         if ('archives' in status) == self.crawls:

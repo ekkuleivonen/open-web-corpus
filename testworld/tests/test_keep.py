@@ -11,7 +11,7 @@ class RankedWorld(WorldTest):
 
     def prepare(self, age, stay_up=None, first_fleet=()):
         first = self.world.peers[0]
-        self.world.test_settings = {'max_age_seconds': age, 'site_requests_per_second': 1}
+        self.world.test_settings = {'max_age_seconds': age, 'site_requests_per_second': 1, 'uptime_days': [24] * 30}
         if stay_up:
             self.world.test_settings['report_stay_up_seconds'] = stay_up
         self.world.owc(first, 'network', 'create', '--yes')
