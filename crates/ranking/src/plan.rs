@@ -1,6 +1,10 @@
-use crate::{ARCHIVE_SHARE, HIGHEST_STEP, Job, Offer, Weight};
+use crate::{ARCHIVE_SHARE, HIGHEST_STEP, Job, MOST_HOLDERS, Offer, Weight};
 
-const COPIES: usize = 3;
+const PART_OF_COPY: usize = 256;
+const FEWEST: usize = 3 * PART_OF_COPY;
+const MOST: usize = MOST_HOLDERS * PART_OF_COPY;
+const HALVINGS_OF_ALL_OFF_IN_THOUSANDTHS: [u128; 4] = [0, 415, 1152, 4322];
+const LIKELY_ENOUGH: u128 = 4322;
 const SMALLEST_TOTAL: u64 = 1 << 20;
 const TABLE_LIMIT_BITS: u32 = 16;
 const TABLE_LIMIT: u128 = 8 << TABLE_LIMIT_BITS;
@@ -12,14 +16,19 @@ pub(crate) const REST: u8 = 0;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
-    pub copies: usize,
+    pub copies: [usize; 2],
     pub weights: Vec<[Weight; 2]>,
+}
+
+pub(crate) fn holders(copies: usize, key: &[u8]) -> usize {
+    let one_more = usize::from(blake3::hash(key).as_bytes()[0]) < copies % PART_OF_COPY;
+    copies / PART_OF_COPY + usize::from(one_more)
 }
 
 impl Plan {
     pub fn new<I>(offers: &[Offer<I>]) -> Self {
-        let copies = COPIES;
-        let mut weights: Vec<_> = offers
+        let copies = [FEWEST; 2];
+        let rest: Vec<_> = offers
             .iter()
             .map(|offer| [Job::Archive, Job::Index].map(|job| (REST, offer.weight(job))))
             .collect();
@@ -32,12 +41,14 @@ impl Plan {
             .collect();
         totals.sort_unstable();
         let Some(&middle) = totals.get(totals.len().saturating_sub(1) / 2) else {
-            return Self { copies, weights };
+            return Self {
+                copies,
+                weights: rest,
+            };
         };
         let total = total_bytes(middle).max(SMALLEST_TOTAL);
         let archive = total / ARCHIVE_SHARE;
         let one = [archive, total - archive].map(u128::from);
-        let kept = copies.min(staying.len()) as u128;
         let at_step = |step| {
             staying
                 .iter()
@@ -61,40 +72,66 @@ impl Plan {
         }
         let most = |i: usize, limit: u128| (speed(i) * limit) >> TABLE_LIMIT_BITS;
         let tables = |i: usize, limit: u128| fit[i].min(most(i, limit)) * 4 / 5;
-        let mut limit = TABLE_LIMIT;
-        while staying
+        let whole = u128::from(total);
+        let room: u128 = staying
             .iter()
-            .map(|&i| tables(i, limit).min(one[1]))
-            .sum::<u128>()
-            < one[1] * kept
-            && staying.iter().any(|&i| most(i, limit) < fit[i])
-        {
-            limit = limit * 11 / 10;
-        }
-        for job in 0..2 {
-            let mut left = one[job] * kept;
-            for step in (0..=HIGHEST_STEP).rev() {
-                let peers: Vec<_> = at_step(step)
-                    .map(|i| {
-                        let tables = tables(i, limit);
-                        let room = [disk(i) * 4 / 5 - tables, tables][job];
-                        let weight = pull(i, job, room) * link(i);
-                        (i, weight, room.min(one[job]))
-                    })
-                    .collect();
-                let amount = left.min(peers.iter().map(|&(_, _, most)| most).sum());
-                left -= amount;
-                for (i, share) in share_out(amount, peers) {
-                    if share == one[job] {
-                        let weight = [disk(i), pull(i, 1, weights[i][1].1.into())][job];
-                        weights[i][job] = (FULL_COPY, weight as u64);
-                    } else if share > 0 {
-                        weights[i][job] = (PART, share as u64);
+            .map(|&i| (disk(i) * 13 / 20).min(whole))
+            .sum();
+        let room = (room * PART_OF_COPY as u128 / whole).clamp(FEWEST as u128, MOST as u128);
+        let fill = |copies: [usize; 2]| {
+            let mut weights = rest.clone();
+            let mut wanted = copies;
+            let amounts = [0, 1].map(|job| {
+                let copies = copies[job].min(staying.len() * PART_OF_COPY);
+                one[job] * copies as u128 / PART_OF_COPY as u128
+            });
+            let mut limit = TABLE_LIMIT;
+            while staying
+                .iter()
+                .map(|&i| tables(i, limit).min(one[1]))
+                .sum::<u128>()
+                < amounts[1]
+                && staying.iter().any(|&i| most(i, limit) < fit[i])
+            {
+                limit = limit * 11 / 10;
+            }
+            for job in 0..2 {
+                let mut left = amounts[job];
+                let mut sure = 0;
+                for step in (0..=HIGHEST_STEP).rev() {
+                    let peers: Vec<_> = at_step(step)
+                        .map(|i| {
+                            let tables = tables(i, limit);
+                            let room = [disk(i) * 4 / 5 - tables, tables][job];
+                            let weight = pull(i, job, room) * link(i);
+                            (i, weight, room.min(one[job]))
+                        })
+                        .collect();
+                    let amount = left.min(peers.iter().map(|&(_, _, most)| most).sum());
+                    left -= amount;
+                    for (i, share) in share_out(amount, peers) {
+                        sure += share * HALVINGS_OF_ALL_OFF_IN_THOUSANDTHS[usize::from(step)];
+                        if share == one[job] {
+                            let weight = [disk(i), pull(i, 1, weights[i][1].1.into())][job];
+                            weights[i][job] = (FULL_COPY, weight as u64);
+                        } else if share > 0 {
+                            weights[i][job] = (PART, share as u64);
+                        }
                     }
                 }
+                let enough = FEWEST as u128 * LIKELY_ENOUGH * one[job] / sure.max(1);
+                wanted[job] = enough.clamp(FEWEST as u128, room) as usize;
             }
+            (weights, wanted)
+        };
+        let (mut weights, wanted) = fill(copies);
+        if wanted != copies {
+            weights = fill(wanted).0;
         }
-        Self { copies, weights }
+        Self {
+            copies: wanted,
+            weights,
+        }
     }
 }
 

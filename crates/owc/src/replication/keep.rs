@@ -101,7 +101,7 @@ impl View {
             })
             .collect();
         super::sql::Indexers {
-            copies: self.board.copies(),
+            copies: self.board.copies(Job::Index),
             peers,
         }
     }
