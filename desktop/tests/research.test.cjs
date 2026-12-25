@@ -775,3 +775,11 @@ test("Network opens in solo mode, from the sidebar and from the status bar", asy
   await ui.click("Join a network");
   assert.equal(ui.api().operationalView, "network");
 });
+
+test("Invite someone in the status bar opens the invitation without leaving the page", async (t) => {
+  const ui = await mountWorkspace(t);
+  assert.equal(ui.session.inviting.get(), false);
+  await ui.click("Invite someone");
+  assert.equal(ui.session.inviting.get(), true);
+  assert.equal(ui.api().operationalView, null);
+});

@@ -9,7 +9,7 @@ import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
 import { count, formatNumber, networkLabel } from "@/lib/text";
-import { lastActionError } from "@/app/session";
+import { inviting, lastActionError } from "@/app/session";
 
 export function StatusBar() {
   const { data, isError, isPending } = useStatus();
@@ -21,6 +21,7 @@ export function StatusBar() {
   const moving = peer?.moving ?? null;
   const skippedViews = moving?.skippedViews ?? [];
   const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
+  const alone = noNeighbours && (peer?.boardPeers ?? 0) <= 1;
 
   const sandboxBlocked = isBrowserSandboxBlocked(peer?.browser);
   const checkingBrowser = sandboxBlocked && Boolean(peer?.browser?.allowNoSandbox);
@@ -94,20 +95,22 @@ export function StatusBar() {
                     {networkLabel(network, peer.networkId)}
                   </span>
                   <span aria-hidden className="text-muted-foreground/50">·</span>
-                  {research ? (
+                  {alone ? (
+                    <button
+                      type="button"
+                      onClick={() => inviting.set(true)}
+                      className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
+                    >
+                      <UserPlus className="size-3 text-info-foreground" />
+                      <span className="font-sans font-medium tracking-normal text-info-foreground">Invite someone</span>
+                    </button>
+                  ) : research ? (
                     <button
                       type="button"
                       onClick={() => research.openOperational("network")}
-                      className="inline-flex shrink-0 cursor-default items-center gap-1 hover:text-foreground"
+                      className="shrink-0 cursor-default hover:text-foreground"
                     >
-                      {peer.boardPeers <= 1 && noNeighbours ? (
-                        <>
-                          <UserPlus className="size-3 text-info-foreground" />
-                          <span className="font-sans font-medium tracking-normal text-info-foreground">Invite someone</span>
-                        </>
-                      ) : (
-                        <span>{count(peer.boardPeers, "peer")}</span>
-                      )}
+                      {count(peer.boardPeers, "peer")}
                     </button>
                   ) : (
                     <span className="shrink-0">{count(peer.boardPeers, "peer")}</span>

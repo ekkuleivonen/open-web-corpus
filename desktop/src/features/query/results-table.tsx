@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { extractSqlTable } from "@/app/research-state";
 import { type Column, DataTable } from "@/components/data-table";
+import { parseCoverageMetrics } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import type { QueryResult, Value } from "@/lib/control";
 import { toCsv, toTsv, tsvRow } from "@/lib/csv";
@@ -58,6 +59,7 @@ export function ResultsTable({
 
   const allRows = useMemo<ResultRow[]>(() => result.rows.map((values, index) => ({ index, values })), [result]);
   const isFiltered = columnFilter !== null;
+  const partial = parseCoverageMetrics(result.coverage, result.indexingUncertain).uncertain;
   const rows = useMemo<ResultRow[]>(() => {
     let list = allRows;
     if (columnFilter) {
@@ -149,16 +151,22 @@ export function ResultsTable({
   return (
     <>
       <div className="flex min-h-8 shrink-0 items-center gap-2 border-b py-1 pr-2 pl-4 text-[11px] text-muted-foreground">
-        <span className="shrink-0 tabular-nums">
+        <span className="shrink-0 tabular-nums" title={result.coverage}>
           {isFiltered
             ? `${formatNumber(rows.length)} of ${count(result.rows.length, "row")} loaded`
             : count(result.rows.length, "row")}{" "}
           in {elapsed(result.elapsedMs)}
           {sort ? " · sorted loaded" : ""}
         </span>
-        <span role="status" className={cn("-ml-1 min-w-0", result.indexingUncertain && "text-warning-foreground")}>
-          · {result.coverage}
-        </span>
+        {(partial || result.rows.length === 0) && (
+          <span
+            role="status"
+            title={result.coverage}
+            className={cn("-ml-1 min-w-0 truncate", partial && "text-warning-foreground")}
+          >
+            · {result.coverage.split(" Holder for ")[0]}
+          </span>
+        )}
         {sqlChanged && onRerun && (
           <Button type="button" size="xs" variant="outline" onClick={onRerun} className="h-5 shrink-0 px-2 text-[11px]">
             SQL changed · Run again
@@ -199,7 +207,7 @@ export function ResultsTable({
         )}
       </div>
       {result.rows.length === 0 ? (
-        <NoRows incomplete={result.indexingUncertain} />
+        <NoRows incomplete={partial} />
       ) : (
         <DataTable
           label="SQL results"
