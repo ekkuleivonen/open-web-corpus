@@ -225,10 +225,7 @@ impl Replication {
     async fn route_crawl(&self, crawl: &Crawl, progress: &mut Progress<'_>) -> Result<Report> {
         let name = crawl.site()?;
         let mut last = anyhow::anyhow!("no dispatcher for {name}");
-        for dispatcher in self
-            .keep
-            .ask_first(owc_ranking::Job::Dispatch, name.as_bytes())
-        {
+        for dispatcher in self.keep.dispatch_order(&name, self.endpoint.id()).1 {
             let mut accepted = false;
             let result = if dispatcher == self.endpoint.id() {
                 self.dispatch(crawl, progress, &mut accepted).await
@@ -541,6 +538,22 @@ impl Replication {
         let parallel =
             super::routes::CONTACTS.min(self.policy.site_requests_per_second.get() as usize);
         let lending = Lending::default();
+        let starting = matches!(progress, Progress::Observer(Some(_)));
+        let bytes = state.footprint()?.0;
+        let earlier = async {
+            if starting {
+                let peers = self.keep.earlier_dispatchers(&name, self.endpoint.id());
+                if self
+                    .earlier_dispatcher_available(&name, bytes, peers)
+                    .await
+                    .is_some()
+                {
+                    return;
+                }
+            }
+            std::future::pending().await
+        };
+        tokio::pin!(earlier);
         let mut pending = FuturesUnordered::new();
         let mut dirty = false;
         let mut full = false;
@@ -608,9 +621,7 @@ impl Replication {
                     }
                 }
                 loop {
-                    let (ranks, order) = self
-                        .keep
-                        .holders_and_order(owc_ranking::Job::Dispatch, &name);
+                    let (ranks, order) = self.keep.dispatch_order(&name, self.endpoint.id());
                     let leads = !lending.stopped()
                         && (order.first() == Some(&self.endpoint.id())
                             || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
@@ -676,6 +687,10 @@ impl Replication {
             } else {
                 let page = tokio::select! {
                     biased;
+                    _ = &mut earlier, if !lending.stopped() => {
+                        lending.stopped.store(true, Ordering::Relaxed);
+                        continue;
+                    }
                     _ = tokio::time::sleep_until(flush), if !lending.stopped() => continue,
                     _ = board.changed(), if !lending.stopped() => {
                         flush = Instant::now();

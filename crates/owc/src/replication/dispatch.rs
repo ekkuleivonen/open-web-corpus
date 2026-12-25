@@ -300,7 +300,7 @@ impl Replication {
         site: &str,
         bytes: u64,
     ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
-        let (ranks, order) = self.keep.holders_and_order(Job::Dispatch, site);
+        let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let rank = order
             .iter()
             .position(|id| *id == self.endpoint.id())
@@ -317,6 +317,31 @@ impl Replication {
         }
         ensure!(self.keep.dispatchers(site) == ranks, RankingChanged);
         Ok((ranks, order[rank + 1..].to_vec()))
+    }
+
+    pub(super) async fn earlier_dispatcher_available(
+        &self,
+        site: &str,
+        bytes: u64,
+        peers: Vec<EndpointId>,
+    ) -> Option<EndpointId> {
+        use futures::{StreamExt, stream::FuturesUnordered};
+        let mut replies: FuturesUnordered<_> = peers
+            .into_iter()
+            .map(|id| async move {
+                (
+                    id,
+                    self.dispatch_request(id, Message::Available(site.into(), bytes))
+                        .await,
+                )
+            })
+            .collect();
+        while let Some((id, reply)) = replies.next().await {
+            if matches!(reply, Ok(Reply::Ready)) {
+                return Some(id);
+            }
+        }
+        None
     }
 
     pub(super) async fn save_dispatch(&self, state: &Crawl) -> Result<Crawl> {
@@ -369,7 +394,11 @@ impl Replication {
         let file = store::path(&self.dir, &site, &saved.crawl.name);
         let (holders, order) = self.keep.holders_and_order(Job::Dispatch, &site);
         ensure!(holders == ranks, RankingChanged);
-        for id in order.into_iter().take_while(|&id| id != self.endpoint.id()) {
+        let earlier = ranks
+            .iter()
+            .position(|&id| id == self.endpoint.id())
+            .unwrap_or(ranks.len());
+        for id in order.into_iter().filter(|id| ranks[..earlier].contains(id)) {
             if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {
                 break;
             }
@@ -393,7 +422,8 @@ impl Replication {
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
-        let (state, answered, _, _) = self.dispatch_coverage(site, name).await?;
+        let ranks = self.keep.dispatchers(site);
+        let (state, answered, _, _) = self.read_dispatchers(site, name, &ranks, &ranks).await?;
         ensure!(answered > 0, "no dispatcher answered");
         Ok(state)
     }
@@ -403,31 +433,42 @@ impl Replication {
         site: &str,
         name: &str,
     ) -> Result<(Option<Crawl>, usize, usize, usize)> {
+        let ranks = self.keep.dispatchers(site);
+        let (ask, _) = self.keep.try_now(Job::Dispatch, site, Purpose::Read);
+        self.read_dispatchers(site, name, &ranks, &ask).await
+    }
+
+    async fn read_dispatchers(
+        &self,
+        site: &str,
+        name: &str,
+        ranks: &[EndpointId],
+        ask: &[EndpointId],
+    ) -> Result<(Option<Crawl>, usize, usize, usize)> {
         let mut found: Option<Crawl> = None;
         let mut answered = 0;
         let mut notes = Vec::new();
-        let ranks = self.keep.dispatchers(site);
-        let (ask, _) = self.keep.try_now(Job::Dispatch, site, Purpose::Read);
-        for id in ask {
-            if let Ok(reply) = self.fetch_dispatch(id, site, name).await {
-                answered += 1;
-                if let Some(state) = reply {
-                    notes.push(state.end.clone());
-                    if let Some(old) = &found {
-                        ensure!(
-                            old.crawl == state.crawl
-                                && (old.priority(&ranks) != state.priority(&ranks)
-                                    || old == &state),
-                            "conflicting dispatcher checkpoints"
-                        );
-                        if old.priority(&ranks) >= state.priority(&ranks) {
-                            continue;
-                        }
+        let replies =
+            futures::future::join_all(ask.iter().map(|&id| self.fetch_dispatch(id, site, name)))
+                .await;
+        for reply in replies.into_iter().flatten() {
+            answered += 1;
+            if let Some(state) = reply {
+                notes.push(state.end.clone());
+                if let Some(old) = &found {
+                    ensure!(
+                        old.crawl == state.crawl
+                            && (old.priority(ranks) != state.priority(ranks) || old == &state),
+                        "conflicting dispatcher checkpoints"
+                    );
+                    if old.priority(ranks) >= state.priority(ranks) {
+                        continue;
                     }
-                    found = Some(state);
                 }
+                found = Some(state);
             }
         }
+
         #[cfg(test)]
         if answered == 0 {
             self.reached_gate.notify_one();
@@ -448,20 +489,37 @@ impl Replication {
             .await
             .map_or(1, |info| info.len());
         let (ranks, later) = self.dispatch_job(site, size).await?;
-        let Some(running) = self.claim(site, name) else {
-            return Ok(None);
+        let earlier = self.keep.earlier_dispatchers(site, self.endpoint.id());
+        let running = if earlier.is_empty() {
+            let Some(running) = self.claim(site, name) else {
+                return Ok(None);
+            };
+            Some(running)
+        } else {
+            None
         };
         #[cfg(test)]
         {
             self.reached_gate.notify_one();
             drop(self.reply_gate.lock().await);
         }
-        for id in later {
-            if self.dispatch_running(id, site, name).await {
-                return Ok(None);
-            }
+        let active = futures::future::join_all(
+            later
+                .into_iter()
+                .map(|id| self.dispatch_running(id, site, name)),
+        );
+        let (running_elsewhere, latest, available) = tokio::join!(
+            active,
+            self.dispatch_status(site, name),
+            self.earlier_dispatcher_available(site, size, earlier)
+        );
+        if running_elsewhere.contains(&true) {
+            return Ok(None);
         }
-        let Some(mut state) = self.dispatch_status(site, name).await? else {
+        let Some(mut state) = latest? else {
+            return Ok(None);
+        };
+        let Some(running) = running.or_else(|| self.claim(site, name)) else {
             return Ok(None);
         };
         if state.end.is_none() && state.author != self.endpoint.id() {
@@ -491,6 +549,11 @@ impl Replication {
             state = self.store_dispatch(state, guard, &ranks).await?;
         } else {
             ensure!(self.keep.dispatchers(site) == ranks, RankingChanged);
+        }
+        if let Some(id) = available {
+            let file = store::path(&self.dir, site, name);
+            self.pass_dispatch(site, &file, id).await?;
+            return Ok(None);
         }
         Ok(state.end.is_none().then_some((state, running)))
     }

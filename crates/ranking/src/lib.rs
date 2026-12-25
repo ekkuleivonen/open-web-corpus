@@ -142,6 +142,22 @@ pub fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
     order
 }
 
+pub fn dispatch_order<'a, I: PartialEq>(
+    mut order: Vec<&'a Offer<I>>,
+    own: &I,
+) -> Vec<&'a Offer<I>> {
+    order.sort_by_key(|offer| offer.id != *own && offer.no_answer);
+    order
+}
+
+pub fn earlier_dispatchers<'a, I: PartialEq>(order: Vec<&'a Offer<I>>, own: &I) -> TryNow<'a, I> {
+    let earlier = order
+        .into_iter()
+        .take_while(|offer| offer.id != *own)
+        .collect();
+    try_now(earlier, Purpose::Handover)
+}
+
 pub fn ask_first<I>(mut order: Vec<&Offer<I>>) -> Vec<&Offer<I>> {
     order.sort_by_key(|offer| offer.no_answer);
     order

@@ -1397,3 +1397,41 @@ async fn a_wrong_note_about_the_running_dispatcher_does_not_lend_an_address_twic
         result = timeout(Duration::from_secs(20), work) => result?,
     }
 }
+
+#[tokio::test]
+async fn the_second_dispatcher_hands_back_a_new_crawl_when_the_noted_first_answers() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.protection.site_requests_per_second = 1.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let _stores = [enable(&a, &server)?, enable(&b, &server)?];
+    post_to(&a, &b)?;
+    post_to(&b, &a)?;
+    let (first, second) = if a.service.keep.dispatchers(SITE)[0] == a.id() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    second
+        .service
+        .no_answer(first.id(), second.service.report_counter(first.id()));
+    share_report(second, first)?;
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let report = second.service.register(&request(&server)?, tx).await?;
+        assert_eq!(report.captured, 2);
+        let name = saved_name(&mut rx, SITE).await?;
+        let latest = first.service.local_dispatch(SITE, &name).await?.unwrap();
+        assert_eq!(latest.author, first.id());
+        assert!(latest.end.is_some());
+        once(&server).await;
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = a.service.run() => unreachable!(),
+        _ = b.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
+}

@@ -255,6 +255,25 @@ impl Keep {
         self.holders_for(Job::Archive, site)
     }
 
+    pub(super) fn dispatch_order(
+        &self,
+        site: &str,
+        own: EndpointId,
+    ) -> (Vec<EndpointId>, Vec<EndpointId>) {
+        let view = self.view.borrow();
+        let ranks = order(&view.board, Job::Dispatch, site.as_bytes());
+        (
+            ids(ranks.clone()),
+            ids(owc_ranking::dispatch_order(ranks, &own.to_string())),
+        )
+    }
+
+    pub(super) fn earlier_dispatchers(&self, site: &str, own: EndpointId) -> Vec<EndpointId> {
+        let view = self.view.borrow();
+        let ranks = order(&view.board, Job::Dispatch, site.as_bytes());
+        ids(owc_ranking::earlier_dispatchers(ranks, &own.to_string()).unanswered)
+    }
+
     pub(super) fn holders_and_order(
         &self,
         job: Job,

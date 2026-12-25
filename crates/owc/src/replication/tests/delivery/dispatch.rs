@@ -972,3 +972,40 @@ async fn a_first_dispatcher_that_missed_the_handover_gets_it_without_waiting_for
         result = timeout(Duration::from_secs(12), returns) => result?,
     }
 }
+
+#[tokio::test]
+async fn a_note_cannot_make_the_first_dispatcher_defer_or_hide_its_checkpoint() -> Result<()> {
+    let (_, _, mut peers) = ranked().await?;
+    for p in &peers {
+        p.service.post_for_test();
+    }
+    for p in &peers {
+        for other in &peers {
+            if p.id() != other.id() {
+                share_report(p, other)?;
+            }
+        }
+    }
+    let order = peers[0].service.keep.dispatchers(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [first, second, third] = &peers;
+    let mut state = first
+        .service
+        .save_dispatch(&first.service.new_dispatch(crawl()))
+        .await?;
+    first.service.repair_dispatch(SITE, NAME, false).await?;
+    second.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(third).await?, Some(state.clone()));
+    state.checkpoint = progress();
+    let newer = first.service.save_dispatch(&state).await?;
+    for p in [first, second] {
+        third
+            .service
+            .no_answer(p.id(), third.service.report_counter(p.id()));
+    }
+    share_report(third, first)?;
+    first.service.dispatch_job(SITE, 1).await?;
+    assert_eq!(resume(third).await?, None);
+    assert_eq!(here(third).await?, Some(newer));
+    Ok(())
+}
