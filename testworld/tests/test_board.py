@@ -22,6 +22,7 @@ class BoardWorld(World):
                 "FAKETIME_TIMESTAMP_FILE": "/clock/offset",
                 "FAKETIME_DONT_FAKE_MONOTONIC": "1",
                 "FAKETIME_NO_CACHE": "1",
+                "FAKETIME_FORCE_MONOTONIC_FIX": "0",
             })
         return settings
 

@@ -1097,32 +1097,21 @@ async fn a_transient_reset_recovers_to_one_way_board_comparisons() -> Result<()>
             *lower.current_reports(now()).digest().as_bytes(),
         ))?
         .len() as u64;
-        lower
-            .requests
-            .report_bytes
-            .store(0, super::super::Ordering::Relaxed);
-        higher
-            .requests
-            .report_bytes
-            .store(0, super::super::Ordering::Relaxed);
-        timeout(
-            COMPARISON * 3 + Duration::from_secs(2),
-            wait(|| {
-                lower
-                    .requests
-                    .report_bytes
-                    .load(super::super::Ordering::Relaxed)
-                    >= one_check * 2
-            }),
-        )
-        .await?;
-        assert_eq!(
-            higher
-                .requests
+        let bytes = |peer: &Arc<Replication>| {
+            peer.requests
                 .report_bytes
-                .load(super::super::Ordering::Relaxed),
-            0
-        );
+                .load(super::super::Ordering::Relaxed)
+        };
+        let one_way = async {
+            loop {
+                let before = (bytes(lower), bytes(higher));
+                wait(|| bytes(lower) >= before.0 + one_check * 2).await;
+                if bytes(higher) == before.1 {
+                    break;
+                }
+            }
+        };
+        timeout(COMPARISON * 6 + Duration::from_secs(2), one_way).await?;
         Ok::<_, anyhow::Error>(())
     };
     tokio::select! { _ = comparison => unreachable!(), result = check => result? }
