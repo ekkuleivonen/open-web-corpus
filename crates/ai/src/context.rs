@@ -126,8 +126,10 @@ impl PromptTurn {
             return Ok(trimmed.to_owned());
         }
         if trimmed.is_empty()
-            && self.contexts.len() == 1
-            && let ContextItem::CrawlWakeup { .. } = &self.contexts[0]
+            && self
+                .contexts
+                .iter()
+                .all(|item| matches!(item, ContextItem::CrawlWakeup { .. }))
         {
             let envelope = format_context_envelope(&self.contexts);
             let instruction =
@@ -717,6 +719,36 @@ mod tests {
         assert!(lost.contains("status was lost"));
         assert!(lost.contains(counts));
         assert!(!lost.contains("finished"));
+    }
+
+    #[test]
+    fn one_wakeup_reports_every_crawl_and_warns_about_a_stalled_one() {
+        let ended = |crawl_key: &str, ready| ContextItem::CrawlWakeup {
+            crawl_key: crawl_key.into(),
+            outcome: CrawlWakeupOutcome::Finished,
+            captures: Some(5),
+            redirects: 0,
+            flagged: 0,
+            ready_captures: Some(ready),
+            ready_last_known: false,
+            stalled_indexing: ready < 5,
+            moved: None,
+            lost: false,
+        };
+        let render = |contexts| PromptTurn::new("", contexts).render().unwrap();
+        let continues = "Continue with the user's request using the newly collected captures.";
+        let warning = "Results may be incomplete.";
+
+        let ready = render(vec![ended("site.one/c1", 5), ended("site.two/c2", 5)]);
+        assert!(ready.contains("Crawl site.one/c1 finished"), "{ready}");
+        assert!(ready.contains("Crawl site.two/c2 finished"), "{ready}");
+        assert!(ready.ends_with(continues), "{ready}");
+        assert!(!ready.contains(warning), "{ready}");
+
+        let stalled = render(vec![ended("site.one/c1", 5), ended("site.two/c2", 3)]);
+        assert!(stalled.contains("5 collected · 3 ready to query"), "{stalled}");
+        assert_eq!(stalled.matches(warning).count(), 1, "{stalled}");
+        assert!(stalled.ends_with(continues), "{stalled}");
     }
 
     #[test]

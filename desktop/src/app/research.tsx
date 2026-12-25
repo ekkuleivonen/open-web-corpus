@@ -30,6 +30,7 @@ import {
   chooseHarness,
   isViewMutationTool,
   loadModel,
+  nextQueuedTurn,
   saveLastHarnessId,
   saveModel,
   toPromptContexts,
@@ -971,21 +972,26 @@ export function ResearchProvider({
   const dispatchNextQueuedPrompt = useEffectEvent((researchId: string) => {
     const found = stateRef.current.researches.find((item) => item.id === researchId);
     if (!found) return;
-    if (found.agent.sessionStatus !== "ready") return;
-    const next = found.agent.lastTurnOutcome === "completed"
-      ? found.agent.queuedPrompts[0]
-      : found.agent.queuedPrompts.find((entry) => entry.crawlWakeup);
-    if (!next) return;
+    const entries = nextQueuedTurn(found.agent);
+    if (entries.length === 0) return;
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     const needsSession = existingSessionId === null;
     dispatch({
       type: "agent-start-queued-turn",
       id: researchId,
-      queueId: next.id,
+      queueIds: entries.map((entry) => entry.id),
       startingSession: needsSession,
     });
-    const nextContexts = next.crawlWakeup ? [next.crawlWakeup.context] : toPromptContexts(next.contexts);
-    void deliverAgentPrompt(researchId, next.text, nextContexts, existingSessionId, found.agent.harnessId ?? null);
+    const nextContexts = entries.flatMap((entry) =>
+      entry.crawlWakeup ? [entry.crawlWakeup.context] : toPromptContexts(entry.contexts),
+    );
+    void deliverAgentPrompt(
+      researchId,
+      entries[0].text,
+      nextContexts,
+      existingSessionId,
+      found.agent.harnessId ?? null,
+    );
   });
 
   const dispatchPendingAgentSend = useEffectEvent(
@@ -1045,12 +1051,7 @@ export function ResearchProvider({
       }
     }
     for (const item of state.researches) {
-      if (
-        item.agent.sessionStatus === "ready" &&
-        item.agent.queuedPrompts.length > 0
-      ) {
-        dispatchNextQueuedPrompt(item.id);
-      }
+      dispatchNextQueuedPrompt(item.id);
     }
   }, [state.researches]);
 

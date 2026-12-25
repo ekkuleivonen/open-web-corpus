@@ -16,7 +16,10 @@ export function crawlLabel(crawl: CrawlStatus) {
   return crawl.reason ?? statuses[crawl.state];
 }
 
-export function crawlCounts(crawl: CrawlStatus, stale = false) {
+export function crawlCounts(
+  crawl: Pick<CrawlStatus, "captures" | "ready_captures" | "last_known" | "ready_last_known">,
+  stale = false,
+) {
   const collected = stale || crawl.last_known ? " (last known)" : "";
   const ready = stale || crawl.ready_last_known ? " (last known)" : "";
   return `${formatNumber(crawl.captures)} collected${collected} · ${formatNumber(crawl.ready_captures)} ready to query${ready}`;

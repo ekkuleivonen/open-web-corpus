@@ -4,8 +4,10 @@ import type {
   CrawlWakeupPromptContext,
   HarnessInfo,
 } from "@/features/agent/bridge";
+import { formatCrawlWakeupsSummary } from "@/features/agent/crawl-watch";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
-import type { Value } from "@/lib/control";
+import { following } from "@/features/crawls/history";
+import type { CrawlStatus, Value } from "@/lib/control";
 
 export type RowTableKind = "dom" | "json" | "csv";
 
@@ -140,7 +142,7 @@ export type AgentCrawlStatusItem = {
 export type AgentCrawlWakeupItem = {
   id: string;
   kind: "crawl-wakeup";
-  crawlKey: string;
+  crawlKeys: string[];
   summary: string;
   startedAt?: number;
   endedAt?: number | null;
@@ -748,12 +750,15 @@ export function enqueueAgentCrawlWakeup(
   summary: string,
   context: CrawlWakeupPromptContext,
 ): AgentTab {
-  if (tab.queuedPrompts.some((entry) => entry.crawlWakeup?.crawlKey === crawlKey)) return tab;
+  const triggered = tab.items.some(
+    (item) => item.kind === "crawl-status" && item.crawlKey === crawlKey && item.watch === "triggered",
+  );
+  if (!triggered) return tab;
   const seq = tab.nextItemSeq;
   return {
     ...tab,
     queuedPrompts: [
-      ...tab.queuedPrompts,
+      ...tab.queuedPrompts.filter((entry) => entry.crawlWakeup?.crawlKey !== crawlKey),
       {
         id: `agent-queue-${tab.id}-${seq}`,
         text: "",
@@ -765,21 +770,36 @@ export function enqueueAgentCrawlWakeup(
   };
 }
 
+export function nextQueuedTurn(tab: AgentTab): AgentQueuedPrompt[] {
+  if (tab.sessionStatus !== "ready") return [];
+  const crawlsRunning = hasWatchedCrawl(tab);
+  const next = tab.queuedPrompts.find((entry) =>
+    entry.crawlWakeup ? !crawlsRunning : tab.lastTurnOutcome === "completed",
+  );
+  if (!next) return [];
+  return next.crawlWakeup ? tab.queuedPrompts.filter((entry) => entry.crawlWakeup) : [next];
+}
+
 export function startQueuedAgentTurn(
   tab: AgentTab,
-  queueId: string,
+  queueIds: readonly string[],
   startingSession: boolean,
   now = Date.now(),
 ): AgentTab {
-  const entry = tab.queuedPrompts.find((item) => item.id === queueId);
+  const entries = tab.queuedPrompts.filter((item) => queueIds.includes(item.id));
+  const entry = entries[0];
   if (!entry) return tab;
+  const wakeups = entries.flatMap((item) => item.crawlWakeup ?? []);
   const seq = tab.nextItemSeq;
   const turnItem: AgentUserItem | AgentCrawlWakeupItem = entry.crawlWakeup
     ? {
         id: `agent-wakeup-${tab.id}-${seq}`,
         kind: "crawl-wakeup",
-        crawlKey: entry.crawlWakeup.crawlKey,
-        summary: entry.crawlWakeup.summary,
+        crawlKeys: wakeups.map((wakeup) => wakeup.crawlKey),
+        summary:
+          wakeups.length === 1
+            ? entry.crawlWakeup.summary
+            : formatCrawlWakeupsSummary(wakeups.map((wakeup) => wakeup.context)),
         startedAt: now,
         endedAt: null,
       }
@@ -797,7 +817,7 @@ export function startQueuedAgentTurn(
     sessionStatus: startingSession ? "starting" : "streaming",
     statusMessage: startingSession ? "Starting AI harness…" : null,
     items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), turnItem],
-    queuedPrompts: tab.queuedPrompts.filter((item) => item.id !== queueId),
+    queuedPrompts: tab.queuedPrompts.filter((item) => !queueIds.includes(item.id)),
     lastSubmittedDraft: entry.crawlWakeup ? null : { text: entry.text, contexts: [...entry.contexts] },
     bannerError: null,
     activeTurnStartedAt: now,
@@ -1040,6 +1060,17 @@ function parseJsonObject(text: string | null | undefined): Record<string, unknow
   } catch {
     return null;
   }
+}
+
+function settledCrawlKeys(statusOutput: string | null | undefined): Set<string> {
+  const crawls = parseJsonObject(statusOutput)?.crawls;
+  const keys = new Set<string>();
+  if (!Array.isArray(crawls)) return keys;
+  for (const crawl of crawls) {
+    if (!isRecord(crawl) || typeof crawl.key !== "string" || typeof crawl.captures !== "number") continue;
+    if (!following(crawl as unknown as CrawlStatus)) keys.add(crawl.key);
+  }
+  return keys;
 }
 
 function coverageFromObject(value: unknown): { summary: string | null; uncertain: boolean } {
@@ -1502,6 +1533,17 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
         return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
       }
 
+      const seenCrawls =
+        isStatusTool(effectiveName) && status === "done" ? settledCrawlKeys(event.outputText) : new Set<string>();
+      const queuedPrompts = tab.queuedPrompts.filter(
+        (entry) => !entry.crawlWakeup || !seenCrawls.has(entry.crawlWakeup.crawlKey),
+      );
+      for (const [index, item] of items.entries()) {
+        if (item.kind === "crawl-status" && item.crawlKey && seenCrawls.has(item.crawlKey)) {
+          items[index] = { ...item, watch: "none" };
+        }
+      }
+
       if (existingIndex >= 0 && existing?.kind === "tool") {
         const nextSummary = isViewMutationTool(effectiveName)
           ? viewToolSummary(
@@ -1520,7 +1562,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
           summary: nextSummary,
           detail: event.outputText ?? existing.detail,
         };
-        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items };
+        return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, queuedPrompts };
       }
 
       const seq = tab.nextItemSeq;
@@ -1548,7 +1590,14 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
         status,
         detail: event.outputText ?? null,
       });
-      return { ...tab, turnHadOutput: true, lastSubmittedDraft: null, items, nextItemSeq: seq + 1 };
+      return {
+        ...tab,
+        turnHadOutput: true,
+        lastSubmittedDraft: null,
+        items,
+        queuedPrompts,
+        nextItemSeq: seq + 1,
+      };
     }
     case "permissionRequest": {
       const items = finishStreamingAssistant(tab.items);

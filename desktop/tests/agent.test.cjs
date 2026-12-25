@@ -2318,6 +2318,157 @@ test("an unwatched crawl refreshes only on the open Agent screen and a watched o
   assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
 });
 
+test("a crawl the agent saw finished in status does not wake it, and any other finished crawl does", async (t) => {
+  const keys = ["site.one/seen-late", "site.two/seen-early", "site.three/collecting", "site.four/indexing"];
+  const states = Object.fromEntries(keys.map((key) => [key, makeCrawlStatus()]));
+  const finished = makeCrawlStatus({ state: "finished", captures: 5, ready_captures: 5 });
+
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    controlImpl: { crawlStatus: async (_scope, key) => states[key] },
+  });
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+
+  const tabId = ui.getResearch().active.id;
+  await act(async () => {
+    ui.setInputValue(document.querySelector('textarea[aria-label="Ask Agent"]'), "Start four crawls");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+  const emit = (event) => ui.mockAgent.emit({ sessionId, tabId, event });
+  const settle = async () => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    await flush();
+  };
+  const queuedKeys = () =>
+    ui.getResearch().active.agent.queuedPrompts.map((entry) => entry.crawlWakeup.crawlKey);
+
+  await act(async () => {
+    for (const key of keys) {
+      emit({
+        type: "toolCallUpdate",
+        id: `crawl-${key}`,
+        name: "mcp__owc__crawl",
+        status: "completed",
+        outputText: JSON.stringify({ state: "accepted", crawl: key }),
+      });
+    }
+  });
+  await flush();
+
+  states[keys[0]] = finished;
+  states[keys[2]] = finished;
+  states[keys[3]] = finished;
+  await settle();
+  assert.deepEqual(queuedKeys().sort(), [keys[0], keys[2], keys[3]].sort());
+
+  await act(async () => {
+    emit({ type: "toolCall", id: "status-seen", name: "mcp__owc__status", rawInput: {} });
+    emit({
+      type: "toolCallUpdate",
+      id: "status-seen",
+      status: "completed",
+      outputText: JSON.stringify({
+        crawls: [
+          { key: keys[0], ...finished },
+          { key: keys[1], ...finished, state: "limit_reached" },
+          { key: keys[2], ...finished, state: "collecting" },
+          { key: keys[3], ...finished, ready_captures: 3 },
+        ],
+      }),
+    });
+  });
+  await flush();
+  assert.deepEqual(queuedKeys().sort(), [keys[2], keys[3]].sort());
+
+  for (let turn = 0; turn < 3; turn += 1) {
+    await act(async () => {
+      emit({ type: "turnDone", stopReason: "end_turn" });
+    });
+    await flush();
+  }
+  states[keys[1]] = finished;
+  await settle();
+
+  const crawlCards = ui.getResearch().active.agent.items.filter((item) => item.kind === "crawl-status");
+  assert.deepEqual(crawlCards.map((item) => item.state), ["finished", "finished", "finished", "finished"]);
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  const woken = ui.mockAgent.calls.prompt[1].contexts.map((context) => context.crawlKey);
+  assert.deepEqual(woken.sort(), [keys[2], keys[3]].sort());
+});
+
+test("the agent wakes once, after its last watched crawl ends, and queued messages do not wait for crawls", async (t) => {
+  const keys = ["site.one/first", "site.two/second", "site.three/slow"];
+  const states = Object.fromEntries(keys.map((key) => [key, makeCrawlStatus()]));
+  const finished = makeCrawlStatus({ state: "finished", captures: 5, ready_captures: 5 });
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    controlImpl: { crawlStatus: async (_scope, key) => states[key] },
+  });
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+
+  const tabId = ui.getResearch().active.id;
+  const textarea = () => document.querySelector('textarea[aria-label="Ask Agent"]');
+  await act(async () => {
+    ui.setInputValue(textarea(), "Start three crawls");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+  const prompts = ui.mockAgent.calls.prompt;
+  const emit = async (...events) => {
+    await act(async () => {
+      for (const event of events) ui.mockAgent.emit({ sessionId, tabId, event });
+    });
+    await flush();
+  };
+  const finish = async (key) => {
+    states[key] = finished;
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    await flush();
+  };
+
+  await emit(
+    ...keys.map((key) => ({
+      type: "toolCallUpdate",
+      id: `crawl-${key}`,
+      name: "mcp__owc__crawl",
+      status: "completed",
+      outputText: JSON.stringify({ state: "accepted", crawl: key }),
+    })),
+  );
+  await finish(keys[0]);
+  await act(async () => {
+    ui.getResearch().enqueueAgentPrompt(tabId, "Meanwhile, count the pages");
+  });
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].prompt, "Meanwhile, count the pages");
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+
+  await finish(keys[1]);
+  assert.equal(prompts.length, 2);
+
+  await finish(keys[2]);
+  assert.equal(prompts.length, 3);
+  assert.deepEqual(prompts[2].contexts.map((context) => context.crawlKey), keys);
+  assert.equal(document.querySelectorAll("[data-crawl-wakeup]").length, 1);
+  assert.match(document.querySelector("[data-crawl-wakeup]").textContent, /3 crawls ended · 15 collected · 15 ready to query/);
+  assert.equal(ui.getResearch().active.agent.queuedPrompts.length, 0);
+
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  assert.equal(prompts.length, 3);
+});
+
 async function waitingAgent(t, initial) {
   let status = initial;
   const ui = await mountAgentWorkspace(t, {
@@ -2354,7 +2505,7 @@ async function waitingAgent(t, initial) {
   return { ui, emit, accepted, update, prompts: ui.mockAgent.calls.prompt };
 }
 
-test("two crawls settling together each wake the Agent for one turn", async (t) => {
+test("two crawls settling together wake the Agent for one turn", async (t) => {
   const { ui, emit, accepted, prompts } = await waitingAgent(t, makeCrawlStatus());
   await emit({
     ...accepted,
@@ -2374,17 +2525,36 @@ test("two crawls settling together each wake the Agent for one turn", async (t) 
   const agent = () => ui.getResearch().active.agent;
   const turns = () => agent().items.filter((item) => item.kind === "crawl-wakeup");
   assert.equal(prompts.length, 2);
-  assert.equal(agent().queuedPrompts.length, 1);
+  assert.equal(agent().queuedPrompts.length, 0);
   assert.equal(turns().length, 1);
+  assert.deepEqual([...turns()[0].crawlKeys].sort(), ["books.toscrape.com/k9f2a1", "other.test/second"]);
   assert.ok(turns()[0].endedAt === null);
   await emit(done);
-  assert.equal(prompts.length, 3);
-  assert.equal(agent().queuedPrompts.length, 0);
-  assert.deepEqual(turns().map((item) => item.crawlKey).sort(), ["books.toscrape.com/k9f2a1", "other.test/second"]);
-  assert.ok(turns()[0].endedAt !== null && turns()[1].endedAt === null);
-  await emit(done);
-  assert.ok(turns().every((item) => item.endedAt !== null));
-  assert.equal(prompts.length, 3);
+  assert.ok(turns()[0].endedAt !== null);
+  assert.equal(prompts.length, 2);
+});
+
+test("a queued stall is replaced when the Agent waits again and the crawl becomes ready", async (t) => {
+  const { ui, emit, update, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
+  const queued = () => ui.getResearch().active.agent.queuedPrompts.map((entry) => entry.crawlWakeup.context);
+  await update();
+  assert.deepEqual(queued().map((context) => context.stalledIndexing), [true]);
+  await ui.click("Resume when done");
+  await update(makeCrawlStatus({ state: "finished", ready_captures: 12 }));
+  assert.deepEqual(queued().map((context) => [context.stalledIndexing, context.readyCaptures]), [[false, 12]]);
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].contexts.length, 1);
+});
+
+test("one line for several crawls says which are gone or lost their status and marks last known counts", () => {
+  const { formatCrawlWakeupsSummary } = loader({})("@/features/agent/crawl-watch");
+  const wakeup = (outcome, captures, readyCaptures, readyLastKnown = true) => ({ outcome, captures, readyCaptures, readyLastKnown });
+  assert.equal(
+    formatCrawlWakeupsSummary([wakeup("finished", 5, 5, false), wakeup("gone", 4, 3), wakeup("statusLost")]),
+    "1 crawl ended · 1 crawl gone · 1 crawl with status lost · 9 collected (last known) · 8 ready to query (last known)",
+  );
+  assert.equal(formatCrawlWakeupsSummary([wakeup("leftList"), wakeup("leftList")]), "2 crawls ended");
 });
 
 test("a gone crawl wakes the Agent once with its last known counts", async (t) => {

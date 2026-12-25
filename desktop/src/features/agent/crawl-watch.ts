@@ -1,6 +1,7 @@
 import type { CrawlWakeupPromptContext } from "@/features/agent/bridge";
 import type { CrawlStatus, Scope } from "@/lib/control";
 import { crawlCounts, following } from "@/features/crawls/history";
+import { count } from "@/lib/text";
 export { following as isCrawlActiveStatus } from "@/features/crawls/history";
 
 export const INDEXING_STALL_TIMEOUT_MS = 30_000;
@@ -68,4 +69,21 @@ export function formatCrawlWakeupSummary(
   }
   const outcome = status.state === "limit_reached" ? "limit reached" : "finished";
   return `Crawl ${crawlKey} ${outcome} · ${crawlCounts(status)}`;
+}
+
+export function formatCrawlWakeupsSummary(wakeups: readonly CrawlWakeupPromptContext[]): string {
+  const gone = wakeups.filter((wakeup) => wakeup.outcome === "gone").length;
+  const statusLost = wakeups.filter((wakeup) => wakeup.outcome === "statusLost").length;
+  const ended = wakeups.length - gone - statusLost;
+  return [
+    ...(ended > 0 ? [`${count(ended, "crawl")} ended`] : []),
+    ...(gone > 0 ? [`${count(gone, "crawl")} gone`] : []),
+    ...(statusLost > 0 ? [`${count(statusLost, "crawl")} with status lost`] : []),
+    ...(wakeups.every((wakeup) => wakeup.captures === undefined) ? [] : [crawlCounts({
+      captures: wakeups.reduce((total, wakeup) => total + (wakeup.captures ?? 0), 0),
+      ready_captures: wakeups.reduce((total, wakeup) => total + (wakeup.readyCaptures ?? 0), 0),
+      last_known: wakeups.some((wakeup) => ["leftList", "gone", "statusLost"].includes(wakeup.outcome)),
+      ready_last_known: wakeups.some((wakeup) => wakeup.readyLastKnown),
+    })]),
+  ].join(" · ");
 }

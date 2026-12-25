@@ -181,7 +181,7 @@ export type ResearchAction =
   | {
       type: "agent-start-queued-turn";
       id: string;
-      queueId: string;
+      queueIds: string[];
       startingSession: boolean;
     }
   | { type: "agent-cancel-turn"; id: string }
@@ -817,7 +817,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
     case "agent-start-queued-turn": {
       return updateResearch(state, action.id, (item) => ({
         ...item,
-        agent: startQueuedAgentTurn(item.agent, action.queueId, action.startingSession),
+        agent: startQueuedAgentTurn(item.agent, action.queueIds, action.startingSession),
       }));
     }
     case "agent-cancel-turn": {
