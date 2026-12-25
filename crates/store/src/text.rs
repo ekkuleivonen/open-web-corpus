@@ -369,6 +369,7 @@ impl Builder {
             }
             let start = batch.rows.len();
             let bytes = batch.bytes;
+            let resumed = cursor.is_some();
             let mut read = || -> io::Result<Option<Cursor>> {
                 let mut records = Records::open(segment, chunk, Bodies::All)?;
                 if let Some(done) = done {
@@ -393,7 +394,11 @@ impl Builder {
                 }
                 Ok(Some(records.cursor))
             };
-            let reached = match read() {
+            let read = match read() {
+                Err(_) if resumed && !stop.load(Ordering::Relaxed) => Ok(None),
+                read => read,
+            };
+            let reached = match read {
                 Ok(Some(reached)) => reached,
                 Ok(None) => {
                     batch.rows.truncate(first_row);

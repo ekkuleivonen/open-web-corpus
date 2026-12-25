@@ -427,8 +427,7 @@ async fn a_reader_that_lost_its_tables_is_replaced_even_if_it_usually_answers_or
     until(|| (3..6).all(|by| change.confirmed(by, n, site))).await?;
     change.building.lock().unwrap().clear();
     let store = &change.nodes[n].store;
-    store.readers().wait_until_free();
-    store.with_store(|s| s.discard_tables(site))?;
+    until(|| store.with_store(|s| s.discard_tables(site)).is_ok()).await?;
     for asker in [0, n] {
         let (rows, status) = change.rows(asker).await?;
         assert_eq!(rows, change.expected(), "{status}");

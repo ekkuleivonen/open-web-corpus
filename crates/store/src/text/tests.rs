@@ -197,6 +197,29 @@ fn text_never_gets_ahead_of_the_tables_and_carries_on_where_it_stopped() {
 }
 
 #[test]
+fn text_carries_on_after_the_inputs_are_rewritten_without_the_archive() {
+    let dir = crate::test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let mut builder =
+        Builder::new(dir.path().into(), Readers::new(), ParseLimits::default()).unwrap();
+    let mut pass = || while builder.pass(&running(), &mut |e| panic!("{e}")).unwrap() {};
+    for (n, path) in ["a", "b", "c"].into_iter().enumerate() {
+        capture(&mut store, path, n as i64, |_| ());
+        build_missing_rows(dir.path(), &running()).unwrap();
+        if path == "a" {
+            pass();
+        }
+    }
+    store.seal_site(SITE).unwrap();
+    let files = store.sealed_chunks(SITE).unwrap();
+    store.retain_index(SITE, &files).unwrap();
+    assert!(store.transient(SITE));
+    pass();
+    assert!(!store.damaged(SITE));
+    assert_eq!(pages(dir.path(), "words"), urls(&["a", "b", "c"]));
+}
+
+#[test]
 fn pages_follow_a_split_and_leave_with_their_tables() {
     let dir = crate::test_peer::folder().unwrap();
     let scratch = tempfile::tempdir().unwrap();

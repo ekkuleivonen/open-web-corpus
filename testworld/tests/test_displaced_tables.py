@@ -7,7 +7,7 @@ from testworld.world import CommandFailed, World, run
 
 class DisplacedTables(RankedWorld):
     world = World(peers=0, open_peers=6, auto_start=False)
-    strong = {'cpu_millicores': 100, 'memory_bytes': 2 << 30, 'disk_bytes': 64 << 30}
+    strong = {'cpu_millicores': 4000, 'memory_bytes': 16 << 30, 'disk_bytes': 1 << 40}
     weak = strong | {'cpu_millicores': 1}
 
     def offer(self, peer, limits):
@@ -56,7 +56,7 @@ class DisplacedTables(RankedWorld):
         expected = {sql: reply[1] for sql, reply in before.items()}
         self.assertEqual(len(expected[every]), len(sites))
         board = self.board(ids)
-        after = [row | {'cpuMillicores': 1 if row['peerId'] in first else 100} for row in board]
+        after = [row | {'cpuMillicores': 1 if row['peerId'] in first else 4000} for row in board]
         then = self.ranking(asker, after, sites, 'index')
         self.assertFalse({id for group in then.values() for id in group} & set(first), then)
         self.assertEqual(set(self.ranking(asker, board, ['big.test'], 'index')['big.test']), set(first))
@@ -78,7 +78,7 @@ class DisplacedTables(RankedWorld):
             holding = [p for p in old if tables[p]]
             if settled is None and not holding and all(tables[p] for p in new):
                 settled = time.monotonic()
-            self.assertLess(time.monotonic(), changed + 150, (holding, tables))
+            self.assertLess(time.monotonic(), changed + 70, (holding, tables))
         self.wait_for_indexes(ids, sites)
         report = {}
         for name, sql in (('everything', every), ('named', named)):
