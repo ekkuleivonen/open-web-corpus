@@ -785,8 +785,24 @@ async fn solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly
             .unwrap();
     }
 
+    let kept = run_cli(&["--data", solo_data, "peer", "delete", "--yes"]).await;
+    let message = String::from_utf8_lossy(&kept.stderr);
+    assert!(
+        !kept.status.success()
+            && message.contains("only copies")
+            && message.contains("dropme.example"),
+        "{message}"
+    );
     let replaced = run_cli_stdin(
-        &["--data", solo_data, "join", "--stdin", "--yes", "--replace"],
+        &[
+            "--data",
+            solo_data,
+            "join",
+            "--stdin",
+            "--yes",
+            "--replace",
+            "--discard",
+        ],
         &ticket,
     )
     .await;
@@ -1220,8 +1236,19 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
         peer_id
     );
     fs::write(&limits, offered).unwrap();
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        reason.contains("1 site (example.com)") && reason.contains("--discard"),
+        "{reason}"
+    );
+    stop_peer(&data).await;
     let removed = remove().await;
     assert!(removed.status.success(), "{removed:?}");
+    let result = String::from_utf8_lossy(&removed.stderr);
+    assert!(
+        result.contains("Only one copy") && result.contains("1 site (example.com)"),
+        "{result}"
+    );
     assert!(!peer_dir(&data).exists());
     let rows = wait_rows(&peer_dir(home), URLS, 1).await;
     assert_eq!(rows, [page("only")]);

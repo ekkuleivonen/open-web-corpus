@@ -377,6 +377,9 @@ impl Replication {
     }
 
     pub(super) fn sites_held(&self) -> Option<u64> {
+        if self.leaving.load(Ordering::Acquire) {
+            return self.keep.handover(self).ok().map(|h| h.waiting);
+        }
         self.archive_writer()
             .ok()
             .map(|writer| writer.with_store(|store| store.sites_held() as u64))
@@ -438,6 +441,15 @@ impl Replication {
                     })
                     .collect()
             });
+        let handover = if self.leaving.load(Ordering::Acquire) && self.archive_writer().is_ok() {
+            Some(
+                self.keep
+                    .handover(self)
+                    .map_err(|e| format!("Could not check the saved pages. {e}"))?,
+            )
+        } else {
+            None
+        };
         let active = self.active_crawls.lock().unwrap();
         Ok(Details {
             peer_id: self.endpoint.id().to_string(),
@@ -456,7 +468,11 @@ impl Replication {
                 .collect(),
             logs,
             stored_bytes,
-            sites_held: self.sites_held(),
+            sites_held: handover
+                .as_ref()
+                .map(|h| h.waiting)
+                .or_else(|| self.sites_held()),
+            handover,
         })
     }
 }

@@ -213,7 +213,7 @@ async fn an_older_peer_is_stopped_only_after_it_confirms_its_peer_network_and_fl
     assert_eq!(stopped["peerId"], saved["peerId"]);
     assert_eq!(warcs(&folder), archive);
 
-    computer.run(&replace).await;
+    computer.run(&[&replace[..], &["--discard"]].concat()).await;
     let replaced = computer.json(&["status", "--json"]).await["peer"].clone();
     assert_ne!(replaced["peerId"], saved["peerId"]);
     assert!(warcs(&folder).is_empty());
@@ -240,6 +240,7 @@ async fn deleting_a_running_peer_needs_the_review_of_that_peer() {
         .run(&[
             "peer",
             "delete",
+            "--discard",
             "--reviewed",
             review["fingerprint"].as_str().unwrap(),
         ])
@@ -247,4 +248,55 @@ async fn deleting_a_running_peer_needs_the_review_of_that_peer() {
     assert_eq!(fs::read_dir(computer.0.path()).unwrap().count(), 0);
     let empty = computer.json(&["peer", "delete", "--review"]).await;
     assert!(empty.is_null());
+}
+
+#[tokio::test]
+async fn replacing_a_stopped_peer_never_silently_deletes_the_only_copy() {
+    let computer = Computer::with_a_capture().await;
+    let folder = peer_dir(computer.0.path());
+    let before = warcs(&folder);
+    let refused = computer
+        .refused(&["network", "create", "--yes", "--replace", "--no-start"])
+        .await;
+    assert!(
+        refused.contains("only") && refused.contains("--discard"),
+        "{refused}"
+    );
+    assert!(refused.contains(&folder.display().to_string()), "{refused}");
+    assert_eq!(before, warcs(&folder));
+    assert_eq!(
+        computer.json(&["status", "--json"]).await["peer"]["state"],
+        "running"
+    );
+    let refused = computer.refused(&["peer", "delete", "--yes"]).await;
+    assert!(
+        refused.contains("1 site") && refused.contains("--discard"),
+        "{refused}"
+    );
+    assert_eq!(before, warcs(&folder));
+    computer
+        .run(&["peer", "delete", "--discard", "--yes"])
+        .await;
+    assert!(!folder.exists());
+}
+
+#[tokio::test]
+async fn a_peer_that_cannot_start_keeps_its_files_until_discard_is_explicit() {
+    let computer = Computer::with_a_capture().await;
+    let folder = peer_dir(computer.0.path());
+    let before = warcs(&folder);
+    let run = owc_control::prepare_run_dir(&folder).unwrap();
+    fs::create_dir(run.join("peer.log")).unwrap();
+    let refused = computer.refused(&["peer", "delete", "--yes"]).await;
+    assert!(
+        refused.contains("could not start") && refused.contains("--discard"),
+        "{refused}"
+    );
+    assert!(refused.contains(&folder.display().to_string()), "{refused}");
+    assert!(refused.contains("crawls and saved views"), "{refused}");
+    assert_eq!(before, warcs(&folder));
+    computer
+        .run(&["peer", "delete", "--yes", "--discard"])
+        .await;
+    assert!(!folder.exists());
 }

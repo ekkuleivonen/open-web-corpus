@@ -1078,6 +1078,71 @@ impl Keep {
         );
     }
 
+    pub(super) fn handover(&self, peer: &Replication) -> Result<owc_control::fleet::Handover> {
+        let writer = peer.archive_writer()?;
+        let own = peer.endpoint.id();
+        let mut result = owc_control::fleet::Handover {
+            alone: peer
+                .fleets
+                .known_peers()
+                .iter()
+                .all(|(id, _, removed)| *id == own || *removed),
+            ..Default::default()
+        };
+        let board = self.view.borrow();
+        writer.with_store(|store| {
+            ensure!(!store.is_broken(), "The store needs to be opened again.");
+            let mut sites = store.segments();
+            sites.sort_unstable_by(|a, b| {
+                owc_ranking::root_site(&a.site).cmp(owc_ranking::root_site(&b.site))
+            });
+            for group in sites
+                .chunk_by(|a, b| owc_ranking::root_site(&a.site) == owc_ranking::root_site(&b.site))
+            {
+                let mut copies = usize::MAX;
+                let mut waiting = false;
+                for part in group {
+                    let key = &part.site;
+                    let files = store.sealed_chunks(key)?;
+                    let open = store.open_chunk(key).is_some();
+                    if files.is_empty() && !open {
+                        continue;
+                    }
+                    let (ask, unanswered) = board.try_now(Job::Archive, key, Purpose::Handover);
+                    let segments = self.segments.lock().unwrap();
+                    let confirmed = if open || store.transient(key) {
+                        0
+                    } else {
+                        ask.iter()
+                            .filter(|&&id| {
+                                id != own
+                                    && segments
+                                        .get(key)
+                                        .and_then(|s| s.confirmed.get(&id))
+                                        .is_some_and(|hashes| {
+                                            files.iter().all(|f| hashes.contains(&chunk(*f).hash))
+                                        })
+                            })
+                            .count()
+                    };
+                    copies = copies.min(confirmed);
+                    waiting |= confirmed == 0 || confirmed < ask.len() + unanswered.len();
+                }
+                result.waiting += u64::from(waiting);
+                let (count, names) = match copies {
+                    0 => (&mut result.without_copy, &mut result.without_copy_sites),
+                    1 => (&mut result.one_copy, &mut result.one_copy_sites),
+                    _ => continue,
+                };
+                *count += 1;
+                if names.len() < 20 {
+                    names.push(owc_ranking::root_site(&group[0].site).to_owned());
+                }
+            }
+            Ok(result)
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn confirmed_by(&self, site: &str, holder: EndpointId) -> bool {
         self.segments
@@ -1109,9 +1174,17 @@ impl Keep {
         }
         let hashes: BTreeSet<_> = files.iter().map(|f| chunk(*f).hash).collect();
         {
+            let current = self.view.borrow();
+            if self::holders(&current, site) != holders {
+                return Ok(());
+            }
             let mut segments = self.segments.lock().unwrap();
             let segment = segments.entry(site.to_owned()).or_default();
             segment.confirmed.insert(holder, hashes.clone());
+            if peer.leaving.load(super::Ordering::Acquire) {
+                peer.report_changed.notify_one();
+                return Ok(());
+            }
             if !holders
                 .iter()
                 .all(|id| segment.confirmed.get(id) == Some(&hashes))

@@ -141,6 +141,99 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
 }
 
 #[tokio::test]
+async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chunk() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (store, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    let extra = prepare_capture(&store, &format!("http://{site}/more"), 2);
+    store.with_store(|s| s.archive_group(&[extra]))?;
+    let [b, c, d] = std::array::from_fn(|_| SecretKey::generate().public());
+    let keep = &a.service.keep;
+    keep.refresh(offers(&[b, c]));
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    let first = store.with_store(|s| s.sealed_chunks(site))?;
+    keep.confirm(&a.service, site, b, 1, first).await?;
+    let waiting = async |guard: &mut management::Leaving| {
+        let owc_control::fleet::Reply::Details(details) = guard.progress().await else {
+            panic!()
+        };
+        details.handover.unwrap().without_copy
+    };
+    assert_eq!(waiting(&mut leaving).await, 1);
+    store.with_store(|s| s.seal())?;
+    assert_eq!(waiting(&mut leaving).await, 1);
+    let files = store.with_store(|s| s.sealed_chunks(site))?;
+    keep.confirm(&a.service, site, b, 1, files.clone()).await?;
+    assert_eq!(waiting(&mut leaving).await, 0);
+    let copied = keep.handover(&a.service)?;
+    assert_eq!(copied.one_copy, 1);
+    assert_eq!(copied.one_copy_sites, sites);
+    assert_eq!(a.service.sites_held(), Some(1));
+    let mut noted = offers(&[b, c]);
+    noted[0].no_answer = true;
+    keep.refresh(noted);
+    assert_eq!(waiting(&mut leaving).await, 1);
+    assert_eq!(keep.handover(&a.service)?.without_copy_sites, sites);
+    keep.refresh(offers(&[b, d]));
+    assert_eq!(waiting(&mut leaving).await, 1);
+    for id in [b, d] {
+        keep.confirm(&a.service, site, id, 1, files.clone()).await?;
+    }
+    assert_eq!(waiting(&mut leaving).await, 0);
+    assert_eq!(a.service.sites_held(), Some(0));
+    assert_eq!(keep.handover(&a.service)?.one_copy, 0);
+    drop(leaving);
+    assert_eq!(store.with_store(|s| s.verify())?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (store, sites) = sealed_sites(&a, 43)?;
+    let b = SecretKey::generate().public();
+    let keep = &a.service.keep;
+    keep.refresh(offers(&[b]));
+    let _leaving = a.service.leave(a.id()).await.unwrap();
+    for site in &sites[..21] {
+        store.with_store(|s| s.seal_site(site))?;
+        let files = store.with_store(|s| s.sealed_chunks(site))?;
+        keep.confirm(&a.service, site, b, 1, files).await?;
+    }
+    let progress = keep.handover(&a.service)?;
+    assert_eq!(progress.one_copy, 21);
+    assert_eq!(progress.without_copy, 22);
+    assert_eq!(progress.one_copy_sites.len(), 20);
+    assert_eq!(progress.without_copy_sites.len(), 20);
+    assert!(
+        progress
+            .one_copy_sites
+            .iter()
+            .all(|site| sites[..21].contains(site))
+    );
+    assert!(
+        progress
+            .without_copy_sites
+            .iter()
+            .all(|site| sites[21..].contains(site))
+    );
+    let url = (0..)
+        .map(|n| format!("http://{}/{n}", sites[0]))
+        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
+        .unwrap();
+    let extra = prepare_capture(&store, &url, 2);
+    let segment = format!("{}/1", sites[0]);
+    store.with_store(|s| s.archive_group_in(&segment, &[extra]))?;
+    let split = keep.handover(&a.service)?;
+    assert_eq!(split.one_copy, 20);
+    assert_eq!(split.without_copy, 23);
+    assert!(split.without_copy_sites.contains(&sites[0]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();

@@ -14,7 +14,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::time::{Instant, sleep};
 
-use super::reads::network_label;
+use super::{
+    computers::{HandedOver, Remove},
+    reads::network_label,
+};
 use local_peer::LocalPeer;
 
 const CHANGED: &str = "the data folder changed since the review; nothing was deleted. Review again";
@@ -221,7 +224,7 @@ impl Found {
             Existing::Older => "This folder has data from an older OWC version that this build can’t use.".to_owned(),
             Existing::Unreadable => "This folder has a peer this build can’t read. It is damaged or from an older build.".to_owned(),
             Existing::Peer { name, .. } => format!(
-                "This computer’s peer is in {name}. Deleting it leaves {name}. If you haven’t yet, back up its fleet secret with `owc fleet backup <file>`."
+                "This computer’s peer is in {name}. Deleting it leaves {name}. If this is the only computer in your fleet, you also lose your crawls and saved views. If you haven’t yet, back up its fleet secret with `owc fleet backup <file>`."
             ),
         };
         if let Some(older) = self
@@ -245,6 +248,41 @@ impl Found {
             None => "It holds no captures.".to_owned(),
         };
         format!("{what}\n{archive}")
+    }
+
+    pub(super) async fn hand_over(&self, data: &Path) -> Result<HandedOver, String> {
+        check_unchanged(data, self)?;
+        let folder = peer_dir(data);
+        let files = self.folder.as_deref().unwrap_or(&folder);
+        let kept = |error: String| {
+            format!(
+                "{error} The files are in {}. Nothing was deleted. Add --discard only if you want to delete them anyway.",
+                files.display()
+            )
+        };
+        let Existing::Peer { peer, .. } = &self.existing else {
+            return Err(kept(
+                "OWC cannot read this peer to hand over its pages.".into(),
+            ));
+        };
+        if folder.is_symlink() {
+            return Err(format!(
+                "{} is a symbolic link. Nothing was deleted.",
+                folder.display()
+            ));
+        }
+        if self.older.is_some() || exists(&owc::moving::staged_dir(data))? {
+            return Err(kept(
+                "OWC cannot hand over older data or pages still moving between networks.".into(),
+            ));
+        }
+        if LocalPeer::find(&folder).await.map_err(&kept)?.is_none() {
+            super::run_peer_start(data, super::Peers::Unwatched)
+                .await
+                .map_err(|e| kept(format!("OWC could not start this peer. {e}")))?;
+        }
+        check_unchanged(data, self)?;
+        Remove::local(&folder, peer, files).await
     }
 
     pub fn json(&self) -> Value {
@@ -435,11 +473,15 @@ pub async fn delete(
     data: &Path,
     review: bool,
     reviewed: Option<String>,
+    yes: bool,
+    discard: bool,
 ) -> Result<Option<String>, String> {
     let existing = found(data)?;
     if review {
         let result = existing.map(|found| {
             let mut result = found.json();
+            result["peerFolder"] = json!(peer_dir(data));
+            result["moving"] = json!(owc::moving::staged_dir(data).exists());
             result["fingerprint"] = json!(blake3::hash(found.key().as_bytes()).to_string());
             result
         });
@@ -453,15 +495,23 @@ pub async fn delete(
     } else {
         let theme = Theme::for_stderr();
         write_stderr(&theme.warn(existing.describe()));
-        if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+        if !yes && (!io::stdin().is_terminal() || !io::stderr().is_terminal()) {
             return Err("confirm in a terminal; nothing was deleted".into());
         }
-        if !super::setup::ask_confirm("Delete this peer?", &theme)? {
+        if !yes && !super::setup::ask_confirm("Delete this peer?", &theme)? {
             return Err("nothing was deleted".into());
         }
     }
+    let handover = if discard {
+        None
+    } else {
+        Some(existing.hand_over(data).await?)
+    };
     let _setup_lock = lock_setup(data)?;
     install(data, Some(&existing), None, false).await?;
+    if let Some(done) = handover {
+        done.finish();
+    }
     Ok(Some("peer deleted".to_owned()))
 }
 

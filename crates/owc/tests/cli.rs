@@ -670,7 +670,11 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     assert!(!again.status.success());
     let refused = String::from_utf8_lossy(&again.stderr);
     assert!(refused.contains("peer is in My collection"), "{refused}");
-    assert!(refused.contains("--replace"), "{refused}");
+    assert!(!refused.contains("--replace"), "{refused}");
+    assert!(
+        refused.contains("owc peer start") && refused.contains("--data"),
+        "{refused}"
+    );
 
     let mut peer = Command::new(owc_bin())
         .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
