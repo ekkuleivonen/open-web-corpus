@@ -14,6 +14,8 @@ A stopped peer can still appear on the board until its report expires. Check the
 
 A [leaving peer](glossary.md) is outside the count of expected replies. While it may still hold pages, even a named-site answer is incomplete. `owc sql --json` reports `complete: false` and the number of computers still copying pages in `handingOver`. MCP calls that count `handing_over`.
 
+A named site may have more than one segment. If a root archiver knows it as one segment, no signed count is available and another root archiver did not answer, you can read that segment but the answer is incomplete. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
+
 If the board names no holder or no holder answers, the question fails. The asking peer reads its own captures only in ranking order, even on a network of one.
 
 **Coverage: 1,089 of 1,100 archived captures. 11 awaiting indexing.** means the answering peers have rows ready for 1,089 of the captures they counted. This is not a count of result rows. Joins, filters, aggregation and `LIMIT` don’t change it. Zero matches don’t rule out matches in the other 11. Each answering peer checks its parsed tables and open-chunk lengths against its local checkpoints, and checks open-chunk records when reading `documents.text`; `owc doctor` verifies every signed capture and body across open and sealed chunks. A capture not yet received by that indexer is missing from both counts. Check [crawl status](running-a-peer.md#find-a-saved-crawl) for separate Archive and Index replies. A damaged index is an error.
@@ -42,7 +44,7 @@ The requester and each holder separately limit SQL traffic in both directions co
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures and, for named sites, the answering peer ID by segment key in `holders`. `Local` means the question read no collection data.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures, how many computers are handing over pages, whether a segment count is unconfirmed and, for named sites, the answering peer ID by segment key in `holders`. `Local` means the question read no collection data.
 
 ## Reading the tables
 
