@@ -228,7 +228,7 @@ fn detect_harnesses_redacts_override_secrets() {
     .to_string();
 
     let found = detect_harnesses(dir.path(), Some(&secret_override));
-    assert_eq!(found.len(), 4);
+    assert_eq!(found.len(), 5);
     assert_eq!(found[0].id, OVERRIDE_HARNESS_ID);
     assert_eq!(found[0].display_name, "python3");
     assert!(found[0].available);

@@ -3,6 +3,7 @@ mod codex;
 mod context;
 mod harness;
 mod instructions;
+mod pi;
 mod policy;
 mod session;
 mod shell_path;
@@ -16,7 +17,7 @@ pub use context::{
 };
 pub use harness::{
     ANTIGRAVITY_HARNESS_ID, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, HarnessInfo, OVERRIDE_HARNESS_ID,
-    detect_harnesses, format_acp_error, format_harness_error,
+    PI_HARNESS_ID, detect_harnesses, format_acp_error, format_harness_error,
 };
 pub use instructions::{
     PromptPreferences, PromptSpec, SCHEMA_MD, SCHEMA_RESOURCE_URI, TaskProfile,

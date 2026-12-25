@@ -28,6 +28,9 @@ use crate::codex::{
 };
 use crate::context::PromptTurn;
 use crate::harness::{LaunchPlan, format_acp_error, plan_agent};
+use crate::pi::{
+    DEFAULT_STARTUP_TIMEOUT as PI_STARTUP_TIMEOUT, PiDriverConfig, run_pi_driver, send_abort,
+};
 use crate::policy::{SessionPolicy, ToolPolicy};
 use crate::shell_path::ensure_private_dir;
 
@@ -111,6 +114,12 @@ pub(crate) enum CancelHandle {
         active_turn_id: Arc<Mutex<Option<String>>>,
         pending_cancel: Arc<AtomicBool>,
         next_rpc_id: Arc<AtomicU64>,
+    },
+    Pi {
+        stdin_tx: mpsc::UnboundedSender<String>,
+        cancelled: Arc<AtomicBool>,
+        turn_active: Arc<AtomicBool>,
+        pending_cancel: Arc<AtomicBool>,
     },
 }
 
@@ -429,6 +438,27 @@ impl AgentSession {
                     pending_cancel: pending_cancel_driver,
                 };
                 tokio::spawn(run_codex_driver(driver_cfg, ctx))
+            }
+            LaunchPlan::Pi { cli, path_env } => {
+                let driver_cfg = PiDriverConfig {
+                    cli,
+                    path_env,
+                    workspace_dir,
+                    instructions: config.instructions,
+                    policy: config.policy,
+                    startup_timeout: PI_STARTUP_TIMEOUT,
+                };
+                let ctx = DriverContext {
+                    workspace_guard: workspace_temp,
+                    cmd_rx,
+                    shutdown_rx,
+                    events_tx,
+                    active: active_driver,
+                    pending_permissions: pending_driver,
+                    next_perm_id,
+                    pending_cancel: pending_cancel_driver,
+                };
+                tokio::spawn(run_pi_driver(driver_cfg, ctx))
             }
             LaunchPlan::Acp {
                 harness_id,
@@ -824,6 +854,19 @@ impl AgentSession {
                         if let Ok(line) = serde_json::to_string(&msg) {
                             let _ = stdin_tx.send(line);
                         }
+                    } else {
+                        pending_cancel.store(true, Ordering::SeqCst);
+                    }
+                }
+                CancelHandle::Pi {
+                    stdin_tx,
+                    cancelled,
+                    turn_active,
+                    pending_cancel,
+                } => {
+                    if turn_active.load(Ordering::SeqCst) {
+                        cancelled.store(true, Ordering::SeqCst);
+                        send_abort(stdin_tx);
                     } else {
                         pending_cancel.store(true, Ordering::SeqCst);
                     }

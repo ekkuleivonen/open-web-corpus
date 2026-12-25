@@ -251,6 +251,7 @@ function NoHarnessCard({
     claude: "https://docs.anthropic.com/en/docs/claude-code",
     codex: "https://github.com/openai/codex",
     antigravity: "https://antigravity.google",
+    pi: "https://pi.dev",
   };
   return (
     <section
@@ -310,7 +311,7 @@ function NoHarnessCard({
         </ul>
       ) : (
         <p className="mt-3 rounded-md border bg-panel p-3 text-muted-foreground">
-          Install Claude Code, Codex or Antigravity and sign in, then click Rescan.
+          Install Claude Code, Codex, Antigravity or Pi and sign in, then click Rescan.
         </p>
       )}
     </section>

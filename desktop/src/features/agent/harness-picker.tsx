@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { HarnessInfo } from "@/features/agent/bridge";
 
-export type HarnessBrand = "claude" | "codex" | "antigravity" | "generic";
+export type HarnessBrand = "claude" | "codex" | "antigravity" | "pi" | "generic";
 
 export function harnessBrand(harness: Pick<HarnessInfo, "id" | "displayName" | "isClaude">): HarnessBrand {
   if (harness.isClaude) return "claude";
@@ -17,6 +17,7 @@ export function harnessBrand(harness: Pick<HarnessInfo, "id" | "displayName" | "
   if (text.includes("claude")) return "claude";
   if (text.includes("codex") || text.includes("openai")) return "codex";
   if (text.includes("antigravity") || text.includes("gemini")) return "antigravity";
+  if (harness.id === "pi") return "pi";
   return "generic";
 }
 
@@ -75,6 +76,25 @@ export function HarnessIcon({
         <path d="M4.2 19.8 12 3.8l7.8 16" />
         <path d="M7.6 15.2c2.6-1.9 6.2-1.9 8.8 0" />
         <circle cx="12" cy="19.2" r="1.6" fill="currentColor" stroke="none" />
+      </svg>
+    );
+  }
+  if (brand === "pi") {
+    return (
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+        data-harness-icon="pi"
+        className={className}
+      >
+        <path d="M4 8.2C5 6.6 6.2 6 8 6h12" />
+        <path d="M9.2 6c0 5-.6 8.8-2.7 12" />
+        <path d="M15.5 6v9.2c0 1.9.9 2.8 2.3 2.8.7 0 1.3-.2 1.800-.6" />
       </svg>
     );
   }
