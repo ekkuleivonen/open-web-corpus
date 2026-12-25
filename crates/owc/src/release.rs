@@ -11,6 +11,7 @@ pub(crate) struct Settings {
     pub segment_archive_bytes: NonZeroU64,
     pub uptime_days: Option<[u8; 30]>,
     pub data_centre: bool,
+    pub connection: Option<owc_control::reports::Connection>,
 }
 
 const RELEASE: Settings = Settings {
@@ -20,6 +21,7 @@ const RELEASE: Settings = Settings {
     segment_archive_bytes: NonZeroU64::new(256 << 20).unwrap(),
     uptime_days: None,
     data_centre: false,
+    connection: None,
 };
 
 impl Default for Settings {

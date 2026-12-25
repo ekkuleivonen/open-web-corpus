@@ -305,9 +305,7 @@ pub(super) struct Reports {
     board_digest_only: BTreeMap<EndpointId, Instant>,
     save_due: bool,
     revised: bool,
-    connection_known: bool,
     counter: u64,
-    checks: connection::Checks,
     clearing: Option<Clearing>,
     #[cfg(test)]
     time: Option<u64>,
@@ -504,7 +502,7 @@ impl Replication {
                         holds_index: report.holds(HOLDS_INDEX),
                         not_ready: report.not_ready(),
                         data_centre: report.data_centre(),
-                        connection: None,
+                        connection: report.connection().map(connection::level),
                         slow_disk: false,
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
@@ -625,15 +623,6 @@ impl Replication {
             }
         }
         best.map(|version| version.to_string())
-    }
-
-    pub(crate) fn check_connections(&self, active: &[iroh::EndpointAddr]) {
-        let mut reports = self.peer_reports.lock().unwrap();
-        reports.checks.add(active);
-        if reports.checks.first_known() {
-            reports.connection_known = true;
-            self.report_changed.notify_one();
-        }
     }
 
     pub(crate) fn revise_report(&self) {
@@ -794,8 +783,15 @@ impl Replication {
                 return;
             }
         };
-        let period = self.report_period();
-        let connection = reports.checks.take(at, period);
+        let own = self.endpoint.id();
+        let previous = reports.latest.get(&own);
+        let renewal = matches!(post, Post::Renewal { .. });
+        let measured = renewal.then(|| self.uptime.lock().unwrap().connection());
+        let connection = self
+            .policy
+            .connection
+            .or(measured.flatten())
+            .or(previous.and_then(Signed::connection));
         let mut fields = fields(self.renders_pages(), connection);
         let [archive, index] = self.keep.copying();
         let mut jobs = Vec::new();
@@ -822,9 +818,6 @@ impl Replication {
         if contribution.disk_bytes == Some(0) && self.sites_held() == Some(0) {
             fields.insert(HANDED_OVER.into(), "yes".into());
         }
-        let own = self.endpoint.id();
-        let previous = reports.latest.get(&own);
-        let renewal = matches!(post, Post::Renewal { .. });
         if !renewal && let Some(report) = previous {
             fields.insert(RENEWAL.into(), report.renewal_number().to_string());
         }
@@ -1425,12 +1418,10 @@ impl Discovery {
                                 || r.holds(HOLDS_INDEX) != Some(index)
                         })
                     })
-                    || handover_changed
-                    || reports.connection_known)
+                    || handover_changed)
                     && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;
-                    reports.connection_known = false;
                 }
                 (published, due, same_offer, renew || clear)
             };

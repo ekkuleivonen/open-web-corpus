@@ -772,6 +772,35 @@ fn a_step_is_saved_and_time_off_counts_when_the_peer_returns() {
 }
 
 #[test]
+fn the_steady_connection_comes_from_the_hours_on_and_survives_a_restart() {
+    let mut computer = Computer::new();
+    let hours = |computer: &mut Computer, count: u64, connection| {
+        for _ in 0..count * 60 {
+            computer.run(60, true);
+            computer.uptime.note_connection(connection);
+        }
+    };
+    hours(&mut computer, 22, Connection::Relayed);
+    computer.run(3 * HOUR, true);
+    assert_eq!(computer.uptime.connection(), None);
+    hours(&mut computer, 24, Connection::Relayed);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Relayed));
+    computer.restart(HOUR);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Relayed));
+    hours(&mut computer, 30, Connection::Direct);
+    assert_eq!(
+        computer.uptime.connection(),
+        Some(Connection::Relayed),
+        "the clock is not checked"
+    );
+    computer.check_clock();
+    hours(&mut computer, 23, Connection::Direct);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Relayed));
+    hours(&mut computer, 7 * 24, Connection::Direct);
+    assert_eq!(computer.uptime.connection(), Some(Connection::Direct));
+}
+
+#[test]
 fn a_step_is_left_out_after_a_day_without_a_checked_clock() {
     let mut computer = Computer::new();
     computer.days(8, 24);

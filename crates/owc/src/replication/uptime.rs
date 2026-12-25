@@ -3,14 +3,15 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::ensure;
 use iroh::Watcher;
-use owc_control::TimeOn;
+use owc_control::{TimeOn, reports::Connection};
 use serde::{Deserialize, Serialize};
 
-use super::disk;
+use super::{disk, reports::connection};
 use crate::{browser::Clock, discovery::Discovery};
 
 const FILE: &str = "uptime.json";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const HOUR: i64 = 3600;
 const DAY: u64 = 24 * 3600;
 const KEPT: i64 = 30 * DAY as i64;
 const SAMPLED_EVERY: Duration = Duration::from_secs(60);
@@ -64,6 +65,7 @@ struct Record {
     waiting: Vec<Run>,
     step: Option<u8>,
     step_day: i64,
+    connections: connection::Week,
 }
 
 impl Record {
@@ -83,6 +85,7 @@ impl Record {
             since: Some(now - KEPT),
             until: now - KEPT,
             step: self.step,
+            connections: std::mem::take(&mut self.connections),
             ..Self::default()
         };
         for hours in days {
@@ -241,6 +244,17 @@ impl Uptime {
         }
     }
 
+    fn note_connection(&mut self, connection: Connection) {
+        if self.known() {
+            let hour = self.record.until / HOUR;
+            self.record.connections.note(hour, connection);
+        }
+    }
+
+    pub(super) fn connection(&self) -> Option<Connection> {
+        self.record.connections.steady
+    }
+
     pub(super) fn step(&self, posted: Option<u8>) -> Option<u8> {
         let (step, unknown) = if self.problem.is_some() {
             let now = self.record.clock.unwrap_or_default();
@@ -267,6 +281,7 @@ impl Uptime {
         if day > record.step_day {
             self.record.step = Some(self.next_step(record.step.unwrap_or(NEWCOMER)));
             self.record.step_day = day;
+            self.record.connections.update(self.record.until / HOUR);
         }
     }
 
@@ -355,12 +370,13 @@ impl Discovery {
 
     async fn sample_uptime(&self) {
         let online = self.online().await;
+        let connection = connection::over(self.connections().await.values());
         let clock = self.replication.read_clock();
-        self.replication
-            .uptime
-            .lock()
-            .unwrap()
-            .sample(&clock, online);
+        let mut uptime = self.replication.uptime.lock().unwrap();
+        uptime.sample(&clock, online);
+        if let Some(connection) = connection {
+            uptime.note_connection(connection);
+        }
     }
 
     pub(super) async fn keep_uptime(&self) {
@@ -392,6 +408,12 @@ impl Uptime {
         clock.checked(0);
         let mut uptime = Self::open(dir, &clock, Some(days));
         uptime.sample(&clock, true);
+        uptime
+    }
+
+    pub(super) fn with_connection(dir: &Path, connection: Connection) -> Self {
+        let mut uptime = Self::confirmed_days(dir, [24; 30]);
+        uptime.record.connections.steady = Some(connection);
         uptime
     }
 }

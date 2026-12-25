@@ -43,7 +43,7 @@ type SiteMethodCache = (Arc<Mutex<owc_crawl::MethodCache>>, Instant);
 
 #[derive(Clone, Default)]
 pub(super) struct View {
-    board: Arc<Board>,
+    pub(super) board: Arc<Board>,
     pub(super) handing_over: u64,
     pub(super) leaving: bool,
 }
