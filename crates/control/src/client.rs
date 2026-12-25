@@ -162,12 +162,19 @@ impl Client {
         }
     }
 
-    pub async fn reports(mut self) -> Result<crate::reports::NetworkView, ClientError> {
+    pub async fn reports(self) -> Result<crate::reports::NetworkView, ClientError> {
+        self.reports_with_browser().await.map(|(view, _)| view)
+    }
+
+    pub async fn reports_with_browser(
+        mut self,
+    ) -> Result<(crate::reports::NetworkView, Option<BrowserCheck>), ClientError> {
         write_frame(&mut self.stream, &Request::reports()).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             crate::protocol::RESPONSE_REPORTS => response
                 .reports
+                .map(|view| (view, response.browser))
                 .ok_or_else(|| ClientError::Protocol("missing peer reports".into())),
             RESPONSE_ERROR => Err(remote_error(response)),
             other => Err(ClientError::Protocol(format!(

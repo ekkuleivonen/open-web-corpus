@@ -103,6 +103,8 @@ impl Peer {
         lookup.set_endpoint_info(endpoint.addr());
         let service =
             Arc::new(Replication::open(dir.path(), network, endpoint.clone(), fleets).unwrap());
+        service.clock.lock().unwrap().checked(0);
+        service.expire_reports();
         service.set_browser_check(owc_control::BrowserCheck {
             page: Some("http://127.0.0.1/".into()),
             ..service.browser_check()

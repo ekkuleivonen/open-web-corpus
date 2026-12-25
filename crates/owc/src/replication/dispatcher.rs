@@ -15,11 +15,7 @@ use owc_crawl::{
     frontier::{Address, Frontier, Handoff, MAX_REDIRECTS, Tally},
     work::{Archive, CaptureReport, Job, MAX_REPORT, ResultPage},
 };
-use owc_fetcher::{
-    fetch::{CaptureClock, dispatcher_date},
-    rate::Outcome,
-    site,
-};
+use owc_fetcher::{fetch::CaptureClock, rate::Outcome, site};
 use owc_store::{SavedCrawl, SignedCapture};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -260,7 +256,7 @@ impl Replication {
             pattern: request.pattern.to_string(),
             from: from.to_string(),
             limit: request.limit,
-            began: dispatcher_date(&self.keep.clock(&site)),
+            began: self.keep.clock(&site).date(self.dispatcher_date()?, &[]),
         };
         let key = format!("{site}/{}", crawl.name);
         self.crawls.reserve_place(&key, &crawl)?;
@@ -559,10 +555,14 @@ impl Replication {
             if state.is_err() {
                 self.reached_gate.notify_one();
             }
-            ensure!(
-                state.is_ok() || !self.keep.dispatchers(site).is_empty(),
-                "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
-            );
+            if state.is_err() && self.keep.dispatchers(site).is_empty() {
+                if let Some(problem) = self.browser_check().clock_problem {
+                    anyhow::bail!("Crawl paused. {problem}");
+                }
+                anyhow::bail!(
+                    "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
+                );
+            }
             let reason = match state {
                 Ok(None) => anyhow::bail!("No computer has this crawl any more."),
                 Err(_) => Waiting::Dispatcher,
@@ -651,7 +651,15 @@ impl Replication {
             .lock()
             .unwrap()
             .insert(key.clone(), Activity::Collecting);
-        let result = self.collect(request, progress, state).await;
+        let mut browser = self.browser.subscribe();
+        let result = tokio::select! {
+            biased;
+            _ = browser.wait_for(|check| !check.complete()) => return Ok(None),
+            result = self.collect(request, progress, state) => result,
+        };
+        if result.is_err() && !self.renders_pages() {
+            return Ok(None);
+        }
         if let Err(error) = &result
             && let Some(&reason) = error.downcast_ref::<Waiting>()
         {
@@ -679,9 +687,15 @@ impl Replication {
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
         let c = &state.checkpoint;
-        clock.fetch_max(c.clock.max(state.crawl.began), Ordering::Relaxed);
+        clock.date(self.dispatcher_date()?, &[state.crawl.began, c.clock]);
         if c.clock != 0 {
-            pace.restore(c.next_at, c.interval_micros, &c.recent, &c.releases);
+            pace.restore(
+                c.clock,
+                c.next_at,
+                c.interval_micros,
+                &c.recent,
+                &c.releases,
+            );
             links = registration
                 .restore(
                     request,
@@ -749,7 +763,7 @@ impl Replication {
                 let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
                     let c = &mut dispatch.checkpoint;
                     c.count(&registration.tally);
-                    c.clock = dispatcher_date(&clock);
+                    c.clock = clock.date(self.dispatcher_date()?, &[]);
                     (c.next_at, c.interval_micros, c.recent, c.releases) = pace.snapshot();
                     c.pending = links
                         .iter()
@@ -769,7 +783,7 @@ impl Replication {
                             site: name.clone(),
                             name: dispatch.crawl.name.clone(),
                             began: dispatch.crawl.began,
-                            ended: c.clock,
+                            ended: c.clock.max(dispatch.crawl.began),
                             capped: c.capped,
                         });
                     }
@@ -910,19 +924,21 @@ impl Replication {
         self.visit(job, keep, lending).await.map(|v| v.0)
     }
 
-    async fn fetch(
+    pub(super) async fn fetch(
         &self,
         job: Job,
         clock: CaptureClock,
         keep: bool,
     ) -> Result<(ResultPage, Outcome)> {
         let store = self.archive_writer()?;
-        let (mut page, signed, outcome) = self
-            .helper
-            .get()
-            .context("fetcher not running")?
-            .borrow(&store, job, clock)
-            .await?;
+        let helper = self.helper.get().context("fetcher not running")?;
+        let mut browser = self.browser.subscribe();
+        let (mut page, signed, outcome) = tokio::select! {
+            biased;
+            check = browser.wait_for(|check| !check.complete()) => anyhow::bail!(check?.refusal()),
+            result = helper.borrow(&store, job, clock) => result?,
+        };
+        ensure!(self.renders_pages(), self.browser_check().refusal());
         if keep {
             let (holder, segments, copies) = self.deliver_capture(&signed).await?;
             page.capture.archive = Archive::Saved {
@@ -947,7 +963,9 @@ impl Replication {
         let own = self.endpoint.id();
         let dispatching = || -> Result<()> {
             ensure!(
-                !lending.stopped() && self.keep.dispatchers(&name).contains(&own),
+                self.renders_pages()
+                    && !lending.stopped()
+                    && self.keep.dispatchers(&name).contains(&own),
                 "dispatcher changed for {name}"
             );
             Ok(())
@@ -1040,7 +1058,7 @@ impl Replication {
                     Fetcher::Peer(_place, _conn, mut tx, mut rx) => {
                         let until = Instant::now() + helper.fetch_timeout();
                         slot.lent(until);
-                        let lent = dispatcher_date(&clock);
+                        let lent = clock.date(self.dispatcher_date()?, &[]);
                         let started = Instant::now();
                         let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
                             Box::new(job.clone()),
@@ -1062,10 +1080,9 @@ impl Replication {
                                         "missing archive receipt"
                                     );
                                 }
-                                clock.fetch_max(
-                                    lent.saturating_add(started.elapsed().as_nanos() as i64),
-                                    Ordering::Relaxed,
-                                );
+                                let received =
+                                    lent.saturating_add(started.elapsed().as_nanos().try_into()?);
+                                clock.date(self.dispatcher_date()?, &[received]);
                             }
                             anyhow::Ok(reply)
                         };

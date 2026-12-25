@@ -1,5 +1,5 @@
 use super::*;
-use futures::{StreamExt, stream};
+use futures::{FutureExt, StreamExt, stream};
 
 use tokio::time::Instant;
 
@@ -202,6 +202,14 @@ async fn a_fetcher_that_has_not_rendered_a_page_declines_a_loan() -> Result<()> 
         Replication::loan_reply(&mut rx, sent, started).await
     };
     assert!(matches!(borrow().await?, dispatcher::LoanReply::Refused));
+    {
+        let _clock = fetcher.service.clock.lock().unwrap();
+        let fetch =
+            fetcher
+                .service
+                .fetch(job.clone(), owc_fetcher::fetch::CaptureClock::Local, false);
+        assert!(matches!(fetch.now_or_never(), Some(Err(_))));
+    }
     fetcher.service.set_browser_check(complete);
     assert!(matches!(borrow().await?, dispatcher::LoanReply::Done(..)));
     Ok(())

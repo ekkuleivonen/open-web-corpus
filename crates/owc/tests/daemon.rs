@@ -930,9 +930,11 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
         },
     ));
     wait::peer_answers(dir.path(), &daemon).await;
+    wait::complete(dir.path()).await;
     let mut client = Client::connect(dir.path()).await.unwrap();
     let status = client.check_target().await.unwrap();
-    let view = client.reports().await.unwrap();
+    let (view, check) = client.reports_with_browser().await.unwrap();
+    assert!(check.unwrap().complete());
     assert_eq!(view.connected_peer, status.peer_id);
     assert!(!view.neighbours);
     assert_eq!(view.reports.len(), 1);
@@ -1033,6 +1035,35 @@ async fn cli_lists_local_crawls_after_restart() {
     assert_eq!(rows[0]["name"], second_id);
     assert_eq!(rows[1], serde_json::json!(status));
     Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_peer_posts_and_answers_board_requests_while_the_check_page_is_silent() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut options = checked();
+    options.browsers.as_mut().unwrap().pages =
+        vec![format!("http://{}/", listener.local_addr().unwrap())];
+    let daemon = tokio::spawn(serve_with_options(
+        dir.path().to_path_buf(),
+        server.fetcher(),
+        options,
+        std::future::pending(),
+    ));
+    wait::peer_answers(dir.path(), &daemon).await;
+    let client = Client::connect(dir.path()).await.unwrap();
+    let (view, browser) = client.reports_with_browser().await.unwrap();
+    assert!(browser.unwrap().checked_at.is_none());
+    assert_eq!(view.reports.len(), 1);
+    assert!(!view.reports[0].renders_pages);
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
     daemon.await.unwrap().unwrap();
 }
 

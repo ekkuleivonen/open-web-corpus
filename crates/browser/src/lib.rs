@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chromiumoxide::browser::{Browser, BrowserConfig};
+use chromiumoxide::cdp::browser_protocol::network::{EventResponseReceived, ResourceType};
 use chromiumoxide::page::ScreenshotParams;
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use url::Url;
@@ -137,6 +138,7 @@ pub fn is_sandbox_error(message: &str) -> bool {
 pub struct Proof {
     pub page: String,
     pub browser: String,
+    pub clock_difference: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -854,13 +856,26 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
         pin().version
     );
     let mut failures = Vec::new();
+    let mut rendered = None;
+    let mut differences: Vec<(String, i64, &String)> = Vec::new();
     for page in pages {
         match tokio::time::timeout(PAGE_TIMEOUT, render(browser, page)).await {
-            Ok(Ok(())) => {
-                return Ok(Proof {
-                    page: page.clone(),
-                    browser: version,
-                });
+            Ok(Ok(difference)) => {
+                rendered.get_or_insert(page);
+                if let Some((host, seconds)) = difference {
+                    if seconds.unsigned_abs() <= CLOCK_LIMIT
+                        || differences.iter().any(|(other, previous, _)| {
+                            *other != host && previous.abs_diff(seconds) <= CLOCK_LIMIT
+                        })
+                    {
+                        return Ok(Proof {
+                            page: page.clone(),
+                            browser: version,
+                            clock_difference: Some(seconds),
+                        });
+                    }
+                    differences.push((host, seconds, page));
+                }
             }
             Ok(Err(error)) => failures.push(format!("{page}: {error:#}")),
             Err(_) => failures.push(format!(
@@ -869,12 +884,52 @@ async fn prove(browser: &Browser, pages: &[String]) -> Result<Proof> {
             )),
         }
     }
+    if let Some((host, seconds, page)) = differences.first()
+        && differences.iter().all(|(other, _, _)| other == host)
+    {
+        return Ok(Proof {
+            page: (*page).clone(),
+            browser: version,
+            clock_difference: Some(*seconds),
+        });
+    }
+    if let Some(page) = rendered {
+        return Ok(Proof {
+            page: page.clone(),
+            browser: version,
+            clock_difference: None,
+        });
+    }
     bail!("no check page rendered: {}", failures.join("; "))
 }
 
-async fn render(browser: &Browser, url: &str) -> Result<()> {
+pub const CLOCK_LIMIT: u64 = 5 * 60;
+
+fn clock_difference(received: i64, headers: &[(String, String)]) -> Option<i64> {
+    let mut date = None;
+    let mut age = None;
+    for (name, value) in headers {
+        if name.eq_ignore_ascii_case("date") {
+            if date.is_some() {
+                return None;
+            }
+            date = Some(httpdate::parse_http_date(value).ok()?);
+        } else if name.eq_ignore_ascii_case("age") {
+            if age.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            age = Some(value.parse::<u32>().ok()?);
+        }
+    }
+    let date = date?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some(received - date as i64 - i64::from(age.unwrap_or(0)))
+}
+
+async fn render(browser: &Browser, url: &str) -> Result<Option<(String, i64)>> {
     let page = browser.new_page("about:blank").await?;
     let result = async {
+        let main = page.mainframe().await?;
+        let mut events = page.event_listener::<EventResponseReceived>().await?;
         page.goto(url).await?;
         let (location, status): (String, u16) = page.evaluate(PROBE).await?.into_value()?;
         ensure!(
@@ -887,7 +942,22 @@ async fn render(browser: &Browser, url: &str) -> Result<()> {
         );
         let png = page.screenshot(ScreenshotParams::builder().build()).await?;
         ensure!(!blank(&png)?, "{location} rendered a blank page");
-        Ok(())
+        while let Some(Some(event)) = events.next().now_or_never() {
+            if event.r#type == ResourceType::Document
+                && event.frame_id == main
+                && event.response.url == location
+            {
+                let headers = render::parse_cdp_headers(&event.response.headers);
+                let host = Url::parse(&location)?.host_str().map(str::to_owned);
+                let difference = event
+                    .response
+                    .response_time
+                    .as_ref()
+                    .and_then(|at| clock_difference((at.inner() / 1000.0) as i64, &headers));
+                return Ok(host.zip(difference));
+            }
+        }
+        Ok(None)
     }
     .await;
     let _ = page.close().await;

@@ -1042,7 +1042,7 @@ async fn a_page_on_another_site_arriving_during_a_check_is_still_unchecked() -> 
         .page(key, &page("https://other.test/", [2; 32]));
     drop(gate);
     check.await;
-    let status = a.service.crawls.saved_status(key)?;
+    let status = a.service.saved_status(key)?;
     assert_eq!((status.captures, status.ready_captures), (2, 1));
     assert!(status.ready_last_known);
     Ok(())
@@ -1289,7 +1289,7 @@ async fn a_full_list_only_replaces_the_oldest_finished_crawl_ready_to_query() ->
             for name in ["news", "old0", "old2", "old3"] {
                 assert!(saved.iter().any(|s| s["crawl"]["name"] == name));
             }
-            assert!(service.crawls.saved_status("example.com/old1").is_err());
+            assert!(service.saved_status("example.com/old1").is_err());
         } else {
             let request = CrawlRequest {
                 pattern: Pattern::parse(&crawl().pattern)?,
@@ -1321,7 +1321,7 @@ async fn a_late_indexer_reply_can_arrive_after_a_finished_crawl_leaves_the_list(
     service.start_following(key, &crawl()).await?;
     service.crawls.page(key, &page(TERMS, capture.id()));
     service.follow_crawl(key).await;
-    assert_eq!(service.crawls.saved_status(key)?.ready_captures, 1);
+    assert_eq!(service.saved_status(key)?.ready_captures, 1);
     let gate = service.reply_gate.lock().await;
     let late = service.follow_crawl(key);
     tokio::pin!(late);
@@ -1340,10 +1340,10 @@ async fn a_late_indexer_reply_can_arrive_after_a_finished_crawl_leaves_the_list(
         "x".repeat(protocol::MAX_METADATA - size - 100)
     );
     service.start_following("example.com/news", &next).await?;
-    assert!(service.crawls.saved_status(key).is_err());
+    assert!(service.saved_status(key).is_err());
     drop(gate);
     late.await;
-    assert!(service.crawls.saved_status("example.com/news").is_ok());
+    assert!(service.saved_status("example.com/news").is_ok());
     Ok(())
 }
 
@@ -1368,16 +1368,65 @@ async fn equal_copies_prefer_a_waiting_dispatcher_and_losing_contact_clears_its_
     c.service.start_following(key, &crawl()).await?;
     c.service.crawls.disconnected(key);
     c.service.follow_crawl(key).await;
-    let status = c.service.crawls.saved_status(key)?;
+    let status = c.service.saved_status(key)?;
     assert_eq!(
         status.reason.as_deref(),
         Some("waiting for memory (768 MiB needed, 512 MiB available to fetch)")
     );
     c.service.keep.refresh(Vec::new());
     c.service.follow_crawl(key).await;
-    let status = c.service.crawls.saved_status(key)?;
+    let status = c.service.saved_status(key)?;
     assert_eq!(status.reason.as_deref(), Some("waiting for a dispatcher"));
     assert!(status.last_known && status.ready_last_known);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_same_checkpoint_reports_a_clock_lock_then_damage_before_a_memory_shortage()
+-> Result<()> {
+    use crate::replication::dispatch::Activity;
+    use owc_crawl::Waiting;
+    let (_, _, [a, b, c]) = ranked().await?;
+    a.service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
+    let key = "example.com/terms";
+    c.service.start_following(key, &crawl()).await?;
+    c.service.crawls.disconnected(key);
+    let memory = Waiting::Memory {
+        needed: 768 << 20,
+        available: 512 << 20,
+    };
+    for (first, second, expected) in [
+        (Waiting::Fetcher, memory, memory),
+        (memory, Waiting::DamagedFile, Waiting::DamagedFile),
+        (Waiting::DamagedFile, memory, Waiting::DamagedFile),
+    ] {
+        for (peer, reason) in [(&a, first), (&b, second)] {
+            peer.service
+                .dispatch
+                .activity
+                .lock()
+                .unwrap()
+                .insert((SITE.into(), NAME.into()), Activity::Waiting(reason));
+        }
+        c.service.follow_crawl(key).await;
+        assert_eq!(
+            c.service.saved_status(key)?.reason,
+            Some(expected.to_string())
+        );
+    }
+    let problem = "This computer's clock is 26 hours ahead. Set it to the right time.";
+    c.service.set_browser_check(owc_control::BrowserCheck {
+        clock_problem: Some(problem.into()),
+        ..c.service.browser_check()
+    });
+    c.service.keep.refresh(Vec::new());
+    assert_eq!(
+        c.service.saved_status(key)?.reason.as_deref(),
+        Some(problem)
+    );
     Ok(())
 }
 
@@ -1520,11 +1569,11 @@ async fn a_late_index_reply_cannot_confirm_a_replacement_capture() -> Result<()>
     service.record_progress(key, Some((state, Default::default())));
     drop(gate);
     check.await;
-    let status = service.crawls.saved_status(key)?;
+    let status = service.saved_status(key)?;
     assert!(status.ready_last_known);
     assert_eq!(status.ready_captures, 0);
     service.follow_crawl(key).await;
-    let status = service.crawls.saved_status(key)?;
+    let status = service.saved_status(key)?;
     assert!(!status.ready_last_known);
     assert_eq!((status.captures, status.ready_captures), (1, 0));
     Ok(())
@@ -1574,12 +1623,7 @@ async fn a_list_starts_no_more_checks_after_the_reader_leaves() -> Result<()> {
     assert_eq!(checks(), count);
     drop(gate);
     timeout(Duration::from_secs(2), async {
-        while starter
-            .crawls
-            .saved_status("example.com/crawl-3")?
-            .ended
-            .is_none()
-        {
+        while starter.saved_status("example.com/crawl-3")?.ended.is_none() {
             tokio::task::yield_now().await;
         }
         anyhow::Ok(())

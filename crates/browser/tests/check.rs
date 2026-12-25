@@ -13,15 +13,35 @@ fn serve() -> String {
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             let path = line.split_whitespace().nth(1).unwrap_or("/").to_owned();
+            if path == "/redirect" {
+                let _ = write!(
+                    &stream,
+                    "HTTP/1.1 302 Found\r\nLocation: http://{address}/also-odd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                continue;
+            }
             let (status, body) = match path.as_str() {
-                "/page" => ("200 OK", "<!doctype html><h1>Open Web Corpus</h1>"),
+                "/cached" | "/odd" | "/bad-age" | "/also-odd" | "/page" => {
+                    ("200 OK", "<!doctype html><h1>Open Web Corpus</h1>")
+                }
                 "/blank" => ("200 OK", "<!doctype html><title>blank</title>"),
                 _ => ("404 Not Found", "<!doctype html><h1>Not found</h1>"),
+            };
+            let date = match path.as_str() {
+                "/cached" => format!(
+                    "dAtE: {}\r\naGe: 129600\r\n",
+                    httpdate::fmt_http_date(
+                        std::time::SystemTime::now() - std::time::Duration::from_secs(129600)
+                    )
+                ),
+                "/odd" | "/also-odd" => "Date: Fri, 01 Jan 2021 00:00:00 GMT\r\n".to_owned(),
+                "/bad-age" => "Date: Fri, 01 Jan 2021 00:00:00 GMT\r\nAge: broken\r\n".to_owned(),
+                _ => String::new(),
             };
             let mut stream = &stream;
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 {status}\r\n{date}Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -57,7 +77,34 @@ async fn a_peer_proves_its_browser_with_the_first_page_that_renders() {
     ]);
     let proof = browsers.check().await.unwrap();
     assert_eq!(proof.page, format!("{base}/page"));
+    assert_eq!(proof.clock_difference, None);
     assert!(proof.browser.contains(pin().version), "{}", proof.browser);
+}
+
+#[tokio::test]
+async fn a_lone_date_counts_unless_another_page_shows_the_clock_is_right() {
+    let base = serve();
+    let check =
+        |paths: &[&str]| installed(paths.iter().map(|path| format!("{base}/{path}")).collect());
+    let proof = check(&["page", "odd", "cached"]).check().await.unwrap();
+    assert!(proof.clock_difference.unwrap().abs() < 5);
+    let proof = check(&["page", "bad-age"]).check().await.unwrap();
+    assert_eq!(proof.clock_difference, None);
+    let proof = check(&["odd", "missing"]).check().await.unwrap();
+    assert!(proof.clock_difference.unwrap() > 300);
+    let localhost = base.replace("127.0.0.1", "localhost");
+    let check_hosts = |path| installed(vec![format!("{base}/odd"), format!("{localhost}/{path}")]);
+    let proof = installed(vec![
+        format!("{base}/odd"),
+        format!("{localhost}/redirect"),
+        format!("{localhost}/cached"),
+    ])
+    .check()
+    .await
+    .unwrap();
+    assert!(proof.clock_difference.unwrap().abs() < 5);
+    let proof = check_hosts("also-odd").check().await.unwrap();
+    assert!(proof.clock_difference.unwrap() > 300);
 }
 
 #[tokio::test]

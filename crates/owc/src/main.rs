@@ -685,14 +685,15 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             }
         }
         Command::Board { json, full, all } => {
-            let board = Client::connect(&peer_dir)
+            let (board, browser) = Client::connect(&peer_dir)
                 .await
                 .map_err(client_error)?
-                .reports()
+                .reports_with_browser()
                 .await
                 .map_err(client_error)?;
             Ok(Some(reads::board(
                 board,
+                browser.as_ref(),
                 json,
                 full,
                 all,

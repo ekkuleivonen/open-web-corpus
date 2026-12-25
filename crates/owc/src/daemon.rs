@@ -92,7 +92,6 @@ struct ConnectionContext {
     doctor: Arc<tokio::sync::Mutex<()>>,
     folder: Arc<PathBuf>,
     browsers: owc_browser::Browsers,
-    browser_recheck: Arc<tokio::sync::Notify>,
     shutdown_browser: ShutdownBrowser,
 }
 
@@ -168,7 +167,13 @@ where
         pause_indexing,
         fleet_auto_update,
     } = options;
-    let (saved, key, mut store) = Membership::open_store(&data)?;
+    let peer = Arc::new(std::sync::OnceLock::<Arc<crate::replication::Replication>>::new());
+    let clock = peer.clone();
+    let (saved, key, mut store) = Membership::open_store_with_clock(&data, move || {
+        clock
+            .get()
+            .map_or(SystemTime::UNIX_EPOCH, |peer| peer.archive_now())
+    })?;
     let peer_id = store.peer().to_string();
     let max_age = saved.network.protection.max_age();
     let solo = saved.solo;
@@ -186,7 +191,10 @@ where
     };
     let readers = Readers::new();
     let replication = discovery.replication.clone();
+    peer.set(replication.clone()).unwrap();
+    let clock = replication.clone();
     let policy = RowsPolicy {
+        now: Box::new(move || clock.archive_now()),
         max_age,
         pause_indexing,
         ..replication.rows_policy()
@@ -225,11 +233,9 @@ where
     };
     let fetcher = Arc::new(fetcher);
     discovery.replication.enable_crawling(fetcher.clone());
-    let browser_recheck = Arc::new(tokio::sync::Notify::new());
     let browser_check = tokio::spawn(crate::browser::keep_checking(
         browsers.clone(),
         Arc::clone(&discovery.replication),
-        Arc::clone(&browser_recheck),
     ));
     let shutdown_fetcher = Arc::clone(&fetcher);
     let shutdown_browser: ShutdownBrowser = Arc::new(move || {
@@ -289,7 +295,6 @@ where
         doctor: Arc::default(),
         folder: Arc::clone(&data),
         browsers,
-        browser_recheck,
         shutdown_browser,
     };
 
@@ -556,14 +561,14 @@ async fn seal_when_due(
         let next = *due.borrow_and_update();
         if let Some(when) = next {
             let limit = Duration::from_secs(30);
-            let wait = when.duration_since(SystemTime::now()).unwrap_or_default();
+            let wait = when.duration_since(peer.archive_now()).unwrap_or_default();
             let deferred = wait.is_zero() && checked == next;
             tokio::select! {
                 _ = due.changed() => continue,
                 _ = peer.board_matched.notified(), if deferred => {}
                 _ = tokio::time::sleep(if deferred { limit } else { wait.min(limit) }) => {}
             }
-            checked = (when <= SystemTime::now()).then_some(when);
+            checked = (when <= peer.archive_now()).then_some(when);
             let store = Arc::clone(&store);
             match tokio::task::spawn_blocking(move || store.seal_due()).await {
                 Ok(Ok(())) => {
@@ -732,7 +737,6 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         doctor,
         folder,
         browsers,
-        browser_recheck,
         shutdown_browser,
     } = ctx;
     let mut checked = false;
@@ -823,11 +827,12 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                             if !allow {
                                 let _ = timeout(Duration::from_secs(7), (shutdown_browser)()).await;
                             }
-                            let mut check = discovery.replication.browser_check();
-                            check.allow_no_sandbox = allow;
-                            discovery.replication.set_browser_check(check.clone());
-                            browser_recheck.notify_one();
-                            Response::browser_sandbox(check)
+                            discovery
+                                .replication
+                                .browser
+                                .send_modify(|check| check.allow_no_sandbox = allow);
+                            discovery.replication.browser_recheck.notify_one();
+                            Response::browser_sandbox(discovery.replication.browser_check())
                         }
                         Ok(Err(error)) => {
                             Response::error(ErrorCode::StorageFailed, format!("{error:#}"))
@@ -842,7 +847,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_REPORTS => {
-            let response = Response::reports(discovery.replication.network_view());
+            let mut response = Response::reports(discovery.replication.network_view());
+            response.browser = Some(discovery.replication.browser_check());
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_FLEET => {

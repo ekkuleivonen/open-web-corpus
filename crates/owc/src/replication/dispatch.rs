@@ -26,6 +26,20 @@ pub(super) enum Activity {
     Waiting(owc_crawl::Waiting),
 }
 
+impl Activity {
+    fn priority(self) -> u8 {
+        use owc_crawl::Waiting;
+        match self {
+            Self::Idle => 0,
+            Self::Waiting(Waiting::Dispatcher) => 1,
+            Self::Waiting(Waiting::Fetcher) => 2,
+            Self::Waiting(Waiting::Memory { .. }) => 3,
+            Self::Waiting(Waiting::DamagedFile) => 4,
+            Self::Collecting => 5,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct RankingChanged;
 
@@ -207,7 +221,8 @@ impl Replication {
         match message {
             Message::Available(site, bytes) => {
                 ensure!(
-                    self.keep.dispatchers(&site).contains(&self.endpoint.id())
+                    self.renders_pages()
+                        && self.keep.dispatchers(&site).contains(&self.endpoint.id())
                         && self.admits(bytes)
                 );
                 Ok(Reply::Ready)
@@ -308,6 +323,7 @@ impl Replication {
         site: &str,
         bytes: u64,
     ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
+        ensure!(self.renders_pages(), self.browser_check().refusal());
         let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let rank = order
             .iter()
@@ -429,9 +445,7 @@ impl Replication {
             }
             if newest.as_ref().is_none_or(|(old, previous)| {
                 state.priority(&ranks) > old.priority(&ranks)
-                    || (state == *old
-                        && matches!(previous, Activity::Idle)
-                        && matches!(activity, Activity::Waiting(_)))
+                    || (state == *old && activity.priority() > previous.priority())
             }) {
                 newest = Some((state, activity));
             }

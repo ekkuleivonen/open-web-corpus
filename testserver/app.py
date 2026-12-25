@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from email.utils import formatdate
 import functools
 import glob
 import json
@@ -169,7 +170,8 @@ class App:
                                                     content_type="application/json")
         path = request.path
         if path == "/":
-            return Response(body="OWC test server, control port.\n"
+            return Response(headers=[("Date", formatdate(usegmt=True))],
+                            body="OWC test server, control port.\n"
                                  "GET  /hosts      every host name, the ports, and the settings of each scenario\n"
                                  "GET  /log        the request log, one JSON line per request\n"
                                  "POST /reset      empty the log and forget the rate counters\n"

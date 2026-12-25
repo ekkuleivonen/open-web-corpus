@@ -471,6 +471,8 @@ async fn browser_sandbox_request_and_reply_round_trip_over_the_wire() {
         checked_at: Some(1_800_000_000),
         sandbox_blocked: true,
         allow_no_sandbox: true,
+        clock_problem: None,
+        clock_difference: None,
     };
     let encoded_json = serde_json::to_string(&check).unwrap();
     assert!(encoded_json.contains("\"sandboxBlocked\":true"));

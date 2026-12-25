@@ -1387,54 +1387,12 @@ async fn sql_counts_captures_whose_tables_are_not_built_yet() -> Result<()> {
     let rows = RowsBuilder::start(dir, store.readers().clone(), |e| panic!("{e}"));
     ready(&peer.service, 1).await?;
     drop(rows);
+    peer.service.clock.lock().unwrap().slept = Duration::from_secs(8 * 3600);
+    assert!(peer.service.renders_pages());
     assert_eq!(status().await?, (1, 1));
     let second = prepare_capture(&store, "https://example.org/terms", 2);
     store.with_store(|s| s.archive_group(&[second]))?;
     assert_eq!(status().await?, (1, 2));
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_clock_step_backwards_reuses_the_newest_date() -> Result<()> {
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let server = TestServer::start().await;
-    let a = Peer::new(&network, &lookup).await;
-    let board = [a.id()];
-    let first = server.url("status.test/first");
-    let second = server.url("status.test/second");
-    let crawl = owc_store::SavedCrawl {
-        name: "future".into(),
-        pattern: server.pattern("status.test/*"),
-        from: first.to_string(),
-        limit: 2,
-        began: i64::MAX - 2_000_000_000,
-    };
-    let observed = crawl.began + 1_000_000_000;
-    {
-        let store = a.attach()?;
-        let capture = prepare_capture(&store, first.as_str(), observed);
-        store.with_store(|s| s.archive_group(&[capture]))?;
-    }
-    let a = with_board(a, &board, &network, &lookup).await?;
-    let (store, _rows) = writer(&a.service, None)?;
-    a.service.enable_crawling(Arc::new(server.fetcher()));
-    let job = owc_crawl::work::Job {
-        address: second.clone(),
-        linked: second,
-        crawl: String::new(),
-        follows: None,
-        attempt: 1,
-        render_hint: None,
-    };
-    a.service
-        .keep
-        .clock("status.test")
-        .store(observed, std::sync::atomic::Ordering::Relaxed);
-    let lending = Default::default();
-    tokio::select! {_=a.service.keep.run(&a.service)=>unreachable!(),r=a.service.visit(job,true,&lending)=>{r?;}}
-    let pages = store.with_store(|s| s.captures(&Segment::from_key("status.test")))?;
-    assert_eq!(pages[1].record.observed_at, observed);
     Ok(())
 }
 
@@ -2248,5 +2206,46 @@ async fn deleting_a_damaged_archive_needs_another_copy_of_the_same_file() -> Res
         matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy_sites==sites)
     );
     assert!(marker.exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn locked_peers_can_hand_over_and_confirm_a_copy_before_deletion() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    for wrong in [false, true] {
+        let source = Peer::new(&net, &lookup).await;
+        let holder = Peer::new(&net, &lookup).await;
+        let (_source, sites) = sealed_sites(&source, 1)?;
+        let _copy = holder.attach()?;
+        for (peer, known) in [(&source, wrong), (&holder, !wrong)] {
+            *peer.service.clock.lock().unwrap() = Default::default();
+            if known {
+                peer.service.clock.lock().unwrap().checked(26 * 3600);
+            }
+            peer.service.set_browser_check(owc_control::BrowserCheck {
+                clock_problem: Some(
+                    if known {
+                        "This computer's clock is 26 hours ahead. Set it to the right time."
+                    } else {
+                        "This computer's clock has changed. Checking the time again."
+                    }
+                    .into(),
+                ),
+                ..peer.service.browser_check()
+            });
+        }
+        let mut leaving = source.service.leave(source.id()).await.unwrap();
+        for peer in [&source, &holder] {
+            let mut board = offers(&[holder.id()]);
+            board[0].renders_pages = false;
+            peer.service.keep.refresh(board);
+        }
+        holder.service.follow(&sites[0], source.id(), false).await?;
+        assert!(
+            matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy_sites==sites)
+        );
+    }
     Ok(())
 }

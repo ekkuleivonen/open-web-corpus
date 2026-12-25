@@ -81,9 +81,16 @@ impl FrontierPace {
         )
     }
 
-    pub fn restore(&self, next: i64, interval: u64, recent: &[Duration], releases: &[i64]) {
+    pub fn restore(
+        &self,
+        checkpoint: i64,
+        next: i64,
+        interval: u64,
+        recent: &[Duration],
+        releases: &[i64],
+    ) {
         let mut state = self.state.lock().unwrap();
-        let wall = wall_micros();
+        let wall = wall_micros().max(checkpoint / 1000);
         let now = Instant::now();
         let instant = |t: i64| {
             now + Duration::from_micros(t.saturating_sub(wall).clamp(0, 900_000_000) as u64)
@@ -230,7 +237,7 @@ mod tests {
         loan.lent(Instant::now() + Duration::from_secs(20));
         let (next, interval, recent, releases) = pace.snapshot();
         let restored = FrontierPace::new(1.try_into().unwrap());
-        restored.restore(next, interval, &recent, &releases);
+        restored.restore(0, next, interval, &recent, &releases);
         let before = Instant::now();
         restored.start().await.finish(OK);
         assert!((20..=21).contains(&before.elapsed().as_secs()));

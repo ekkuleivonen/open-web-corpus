@@ -119,12 +119,14 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
 
 pub fn board(
     view: NetworkView,
+    check: Option<&BrowserCheck>,
     json: bool,
     full: bool,
     all: bool,
     is_tty: bool,
     theme: &Theme,
 ) -> String {
+    let clock = check.and_then(|check| check.clock_problem.as_deref());
     let caught_up = view.neighbours && !view.catching_up;
     if json {
         let board: Vec<_> = view
@@ -147,21 +149,31 @@ pub fn board(
             .collect();
         return json!({
             "version": 1,
+            "clockProblem": clock,
             "caughtUpWithNeighbour": caught_up,
             "lastMatchedNeighbourAtSeconds": view.last_board_match,
             "board": board,
         })
         .to_string();
     }
-    render_board(
+    let board = render_board(
         &view,
         full,
         all,
         is_tty,
         terminal_prose_width(is_tty),
-        now_secs(),
+        now_secs().saturating_add_signed(
+            check
+                .and_then(|check| check.clock_difference)
+                .unwrap_or_default()
+                .saturating_neg(),
+        ),
         theme,
-    )
+    );
+    match clock {
+        Some(problem) => format!("{board}\n\n{}", theme.warn(problem)),
+        None => board,
+    }
 }
 
 fn render_board(
@@ -419,17 +431,29 @@ fn render_board(
 fn complete_line(check: Option<&BrowserCheck>, theme: &Theme) -> String {
     match check {
         Some(check) => match (&check.page, &check.browser, &check.problem) {
-            (Some(page), browser, _) => {
+            (Some(page), browser, warning) => {
                 let sandbox = if check.allow_no_sandbox {
                     "; without-sandbox fallback allowed"
                 } else {
                     ""
                 };
                 format!(
-                    "{} ({} rendered {page}{sandbox})",
-                    theme.ok("yes"),
-                    browser.as_deref().unwrap_or("the browser")
+                    "{} ({} rendered {page}{sandbox}){}",
+                    if check.complete() {
+                        theme.ok("yes")
+                    } else {
+                        theme.warn("no")
+                    },
+                    browser.as_deref().unwrap_or("the browser"),
+                    check
+                        .clock_problem
+                        .as_ref()
+                        .or(warning.as_ref())
+                        .map_or_else(String::new, |warning| format!(" · {warning}"))
                 )
+            }
+            _ if let Some(problem) = &check.clock_problem => {
+                format!("{} · {problem}", theme.warn("no"))
             }
             (_, _, Some(problem)) => format!(
                 "{} (browser {} has not rendered a real page: {problem})",
@@ -1233,6 +1257,8 @@ mod tests {
                 checked_at: Some(1_800_000_000),
                 sandbox_blocked: false,
                 allow_no_sandbox: false,
+                clock_problem: None,
+                clock_difference: None,
             }),
             solo: Some(false),
             moving: None,
@@ -1286,6 +1312,31 @@ mod tests {
             reports,
             last_board_match: (count > 1).then_some(now - 12),
         }
+    }
+
+    #[test]
+    fn status_shows_rendering_clock_and_fetch_memory_separately() {
+        let mut info = sample_status(1, 0, 0);
+        info.fetch_memory = Some(owc_control::FetchMemory {
+            needed_bytes: 768 << 20,
+            available_bytes: 512 << 20,
+            enough: false,
+        });
+        let problem = "This computer's clock is 26 hours ahead. Set it to the right time.";
+        info.browser.as_mut().unwrap().clock_problem = Some(problem.into());
+        let text = describe_status(&info, None, false, &Theme::plain());
+        for message in [
+            "Complete:      no",
+            "chrome-headless-shell rendered https://www.wikipedia.org/",
+            problem,
+            "waiting for memory (768 MiB needed, 512 MiB offered)",
+        ] {
+            assert_eq!(text.matches(message).count(), 1, "{text}");
+        }
+        info.browser.as_mut().unwrap().clock_problem = None;
+        let text = describe_status(&info, None, false, &Theme::plain());
+        assert!(text.contains("Complete:      yes"));
+        assert!(text.contains("waiting for memory"));
     }
 
     #[test]

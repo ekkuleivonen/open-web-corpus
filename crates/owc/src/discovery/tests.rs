@@ -545,6 +545,7 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
         )
     };
     let run = |peer: &Arc<Discovery>| {
+        peer.replication.clock.lock().unwrap().checked(0);
         let peer = peer.clone();
         tokio::spawn(async move {
             tokio::join!(peer.exchange(peer.replication.dir()), peer.reporting()).0

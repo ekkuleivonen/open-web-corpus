@@ -16,7 +16,11 @@
 
 **Peer** — One running copy of Open Web Corpus.
 
-**Complete peer** — A peer whose browser for its release is installed and has rendered a real page since the peer started. Only a complete peer fetches, dispatches, requests crawls or runs SQL. Any peer can hold and answer. Its peer report says whether it renders pages.
+**Complete peer** — A peer whose browser for its release has rendered a real page since it started and whose clock has not been found to be more than five minutes out. Only a complete peer fetches, dispatches, requests crawls or runs SQL or searches. Any peer can hold and answer. Its peer report says whether it renders pages. The peer is locked while it checks again after a clock jump.
+
+**Site clock** — The newest date the dispatcher uses for a site. It keeps that date across a small backward correction and ignores any date more than five minutes ahead of the computer’s clock, including one in a saved checkpoint.
+
+**Clock difference** — How many seconds this computer is ahead of the web’s time, negative if it is behind. The browser reads the check page’s HTTP Date plus its Age in seconds, if present. If only one host gives a usable time, its reading counts. Otherwise two hosts must agree before a clock difference locks the peer. Hosts are counted after redirects.
 
 **Peer ID** — The public key of one peer. Each new peer gets a separate private key, the **peer key**.
 
