@@ -1,9 +1,15 @@
 import type { CrawlWakeupPromptContext } from "@/features/agent/bridge";
 import type { CrawlStatus, Scope } from "@/lib/control";
-import { formatNumber } from "@/lib/text";
+import { crawlCounts, following } from "@/features/crawls/history";
+export { following as isCrawlActiveStatus } from "@/features/crawls/history";
 
-export const CRAWL_POLL_INTERVAL_MS = 2000;
 export const INDEXING_STALL_TIMEOUT_MS = 30_000;
+export const CRAWL_POLL_INTERVAL_MS = 2000;
+
+export function resumeTitle(watching: boolean) {
+  const action = watching ? "Turn off" : "Turn on";
+  return `${action} Resume when done. After collection ends, the Agent resumes when all captures are ready to query or indexing stalls for 30 seconds.`;
+}
 
 export type CrawlWatchOptions = {
   pollMs?: number;
@@ -14,43 +20,45 @@ export function crawlStatusQueryKey(scope: Scope, crawlKey: string) {
   return ["agent-crawl-status", scope.generation, scope.networkId, crawlKey] as const;
 }
 
-export function isCrawlTerminal(status: CrawlStatus): boolean {
-  return status.state === "Finished" || status.state === "LimitReached";
-}
-
-export function isCrawlActiveStatus(status: CrawlStatus): boolean {
-  return !isCrawlTerminal(status) || status.awaiting_indexing > 0;
-}
-
 export function buildCrawlWakeupContext(
   crawlKey: string,
-  status: CrawlStatus,
-  stalledIndexing: boolean,
+  status: CrawlStatus | undefined,
+  leftList: boolean,
 ): CrawlWakeupPromptContext {
+  if (leftList || !status) {
+    return {
+      kind: "crawlWakeup",
+      crawlKey,
+      outcome: "leftList",
+      captures: status?.captures,
+      readyCaptures: status?.ready_captures,
+      readyLastKnown: true,
+      stalledIndexing: false,
+    };
+  }
   return {
     kind: "crawlWakeup",
     crawlKey,
-    outcome: status.state === "LimitReached" ? "limitReached" : "finished",
+    outcome: status.state === "limit_reached" ? "limitReached" : "finished",
     captures: status.captures,
     redirects: status.redirects,
     flagged: status.flagged,
     readyCaptures: status.ready_captures,
-    awaitingIndexing: status.awaiting_indexing,
+    readyLastKnown: status.ready_last_known,
+    stalledIndexing: following(status),
     moved: status.moved ?? null,
     lost: Boolean(status.lost),
-    stalledIndexing,
-    partial: Boolean(status.partial),
   };
 }
 
 export function formatCrawlWakeupSummary(
   crawlKey: string,
-  status: CrawlStatus,
-  stalledIndexing: boolean,
+  status: CrawlStatus | undefined,
+  leftList: boolean,
 ): string {
-  const outcome = status.state === "LimitReached" ? "reached limit" : "finished";
-  if (stalledIndexing && status.awaiting_indexing > 0) {
-    return `Crawl ${crawlKey} ${outcome} · ${formatNumber(status.ready_captures)}/${formatNumber(status.captures)} indexed`;
+  if (leftList || !status) {
+    return `Crawl ${crawlKey} finished and left the crawl list${status ? ` · ${crawlCounts(status, true)}` : ""}`;
   }
-  return `Crawl ${crawlKey} ${outcome} · ${formatNumber(status.ready_captures)} indexed`;
+  const outcome = status.state === "limit_reached" ? "limit reached" : "finished";
+  return `Crawl ${crawlKey} ${outcome} · ${crawlCounts(status)}`;
 }

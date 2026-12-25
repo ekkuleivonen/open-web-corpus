@@ -13,13 +13,12 @@ import {
 import { agentBridge, type AgentPromptContext, type HarnessInfo } from "@/features/agent/bridge";
 import {
   CRAWL_POLL_INTERVAL_MS,
-  type CrawlWatchOptions,
   INDEXING_STALL_TIMEOUT_MS,
+  type CrawlWatchOptions,
   buildCrawlWakeupContext,
   crawlStatusQueryKey,
   formatCrawlWakeupSummary,
   isCrawlActiveStatus,
-  isCrawlTerminal,
 } from "@/features/agent/crawl-watch";
 import {
   type AgentContextChip,
@@ -163,22 +162,24 @@ function CrawlWatcherEntry({
   scope: Scope;
   pollMs: number;
   stallTimeoutMs: number;
-  onSettled: (researchId: string, itemId: string, crawlKey: string, status: CrawlStatus, stalledIndexing: boolean) => void;
+  onSettled: (researchId: string, itemId: string, crawlKey: string, status: CrawlStatus | undefined, leftList: boolean) => void;
 }) {
   const crawlKey = item.crawlKey!;
   const settledRef = useRef(false);
-  const stallRef = useRef<{ awaiting: number; ready: number; since: number } | null>(null);
+  const lastStatus = useRef<CrawlStatus | undefined>(undefined);
+  const stallRef = useRef<{ ready: number; since: number } | null>(null);
   const emitSettled = useEffectEvent(onSettled);
 
   const statusQuery = useQuery({
     queryKey: crawlStatusQueryKey(scope, crawlKey),
     queryFn: () => control.crawlStatus(scope, crawlKey),
-    enabled: item.state === "accepted" && Boolean(crawlKey),
+    refetchIntervalInBackground: item.watch === "watching",
     networkMode: "always",
     retry: false,
     refetchInterval: (query) => {
       if (settledRef.current) return false;
       const data = query.state.data;
+      if (data === null) return false;
       if (!data) return pollMs;
       return isCrawlActiveStatus(data) ? pollMs : false;
     },
@@ -186,33 +187,37 @@ function CrawlWatcherEntry({
 
   useEffect(() => {
     const data = statusQuery.data;
-    if (!data || settledRef.current || item.state !== "accepted") return;
-
-    if (isCrawlTerminal(data) && data.awaiting_indexing === 0) {
+    if (data === undefined || settledRef.current || item.state !== "accepted") return;
+    if (data === null) {
       settledRef.current = true;
-      emitSettled(researchId, item.id, crawlKey, data, false);
+      emitSettled(researchId, item.id, crawlKey, lastStatus.current, true);
       return;
     }
+    lastStatus.current = data;
 
-    if (isCrawlTerminal(data) && data.awaiting_indexing > 0) {
-      const now = Date.now();
-      const prev = stallRef.current;
-      const stall =
-        !prev || prev.awaiting !== data.awaiting_indexing || prev.ready !== data.ready_captures
-          ? { awaiting: data.awaiting_indexing, ready: data.ready_captures, since: now }
-          : prev;
-      stallRef.current = stall;
-      const remaining = Math.max(0, stallTimeoutMs - (now - stall.since));
-      const timer = window.setTimeout(() => {
-        if (settledRef.current) return;
-        settledRef.current = true;
-        emitSettled(researchId, item.id, crawlKey, data, true);
-      }, remaining);
-      return () => window.clearTimeout(timer);
+    if (data.state !== "finished" && data.state !== "limit_reached") {
+      stallRef.current = null;
+      return;
     }
-
-    stallRef.current = null;
-  }, [statusQuery.data, item.id, item.state, researchId, crawlKey, stallTimeoutMs]);
+    const status = statusQuery.isError ? { ...data, ready_last_known: true } : data;
+    function settle() {
+      if (settledRef.current) return;
+      settledRef.current = true;
+      emitSettled(researchId, item.id, crawlKey, status, false);
+    }
+    if (!isCrawlActiveStatus(status)) {
+      settle();
+      return;
+    }
+    if (item.watch !== "watching") return;
+    const now = Date.now();
+    if (stallRef.current?.ready !== status.ready_captures) {
+      stallRef.current = { ready: status.ready_captures, since: now };
+    }
+    const remaining = Math.max(0, stallRef.current.since + stallTimeoutMs - now);
+    const timer = window.setTimeout(settle, remaining);
+    return () => window.clearTimeout(timer);
+  }, [statusQuery.data, statusQuery.isError, item.id, item.state, item.watch, researchId, crawlKey, stallTimeoutMs]);
 
   return null;
 }
@@ -960,8 +965,10 @@ export function ResearchProvider({
   const dispatchNextQueuedPrompt = useEffectEvent((researchId: string) => {
     const found = stateRef.current.researches.find((item) => item.id === researchId);
     if (!found) return;
-    if (found.agent.sessionStatus !== "ready" || found.agent.lastTurnOutcome !== "completed") return;
-    const next = found.agent.queuedPrompts[0];
+    if (found.agent.sessionStatus !== "ready") return;
+    const next = found.agent.lastTurnOutcome === "completed"
+      ? found.agent.queuedPrompts[0]
+      : found.agent.queuedPrompts.find((entry) => entry.crawlWakeup);
     if (!next) return;
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     const needsSession = existingSessionId === null;
@@ -1034,7 +1041,6 @@ export function ResearchProvider({
     for (const item of state.researches) {
       if (
         item.agent.sessionStatus === "ready" &&
-        item.agent.lastTurnOutcome === "completed" &&
         item.agent.queuedPrompts.length > 0
       ) {
         dispatchNextQueuedPrompt(item.id);
@@ -1125,8 +1131,8 @@ export function ResearchProvider({
     researchId: string,
     itemId: string,
     crawlKey: string,
-    status: CrawlStatus,
-    stalledIndexing: boolean,
+    status: CrawlStatus | undefined,
+    leftList: boolean,
   ) {
     if (closedResearchesRef.current.has(researchId)) return;
     const found = stateRef.current.researches.find((item) => item.id === researchId);
@@ -1137,20 +1143,22 @@ export function ResearchProvider({
     if (!item || item.state !== "accepted") return;
 
     const shouldWake = item.watch === "watching";
+    const summary = formatCrawlWakeupSummary(crawlKey, status, leftList);
     dispatch({
       type: "agent-settle-crawl",
       id: researchId,
       itemId,
-      captured: status.captures - status.redirects - status.flagged,
-      capped: status.state === "LimitReached",
+      captured: leftList ? null : status?.captures ?? null,
+      capped: status?.state === "limit_reached",
+      stalled: !leftList && Boolean(status && isCrawlActiveStatus(status)),
+      message: leftList ? summary : undefined,
     });
 
     if (!shouldWake || found.agent.sessionStatus === "closed") return;
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     if (!existingSessionId) return;
 
-    const wakeupContext = buildCrawlWakeupContext(crawlKey, status, stalledIndexing);
-    const summary = formatCrawlWakeupSummary(crawlKey, status, stalledIndexing);
+    const wakeupContext = buildCrawlWakeupContext(crawlKey, status, leftList);
 
     if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
       dispatch({
@@ -1355,11 +1363,11 @@ export function ResearchProvider({
   };
 
   const pollMs = crawlWatchOptions?.pollMs ?? CRAWL_POLL_INTERVAL_MS;
-  const stallTimeoutMs = crawlWatchOptions?.stallTimeoutMs ?? INDEXING_STALL_TIMEOUT_MS;
   const activeCrawls: { researchId: string; item: AgentCrawlStatusItem }[] = [];
   for (const research of state.researches) {
+    const visible = state.operationalView === null && research.id === state.activeResearchId && research.view === "agent";
     for (const item of research.agent.items) {
-      if (item.kind === "crawl-status" && item.state === "accepted" && item.crawlKey) {
+      if (item.kind === "crawl-status" && item.state === "accepted" && item.crawlKey && (visible || item.watch === "watching")) {
         activeCrawls.push({ researchId: research.id, item });
       }
     }
@@ -1369,12 +1377,12 @@ export function ResearchProvider({
     <ResearchContext.Provider value={value}>
       {activeCrawls.map(({ researchId, item }) => (
         <CrawlWatcherEntry
-          key={`${scope.generation}:${scope.networkId}:${researchId}:${item.id}`}
+          key={`${scope.generation}:${scope.networkId}:${researchId}:${item.id}:${item.watch}`}
           researchId={researchId}
           item={item}
           scope={scope}
           pollMs={pollMs}
-          stallTimeoutMs={stallTimeoutMs}
+          stallTimeoutMs={crawlWatchOptions?.stallTimeoutMs ?? INDEXING_STALL_TIMEOUT_MS}
           onSettled={handleCrawlSettled}
         />
       ))}

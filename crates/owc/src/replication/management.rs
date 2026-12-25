@@ -67,15 +67,6 @@ impl Replication {
         tx.write_all(b"+").await?;
         let mut tag = [0];
         rx.read_exact(&mut tag).await?;
-        if tag == *b"C" {
-            let _permit = self.inspections.try_acquire()?;
-            let bytes = rx.read_to_end(MAX_METADATA).await?;
-            self.merge_crawls(peer, serde_json::from_slice(&bytes)?)
-                .await?;
-            let entries = self.list_crawls()?;
-            ensure!(self.fleets.in_my_fleet(peer));
-            return self.send_fleet_reply(tx, &entries).await;
-        }
         if tag == *b"V" {
             let _permit = self.inspections.try_acquire()?;
             let bytes = rx.read_to_end(MAX_METADATA).await?;
@@ -127,26 +118,6 @@ impl Replication {
         rx.read_exact(&mut ready).await?;
         ensure!(&ready == b"+" && self.fleets.in_my_fleet(conn.remote_id()));
         Ok((tx, rx))
-    }
-
-    pub(super) async fn sync_crawls(&self, peer: EndpointId) -> Result<()> {
-        ensure!(self.fleets.in_my_fleet(peer));
-        timeout(DEADLINE, async {
-            let conn = self
-                .endpoint
-                .connect(self.fleet_address(peer), ALPN)
-                .await?;
-            ensure!(conn.remote_id() == peer);
-            let (mut tx, mut rx) = self.open_fleet(&conn).await?;
-            let entries = self.list_crawls()?;
-            ensure!(self.fleets.in_my_fleet(peer));
-            tx.write_all(b"C").await?;
-            protocol::send(&mut tx, &entries).await?;
-            let bytes = rx.read_to_end(MAX_METADATA).await?;
-            self.merge_crawls(peer, serde_json::from_slice(&bytes)?)
-                .await
-        })
-        .await?
     }
 
     pub(super) async fn sync_views(&self, peer: EndpointId) -> Result<()> {

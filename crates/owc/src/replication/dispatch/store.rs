@@ -24,7 +24,10 @@ pub(super) fn decode(file: File, network: [u8; 32]) -> Result<Crawl> {
         file.metadata()?.len() <= MAX_SNAPSHOT,
         "dispatch checkpoint too large"
     );
-    let state: Crawl = serde_json::from_reader(BufReader::new(file))?;
+    verify(serde_json::from_reader(BufReader::new(file))?, network)
+}
+
+pub(super) fn verify(state: Crawl, network: [u8; 32]) -> Result<Crawl> {
     ensure!(state.revision > 0);
     let signature = state
         .signature
@@ -41,12 +44,22 @@ type Confirmation = tokio::sync::mpsc::OwnedPermit<owc_crawl::Update>;
 pub(in crate::replication) struct Store {
     locks: [Arc<Mutex<()>>; 32],
     pub(in crate::replication) active: std::sync::Mutex<BTreeMap<Key, Option<Confirmation>>>,
+    pub(in crate::replication) activity: std::sync::Mutex<BTreeMap<Key, super::Activity>>,
     pub(super) unfinished: std::sync::Mutex<BTreeSet<Key>>,
     pub(super) changed: Notify,
     pub(super) dirty: std::sync::Mutex<BTreeSet<Key>>,
 }
 
 impl Store {
+    pub(super) fn activity(&self, key: Key) -> super::Activity {
+        self.activity
+            .lock()
+            .unwrap()
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+    }
+
     pub(super) fn track(&self, site: String, name: String, open: bool) {
         let mut keys = self.unfinished.lock().unwrap();
         if open {

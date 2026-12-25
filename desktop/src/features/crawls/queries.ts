@@ -1,76 +1,28 @@
-import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { queryOptions, skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { control, type NewCrawl, type Scope, type Value } from "@/lib/control";
-import { type Crawl, summary, crawlKey } from "./history";
+import { type Crawl, following } from "./history";
 import { activity, activitySql, type CaptureFilters, capturesSql } from "./captures";
 
-function statusReader() {
-  const waiting: (() => void)[] = [];
-  let available = 3;
-  return async (scope: Scope, key: string, signal: AbortSignal) => {
-    if (available) available--;
-    else await new Promise<void>((start) => waiting.push(start));
-    try {
-      signal.throwIfAborted();
-      return await control.crawlStatus(scope, key);
-    } finally {
-      const next = waiting.shift();
-      if (next) next();
-      else available++;
-    }
-  };
-}
-
 const listKey = (scope: Scope) => ["crawls", scope, "list"];
-const statusKey = (scope: Scope, key: string) => ["crawls", scope, "status", key];
 
 export function useHistory(scope: Scope, active: boolean) {
-  const [read] = useState(statusReader);
   const list = useQuery({
     queryKey: listKey(scope),
     queryFn: () => control.listCrawls(scope),
     networkMode: "always",
-    refetchInterval: active ? 2000 : 15000,
+    refetchInterval: ({ state }) => active || state.data?.some(following) ? 2000 : 15000,
   });
-  const fleetCrawls = list.data ?? [];
-  const statuses = useQueries({
-    queries: fleetCrawls.map((fleetCrawl) => {
-      const key = crawlKey(fleetCrawl);
-      return queryOptions({
-        queryKey: statusKey(scope, key),
-        queryFn: ({ signal }) => read(scope, key, signal),
-        networkMode: "always",
-        staleTime: 5000,
-        refetchInterval: ({ state: { data, status } }) => {
-          if (status === "error" || !data) return 60000;
-          if (data.state === "StillCollecting" || (data.index_answered && data.awaiting_indexing)) return 5000;
-          return data.partial ? 15000 : 60000;
-        },
-      });
-    }),
-  });
-  const crawls = fleetCrawls.map((item, i) => summary(item, statuses[i].isError ? null : statuses[i].data));
-  return { list, crawls, checking: statuses.some((s) => s.isPending) };
-}
-
-export function useWatchCrawl(scope: Scope) {
-  const client = useQueryClient();
-  return useMutation({
-    networkMode: "always",
-    mutationFn: (key: string) => control.watchCrawl(scope, key),
-    onSuccess: async (status, key) => {
-      const queryKey = statusKey(scope, key);
-      await client.cancelQueries({ queryKey });
-      client.setQueryData(queryKey, status);
-      const list = { queryKey: listKey(scope) };
-      await client.cancelQueries(list);
-      await client.invalidateQueries(list);
-    },
-  });
+  const crawls = (list.data ?? []).map((crawl) => ({
+    ...crawl,
+    id: `${crawl.site}/${crawl.name}`,
+    last_known: crawl.last_known || list.isError,
+    ready_last_known: crawl.ready_last_known || list.isError,
+  }));
+  return { list, crawls };
 }
 
 function captureQuery<T>(scope: Scope, crawl: Crawl, sql: string | null, read: (rows: Value[][]) => T) {
-  const revision = `${crawl.saved}/${crawl.indexed}/${crawl.status}`;
+  const revision = `${crawl.captures}/${crawl.ready_captures}/${crawl.state}`;
   return queryOptions({
     queryKey: ["crawl-captures", scope, crawl.id, sql],
     networkMode: "always",
@@ -80,7 +32,7 @@ function captureQuery<T>(scope: Scope, crawl: Crawl, sql: string | null, read: (
     },
     staleTime: ({ state }) => state.data?.revision === revision ? Infinity : 0,
     refetchInterval: ({ state }) => {
-      if (crawl.status === "StillCollecting") return 5000;
+      if (!crawl.ended) return 5000;
       return state.status === "success" && (state.data?.revision !== revision || state.data?.uncertain) ? 15000 : false;
     },
     gcTime: 120000,

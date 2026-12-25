@@ -48,10 +48,6 @@ async function dialog(t, initial) {
         { kind: "host", name: "books.toscrape.com", pattern: host },
       ];
     },
-    watchCrawl: async (scope, key) => {
-      sent.push({ scope, key });
-      return {};
-    },
     requestCrawl: (scope, request) => {
       sent.push({ scope, request });
       return reply.promise;
@@ -69,7 +65,7 @@ async function dialog(t, initial) {
   };
   const load = loader(imports);
   const session = imports["./session"] = imports["@/app/session"] = load("@/app/session");
-  for (const name of ["history", "queries", "crawl-form", "watch-crawl"]) imports[`./${name}`] = load(`@/features/crawls/${name}`);
+  for (const name of ["history", "queries", "crawl-form"]) imports[`./${name}`] = load(`@/features/crawls/${name}`);
   const { NewCrawlDialog } = load("@/features/crawls/new-crawl-dialog");
   const { NetworkScope } = load("@/app/network-scope");
   const render = (next) => act(async () => {
@@ -88,26 +84,6 @@ async function dialog(t, initial) {
   });
   return { check, slow, reply, sent, opened, render, button, click, type, session };
 }
-
-test("a crawl key is watched from the New crawl dialog and shown in the crawl list", async (t) => {
-  const ui = await dialog(t);
-  await ui.click("Watch a crawl by its key");
-  const input = document.querySelector("#watch-crawl-key");
-  const type = (value) => act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(input, value);
-    input.dispatchEvent(new window.Event("input", { bubbles: true }));
-  });
-  await type("not a key");
-  await ui.click("Watch crawl");
-  assert.match(document.querySelector('[role="alert"]').textContent, /Enter a crawl key/);
-  assert.deepEqual(ui.sent, []);
-  await type("example.org/other");
-  await ui.click("Watch crawl");
-  assert.deepEqual(ui.sent, [{ scope, key: "example.org/other" }]);
-  assert.equal(ui.session.watchedCrawl.get(), "example.org/other");
-  assert.deepEqual(ui.opened, ["/crawls"]);
-  assert.ok(document.querySelector("form") === null);
-});
 
 test("a pattern cannot be sent before the check or after a refusal, and a fix is checked again", async (t) => {
   const ui = await dialog(t);

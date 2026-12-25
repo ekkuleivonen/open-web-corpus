@@ -15,7 +15,7 @@ pub struct Frontier {
     changed: tokio::sync::watch::Sender<()>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tally {
     pub matched: u64,
     pub captured: u64,

@@ -843,7 +843,7 @@ export function toggleAgentCrawlWatch(tab: AgentTab, itemId: string): AgentTab {
   const items = tab.items.map((item) => {
     if (item.kind !== "crawl-status" || item.id !== itemId) return item;
     if (item.state !== "accepted" || !item.crawlKey) return item;
-    if (item.watch !== "watching" && item.watch !== "off") return item;
+    if (item.watch === "none") return item;
     changed = true;
     return { ...item, watch: item.watch === "watching" ? ("off" as const) : ("watching" as const) };
   });
@@ -853,8 +853,10 @@ export function toggleAgentCrawlWatch(tab: AgentTab, itemId: string): AgentTab {
 export function settleAgentCrawl(
   tab: AgentTab,
   itemId: string,
-  captured: number,
+  captured: number | null,
   capped: boolean,
+  stalled: boolean,
+  message?: string,
 ): AgentTab {
   let changed = false;
   const items = tab.items.map((item) => {
@@ -863,7 +865,8 @@ export function settleAgentCrawl(
     changed = true;
     return {
       ...item,
-      state: "finished" as const,
+      message: message ?? item.message,
+      state: stalled ? item.state : ("finished" as const),
       captured,
       capped,
       watch: item.watch === "watching" ? ("triggered" as const) : ("none" as const),
@@ -1498,6 +1501,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
 
           const crawlState = parsed.state === "finished" ? "finished" : "accepted";
           const crawlKey = stringField(parsed, "crawl");
+          if (existing?.kind === "crawl-status" && crawlKey && existing.crawlKey === crawlKey) return tab;
           const watch: CrawlWatchState =
             crawlState === "accepted" && crawlKey
               ? existing?.kind === "crawl-status" && existing.watch !== "none"
@@ -1515,7 +1519,6 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
             state: crawlState,
             watch,
             message: stringField(parsed, "message"),
-            captured: numberField(parsed, "pages"),
             capped: typeof parsed.capped === "boolean" ? parsed.capped : null,
           };
           if (existingIndex >= 0) {
@@ -1658,6 +1661,7 @@ export function applyAgentEvent(tab: AgentTab, event: AgentEvent, now = Date.now
         ...tab,
         sessionId: null,
         sessionStatus: "closed",
+        queuedPrompts: tab.queuedPrompts.filter((entry) => !entry.crawlWakeup),
         statusMessage: null,
         items,
         activeTurnStartedAt: null,

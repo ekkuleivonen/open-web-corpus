@@ -18,6 +18,14 @@ use url::Url;
 const FIRST_RETRY: Duration = Duration::from_secs(3);
 const ROUND: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub(super) enum Activity {
+    #[default]
+    Idle,
+    Collecting,
+    Waiting(owc_crawl::Waiting),
+}
+
 #[derive(Debug)]
 pub(super) struct RankingChanged;
 
@@ -403,6 +411,43 @@ impl Replication {
         Ok(saved)
     }
 
+    pub(super) async fn first_dispatch(
+        &self,
+        site: &str,
+        name: &str,
+        accepts: impl Fn(&Crawl) -> bool,
+    ) -> Option<(Crawl, Activity)> {
+        let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
+        let mut newest: Option<(Crawl, Activity)> = None;
+        for id in order {
+            let answer = if id == self.endpoint.id() {
+                self.local_dispatch(site, name).await.map(|state| {
+                    state.map(|state| (state, self.dispatch.activity((site.into(), name.into()))))
+                })
+            } else {
+                self.read_progress(id, site, name).await
+            };
+            let Ok(Some((state, activity))) = answer else {
+                continue;
+            };
+            if !accepts(&state) {
+                continue;
+            }
+            if state.end.is_some() || matches!(activity, Activity::Collecting) {
+                return Some((state, activity));
+            }
+            if newest.as_ref().is_none_or(|(old, previous)| {
+                state.priority(&ranks) > old.priority(&ranks)
+                    || (state == *old
+                        && matches!(previous, Activity::Idle)
+                        && matches!(activity, Activity::Waiting(_)))
+            }) {
+                newest = Some((state, activity));
+            }
+        }
+        newest
+    }
+
     async fn fetch_dispatch(
         &self,
         id: EndpointId,
@@ -413,69 +458,40 @@ impl Replication {
             return self.local_dispatch(site, name).await;
         }
         Ok(self
-            .read_snapshot(id, site, name)
+            .read_progress(id, site, name)
             .await?
-            .map(|(state, _)| state))
+            .map(|(state, ..)| state))
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
         let ranks = self.keep.dispatchers(site);
-        let (state, answered, _, _) = self.read_dispatchers(site, name, &ranks, &ranks).await?;
-        ensure!(answered > 0, "no dispatcher answered");
-        Ok(state)
-    }
-
-    pub(super) async fn dispatch_coverage(
-        &self,
-        site: &str,
-        name: &str,
-    ) -> Result<(Option<Crawl>, usize, usize, usize)> {
-        let board = self.keep.board();
-        let ranks = board.dispatchers(site);
-        let (ask, _) = board.try_now(Job::Dispatch, site, Purpose::Read);
-        self.read_dispatchers(site, name, &ranks, &ask).await
-    }
-
-    async fn read_dispatchers(
-        &self,
-        site: &str,
-        name: &str,
-        ranks: &[EndpointId],
-        ask: &[EndpointId],
-    ) -> Result<(Option<Crawl>, usize, usize, usize)> {
         let mut found: Option<Crawl> = None;
         let mut answered = 0;
-        let mut notes = Vec::new();
         let replies =
-            futures::future::join_all(ask.iter().map(|&id| self.fetch_dispatch(id, site, name)))
+            futures::future::join_all(ranks.iter().map(|&id| self.fetch_dispatch(id, site, name)))
                 .await;
         for reply in replies.into_iter().flatten() {
             answered += 1;
             if let Some(state) = reply {
-                notes.push(state.end.clone());
                 if let Some(old) = &found {
                     ensure!(
                         old.crawl == state.crawl
-                            && (old.priority(ranks) != state.priority(ranks) || old == &state),
+                            && (old.priority(&ranks) != state.priority(&ranks) || old == &state),
                         "conflicting dispatcher checkpoints"
                     );
-                    if old.priority(ranks) >= state.priority(ranks) {
+                    if old.priority(&ranks) >= state.priority(&ranks) {
                         continue;
                     }
                 }
                 found = Some(state);
             }
         }
-
         #[cfg(test)]
         if answered == 0 {
             self.reached_gate.notify_one();
         }
-        let ended = notes
-            .iter()
-            .filter(|n| n.is_some() && found.as_ref().is_some_and(|s| s.end == **n))
-            .count();
-        Ok((found, answered, notes.len(), ended))
+        ensure!(answered > 0, "no dispatcher answered");
+        Ok(found)
     }
 
     pub(super) async fn resume_dispatch(

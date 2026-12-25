@@ -50,7 +50,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
 
-- **Try the next holder in the ranking.** If none confirms a second copy of a capture or crawl, collection carries on with the first copy. Status reports how many holders have it and says when it is not durable yet.
+- **Try the next holder in the ranking.** If none confirms a second copy of a capture or crawl, collection carries on with the first copy.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
 - **A link to another site whose dispatcher does not answer.** The next dispatcher in that site’s ranking takes the link.
 - **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
@@ -208,9 +208,9 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 ```
 
 - **Who keeps this?** The ranking ignores notes. A note moves no data and changes no holder, the order of the chain or when a holder can let go. For a split, a peer takes the destination holders and the order to ask from one reading of the board. Only a receipt from one of those holders counts.
-- **Who to ask first?** For work that stops at the first good reply, the ranking names the same peers, with those that have a note last. This includes starting a crawl, lending an address, delivering a capture and asking an indexer. For Dispatch a peer ignores notes about itself. A dispatcher taking over a saved crawl checks whether a later dispatcher is running it and reads all the dispatchers’ checkpoints, including those with notes, before lending an address.
+- **Who to ask first?** For work that stops at the first good reply, the ranking names the same peers, with those that have a note last. This includes starting a crawl, checking its progress, lending an address, delivering a capture and asking an indexer. For Dispatch a peer ignores notes about itself. A dispatcher taking over a saved crawl checks whether a later dispatcher is running it and reads all the dispatchers’ checkpoints, including those with notes, before lending an address.
 - **Who to try now?** For work that needs every reply, the ranking names the peers without a note and says which it left out. Each left out counts as unanswered. It has confirmed nothing, even that a segment is empty.
-- **When reading,** if every peer has a note, the ranking names them all. This applies to segment counts, saved crawls and questions about everything. For a question about everything a peer left out still counts in the number expected, so the answer says "2 of 3 peers answered".
+- **When reading,** if every peer has a note, the ranking names them all. This applies to segment counts and questions about everything. For a question about everything a peer left out still counts in the number expected, so the answer says "2 of 3 peers answered".
 - **When handing over,** a peer keeps its copy until all the holders confirm, even if every holder has a note. It tries again when a note stops counting.
 - **Only silence counts.** A peer that is busy, refuses or runs another version has answered. Waiting for a local place to open a connection, sending a capture and waiting for a fetch to finish make no note. If a request gets no reply in time, the asker checks whether QUIC acknowledged that request or the peer stopped the stream. Either means the peer answered. A busy peer keeps its connection and any work already on it. If the request was still unacknowledged, the asker posts a note and closes the connection so the next request can reach a restarted peer. A connection that cannot be opened in time also counts as silence. While the peers are exchanging membership proofs the stream is still open, so the asker checks whether any packets came back on that new connection.
 - **A note names a renewal.** A peer signs a new renewal number at startup, when it clears a note about itself and at each routine renewal. It uses the report counter then. Other reports carry that same renewal number, even when the peer posts a note about someone else. A note counts only for the current renewal, and a peer posts one only if the board has none for it yet. A full report can leave another silent peer costing a wait.
@@ -447,7 +447,13 @@ Section 12 considers adding indexers for a busy site.
 
 ### How crawl status counts captures
 
-The saved crawl says what to count. Captures do not belong to a crawl. Status matches them by site, pattern and time, as section 7 sets out.
+**Revised 25 December 2026.** Only the peer that started a crawl lists it. That peer counts the captures the dispatcher reports over the existing stream, including redirects and failed attempts on every site reached. The dispatcher also reports why collection is waiting. It keeps collecting if the reader falls behind or disconnects.
+
+The starting peer saves the counts with the request. After a restart or a lost stream, the next request for status or the list asks the site’s dispatchers in ranking order. An end note settles the count even if takeover from an earlier checkpoint reduced it. Only a dispatcher collecting now can confirm unfinished progress. If none can, the starting peer uses the newest available checkpoint, keeps any later count it saw on the stream and marks both counts **last known**. When checkpoints are equal, a dispatcher collecting or waiting takes precedence over an idle copy. If no dispatcher answers, the starting peer reports **waiting for a dispatcher** and drops the earlier reason. Reading the checkpoint verifies its signature in memory without reserving storage.
+
+For each segment the starting peer asks the first indexer in the ranking how many of those capture IDs are ready to query. If it cannot answer, the peer tries the next. If any segment has no answer, the peer keeps the previous total and marks it **last known**. The indexer reads the capture ID column of the published tables.
+
+Only a request for status or the list starts a check. Concurrent readers share it, and the answer is reused for two seconds. A reader still waiting after half a second sees unconfirmed counts marked **last known** while the check continues. An open Crawls screen, an Agent screen showing the crawl and an Agent waiting to resume ask every few seconds. Once collection has ended and every capture is ready, the saved answer is final.
 
 ### Still to decide
 
@@ -476,7 +482,7 @@ A fetcher learns only the addresses it was given.
 - **A fetcher keeps nothing.** It signs the capture, sends it straight to the first available archiver in the order to ask and waits for `Saved`. It then returns the address, status, links and confirmed copy count to the dispatcher. One copy is enough to continue collecting. A lost reply need not mean a lost capture.
 - **One place sets the pace: the site’s dispatcher.** It lends addresses in fetch ranking order and slows down when the site slows down or refuses. Fetchers are weighed by CPU and memory offered. Being a holder gives no head start.
 - **Choosing fetchers by IP country is not built.** The proposal would restrict only fetchers, not holders.
-- **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. `owc crawl status` asks the starting site’s dispatchers for the crawl, its list of captures and its end note. Then it asks the archivers and indexers of every site on that list for coverage of those captures. It names each holder that answered, gives the number of listed captures ready and archived there and counts replies for the crawl and captures separately. Without a note the crawl is still collecting. After a split, only the captures on the surviving list are counted. Others stay in the archive.
+- **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. The starting peer shows **finished** or **limit reached** and keeps checking readiness as described in section 6. After a split, only the captures on the surviving list are counted. Others stay in the archive.
 - **Overlapping crawls share a queue** for each site (section 16).
 - **Asking again is normal and wanted.** Repeated crawls are how a site’s history is built. Each one makes new captures.
 - **Dropping repeats is not built.** The plan was to drop an incoming capture when the holder already has one of the same address with the same content from the last 60 minutes. Section 16 leaves freshness for later.
@@ -893,7 +899,7 @@ The first real build of following was then checked that way: a writer and three 
 - **A displaced dispatcher passes on what it has saved.** It tries the current dispatchers the ranking says to try now. It keeps its copy until every current dispatcher confirms the same or a later checkpoint. If the author of an unfinished checkpoint says it is still collecting, the other displaced dispatchers leave it to hand back the live frontier. If it cannot answer, they pass on their saved copies.
 - **A dispatcher repairing a checkpoint** checks later holders and earlier holders separately, in the order to ask within each group. Only a later holder can confirm a downstream copy.
 - **A handover can fill a missing crawl or bring its checkpoint up to date.** A current dispatcher missing the crawl can take a copy from any network member after checking the author’s signature. It need not know who held the crawl on an earlier board. If it already has the crawl, it confirms an identical copy with `Saved` without writing it again. It accepts a change only for a newer revision of the same crawl signed by the same author. On refusal the sender tries the next rank. After takeover the current dispatchers pass on the new dispatcher’s checkpoints as usual.
-- **The board decides how long the starter waits.** During handover the starter keeps following the crawl while the site’s Dispatch ranking names at least one peer, even if none answers. If the ranking is empty, the dispatcher keeps the saved frontier and the starter reports that the crawl is paused. Collection resumes when a dispatcher returns.
+- **The board decides how long the starter waits.** After handover the former dispatcher stops following the crawl. While a command waits for the final report, the starter checks every two seconds and passes on any waiting reason. If no dispatcher answers, it keeps trying while the site’s Dispatch ranking names at least one peer. If the ranking is empty, the dispatcher keeps the saved frontier and the starter reports that the crawl is paused. Collection resumes when a dispatcher returns.
 - **The queue is temporary.** After a restart the dispatcher can pick up from its checkpoint. If it cannot answer, the next dispatcher takes over. A dispatcher that sees only itself on the board gives the board one connection deadline to change before resuming another dispatcher’s checkpoint. This does not delay new crawls or a lone dispatcher’s own restart. `owc crawl status` can still find the crawl and its end note without looking in the archive.
 
 We considered `iroh-docs` for checkpoints. We would have to share namespace secrets and run a gossip swarm for each site. The signed entry and its contents travel separately, as we saw in section 2. There is no `Saved` to say the next dispatcher has the checkpoint itself.
@@ -913,7 +919,6 @@ We considered `iroh-docs` for checkpoints. We would have to share namespace secr
 - With one fleet on the board, the order does not change.
 - A peer with no weight for the job is not moved up.
 - Index does not follow the rule, because its tables can be rebuilt from the archive. Fetchers keep nothing.
-- `owc crawl status` says when every copy of a capture is in one fleet.
 
 Simulated with 5,000 sites and three archivers each:
 
@@ -928,7 +933,7 @@ A small peer in the only other fleet fills early. It never keeps more than it of
 
 ### Checking the result
 
-`owc crawl status` reads the crawl and end note from Dispatch, counts distinct capture IDs from Archive and checks readiness on Index. The Archive copy count is the fewest archivers confirming any one matching capture in those replies. Both status and the desktop flag a single copy as **not durable yet**. SQL tries indexers, not archive-only peers. Its coverage describes the inputs the answering holders have seen. `owc doctor` checks local files and SQL inputs, so an archive-only peer need not have any tables and an index-only peer need not have permanent archive chunks.
+The starting peer shows how many captures the crawl collected and how many are ready to query (section 6). SQL tries indexers, not archive-only peers. Its coverage describes the inputs the answering holders have seen. `owc doctor` checks local files and SQL inputs, so an archive-only peer need not have any tables and an index-only peer need not have permanent archive chunks.
 
 ### What this costs
 
@@ -963,7 +968,7 @@ A fetcher learns only the addresses it was given. A dispatcher sees the crawls f
 - **The queue is working memory only.** It holds addresses still to fetch and those out on loan. When a crawl is done, its entries go. The dispatchers keep the named crawls, checkpoints and end notes as section 15 sets out.
 - **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while there is one dispatcher for the site.
 - **Choosing depth and freshness is not built.** A future crawl could skip a fetch if a recent enough capture already exists.
-- **A capture does not belong to a crawl.** It says that this address was fetched on this date. Status counts captures at the starting site that match the pattern between the start and the end.
+- **A capture does not belong to a crawl.** It says that this address was fetched on this date. The dispatcher records the capture IDs for each crawl in its checkpoint. The desktop activity chart matches the pattern and time on the starting site.
 
 ### How the queue works
 

@@ -37,7 +37,7 @@ Rules:
 - Report evidence completeness from `sql` coverage: `ready_captures` vs `archived_captures` are captures known to answering peers (not matching rows and not the size of the real website). Captures not yet received can be absent from both counts, zero matches do not rule out unindexed or uncollected captures, and full peer replies do not prove every site was present.
 - Never mention internal holder peer IDs or who holds data. Fetcher attribution (`captures.peer`, `captures.fleet_id`) is evidence of who collected a capture and may be reported when asked.
 - Use `pages` for the latest unflagged capture of each URL and `captures` for full history including failed or flagged fetches. Check `documents.parse_error` before treating empty parsed tables as empty pages.
-- Only crawl public pages the user has permission to collect; OWC does not check `robots.txt`. `crawl` returns once accepted and continues in the background; check progress with `status`.
+- Only crawl public pages with permission. OWC ignores `robots.txt`. Check background crawls with `status`. Full results need finished or limit reached, ready_captures equal to captures and both last_known and ready_last_known false. Flag incomplete results if indexing stalls.
 Tables: hosts, pages, captures, documents, links, dom, json, csv, and fleet views (`views.<name>`). Read `owc://schema` or run `SHOW TABLES` / `DESCRIBE <table>`.";
 
 pub fn schema_tables() -> &'static str {
@@ -202,49 +202,10 @@ pub(crate) fn coverage_to_json(status: &QueryStatus) -> serde_json::Value {
     }
 }
 
-fn crawl_state_str(state: owc_control::CrawlState) -> &'static str {
-    match state {
-        owc_control::CrawlState::Unknown => "unknown",
-        owc_control::CrawlState::StillCollecting => "still_collecting",
-        owc_control::CrawlState::LimitReached => "limit_reached",
-        owc_control::CrawlState::Finished => "finished",
-    }
-}
-
 fn crawl_status_to_json(status: &CrawlStatus) -> serde_json::Value {
-    json!({
-        "site": status.site,
-        "name": status.name,
-        "key": format!("{}/{}", status.site, status.name),
-        "pattern": status.pattern,
-        "from": status.from,
-        "limit": status.limit,
-        "began": status.began,
-        "ended": status.ended,
-        "updated": status.updated,
-        "state": crawl_state_str(status.state),
-        "partial": status.partial,
-        "captures": status.captures,
-        "places": status.places,
-        "redirects": status.redirects,
-        "flagged": status.flagged,
-        "moved": status.moved,
-        "lost": status.lost,
-        "ready_captures": status.ready_captures,
-        "awaiting_indexing": status.awaiting_indexing,
-        "durability": {
-            "crawl_copies": status.crawl_copies,
-            "end_note_copies": status.end_note_copies,
-            "archive_copies": status.archive_copies,
-            "archive_fleets": status.archive_fleets,
-            "dispatch_answered": status.dispatch_answered,
-            "dispatch_expected": status.dispatchers,
-            "archive_answered": status.archive_answered,
-            "archive_expected": status.archivers,
-            "index_answered": status.index_answered,
-            "index_expected": status.indexers,
-        },
-    })
+    let mut row = json!(status);
+    row["key"] = json!(format!("{}/{}", status.site, status.name));
+    row
 }
 
 fn parse_saved_crawl_key(message: &str) -> Option<String> {
@@ -635,7 +596,7 @@ struct StatusParams {
     )]
     crawl: Option<String>,
     #[schemars(
-        description = "Maximum number of fleet crawls to inspect when 'crawl' is omitted (1 to 50, default 20)."
+        description = "Maximum number of crawls started on the connected peer to inspect when 'crawl' is omitted (1 to 50, default 20)."
     )]
     max_crawls: Option<usize>,
     #[schemars(
@@ -931,7 +892,7 @@ impl OwcMcp {
                 tool_json(json!({
                     "state": "accepted",
                     "crawl": crawl_key,
-                    "message": message,
+                    "message": "Crawl accepted.",
                 }))
             }
             Ok(StartedCrawl::Finished(report)) => tool_json(json!({
@@ -952,7 +913,7 @@ impl OwcMcp {
 
     #[tool(
         name = "status",
-        description = "Inspect network health, ongoing and saved crawls (with durability and indexing counts), and recent problem summaries. Pass crawl ('site/<id>') to inspect one specific saved crawl.",
+        description = "Inspect network health, crawls started on the connected peer (captures collected and ready to query), and recent problem summaries. Pass crawl ('site/<id>') to inspect one specific saved crawl.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -1023,31 +984,7 @@ impl OwcMcp {
             if entries.len() > max_crawls {
                 crawls_truncated = true;
             }
-            for entry in entries.into_iter().take(max_crawls) {
-                let key = format!("{}/{}", entry.site, entry.name);
-                let detail = match self.connect().await {
-                    Ok(c) => c
-                        .crawl_status(key.clone())
-                        .await
-                        .map_err(|error| format_client_error(error, self.data_flag.as_deref())),
-                    Err(error) => Err(error),
-                };
-                let row = match detail {
-                    Ok(status) => crawl_status_to_json(&status),
-                    Err(error) => json!({
-                        "site": entry.site,
-                        "name": entry.name,
-                        "key": key,
-                        "pattern": entry.pattern,
-                        "from": entry.from,
-                        "limit": entry.limit,
-                        "began": entry.began,
-                        "state": "unavailable",
-                        "status_error": error,
-                    }),
-                };
-                crawl_rows.push(row);
-            }
+            crawl_rows.extend(entries.iter().take(max_crawls).map(crawl_status_to_json));
         }
 
         let mut recent_problems = Vec::new();

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
@@ -103,6 +103,38 @@ impl ReadView {
                 pin,
             },
         ))
+    }
+
+    pub fn ready_captures(&self, guard: &ReaderGuard, ids: Vec<[u8; 32]>) -> io::Result<u64> {
+        self.check()?;
+        let files = self.ready_files(guard)?;
+        let mut asked: HashSet<_> = ids
+            .into_iter()
+            .map(|id| blake3::Hash::from(id).to_hex())
+            .collect();
+        let total = asked.len();
+        for source in files
+            .ranges
+            .iter()
+            .flatten()
+            .filter(|f| f.table == crate::RowsTable::Captures)
+        {
+            for batch in crate::read_rows_batches(source, Some(&[0]), 8192)? {
+                let batch = batch?;
+                let column = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<arrow_array::StringArray>()
+                    .ok_or_else(|| corrupt("invalid capture IDs".into()))?;
+                for id in column.iter().flatten() {
+                    asked.remove(id);
+                    if asked.is_empty() {
+                        return Ok(total as u64);
+                    }
+                }
+            }
+        }
+        Ok((total - asked.len()) as u64)
     }
 
     pub fn ready_prefix(&self) -> u64 {

@@ -204,8 +204,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
             let crawl = &body["crawls"][0];
             let done = matches!(crawl["state"].as_str(), Some("finished" | "limit_reached"));
             let ready = crawl["ready_captures"].as_u64().unwrap_or(0);
-            let awaiting = crawl["awaiting_indexing"].as_u64().unwrap_or(1);
-            (done && ready > 0 && awaiting == 0).then_some(())
+            (done && ready > 0 && crawl["captures"] == ready && crawl["ready_last_known"] == false)
+                .then_some(())
         }
     })
     .await;
@@ -232,8 +232,8 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         .iter()
         .find(|c| c["key"] == crawl_key)
         .unwrap();
-    assert_eq!(smoke["durability"]["crawl_copies"], 1, "{smoke}");
-    assert_eq!(smoke["durability"]["index_answered"], 1, "{smoke}");
+    assert_eq!(smoke["captures"], smoke["ready_captures"]);
+    assert!(smoke.get("durability").is_none());
     assert!(smoke.get("holders").is_none(), "{smoke}");
 
     let sql_res = client
@@ -569,33 +569,23 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                         &Response::crawl_status(owc_control::CrawlStatus {
                             site: "example.com".into(),
                             name: "news".into(),
-                            pattern: Some("example.com/news/*".into()),
-                            from: None,
-                            limit: Some(10),
-                            began: None,
-                            ended: None,
-                            updated: None,
+                            pattern: "example.com/news/*".into(),
+                            from: "https://example.com/news/".into(),
+                            limit: 10,
+                            began: 1,
+                            ended: Some(2),
+                            updated: 2,
                             state: owc_control::CrawlState::Finished,
-                            partial: false,
+                            last_known: false,
+                            ready_last_known: false,
+                            reason: None,
                             captures: 1,
                             places: 0,
                             redirects: 0,
                             flagged: 0,
                             moved: None,
                             lost: false,
-                            awaiting_indexing: 0,
                             ready_captures: 1,
-                            crawl_copies: 1,
-                            end_note_copies: 1,
-                            dispatchers: 1,
-                            dispatch_answered: 1,
-                            archive_copies: 1,
-                            archive_fleets: 1,
-                            archivers: 1,
-                            archive_answered: 1,
-                            indexers: 1,
-                            index_answered: 1,
-                            holders: Vec::new(),
                             text: String::new(),
                         }),
                     )

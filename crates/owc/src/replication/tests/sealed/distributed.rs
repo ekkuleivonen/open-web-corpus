@@ -783,6 +783,14 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         })?;
     }
     dispatcher.service.save_dispatch(&saved).await?;
+    dispatcher.service.dispatch.activity.lock().unwrap().insert(
+        ("example.com".into(), "news".into()),
+        crate::replication::dispatch::Activity::Collecting,
+    );
+    service
+        .start_following("example.com/news", &saved.crawl)
+        .await?;
+    service.crawls.disconnected("example.com/news");
     let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'example.com'";
     let key = segment_key(SITE, 2);
     let indexes = service.keep.indexers(&key);
@@ -827,20 +835,21 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         assert_eq!(holders[&key], id.to_string());
         assert_eq!((captures.ready, captures.archived), (4, 4));
         assert_eq!(collect(run).await?.0, [vec![Value::Integer(4); 3]]);
-        let status = service.crawl_status("example.com/news").await?;
-        assert!(status.text.contains("4 segments"), "{}", status.text);
+        if rank == 1 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        let status = timeout(Duration::from_secs(45), async {
+            loop {
+                let status = service.crawl_status("example.com/news").await?;
+                if !status.ready_last_known {
+                    return anyhow::Ok(status);
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await??;
         assert_eq!((status.captures, status.ready_captures), (4, 4));
-        assert_eq!(
-            (
-                status.archive_copies,
-                status.archive_answered,
-                status.index_answered
-            ),
-            (3, 3, 3 - rank as u64)
-        );
-        assert_eq!(status.partial, rank == 1);
-        assert_eq!(status.holders.len(), 6 - rank);
-        assert!(status.holders.iter().all(|h| h.ready + h.archived == 4));
+        assert!(!status.ready_last_known);
     }
     let seg2_url = (0..)
         .map(|i| format!("https://example.com/{i}"))

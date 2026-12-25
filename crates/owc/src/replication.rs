@@ -1,10 +1,11 @@
 mod capture;
 mod crawl;
+mod crawls;
 mod disk;
 mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
-mod fleet_crawls;
+mod fleet_sync;
 pub(crate) mod fleet_views;
 pub(crate) mod health;
 mod keep;
@@ -57,7 +58,7 @@ struct SealedChunk {
 }
 
 pub(crate) struct Replication {
-    fleet_crawls: Arc<fleet_crawls::FleetCrawls>,
+    crawls: Arc<crawls::Crawls>,
     fleet_views: Arc<fleet_views::FleetViews>,
     keep: keep::Keep,
     segment_writes: Arc<Mutex<BTreeMap<String, u64>>>,
@@ -157,19 +158,18 @@ impl Replication {
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
         let segments = segments::inventory(dir)?;
-        let (fleet_crawls, crawls_size) =
-            fleet_crawls::FleetCrawls::open(dir, fleets.own.binding.fleet_id)?;
+        let (crawls, size) = crawls::Crawls::open(dir)?;
         let (fleet_views, views_size) =
             fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
         let index_bytes = disk::index_bytes(dir)?;
         let used = index_bytes
-            + crawls_size
+            + size
             + views_size
             + disk::stored(dir, network.network_id())?
             + segments.values().sum::<u64>();
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
         let replication = Self {
-            fleet_crawls,
+            crawls,
             fleet_views,
             dir: dir.to_owned(),
             peer_reports: Mutex::default(),
@@ -265,7 +265,7 @@ impl Replication {
         tokio::join!(
             self.keep.run(self),
             self.run_dispatch(),
-            self.share_crawls(),
+            self.follow_crawls(),
             self.share_views(),
             self.keep_measuring_index()
         );

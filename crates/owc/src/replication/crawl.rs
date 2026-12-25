@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 
 use super::Replication;
 
-const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
+pub(super) const FETCH_MEMORY: u64 = (1 << 30) + (128 << 20);
 
 pub(super) trait Helper: Send + Sync {
     fn fetch_timeout(&self) -> std::time::Duration;
@@ -77,6 +77,12 @@ impl FetchSlots {
     }
 }
 
+pub(super) fn shortfall(contribution: &Contribution) -> Option<u64> {
+    contribution.memory_bytes.filter(|&available| {
+        available < FETCH_MEMORY && contribution.cpu_millicores.is_some_and(|n| n > 0)
+    })
+}
+
 pub(super) fn willing(contribution: &Contribution) -> bool {
     contribution.cpu_millicores.is_some_and(|n| n > 0)
         && contribution.memory_bytes.is_some_and(|n| n >= FETCH_MEMORY)
@@ -117,6 +123,12 @@ mod tests {
 
     #[test]
     fn fetch_concurrency_scales_with_cpu_and_memory_up_to_contacts() {
+        assert_eq!(shortfall(&contribution(Some(0), Some(512 << 20))), None);
+        assert_eq!(shortfall(&contribution(Some(1000), None)), None);
+        assert_eq!(
+            shortfall(&contribution(Some(1000), Some(FETCH_MEMORY))),
+            None
+        );
         assert_eq!(fetch_concurrency(&contribution(None, Some(4 << 30))), 0);
         assert_eq!(fetch_concurrency(&contribution(Some(0), Some(4 << 30))), 0);
         assert_eq!(

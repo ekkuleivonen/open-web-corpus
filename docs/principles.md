@@ -26,7 +26,7 @@ Three principles come before everything else. The maintainer set them on 19 Dece
 - Each holder passes the data on to the next holder the ranking names, and counts its own copy as durable once that holder has saved it. The same rule holds at every rank.
 - It covers all kept data: captures, a saved crawl, its frontier checkpoints and its end note.
 - Until then it can be lost with that one computer, but OWC never discards it. A holder keeps passing on what only it has. This was decided on 25 December 2026. Before that, a writer that came back gave up its unconfirmed captures.
-- A crawl or an end note that only one holder has saved is not durable yet either, and the program says how many holders have it.
+- A crawl or an end note that only one holder has saved is not durable yet either.
 - A reader or a writer that gets no answer from one rank goes one step down the ranking, and another if it has to. Following the ranking down one at a time, it is very likely to get a hit in the end.
 
 The rest of what the design holds to is at the top of the [ranking design](design/ranking.md#what-we-hold-to).

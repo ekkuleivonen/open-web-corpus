@@ -605,8 +605,10 @@ async fn run_crawl_worker(
         &crawl_store,
         &submission.request,
         signal.subscribe(),
+        progress.closed(),
         |capture| {
             let response = match capture {
+                owc_crawl::Update::CatchUp | owc_crawl::Update::Waiting(_) => return,
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
                     name,
@@ -992,23 +994,22 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_LIST_CRAWLS => {
-            let response = match discovery.replication.list_crawls() {
+            let response = match discovery.replication.list_crawls().await {
                 Ok(entries) => Response::crawls(entries),
                 Err(e) => Response::error(ErrorCode::Internal, e.to_string()),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
-        owc_control::protocol::COMMAND_CRAWL_STATUS
-        | owc_control::protocol::COMMAND_WATCH_CRAWL => {
+        owc_control::protocol::COMMAND_CRAWL_STATUS => {
             let key = request.crawl.as_deref().unwrap_or_default();
-            let result = if request.command == owc_control::protocol::COMMAND_WATCH_CRAWL {
-                discovery.replication.watch_crawl(key).await
-            } else {
-                discovery.replication.crawl_status(key).await
-            };
+            let result = discovery.replication.crawl_status(key).await;
             let response = match result {
                 Ok(status) => Response::crawl_status(status),
-                Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),
+                Err(e) => Response::error(
+                    e.downcast_ref::<ControlError>()
+                        .map_or(ErrorCode::InvalidRequest, ControlError::error_code),
+                    e.to_string(),
+                ),
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
@@ -1059,6 +1060,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                         listening = false;
                         if matches!(byte, Ok(owc_control::protocol::CANCEL_CRAWLS)) {
                             signal.send_replace(owc_crawl::Signal::Cancel);
+                        } else {
+                            return;
                         }
                         continue;
                     }

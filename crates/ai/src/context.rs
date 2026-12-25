@@ -28,6 +28,7 @@ pub struct BrowseRowContext {
 pub enum CrawlWakeupOutcome {
     Finished,
     LimitReached,
+    LeftList,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,21 +67,18 @@ pub enum ContextItem {
     CrawlWakeup {
         crawl_key: String,
         outcome: CrawlWakeupOutcome,
-        captures: u64,
+        captures: Option<u64>,
         #[serde(default)]
         redirects: u64,
         #[serde(default)]
         flagged: u64,
-        ready_captures: u64,
-        awaiting_indexing: u64,
+        ready_captures: Option<u64>,
+        ready_last_known: bool,
+        stalled_indexing: bool,
         #[serde(default)]
         moved: Option<String>,
         #[serde(default)]
         lost: bool,
-        #[serde(default)]
-        stalled_indexing: bool,
-        #[serde(default)]
-        partial: bool,
     },
 }
 
@@ -127,18 +125,11 @@ impl PromptTurn {
         }
         if trimmed.is_empty()
             && self.contexts.len() == 1
-            && let ContextItem::CrawlWakeup {
-                awaiting_indexing,
-                stalled_indexing,
-                ..
-            } = &self.contexts[0]
+            && let ContextItem::CrawlWakeup { .. } = &self.contexts[0]
         {
             let envelope = format_context_envelope(&self.contexts);
-            let instruction = if *stalled_indexing && *awaiting_indexing > 0 {
-                "Indexing has not progressed recently; continue with the ready captures and note what is still awaiting indexing."
-            } else {
-                "Continue with the user's request using the newly indexed pages."
-            };
+            let instruction =
+                "Continue with the user's request using the newly collected captures.";
             return Ok(format!("{envelope}\n\n{instruction}"));
         }
 
@@ -248,28 +239,47 @@ fn format_count(n: u64, singular: &str, plural: &str) -> String {
 fn format_crawl_wakeup_fact(
     crawl_key: &str,
     outcome: CrawlWakeupOutcome,
-    captures: u64,
+    captures: Option<u64>,
     redirects: u64,
     flagged: u64,
-    ready_captures: u64,
-    awaiting_indexing: u64,
+    ready_captures: Option<u64>,
+    ready_last_known: bool,
+    stalled_indexing: bool,
     moved: Option<&str>,
     lost: bool,
-    partial: bool,
 ) -> String {
     let key = bounded_inline(crawl_key, MAX_IDENTIFIER_BYTES);
     let outcome_text = match outcome {
         CrawlWakeupOutcome::LimitReached => "reached its page limit",
         CrawlWakeupOutcome::Finished => "finished",
+        CrawlWakeupOutcome::LeftList => {
+            let mut message = format!("Crawl {key} finished and left the crawl list.");
+            if let (Some(collected), Some(ready)) = (captures, ready_captures) {
+                let _ = write!(
+                    message,
+                    " {collected} collected (last known) · {ready} ready to query (last known). Neither count is confirmed."
+                );
+            }
+            return message;
+        }
     };
-    let clean_pages = captures.saturating_sub(redirects).saturating_sub(flagged);
+    let (Some(captures), Some(ready_captures)) = (captures, ready_captures) else {
+        return format!("Crawl {key} {outcome_text}. Counts unavailable.");
+    };
+    let confirmation = if ready_last_known {
+        "last known"
+    } else {
+        "confirmed"
+    };
     let mut parts = vec![format!(
-        "Crawl {key} {outcome_text}: {}, {ready_captures} indexed, {awaiting_indexing} awaiting indexing.",
-        format_count(clean_pages, "captured page", "captured pages")
+        "Crawl {key} {outcome_text} · {captures} collected · {ready_captures} ready to query ({confirmation})."
     )];
+    if stalled_indexing {
+        parts.push("Indexing made no confirmed progress for 30 seconds. Results may be incomplete. Check coverage before drawing conclusions.".to_owned());
+    }
     if redirects.saturating_add(flagged) > 0 {
         parts.push(format!(
-            "It also saved {} and {}.",
+            "These include {} and {}.",
             format_count(redirects, "redirect", "redirects"),
             format_count(flagged, "flagged capture", "flagged captures")
         ));
@@ -284,9 +294,6 @@ fn format_crawl_wakeup_fact(
     }
     if lost {
         parts.push("The redirects from the starting page did not lead to a page.".to_owned());
-    }
-    if partial {
-        parts.push("Some holder replies were partial.".to_owned());
     }
     parts.join(" ")
 }
@@ -413,11 +420,10 @@ fn render_context_item(item: &ContextItem) -> String {
             redirects,
             flagged,
             ready_captures,
-            awaiting_indexing,
+            ready_last_known,
+            stalled_indexing,
             moved,
             lost,
-            partial,
-            ..
         } => {
             let _ = write!(
                 block,
@@ -429,10 +435,10 @@ fn render_context_item(item: &ContextItem) -> String {
                     *redirects,
                     *flagged,
                     *ready_captures,
-                    *awaiting_indexing,
+                    *ready_last_known,
+                    *stalled_indexing,
                     moved.as_deref(),
                     *lost,
-                    *partial,
                 )
             );
         }
@@ -596,15 +602,14 @@ mod tests {
             vec![ContextItem::CrawlWakeup {
                 crawl_key: "books.toscrape.com/k9f2a1".into(),
                 outcome: CrawlWakeupOutcome::Finished,
-                captures: 20,
+                captures: Some(20),
                 redirects: 0,
                 flagged: 0,
-                ready_captures: 20,
-                awaiting_indexing: 0,
+                ready_captures: Some(20),
+                ready_last_known: false,
+                stalled_indexing: false,
                 moved: None,
                 lost: false,
-                stalled_indexing: false,
-                partial: false,
             }],
         )
         .render()
@@ -614,65 +619,83 @@ mod tests {
             "{finished}"
         );
         assert!(
-            finished.contains("Crawl books.toscrape.com/k9f2a1 finished: 20 captured pages, 20 indexed, 0 awaiting indexing."),
+            finished.contains(
+                "Crawl books.toscrape.com/k9f2a1 finished · 20 collected · 20 ready to query (confirmed)."
+            ),
             "{finished}"
         );
         assert!(
-            finished
-                .ends_with("\n\nContinue with the user's request using the newly indexed pages."),
+            finished.ends_with(
+                "\n\nContinue with the user's request using the newly collected captures."
+            ),
             "{finished}"
         );
 
         let huge_moved = format!("https://evil.example/{}", "x".repeat(20_000));
-        let stalled = PromptTurn::new(
+        let capped = PromptTurn::new(
             "",
             vec![ContextItem::CrawlWakeup {
                 crawl_key: "site.two/c2".into(),
                 outcome: CrawlWakeupOutcome::LimitReached,
-                captures: 10,
+                captures: Some(10),
                 redirects: 2,
                 flagged: 1,
-                ready_captures: 7,
-                awaiting_indexing: 3,
+                ready_captures: Some(7),
+                ready_last_known: true,
+                stalled_indexing: true,
                 moved: Some(huge_moved),
                 lost: true,
-                stalled_indexing: true,
-                partial: true,
             }],
         )
         .render()
         .unwrap();
         assert!(
-            stalled.len() <= MAX_CONTEXT_ENVELOPE_BYTES,
+            capped.len() <= MAX_CONTEXT_ENVELOPE_BYTES,
             "len={}",
-            stalled.len()
+            capped.len()
         );
         assert!(
-            stalled.contains("Crawl site.two/c2 reached its page limit: 7 captured pages, 7 indexed, 3 awaiting indexing."),
-            "{stalled}"
+            capped.contains(
+                "Crawl site.two/c2 reached its page limit · 10 collected · 7 ready to query (last known). Indexing made no confirmed progress"
+            ),
+            "{capped}"
         );
         assert!(
-            stalled.contains("It also saved 2 redirects and 1 flagged capture."),
-            "{stalled}"
+            capped.contains("These include 2 redirects and 1 flagged capture."),
+            "{capped}"
         );
         assert!(
-            stalled.contains(
+            capped.contains(
                 "The starting page redirected outside the pattern to: https://evil.example/"
             ),
-            "{stalled}"
+            "{capped}"
         );
         assert!(
-            stalled.contains("The redirects from the starting page did not lead to a page."),
-            "{stalled}"
+            capped.contains("The redirects from the starting page did not lead to a page."),
+            "{capped}"
         );
-        assert!(
-            stalled.contains("Some holder replies were partial."),
-            "{stalled}"
-        );
-        assert!(
-            stalled.ends_with("Indexing has not progressed recently; continue with the ready captures and note what is still awaiting indexing."),
-            "{stalled}"
-        );
+    }
+
+    #[test]
+    fn a_crawl_that_left_the_list_has_only_unconfirmed_counts_in_the_prompt() {
+        let mut wake = serde_json::json!({
+            "kind": "crawlWakeup",
+            "crawlKey": "books.toscrape.com/k9f2a1",
+            "outcome": "leftList",
+            "readyLastKnown": true,
+            "stalledIndexing": false
+        });
+        let prompt = |value| {
+            PromptTurn::new("", vec![serde_json::from_value(value).unwrap()])
+                .render()
+                .unwrap()
+        };
+        let unknown = prompt(wake.clone());
+        assert!(unknown.contains("finished and left the crawl list."));
+        assert!(!unknown.contains("0 collected"));
+        wake["captures"] = 12.into();
+        wake["readyCaptures"] = 10.into();
+        assert!(prompt(wake).contains("12 collected (last known) · 10 ready to query (last known). Neither count is confirmed."));
     }
 
     #[test]
@@ -706,12 +729,11 @@ mod tests {
                 "captures": 50,
                 "redirects": 2,
                 "flagged": 1,
-                "readyCaptures": 47,
-                "awaitingIndexing": 3,
+                "readyCaptures": 50,
+                "readyLastKnown": false,
+                "stalledIndexing": false,
                 "moved": null,
                 "lost": false,
-                "stalledIndexing": true,
-                "partial": false
             }
         ]);
         let items: Vec<ContextItem> = serde_json::from_value(json_payload).unwrap();

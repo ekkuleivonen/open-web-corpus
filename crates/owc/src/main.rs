@@ -302,15 +302,10 @@ enum BrowserCommand {
 
 #[derive(Subcommand)]
 enum CrawlCommand {
-    #[command(about = "List crawls started or watched by my fleet")]
+    #[command(about = "List crawls started on this computer")]
     List {
         #[arg(long)]
         json: bool,
-    },
-    #[command(about = "Add a crawl to my fleet’s crawl list without fetching pages")]
-    Watch {
-        #[arg(value_name = "SITE/NAME")]
-        name: String,
     },
     #[command(about = "Check a saved crawl without fetching pages")]
     Status {
@@ -827,13 +822,7 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                         status.text
                     }))
                 }
-                CrawlCommand::Watch { name } => {
-                    let status = client.watch_crawl(name).await.map_err(client_error)?;
-                    Ok(Some(format!("Watching {}/{}", status.site, status.name)))
-                }
-                CrawlCommand::List { json } => {
-                    reads::crawls(client, &peer_dir, json).await.map(Some)
-                }
+                CrawlCommand::List { json } => reads::crawls(client, json).await.map(Some),
             }
         }
         Command::Crawl {

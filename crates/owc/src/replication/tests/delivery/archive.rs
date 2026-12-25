@@ -370,27 +370,13 @@ async fn crawl(returns: bool) -> Result<()> {
         assert_eq!(copy.with_store(|s| s.verify())?, 0);
         assert!(a.service.keep.receipts(site).borrow().is_empty());
         let status = a.service.crawl_status(&key).await?;
-        assert_eq!((status.captures, status.archive_copies), (20, 1));
-        assert!(
-            status
-                .text
-                .contains("captures on 1 of 2 archivers, not durable yet"),
-            "{}",
-            status.text
-        );
+        assert_eq!(status.captures, 20);
         if returns {
             drop(blocked);
             version.store(false, Ordering::Relaxed);
             connect(&a.service, b.id());
             a.service.changed.notify_one();
             ends::wait_for(&copy, |s| s.verify().unwrap() == 20).await?;
-            let status = a.service.crawl_status(&key).await?;
-            assert_eq!((status.captures, status.archive_copies), (20, 2));
-            assert!(
-                status.text.contains("captures on 2 of 2 archivers;"),
-                "{}",
-                status.text
-            );
             assert_eq!(server.log().await.len(), 20);
         } else {
             assert!(b.service.keep.received.load(Ordering::Relaxed) > 0);

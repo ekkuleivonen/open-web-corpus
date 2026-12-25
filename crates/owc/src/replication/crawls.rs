@@ -1,0 +1,586 @@
+use super::{
+    Replication, Reservation, disk,
+    dispatch::Activity,
+    protocol::{MAX_METADATA, blocking},
+};
+use anyhow::{Context, Result, ensure};
+use futures::{StreamExt, stream};
+use owc_control::{CrawlState, CrawlStatus};
+use owc_crawl::{
+    Report,
+    frontier::{MAX_REDIRECTS, Tally},
+    work::CaptureReport,
+};
+use owc_ranking::{Job, place_of_address, segment_key, segment_of_place};
+use owc_store::SavedCrawl;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::{Arc, Mutex, atomic::Ordering},
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, watch},
+    time::{Instant, timeout},
+};
+
+const FRESH: Duration = Duration::from_secs(2);
+const RESPONSE: Duration = Duration::from_millis(500);
+
+const FILE: &str = "crawls.json";
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Summary {
+    crawl: SavedCrawl,
+    tally: Tally,
+    updated: i64,
+    ended: Option<i64>,
+    ready: u64,
+    #[serde(default)]
+    ready_last_known: bool,
+}
+
+type Captures = BTreeMap<String, Vec<(u64, [u8; 32])>>;
+
+struct Entry {
+    checking: Option<watch::Receiver<()>>,
+    checked: Option<Instant>,
+    waiting: Option<owc_crawl::Waiting>,
+    captures: Captures,
+    summary: Summary,
+    streaming: bool,
+    last_known: bool,
+}
+
+impl Summary {
+    fn new(crawl: &SavedCrawl) -> Self {
+        Self {
+            crawl: crawl.clone(),
+            tally: Tally::default(),
+            updated: crawl.began,
+            ended: None,
+            ready: 0,
+            ready_last_known: false,
+        }
+    }
+
+    fn reserved_bytes(&self) -> Result<usize> {
+        if self.complete() {
+            return Ok(serde_json::to_vec(self)?.len());
+        }
+        let mut largest = self.clone();
+        if self.ended.is_none() {
+            let most = self
+                .crawl
+                .limit
+                .saturating_mul(u64::from(MAX_REDIRECTS) + 1);
+            largest.tally.captured = most;
+            largest.tally.matched = most;
+            largest.tally.redirects = most;
+            largest.tally.flagged = most;
+            largest.tally.lost = false;
+            largest.tally.capped = false;
+            largest.updated = i64::MIN;
+            largest.ended = Some(i64::MIN);
+        }
+        largest.ready = largest.ready.max(largest.tally.captured);
+        largest.ready_last_known = false;
+        Ok(serde_json::to_vec(&largest)?.len())
+    }
+
+    fn complete(&self) -> bool {
+        self.ended.is_some() && !self.ready_last_known && self.ready == self.tally.captured
+    }
+}
+
+fn make_room(list: &mut Vec<Summary>) -> Result<Vec<String>> {
+    let mut bytes = 1;
+    for summary in list.iter() {
+        bytes += summary.reserved_bytes()? + 1;
+    }
+    let mut removed = Vec::new();
+    while list.len() > 1024 || bytes > MAX_METADATA {
+        let (index, _) = list.iter().enumerate().filter(|(_,s)|s.complete())
+            .min_by_key(|(_,s)|s.crawl.began)
+            .context("Crawl list full. Wait until a crawl finishes and all its captures are ready to query.")?;
+        let old = list.swap_remove(index);
+        bytes -= old.reserved_bytes()? + 1;
+        removed.push(format!("{}/{}", old.crawl.site()?, old.crawl.name));
+    }
+    Ok(removed)
+}
+
+impl Entry {
+    fn status(&self, key: &str) -> CrawlStatus {
+        let summary = &self.summary;
+        let crawl = &summary.crawl;
+        let tally = &summary.tally;
+        let last_known = self.last_known
+            || (self.checking.is_some() && !self.streaming && summary.ended.is_none());
+        let reason = self.waiting.map(|reason| reason.to_string()).or_else(|| {
+            (last_known && summary.ended.is_none()).then(|| "waiting for a dispatcher".to_owned())
+        });
+        let state = match summary.ended {
+            Some(_) if tally.capped => CrawlState::LimitReached,
+            Some(_) => CrawlState::Finished,
+            None if reason.is_some() => CrawlState::Waiting,
+            None => CrawlState::Collecting,
+        };
+        let label = reason.clone().unwrap_or_else(|| state.to_string());
+        let ready_last_known =
+            last_known || self.summary.ready_last_known || self.checking.is_some();
+        let mark = |last| if last { " (last known)" } else { "" };
+        let text = format!(
+            "{} · {label}\n{} collected{} · {} ready to query{}{}",
+            crawl.pattern,
+            tally.captured,
+            mark(last_known),
+            summary.ready,
+            mark(ready_last_known),
+            crate::format::ended_elsewhere(
+                tally.moved.as_ref().map(|url| url.as_str()),
+                tally.lost
+            )
+        );
+        CrawlStatus {
+            site: key.split_once('/').unwrap().0.into(),
+            name: crawl.name.clone(),
+            pattern: crawl.pattern.clone(),
+            from: crawl.from.clone(),
+            limit: crawl.limit,
+            began: crawl.began,
+            ended: summary.ended,
+            updated: summary.updated,
+            state,
+            reason,
+            last_known,
+            ready_last_known,
+            captures: tally.captured,
+            ready_captures: summary.ready,
+            places: tally.matched,
+            redirects: tally.redirects,
+            flagged: tally.flagged,
+            moved: tally.moved.as_ref().map(ToString::to_string),
+            lost: tally.lost,
+            text,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Crawls {
+    entries: Mutex<BTreeMap<String, Entry>>,
+    pending: Mutex<BTreeMap<String, Summary>>,
+    size: Mutex<u64>,
+    changed: Notify,
+    #[cfg(test)]
+    pub(super) checks: std::sync::atomic::AtomicUsize,
+}
+
+impl Crawls {
+    pub(super) fn open(dir: &Path) -> Result<(Arc<Self>, u64)> {
+        let file = dir.join(FILE);
+        let size = if file.try_exists()? {
+            fs::metadata(&file)?.len()
+        } else {
+            0
+        };
+        ensure!(size <= MAX_METADATA as u64, "crawl list is too large");
+        let saved: Vec<Summary> = disk::read(&file)?;
+        let mut entries = BTreeMap::new();
+        for mut summary in saved {
+            summary.ready_last_known |= summary.ready != summary.tally.captured;
+            let key = format!("{}/{}", summary.crawl.site()?, summary.crawl.name);
+            entries.insert(
+                key,
+                Entry {
+                    checking: None,
+                    checked: None,
+                    waiting: None,
+                    streaming: false,
+                    captures: Captures::new(),
+                    last_known: summary.ended.is_none(),
+                    summary,
+                },
+            );
+        }
+        Ok((
+            Arc::new(Self {
+                entries: Mutex::new(entries),
+                size: Mutex::new(size),
+                ..Default::default()
+            }),
+            size,
+        ))
+    }
+
+    fn summaries(&self) -> Vec<Summary> {
+        self.entries
+            .lock()
+            .unwrap()
+            .values()
+            .map(|entry| entry.summary.clone())
+            .collect()
+    }
+
+    pub(super) fn reserve_place(&self, key: &str, crawl: &SavedCrawl) -> Result<()> {
+        let mut pending = self.pending.lock().unwrap();
+        let mut list = self.summaries();
+        list.extend(pending.values().cloned());
+        let next = Summary::new(crawl);
+        list.push(next.clone());
+        make_room(&mut list)?;
+        pending.insert(key.to_owned(), next);
+        Ok(())
+    }
+
+    pub(super) fn page(&self, key: &str, page: &CaptureReport) {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.get_mut(key).filter(|e| e.streaming) {
+            let (Some(site), Some(id)) = (owc_fetcher::site(&page.address), page.id) else {
+                entry.streaming = false;
+                entry.last_known = true;
+                return;
+            };
+            entry
+                .captures
+                .entry(site)
+                .or_default()
+                .push((place_of_address(page.address.as_str()), id));
+            let summary = &mut entry.summary;
+            summary.ready_last_known = true;
+            summary.tally.captured += 1;
+            summary.tally.redirects += u64::from(page.redirect.is_some());
+            summary.tally.flagged += u64::from(page.redirect.is_none() && page.flag.is_some());
+            summary.tally.matched = summary.tally.captured - summary.tally.redirects;
+            summary.updated = summary
+                .updated
+                .max((page.observed_at_millis as i64).saturating_mul(1_000_000));
+            self.changed.notify_one();
+        }
+    }
+
+    pub(super) fn waiting(&self, key: &str, reason: owc_crawl::Waiting) {
+        if let Some(e) = self.entries.lock().unwrap().get_mut(key) {
+            e.waiting = Some(reason);
+            e.streaming = false;
+        }
+    }
+
+    pub(super) fn disconnected(&self, key: &str) {
+        self.pending.lock().unwrap().remove(key);
+        if let Some(entry) = self
+            .entries
+            .lock()
+            .unwrap()
+            .get_mut(key)
+            .filter(|e| e.streaming)
+        {
+            entry.streaming = false;
+            entry.last_known = true;
+            self.changed.notify_one();
+        }
+    }
+
+    pub(super) fn finish(&self, key: &str, report: &Report) {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.get_mut(key).filter(|e| e.streaming)
+            && let Some(ended) = report.ended
+            && entry.summary.tally.captured == report.captured
+        {
+            entry.streaming = false;
+            let summary = &mut entry.summary;
+            summary.ended = Some(ended);
+            summary.updated = ended;
+            summary.tally.matched = report.places;
+            summary.tally.capped = report.ending == owc_crawl::Ending::Capped;
+            summary.tally.lost = report.lost;
+            summary.tally.moved.clone_from(&report.moved);
+            self.changed.notify_one();
+        }
+    }
+}
+
+impl Replication {
+    async fn check_crawls(self: &Arc<Self>, key: Option<&str>) {
+        let mut checks = Vec::new();
+        let mut waiting = Vec::new();
+        {
+            let mut entries = self.crawls.entries.lock().unwrap();
+            for (name, entry) in entries.iter_mut() {
+                if key.is_some_and(|key| key != name)
+                    || entry.summary.complete()
+                    || entry.checked.is_some_and(|at| at.elapsed() < FRESH)
+                {
+                    continue;
+                }
+                let receiver = entry.checking.get_or_insert_with(|| {
+                    let (tx, rx) = watch::channel(());
+                    checks.push((name.clone(), tx));
+                    rx
+                });
+                waiting.push(receiver.clone());
+            }
+        }
+        if !checks.is_empty() {
+            let peer = self.clone();
+            tokio::spawn(async move {
+                stream::iter(checks)
+                    .for_each_concurrent(super::routes::FANOUT, |(name, done)| {
+                        let peer = &peer;
+                        async move {
+                            peer.follow_crawl(&name).await;
+                            if let Some(entry) = peer.crawls.entries.lock().unwrap().get_mut(&name)
+                            {
+                                entry.checked = Some(Instant::now());
+                                entry.checking = None;
+                            }
+                            drop(done);
+                        }
+                    })
+                    .await;
+            });
+        }
+        let _ = timeout(
+            RESPONSE,
+            futures::future::join_all(waiting.iter_mut().map(watch::Receiver::changed)),
+        )
+        .await;
+    }
+
+    pub(crate) async fn list_crawls(self: &Arc<Self>) -> Result<Vec<CrawlStatus>> {
+        ensure!(
+            self.fleets.in_my_fleet(self.endpoint.id()),
+            "Not in this fleet."
+        );
+        self.check_crawls(None).await;
+        let mut entries: Vec<_> = self
+            .crawls
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, e)| e.status(key))
+            .collect();
+        entries.sort_by_key(|e| std::cmp::Reverse(e.began));
+        Ok(entries)
+    }
+
+    pub(crate) async fn crawl_status(self: &Arc<Self>, key: &str) -> Result<CrawlStatus> {
+        ensure!(
+            self.fleets.in_my_fleet(self.endpoint.id()),
+            "Not in this fleet."
+        );
+        self.check_crawls(Some(key)).await;
+        self.crawls.saved_status(key)
+    }
+}
+
+impl Crawls {
+    pub(super) fn saved_status(&self, key: &str) -> Result<CrawlStatus> {
+        self.entries
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|e| e.status(key))
+            .ok_or_else(|| {
+                owc_control::ControlError::new(
+                    owc_control::ErrorCode::CrawlNotListed,
+                    "This crawl is not on this computer’s crawl list.",
+                )
+                .into()
+            })
+    }
+}
+
+impl Replication {
+    async fn save_crawls(&self) -> Result<()> {
+        let crawls = self.crawls.clone();
+        let used = self.used.clone();
+        let settings = self.settings.clone();
+        blocking(move || {
+            let mut size = crawls.size.lock().unwrap();
+            let mut list = crawls.summaries();
+            let removed = make_room(&mut list)?;
+            let bytes = serde_json::to_vec(&list)?.len();
+            let reservation = Reservation::new(&used, &settings, bytes as u64)?;
+            disk::save(&settings.dir.join(FILE), &list)?;
+            reservation.commit(bytes as u64);
+            used.fetch_sub(*size, Ordering::Relaxed);
+            *size = bytes as u64;
+            let mut entries = crawls.entries.lock().unwrap();
+            for key in removed {
+                entries.remove(&key);
+            }
+            Ok(())
+        })
+        .await?
+    }
+
+    pub(super) async fn start_following(&self, key: &str, crawl: &SavedCrawl) -> Result<()> {
+        {
+            let mut pending = self.crawls.pending.lock().unwrap();
+            let summary = pending.remove(key).unwrap_or_else(|| Summary::new(crawl));
+            self.crawls.entries.lock().unwrap().insert(
+                key.into(),
+                Entry {
+                    summary,
+                    checking: None,
+                    checked: None,
+                    waiting: None,
+                    streaming: true,
+                    captures: Captures::new(),
+                    last_known: false,
+                },
+            );
+        }
+        if let Err(error) = self.save_crawls().await {
+            self.crawls.entries.lock().unwrap().remove(key);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    async fn catch_up(&self, key: &str, summary: Summary) {
+        let (site, name) = key.split_once('/').unwrap();
+        let state = self
+            .first_dispatch(site, name, |state| {
+                state.crawl == summary.crawl && (summary.ended.is_none() || state.end.is_some())
+            })
+            .await;
+        let mut captures = Captures::new();
+        if let Some((state, _)) = &state {
+            for (address, id) in &state.checkpoint.visited {
+                if let Some(id) = id {
+                    let Some(site) = address.parse().ok().as_ref().and_then(owc_fetcher::site)
+                    else {
+                        if let Some(entry) = self.crawls.entries.lock().unwrap().get_mut(key) {
+                            entry.last_known = true;
+                        }
+                        return;
+                    };
+                    captures
+                        .entry(site)
+                        .or_default()
+                        .push((place_of_address(address), *id.as_bytes()));
+                }
+            }
+        }
+        let mut entries = self.crawls.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(key) else {
+            return;
+        };
+        entry.last_known = entry.summary.ended.is_none();
+        entry.waiting = None;
+        if let Some((state, activity)) = state {
+            let tally = state.checkpoint.tally();
+            entry.waiting = match activity {
+                Activity::Waiting(reason) if state.end.is_none() => Some(reason),
+                _ => None,
+            };
+            entry.last_known = state.end.is_none() && !matches!(activity, Activity::Collecting);
+            if entry.last_known && tally.captured < entry.summary.tally.captured {
+                return;
+            }
+            if tally.captured == 0 {
+                entry.summary.ready = 0;
+                entry.summary.ready_last_known = false;
+            } else if entry.captures != captures {
+                entry.summary.ready_last_known = true;
+            }
+            entry.captures = captures;
+            entry.summary = Summary {
+                ready: entry.summary.ready,
+                ready_last_known: entry.summary.ready_last_known,
+                crawl: state.crawl,
+                updated: state.checkpoint.clock.max(entry.summary.crawl.began),
+                ended: state.end.map(|note| note.ended),
+                tally,
+            };
+            self.crawls.changed.notify_one();
+        }
+    }
+
+    async fn ready_to_query(&self, captures: Captures) -> Result<u64> {
+        let mut total = 0;
+        for (site, list) in captures {
+            let count = self.segment_count_to_read(&site).await?;
+            let mut parts = BTreeMap::<u32, Vec<_>>::new();
+            for (place, id) in list {
+                parts
+                    .entry(segment_of_place(place, count))
+                    .or_default()
+                    .push(id);
+            }
+            for (number, ids) in parts {
+                let key = segment_key(&site, number);
+                let mut ready = None;
+                for id in self.keep.ask_first(Job::Index, key.as_bytes()) {
+                    if let Ok(count) = self.index_progress(id, &key, &ids).await {
+                        ready = Some(count);
+                        break;
+                    }
+                }
+                total += ready.context("no indexer answered")?;
+            }
+        }
+        Ok(total)
+    }
+
+    pub(super) async fn follow_crawl(&self, key: &str) {
+        #[cfg(test)]
+        self.crawls.checks.fetch_add(1, Ordering::Relaxed);
+        let catch_up = {
+            let entries = self.crawls.entries.lock().unwrap();
+            let Some(e) = entries.get(key) else { return };
+            if e.summary.complete() {
+                return;
+            }
+            (!e.streaming && (e.summary.ended.is_none() || e.captures.is_empty()))
+                .then(|| e.summary.clone())
+        };
+        if let Some(summary) = catch_up {
+            self.catch_up(key, summary).await;
+        }
+        let captures = {
+            let entries = self.crawls.entries.lock().unwrap();
+            let Some(e) = entries.get(key) else { return };
+            if e.last_known || e.captures.is_empty() {
+                return;
+            }
+            e.captures.clone()
+        };
+        let checked = captures.values().map(|part| part.len() as u64).sum::<u64>();
+        let ready = self.ready_to_query(captures).await;
+        let mut entries = self.crawls.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(key) else {
+            return;
+        };
+        let last_known = ready.is_err() || checked != entry.summary.tally.captured;
+        if entry.summary.ready_last_known != last_known {
+            entry.summary.ready_last_known = last_known;
+            self.crawls.changed.notify_one();
+        }
+        if let Ok(ready) = ready {
+            if entry.summary.ready != ready {
+                entry.summary.ready = ready;
+                self.crawls.changed.notify_one();
+            }
+            if entry.summary.ended.is_some() && entry.summary.tally.captured == ready {
+                entry.captures.clear();
+            }
+        }
+    }
+
+    pub(super) async fn follow_crawls(&self) {
+        loop {
+            self.crawls.changed.notified().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Err(error) = self.save_crawls().await {
+                tracing::warn!(%error,"could not save the crawl list");
+            }
+        }
+    }
+}

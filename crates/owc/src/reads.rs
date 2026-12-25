@@ -13,8 +13,7 @@ use owc::format::start_command_hint;
 use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{
-    BrowserCheck, CrawlState, CrawlStatus, QueryMode, QueryReply, QueryStatus, RecentLogs,
-    StatusInfo, ViewInfo,
+    BrowserCheck, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, ViewInfo,
 };
 use serde_json::{Map, Value, json};
 
@@ -936,53 +935,17 @@ fn readable(fields: &Map<String, Value>) -> String {
     line.trim_end().to_owned()
 }
 
-pub async fn crawls(client: owc_control::Client, dir: &Path, json: bool) -> Result<String, String> {
-    use owc_control::Client;
+pub async fn crawls(client: owc_control::Client, json: bool) -> Result<String, String> {
     let entries = client.list_crawls().await.map_err(|e| e.to_string())?;
-    let mut lines = Vec::new();
-    let mut rows = Vec::new();
-    for entry in entries {
-        let key = format!("{}/{}", entry.site, entry.name);
-        let status = match Client::connect(dir).await {
-            Ok(client) => client.crawl_status(key.clone()).await.ok(),
-            Err(_) => None,
-        };
-        if json {
-            let mut row = json!(entry);
-            row["status"] = json!(status);
-            rows.push(row);
-        } else {
-            let summary = crawl_summary(status.as_ref());
-            let pattern = entry.pattern.as_deref().unwrap_or("");
-            lines.push(format!("{key}  {summary}  {pattern}").trim_end().to_owned());
-        }
-    }
     Ok(if json {
-        Value::Array(rows).to_string()
+        json!(entries).to_string()
     } else {
-        lines.join("\n")
+        entries
+            .into_iter()
+            .map(|entry| format!("{}/{}  {}", entry.site, entry.name, entry.text))
+            .collect::<Vec<_>>()
+            .join("\n")
     })
-}
-
-fn crawl_summary(status: Option<&CrawlStatus>) -> String {
-    let Some(s) = status else {
-        return "progress unavailable".into();
-    };
-    let state = s.state;
-    if state == CrawlState::Unknown {
-        return state.to_string();
-    }
-    let prefix = if s.partial { "partial: " } else { "" };
-    if s.archive_answered == 0 {
-        format!("{prefix}{state}, progress unknown")
-    } else if s.indexers > 0 && s.index_answered == 0 {
-        format!("{prefix}{state}, {} saved, indexing unknown", s.captures)
-    } else {
-        format!(
-            "{prefix}{state}, {} saved, {} indexed",
-            s.captures, s.ready_captures
-        )
-    }
 }
 
 fn sanitise_terminal(text: &str, preserve_newlines: bool) -> String {
@@ -1169,10 +1132,7 @@ mod tests {
     use owc_control::reports::{Connection, NetworkView, PeerReport, Usage};
     use owc_control::{BrowserCheck, Contribution, StatusInfo};
 
-    use super::{
-        CrawlState, CrawlStatus, OfflinePeer, Theme, crawl_summary, describe_offline,
-        describe_status, render_board,
-    };
+    use super::{OfflinePeer, Theme, describe_offline, describe_status, render_board};
 
     fn hex_id(seed: usize) -> String {
         format!("{seed:012x}{}", "a".repeat(52))
@@ -1444,107 +1404,6 @@ mod tests {
 
         let full = render_board(&many_view, true, false, true, 80, now, &plain);
         assert!(full.contains(&hex_id(100 + 119)), "{full}");
-    }
-
-    fn status() -> CrawlStatus {
-        CrawlStatus {
-            site: "example.org".into(),
-            name: "books".into(),
-            pattern: None,
-            from: None,
-            limit: None,
-            began: None,
-            ended: None,
-            updated: None,
-            state: CrawlState::StillCollecting,
-            partial: true,
-            captures: 0,
-            places: 0,
-            redirects: 0,
-            flagged: 0,
-            moved: None,
-            lost: false,
-            awaiting_indexing: 0,
-            ready_captures: 0,
-            crawl_copies: 1,
-            end_note_copies: 0,
-            dispatchers: 1,
-            dispatch_answered: 1,
-            archive_copies: 0,
-            archive_fleets: 0,
-            archivers: 1,
-            archive_answered: 0,
-            indexers: 1,
-            index_answered: 0,
-            holders: Vec::new(),
-            text: String::new(),
-        }
-    }
-
-    #[test]
-    fn crawl_summary_keeps_the_lifecycle_without_archive_replies() {
-        for state in [
-            CrawlState::StillCollecting,
-            CrawlState::LimitReached,
-            CrawlState::Finished,
-        ] {
-            let s = CrawlStatus { state, ..status() };
-            assert_eq!(
-                crawl_summary(Some(&s)),
-                format!("partial: {state}, progress unknown")
-            );
-        }
-    }
-
-    #[test]
-    fn crawl_summary_distinguishes_silent_indexers_from_no_indexers() {
-        let mut s = CrawlStatus {
-            archivers: 2,
-            archive_answered: 1,
-            captures: 7,
-            ..status()
-        };
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "partial: still collecting, 7 saved, indexing unknown"
-        );
-        s.indexers = 0;
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "partial: still collecting, 7 saved, 0 indexed"
-        );
-    }
-
-    #[test]
-    fn crawl_summary_shows_counts_when_both_jobs_answer() {
-        let mut s = CrawlStatus {
-            partial: false,
-            archive_answered: 1,
-            index_answered: 1,
-            captures: 7,
-            ready_captures: 5,
-            ..status()
-        };
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "still collecting, 7 saved, 5 indexed"
-        );
-        s.archivers = 2;
-        s.partial = true;
-        assert_eq!(
-            crawl_summary(Some(&s)),
-            "partial: still collecting, 7 saved, 5 indexed"
-        );
-    }
-
-    #[test]
-    fn crawl_summary_distinguishes_unknown_from_unavailable_status() {
-        let s = CrawlStatus {
-            state: CrawlState::Unknown,
-            ..status()
-        };
-        assert_eq!(crawl_summary(Some(&s)), "progress unknown");
-        assert_eq!(crawl_summary(None), "progress unavailable");
     }
 
     #[test]

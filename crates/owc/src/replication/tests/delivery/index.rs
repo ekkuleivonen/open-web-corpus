@@ -266,18 +266,22 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
     let run = start(&archive.peer, "SELECT d.text FROM captures c JOIN dom d USING(capture_id) WHERE c.site='formats.test' AND d.name='h1'").await?;
     assert!(run.status.to_string().contains(&nodes[3].id().to_string()));
     assert_eq!(collect(run).await?.0, [vec![Value::Text("Formats".into())]]);
-    let status = dispatch
-        .crawl_status(&format!("{site}/{}", first.unwrap()))
-        .await?
-        .text;
-    for expected in [
-        "crawl on 3 of 3 dispatchers",
-        "captures on 3 of 3 archivers",
-        "3 of 3 indexers answered",
-        "0 awaiting indexing",
-    ] {
-        assert!(status.contains(expected), "{status}");
-    }
+    let key = format!("{site}/{}", first.unwrap());
+    assert!(dispatch.crawl_status(&key).await.is_err());
+    timeout(Duration::from_secs(10), async {
+        while archive
+            .peer
+            .service
+            .crawl_status(&key)
+            .await
+            .unwrap()
+            .ready_captures
+            != 1
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -391,7 +395,6 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         .acquire_many_owned(LIVE_BYTES as u32)
         .await?;
     let capture = prepare_capture(&d.store, TERMS, 11);
-    save_listed(&d.peer.service, std::slice::from_ref(&capture)).await?;
     assert_eq!(
         d.peer.service.deliver_capture(&capture).await?,
         (a.id(), 1, 1)
@@ -414,23 +417,6 @@ async fn only_indexes_build_tables_and_keep_query_inputs_after_forwarding() -> R
         node.doctor(rank < 3, (3..6).contains(&rank)).await?;
     }
     d.query(SITE, i.id(), 1).await?;
-    let status = d.peer.service.crawl_status("example.com/news").await?;
-    assert_eq!(status.ready_captures, 1);
-    assert_eq!(status.holders.len(), 6);
-    for holder in &status.holders {
-        match holder.job {
-            owc_control::HolderJob::Archiver => assert_eq!((holder.archived, holder.ready), (1, 0)),
-            owc_control::HolderJob::Indexer => assert_eq!((holder.archived, holder.ready), (0, 1)),
-            owc_control::HolderJob::Both => panic!("separate archive and index ranks"),
-        }
-    }
-    let status = status.text;
-    assert!(
-        status.contains("0 awaiting indexing")
-            && status.contains("captures on 3 of 3 archivers")
-            && status.contains("3 of 3 indexers answered"),
-        "{status}"
-    );
     let reader = i.store.readers().enter();
     let mut changed = board.clone();
     changed
@@ -520,20 +506,21 @@ async fn a_lone_holder_keeps_both_copies_and_answers_from_its_tables() -> Result
     node.store.with_store(|s| s.seal_site("size.test"))?;
     ready(&node.peer.service, 1).await?;
     node.query("size.test", node.id(), 1).await?;
-    let status = node
-        .peer
-        .service
-        .crawl_status(&format!("size.test/{name}"))
-        .await?
-        .text;
-    for expected in [
-        "crawl on 1 of 1 dispatchers",
-        "captures on 1 of 1 archivers",
-        "1 of 1 indexers answered",
-        "0 awaiting indexing",
-    ] {
-        assert!(status.contains(expected), "{status}");
-    }
+    let key = format!("size.test/{name}");
+    timeout(Duration::from_secs(10), async {
+        while node
+            .peer
+            .service
+            .crawl_status(&key)
+            .await
+            .unwrap()
+            .ready_captures
+            != 1
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
     node.doctor(true, true).await
 }
 
@@ -860,113 +847,6 @@ async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()
         .await?;
     assert!(store.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
     assert_eq!(store.with_store(|s| s.known_inputs(SITE))?.len(), 1);
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_promoted_indexer_counts_only_the_archive_chunks_it_has() -> Result<()> {
-    let network = Network::new(None).unwrap();
-    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
-    let a = &peers[0];
-    let i = &peers[3];
-    for peer in [a, i] {
-        peer.service.keep.refresh(board.clone());
-    }
-    let source = a.attach()?;
-    let (store, _rows) = writer(&i.service, None)?;
-    let pages = [11, 12, 1].map(|at| prepare_capture(&source, TERMS, at));
-    for page in &pages {
-        source.with_store(|s| s.archive_group(std::slice::from_ref(page)))?;
-        source.with_store(|s| s.seal_site(SITE))?;
-    }
-    i.service.follow(SITE, a.id(), false).await?;
-    ready(&i.service, 3).await?;
-    let first = store.with_store(|s| s.sealed_chunks(SITE))?[0];
-    assert!(store.with_store(|s| s.drop_inputs(SITE, |file| *file == first))? > 0);
-    for peer in [a, i] {
-        peer.service.keep.refresh(offers(&[a.id(), i.id()]));
-    }
-    store.with_store(|s| s.select_storage(SITE, true))?;
-    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
-        a
-    } else {
-        i
-    };
-    save_listed(&primary.service, &pages[..2]).await?;
-    #[cfg(target_os = "linux")]
-    let watch = {
-        use rustix::fs::inotify;
-        let watch = inotify::init(inotify::CreateFlags::NONBLOCK)?;
-        for path in store.with_store(|s| s.sealed_files(SITE))? {
-            inotify::add_watch(&watch, path, inotify::WatchFlags::OPEN)?;
-        }
-        watch
-    };
-    let status = a.service.crawl_status("example.com/news").await?;
-    #[cfg(target_os = "linux")]
-    assert_eq!(
-        rustix::io::read(watch, &mut [0; 512]),
-        Err(rustix::io::Errno::WOULDBLOCK)
-    );
-    let promoted = status
-        .holders
-        .iter()
-        .find(|h| h.peer_id == i.id().to_string())
-        .unwrap();
-    assert_eq!((promoted.archived, promoted.ready), (1, 2));
-    assert_eq!((status.captures, status.archive_copies), (2, 1));
-    assert!(
-        status
-            .text
-            .contains("captures on 1 of 2 archivers, not durable yet")
-    );
-    i.service.follow(SITE, a.id(), false).await?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.captures, status.archive_copies), (2, 2));
-    assert_eq!(status.archive_fleets, 2);
-    assert!(status.text.contains("captures on 2 of 2 archivers;"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn status_names_captures_with_every_copy_in_one_fleet_beside_a_single_copy() -> Result<()> {
-    let network = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let a = Peer::new(&network, &lookup).await;
-    let b = a.in_fleet(&network, &lookup).await?;
-    for peer in [&a, &b] {
-        peer.service.keep.refresh(offers(&[a.id(), b.id()]));
-    }
-    let primary = if a.service.keep.dispatchers(SITE)[0] == a.id() {
-        &a
-    } else {
-        &b
-    };
-    let (source, copy) = (a.attach()?, b.attach()?);
-    let pages = [11, 12].map(|at| prepare_capture(&source, TERMS, at));
-    source.with_store(|s| s.archive_group(&pages[..1]))?;
-    save_listed(&primary.service, &pages[..1]).await?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
-    assert!(status.text.contains("1 of 2 archivers, not durable yet;"));
-    source.with_store(|s| s.archive_group(&pages[1..]))?;
-    copy.with_store(|s| s.archive_group(&pages[1..]))?;
-    save_listed(&primary.service, &pages[1..]).await?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.archive_copies, status.archive_fleets), (1, 1));
-    assert!(
-        status
-            .text
-            .contains("1 of 2 archivers, not durable yet, some with every copy in one fleet;")
-    );
-    copy.with_store(|s| s.archive_group(&pages[..1]))?;
-    let status = a.service.crawl_status("example.com/news").await?;
-    assert_eq!((status.archive_copies, status.archive_fleets), (2, 1));
-    assert!(
-        status
-            .text
-            .contains("2 of 2 archivers, some with every copy in one fleet;")
-    );
     Ok(())
 }
 
