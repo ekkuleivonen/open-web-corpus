@@ -1282,8 +1282,12 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
 
     let client = Client::connect(&peer_dir(&data)).await.unwrap();
     let peer_id = client.status().await.unwrap().peer_id;
-    let remove = async || {
-        Command::new(owc_bin())
+    let remove = async |full: bool| {
+        let mut command = Command::new(owc_bin());
+        if full {
+            command.env("OWC_TEST_STALLED", "1");
+        }
+        command
             .env("OWC_DIRECT_ONLY", "1")
             .env("PATH", format!("{}:/usr/bin:/bin", there.display()))
             .args([
@@ -1299,7 +1303,7 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
             .await
             .unwrap()
     };
-    let refused = remove().await;
+    let refused = remove(true).await;
     assert!(!refused.status.success(), "{refused:?}");
     assert_eq!(
         Client::connect(&peer_dir(&data))
@@ -1318,7 +1322,7 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
         "{reason}"
     );
     stop_peer(&data).await;
-    let removed = remove().await;
+    let removed = remove(false).await;
     assert!(removed.status.success(), "{removed:?}");
     let result = String::from_utf8_lossy(&removed.stderr);
     assert!(

@@ -1089,7 +1089,7 @@ async fn a_holder_confirms_again_if_the_board_changes_before_its_offer_finishes(
     let keep = &a.service.keep;
     keep.refresh(offers(&[b.id(), SecretKey::generate().public()]));
     keep.tell(&a.service, site, false, Some(b.id()), None).await;
-    let mut repeat = std::pin::pin!(keep.repeat_offers(&a.service));
+    let mut repeat = std::pin::pin!(keep.repeat_offers(&a.service, routes::MAX_ROOTS));
     tokio::select! {
         _ = &mut repeat => unreachable!(),
         result = timeout(protocol::HANDSHAKE, async {
@@ -1123,15 +1123,16 @@ async fn a_holder_confirms_again_if_the_board_changes_before_its_offer_finishes(
 
 #[tokio::test]
 async fn a_busy_first_holder_does_not_delay_handing_over_many_sites_to_the_second() -> Result<()> {
-    hand_over_sites(true, routes::MAX_ROOTS + 1).await
+    let places = 4;
+    hand_over_sites(true, places + 1, places).await
 }
 
 #[tokio::test]
 async fn a_restarted_source_hands_forty_sites_to_both_holders() -> Result<()> {
-    hand_over_sites(false, 40).await
+    hand_over_sites(false, 40, routes::MAX_ROOTS).await
 }
 
-async fn hand_over_sites(blocked: bool, count: usize) -> Result<()> {
+async fn hand_over_sites(blocked: bool, count: usize, places: usize) -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
@@ -1175,7 +1176,7 @@ async fn hand_over_sites(blocked: bool, count: usize) -> Result<()> {
         }
     };
     tokio::select! {
-        _ = a.service.run() => unreachable!(),
+        _ = a.service.keep.run_with_offer_limit(&a.service, places) => unreachable!(),
         result = timeout(protocol::HANDSHAKE * 6, work) => result?,
     }
     println!(
