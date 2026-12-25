@@ -522,13 +522,13 @@ impl Replication {
         }
     }
 
-    pub(crate) fn own_report_renders_pages(&self) -> bool {
+    pub(crate) fn own_report_renders_pages(&self) -> Option<bool> {
         self.peer_reports
             .lock()
             .unwrap()
             .latest
             .get(&self.endpoint.id())
-            .is_some_and(Signed::renders_pages)
+            .map(Signed::renders_pages)
     }
 
     pub(crate) fn newer_fleet_version(&self, current: &str) -> Option<String> {

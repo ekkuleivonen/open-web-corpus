@@ -132,7 +132,7 @@ impl Replication {
     }
 
     pub(crate) async fn first_report_time(&self) {
-        let resuming = self.own_peer_report().is_some();
+        let resuming = self.own_report_renders_pages().is_some();
         let _ = self
             .browser
             .subscribe()
@@ -149,10 +149,13 @@ impl Replication {
             .subscribe()
             .wait_for(|check| check.checked_at.is_some())
             .await;
-        while self.renders_pages()
-            && !self.own_report_renders_pages()
-            && !self.fleets.removed(self.endpoint.id())
-        {
+        while !self.fleets.removed(self.endpoint.id()) {
+            let check = self.browser_check();
+            match self.own_report_renders_pages() {
+                Some(renders) if renders == check.complete() || check.page.is_none() => break,
+                None if check.page.is_none() && check.clock_problem.is_some() => break,
+                _ => {}
+            }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }
