@@ -17,7 +17,7 @@ use owc_control::{
     Contribution,
     reports::{Connection, NetworkView, PeerReport, Usage},
 };
-use owc_ranking::{Job, Sketch};
+use owc_ranking::{Job, MAX_BYTES, MAX_MILLICORES, Sketch};
 use rand::seq::{IteratorRandom, SliceRandom};
 use serde::{Deserialize, Serialize};
 
@@ -64,8 +64,7 @@ enum Post {
     NoAnswer(NoAnswer),
 }
 
-const MAX_BYTES: u64 = (1 << 53) - 1;
-const MAX_CORES: u64 = 8192;
+const MAX_CORES: u64 = MAX_MILLICORES / 1000;
 
 #[cfg(test)]
 fn now() -> u64 {
@@ -263,7 +262,7 @@ impl Signed {
         ensure!(serde_json::to_vec(self)?.len() <= MAX_REPORT);
         let c = &self.contribution;
         ensure!(
-            c.cpu_millicores <= Some(MAX_CORES * 1000)
+            c.cpu_millicores <= Some(MAX_MILLICORES)
                 && c.memory_bytes <= Some(MAX_BYTES)
                 && c.disk_bytes <= Some(MAX_BYTES)
         );

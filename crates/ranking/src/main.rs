@@ -1,7 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-use owc_ranking::{Board, Job, Offer, choose, fetchers, ranking_for};
+use owc_ranking::{Board, Job, MAX_BYTES, MAX_MILLICORES, Offer, choose, fetchers, ranking_for};
 
 fn main() -> io::Result<()> {
     let mut offers = Vec::new();
@@ -65,9 +65,9 @@ fn offer(line: &str) -> io::Result<Offer<String>> {
     let mut offer = Offer {
         id: id.to_string(),
         fleet: fleet.to_string(),
-        storage: storage.parse().map_err(invalid)?,
-        cpu_millicores: cpu.parse().map_err(invalid)?,
-        memory_bytes: memory.parse().map_err(invalid)?,
+        storage: up_to(MAX_BYTES, storage)?,
+        cpu_millicores: up_to(MAX_MILLICORES, cpu)?,
+        memory_bytes: up_to(MAX_BYTES, memory)?,
         renders_pages: false,
         reliability_step: None,
         total_step: None,
@@ -89,6 +89,31 @@ fn offer(line: &str) -> io::Result<Offer<String>> {
     Ok(offer)
 }
 
+fn up_to(limit: u64, number: &str) -> io::Result<u64> {
+    let number = number.parse().map_err(invalid)?;
+    if number > limit {
+        return Err(invalid(format!("{number} is more than a report can say")));
+    }
+    Ok(number)
+}
+
 fn invalid(error: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offer;
+
+    #[test]
+    fn an_offer_beyond_the_limits_of_a_report_is_refused() {
+        assert!(offer("a f 9007199254740991 8192000 9007199254740991").is_ok());
+        for line in [
+            "a f 9007199254740992 1 1",
+            "a f 1 8192001 1",
+            "a f 1 1 9007199254740992",
+        ] {
+            assert!(offer(line).is_err(), "{line}");
+        }
+    }
 }

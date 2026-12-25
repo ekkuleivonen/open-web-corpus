@@ -233,4 +233,20 @@ fn a_total_moves_a_quarter_of_a_step_past_the_edge() {
     assert_eq!(next_total_step(None, u64::MAX), 447);
 }
 
+#[test]
+fn a_board_at_the_limits_of_a_report_has_a_plan() {
+    let largest = |cpu, step| Offer {
+        storage: crate::MAX_BYTES,
+        cpu_millicores: cpu,
+        memory_bytes: crate::MAX_BYTES,
+        total_step: Some(u16::MAX),
+        ..peer("a", 1, 1, 1, step)
+    };
+    for cpu in [1, crate::MAX_MILLICORES] {
+        let offers: Vec<_> = (0..1024u16).map(|i| largest(cpu, (i % 4) as u8)).collect();
+        let weights = Plan::new(&offers).weights;
+        assert!(weights.iter().flatten().all(|&(turn, _)| turn == PART));
+    }
+}
+
 mod quiet;
