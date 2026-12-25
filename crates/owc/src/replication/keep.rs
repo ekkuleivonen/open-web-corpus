@@ -278,7 +278,7 @@ pub(super) struct Keep {
     pub(super) submit: mpsc::Sender<super::dispatcher::Submission>,
     submissions: Mutex<Option<mpsc::Receiver<super::dispatcher::Submission>>>,
     announcements: Arc<Announcements>,
-    unconfirmed: Mutex<BTreeSet<(EndpointId, String)>>,
+    unconfirmed: Mutex<BTreeMap<EndpointId, BTreeSet<String>>>,
     waiting: Queue<BTreeMap<Option<EndpointId>, BTreeSet<String>>>,
     warned: Mutex<BTreeSet<(EndpointId, String)>>,
     send: mpsc::Sender<Pending>,
@@ -532,7 +532,7 @@ impl Keep {
                 let mut waiting = self.waiting.pending.lock().unwrap();
                 for id in ranks {
                     if only.is_none_or(|other| other == id) {
-                        unconfirmed.insert((id, site.to_owned()));
+                        unconfirmed.entry(id).or_default().insert(site.to_owned());
                         waiting.entry(Some(id)).or_default().insert(site.to_owned());
                     }
                 }
@@ -612,7 +612,12 @@ impl Keep {
         if reply.is_ok() {
             self.warned.lock().unwrap().remove(&offer);
         } else if handover {
-            self.unconfirmed.lock().unwrap().insert(offer.clone());
+            self.unconfirmed
+                .lock()
+                .unwrap()
+                .entry(id)
+                .or_default()
+                .insert(site.to_owned());
         }
         if let Err(error) = &reply
             && displaced
@@ -647,9 +652,17 @@ impl Keep {
             }
             return;
         };
-        let offer = (id, site.to_owned());
-        if !self.unconfirmed.lock().unwrap().remove(&offer) {
-            return;
+        {
+            let mut unconfirmed = self.unconfirmed.lock().unwrap();
+            let Some(sites) = unconfirmed.get_mut(&id) else {
+                return;
+            };
+            if !sites.remove(site) {
+                return;
+            }
+            if sites.is_empty() {
+                unconfirmed.remove(&id);
+            }
         }
         let ranks = self.archivers(site);
         if !ranks.contains(&id)
@@ -664,6 +677,16 @@ impl Keep {
         let _ = self.offer_files(peer, id, site, request, turn).await;
     }
 
+    fn refill_offers(&self) {
+        let unconfirmed = self.unconfirmed.lock().unwrap();
+        let unforwarded = self.announcements.unforwarded.lock().unwrap();
+        let mut waiting = self.waiting.pending.lock().unwrap();
+        for (id, sites) in unconfirmed.iter() {
+            waiting.entry(Some(*id)).or_insert_with(|| sites.clone());
+        }
+        waiting.entry(None).or_insert_with(|| unforwarded.clone());
+    }
+
     pub(super) async fn repeat_offers(&self, peer: &Replication) {
         let mut retry = tokio::time::interval(Duration::from_secs(10));
         let mut active = stream::FuturesUnordered::new();
@@ -672,15 +695,7 @@ impl Keep {
             tokio::select! {
                 Some(offer) = active.next() => { repeating.remove(&offer); }
                 _ = self.waiting.ready.notified() => {}
-                _ = retry.tick() => {
-                    let unconfirmed = self.unconfirmed.lock().unwrap();
-                    let unforwarded = self.announcements.unforwarded.lock().unwrap();
-                    let mut waiting = self.waiting.pending.lock().unwrap();
-                    for (id, site) in unconfirmed.iter() {
-                        waiting.entry(Some(*id)).or_default().insert(site.clone());
-                    }
-                    waiting.entry(None).or_default().extend(unforwarded.iter().cloned());
-                }
+                _ = retry.tick() => self.refill_offers(),
             }
             let mut waiting = self.waiting.pending.lock().unwrap();
             while active.len() < super::routes::MAX_ROOTS {
@@ -1615,4 +1630,33 @@ async fn method_caches_stay_bounded_by_evicting_oldest_site() {
     assert!(Arc::ptr_eq(&caches["site-0.example"].0, &refreshed));
     assert!(!caches.contains_key("site-1.example"));
     assert!(caches.contains_key("extra.example"));
+}
+
+#[test]
+fn failed_handovers_wait_for_later_sites_before_the_next_round() {
+    let keep = Keep::new();
+    let slow = iroh::SecretKey::generate().public();
+    let other = iroh::SecretKey::generate().public();
+    let pending = &keep.waiting.pending;
+    keep.unconfirmed.lock().unwrap().extend([
+        (slow, BTreeSet::from(["a.test".into(), "b.test".into()])),
+        (other, BTreeSet::from(["c.test".into()])),
+    ]);
+    keep.refill_offers();
+    let next = |id| {
+        let mut waiting = pending.lock().unwrap();
+        let sites = waiting.get_mut(&Some(id)).unwrap();
+        let site = sites.pop_first().unwrap();
+        if sites.is_empty() {
+            waiting.remove(&Some(id));
+        }
+        site
+    };
+    assert_eq!(next(slow), "a.test");
+    assert_eq!(next(other), "c.test");
+    keep.refill_offers();
+    assert_eq!(next(slow), "b.test");
+    assert_eq!(next(other), "c.test");
+    keep.refill_offers();
+    assert_eq!(next(slow), "a.test");
 }
