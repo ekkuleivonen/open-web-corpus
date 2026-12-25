@@ -1042,6 +1042,43 @@ async fn a_page_on_another_site_arriving_during_a_check_is_still_unchecked() -> 
 }
 
 #[tokio::test]
+async fn takeover_reads_every_checkpoint_before_reserving_space_for_the_newest() -> Result<()> {
+    let (_, _, [a, b, c]) = ranked().await?;
+    let mut state = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(crawl()))
+        .await?;
+    a.service.repair_dispatch(SITE, NAME, false).await?;
+    b.service.repair_dispatch(SITE, NAME, false).await?;
+    assert_eq!(here(&c).await?, Some(state.clone()));
+    state.checkpoint = progress();
+    let newest = c
+        .service
+        .commit_dispatch(&state, &c.service.keep.dispatchers(SITE))
+        .await?;
+    let used = a.service.used.load(Ordering::Relaxed);
+    let space = newest.footprint()?.0;
+    let limit = |bytes| {
+        Limits {
+            disk_bytes: Some(used + bytes),
+            ..Default::default()
+        }
+        .replace(a.dir.path())
+    };
+    limit(space - 1)?;
+    assert_eq!(
+        a.service.dispatch_status(SITE, NAME).await?,
+        Some(newest.clone())
+    );
+    assert!(resume(&a).await.is_err());
+    assert_eq!(a.service.used.load(Ordering::Relaxed), used);
+    limit(space)?;
+    assert_eq!(resume(&a).await?, Some(newest.clone()));
+    assert_eq!(here(&a).await?, Some(newest));
+    Ok(())
+}
+
+#[tokio::test]
 async fn reading_progress_needs_no_space_for_a_copy() -> Result<()> {
     let (_, _, [a, _b, c]) = ranked().await?;
     let mut state = a.service.new_dispatch(crawl());

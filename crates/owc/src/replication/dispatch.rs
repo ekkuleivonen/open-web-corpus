@@ -420,14 +420,7 @@ impl Replication {
         let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let mut newest: Option<(Crawl, Activity)> = None;
         for id in order {
-            let answer = if id == self.endpoint.id() {
-                self.local_dispatch(site, name).await.map(|state| {
-                    state.map(|state| (state, self.dispatch.activity((site.into(), name.into()))))
-                })
-            } else {
-                self.read_progress(id, site, name).await
-            };
-            let Ok(Some((state, activity))) = answer else {
+            let Ok(Some((state, activity))) = self.fetch_dispatch(id, site, name).await else {
                 continue;
             };
             if !accepts(&state) {
@@ -453,14 +446,14 @@ impl Replication {
         id: EndpointId,
         site: &str,
         name: &str,
-    ) -> Result<Option<Crawl>> {
+    ) -> Result<Option<(Crawl, Activity)>> {
         if id == self.endpoint.id() {
-            return self.local_dispatch(site, name).await;
+            return Ok(self
+                .local_dispatch(site, name)
+                .await?
+                .map(|state| (state, self.dispatch.activity((site.into(), name.into())))));
         }
-        Ok(self
-            .read_progress(id, site, name)
-            .await?
-            .map(|(state, ..)| state))
+        self.read_progress(id, site, name).await
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
@@ -472,7 +465,7 @@ impl Replication {
                 .await;
         for reply in replies.into_iter().flatten() {
             answered += 1;
-            if let Some(state) = reply {
+            if let Some((state, _)) = reply {
                 if let Some(old) = &found {
                     ensure!(
                         old.crawl == state.crawl
@@ -608,8 +601,8 @@ impl Replication {
             let mut confirmed = unanswered.is_empty() && ask == ranks;
             for id in ask {
                 confirmed &= match self.fetch_dispatch(id, site, name).await {
-                    Ok(Some(copy)) if copy == state || copy.supersedes(&state, &ranks) => true,
-                    Ok(Some(copy))
+                    Ok(Some((copy, _))) if copy == state || copy.supersedes(&state, &ranks) => true,
+                    Ok(Some((copy, _)))
                         if copy.author != state.author || !state.supersedes(&copy, &ranks) =>
                     {
                         false
