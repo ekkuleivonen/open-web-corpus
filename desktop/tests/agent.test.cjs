@@ -2579,10 +2579,10 @@ test("a crawl request with no readable address cannot be approved, and a refused
   assert.match(ui.text(), /not 21\. No crawl was started/);
 });
 
-async function waitingAgent(t, initial) {
+async function waitingAgent(t, initial, stallTimeoutMs = 60) {
   let status = initial;
   const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 60 },
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs },
     controlImpl: {
       crawlStatus: async () => {
         if (status instanceof Error) throw status;
@@ -2607,7 +2607,7 @@ async function waitingAgent(t, initial) {
   const update = async (next = status) => {
     status = next;
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 90));
+      await new Promise((resolve) => setTimeout(resolve, stallTimeoutMs * 1.5));
     });
     await flush();
   };
@@ -2730,7 +2730,7 @@ for (const event of [
 }
 
 test("turning Resume when done back on after a stall starts one more wait", async (t) => {
-  const { ui, emit, update, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
+  const { ui, emit, update, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }), 600);
   await emit({ type: "turnDone", stopReason: "end_turn" });
   await update();
   assert.equal(prompts.length, 2);
