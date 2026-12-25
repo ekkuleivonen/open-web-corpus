@@ -2460,19 +2460,19 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_sketch() -> Result<()
     assert_eq!(numbers(), (Some(1), None, Some(sketch(&[a]))));
     post(renewal(&[c]), 1);
     let (step, total, held) = numbers();
-    assert_eq!((step, held), (Some(3), Some(sketch(&[a, c]))));
+    assert_eq!((step, held), (Some(3), Some(sketch(&[c]))));
     near(total, 5 * 13_000_000);
-    post(renewal(&[c]), 1);
-    assert_eq!(numbers().2, Some(sketch(&[c])));
 
-    other.contribution.disk_bytes = Some(0);
-    let leaving = other.clone();
-    service
-        .peer_reports
-        .lock()
-        .unwrap()
-        .latest
-        .insert(key.public(), leaving);
+    let latest = |change: fn(&mut BTreeMap<EndpointId, Signed>, EndpointId)| {
+        change(
+            &mut service.peer_reports.lock().unwrap().latest,
+            key.public(),
+        );
+    };
+    latest(|latest, id| latest.get_mut(&id).unwrap().contribution.disk_bytes = Some(0));
+    post(renewal(&[c]), 1);
+    near(numbers().1, 5 * 13_000_000);
+    latest(|latest, id| drop(latest.remove(&id)));
     post(renewal(&[c]), 1);
     let left = numbers().1;
     near(left, 5 * 9_000_000);
@@ -2482,8 +2482,6 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_sketch() -> Result<()
     service.load_board();
     service.post_for_test();
     assert_eq!(numbers(), (Some(3), left, Some(sketch(&[c]))));
-    post(renewal(&[a]), 1);
-    assert_eq!(numbers().2, Some(sketch(&[a, c])));
     Ok(())
 }
 
@@ -2530,7 +2528,8 @@ async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_sketch_covers_every_archive_segment_a_peer_holds() -> Result<()> {
+async fn a_start_posts_a_sketch_of_what_the_peer_holds_or_held_in_the_last_three_days() -> Result<()>
+{
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
@@ -2549,18 +2548,32 @@ async fn a_sketch_covers_every_archive_segment_a_peer_holds() -> Result<()> {
             s.archive_group(&[capture])
         })?;
     }
-    let expected = || {
+    let sketch = |sites: &[(String, u64)]| {
         let mut sketch = Box::new([0; owc_ranking::PLACES]);
-        for site in &sites {
-            let bytes = store.with_store(|s| s.archive_bytes(site)).unwrap();
-            assert!(bytes > 0);
-            owc_ranking::add_segment(&mut sketch, site, bytes);
+        for (site, bytes) in sites {
+            owc_ranking::add_segment(&mut sketch, site, *bytes);
         }
         Some(sketch)
     };
-    assert_eq!(service.archive_sketch(), expected());
     store.with_store(|s| s.seal())?;
-    assert_eq!(service.archive_sketch(), expected());
+    let held: Vec<_> = sites
+        .iter()
+        .map(|site| Ok((site.clone(), store.with_store(|s| s.archive_bytes(site))?)))
+        .collect::<Result<_>>()?;
+    let at = now();
+    let set_time = |time| service.peer_reports.lock().unwrap().time = Some(time);
+    set_time(at);
+    service.post_for_test();
+    let posted = || service.peer_reports.lock().unwrap().latest[&service.endpoint.id()].sketch();
+    assert_eq!(posted(), sketch(&held).map(|sketch| *sketch));
+    let site = &sites[0];
+    store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
+    set_time(at + 100);
+    assert_eq!(service.archive_sketch(), sketch(&held));
+    set_time(at + 99 + FRESH);
+    assert_eq!(service.archive_sketch(), sketch(&held));
+    set_time(at + 100 + FRESH);
+    assert_eq!(service.archive_sketch(), sketch(&held[1..]));
     Ok(())
 }
 
@@ -2592,9 +2605,6 @@ async fn a_peer_posts_its_first_total_once_as_soon_as_its_board_matches() -> Res
             reports.last_match = Some((key.public(), now(), blake3::hash(b"board")));
             reports.latest.insert(key.public(), holder.clone());
         };
-        put(&holder);
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-        assert_eq!(state(), (posts, None), "the holder has no sketch yet");
         let mut sketch = [0; owc_ranking::PLACES];
         owc_ranking::add_segment(&mut sketch, "example.com", 1 << 20);
         let sketch = STANDARD_NO_PAD.encode(sketch);

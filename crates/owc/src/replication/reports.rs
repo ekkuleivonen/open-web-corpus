@@ -17,7 +17,7 @@ use owc_control::{
     Contribution,
     reports::{Connection, NetworkView, PeerReport, Usage},
 };
-use owc_ranking::{Job, MAX_BYTES, MAX_MILLICORES, Sketch};
+use owc_ranking::{Held, Job, MAX_BYTES, MAX_MILLICORES, Posted, Sketch};
 use rand::seq::{IteratorRandom, SliceRandom};
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +26,7 @@ use crate::discovery::Discovery;
 
 const BOARD: &str = "board.json";
 const COUNTER: &str = "peer-report-counter.json";
+const HELD: &str = "held.json";
 const MAX_PERIOD: u64 = 6 * 3600;
 #[cfg(not(test))]
 const COMPARISON: Duration = Duration::from_secs(30);
@@ -308,7 +309,6 @@ pub(super) struct Reports {
     counter: u64,
     checks: connection::Checks,
     clearing: Option<Clearing>,
-    last_sketch: Option<Sketch>,
     #[cfg(test)]
     time: Option<u64>,
     #[cfg(test)]
@@ -679,12 +679,26 @@ impl Replication {
 
     fn archive_sketch(&self) -> Option<Box<Sketch>> {
         let writer = self.archive_writer().ok()?;
-        let mut sketch = Box::new([0; owc_ranking::PLACES]);
+        let mut now = BTreeMap::new();
         for segment in writer.with_store(|s| s.segments()) {
             let bytes = writer.with_store(|s| s.archive_bytes(&segment.site)).ok()?;
-            owc_ranking::add_segment(&mut sketch, &segment.site, bytes);
+            if bytes > 0 {
+                now.insert(segment.site, bytes);
+            }
         }
-        Some(sketch)
+        let path = self.dir.join(HELD);
+        let mut held = Held::default();
+        (held.now, held.let_go) = disk::read(&path).unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read which segments this peer held");
+            Default::default()
+        });
+        let time = self.report_time();
+        let forget_after = time.confirmed.then(|| self.stay_up());
+        held.update(now, time.seconds, forget_after);
+        if let Err(error) = disk::save(&path, &(&held.now, &held.let_go)) {
+            tracing::warn!(%error, "cannot save which segments this peer held");
+        }
+        Some(Box::new(held.sketch()))
     }
 
     fn publish(&self, at: impl Into<ReportTime>, contribution: Contribution, usage: Usage) {
@@ -692,7 +706,9 @@ impl Replication {
             at.into(),
             contribution,
             usage,
-            Post::Renewal { sketch: None },
+            Post::Renewal {
+                sketch: self.archive_sketch(),
+            },
             self.holds_data(),
         );
     }
@@ -816,24 +832,13 @@ impl Replication {
         }
         let mut total = previous.and_then(|r| r.number(TOTAL_STEP));
         let mut sketch = previous.and_then(Signed::sketch);
-        let mut held = reports.last_sketch;
         if let Post::Renewal { sketch: now } = &post {
-            if let Some(mut both) = now.as_deref().copied() {
-                if let Some(last) = held.replace(both).or(sketch) {
-                    owc_ranking::merge(&mut both, &last);
-                }
-                sketch = Some(both);
-            }
-            if reports.last_match.is_some() {
-                let others = reports.latest.iter().filter(|&(&id, _)| id != own);
-                let others = others.map(|(_, r)| (r.contribution.disk_bytes, r.sketch()));
-                let copy = owc_ranking::one_copy(
-                    others
-                        .chain([(contribution.disk_bytes, sketch)])
-                        .map(|(disk, sketch)| (disk.unwrap_or_default(), sketch)),
-                );
-                total = Some(owc_ranking::next_total_step(total, copy));
-            }
+            sketch = now.as_deref().copied().or(sketch);
+            let others = reports.latest.iter().filter(|&(&id, _)| id != own);
+            let others = others.map(|(_, r)| (r.contribution.disk_bytes, r.sketch()));
+            let all = others.chain([(contribution.disk_bytes, sketch)]);
+            let offers = all.map(|(disk, sketch)| (disk.unwrap_or_default(), sketch));
+            total = owc_ranking::vote(total, reports.last_match.is_some(), offers);
         }
         for (field, number) in [(RELIABILITY_STEP, step.map(u16::from)), (TOTAL_STEP, total)] {
             if let Some(number) = number {
@@ -875,7 +880,6 @@ impl Replication {
             && self.fleets.accepts_report(&signed.author)
         {
             reports.counter = counter;
-            reports.last_sketch = held;
             reports.save_due |= renewal;
             reports.accept(signed);
             #[cfg(test)]
@@ -1332,10 +1336,6 @@ impl Replication {
     }
 }
 
-fn next(at: u64, offset: u64, interval: u64) -> u64 {
-    at + interval - (at + interval - offset % interval) % interval
-}
-
 impl Discovery {
     pub(crate) fn reporting(&self) -> impl Future<Output = ()> {
         let usage = Usage {
@@ -1380,21 +1380,16 @@ impl Discovery {
                 let mut reports = replication.peer_reports.lock().unwrap();
                 let own = reports.latest.get(&replication.endpoint.id());
                 let published = own.map(|r| r.published);
-                let first_total = reports.last_match.is_some()
-                    && own.is_some_and(|r| r.number::<u16>(TOTAL_STEP).is_none())
-                    && reports.latest.iter().all(|(&id, r)| {
-                        id == replication.endpoint.id()
-                            || r.holds(HOLDS_ARCHIVE) != Some(true)
-                            || r.leaving()
-                            || r.sketch().is_some()
-                    });
+                let posted = own.map(|r| Posted {
+                    at: r.published,
+                    total: r.number(TOTAL_STEP),
+                });
+                let matched = reports.last_match.is_some();
                 let fell = own.is_some_and(|r| {
                     let mut uptime = replication.uptime.lock().unwrap();
                     uptime.fell_below(r.number(RELIABILITY_STEP))
                 });
-                let renew = first_total
-                    || fell
-                    || published.is_none_or(|time| at < time || at >= next(time, offset, period));
+                let renew = fell || owc_ranking::renews(posted, matched, at, offset, period);
                 let clear = own.is_some_and(|report| {
                     reports
                         .clearing

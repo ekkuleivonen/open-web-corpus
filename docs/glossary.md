@@ -68,7 +68,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Reliability step** — A number from 0 to 3 that a peer works out once a day from its **uptime record** and puts in its **peer report**. Step 3 is for a peer that is nearly always on. A newcomer starts at step 1. The ranking counts a missing step as step 1.
 
-**Sketch** — 256 bytes in a peer’s report from which others can read roughly how large the archive segments it holds are, without a list of them. Sketches can be merged, and a segment in several of them counts once.
+**Sketch** — 256 bytes in a peer’s report from which others can read roughly how large the archive segments are that it holds or held in the last three days, without a list of them. Sketches can be merged, and a segment in several of them counts once.
 
 **Total step** — A peer’s estimate of the size of one copy of everything in the network, archive and tables together. It goes up and down in steps of 10% and is part of the **peer report**. The estimate says nothing about one peer.
 

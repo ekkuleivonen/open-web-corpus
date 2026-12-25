@@ -334,7 +334,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Not ready | The jobs the peer needs time to take on. An empty or missing field means ready for all four | Try ready peers first while keeping the same holders |
 | Reliability step | A number from 0 to 3, worked out by the peer from its [uptime record](#the-reliability-step). Added 25 December 2026 | The Archive and Index rankings fill the highest step first. Dispatch counts step 3 twice. A missing step counts as step 1 |
 | Total step | The peer’s estimate of the size of one copy of everything. Step 0 is one byte and each step is 10% larger. Added 25 December 2026 | [The plan](#the-plan) needs to know how much there is to place. A missing one is left out of the middle value |
-| Sketch | 256 bytes worked out from the archive segments the peer holds, or held at its renewal before. Added 25 December 2026 | Together the sketches on the board show how much data there is, counting each segment once. See [the plan](#the-plan) |
+| Sketch | 256 bytes worked out from the archive segments the peer holds, or held in the last three days. Added 25 December 2026 | Together the sketches on the board show how much data there is, counting each segment once. See [the plan](#the-plan) |
 | Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly. |
 | CPU and memory usage | CPU time and resident memory over measured periods | How much of its contribution the peer uses |
 | Fleet ID | The peer’s fleet | Peers in one fleet tend to fail together |
@@ -432,25 +432,32 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
 - **Whole numbers only.** Shares, rooms and limits are rounded down to a byte. The sizes of the total steps are rounded up. There is no floating point, so every computer gets the same plan.
 - **Small networks need no rule of their own.** With three peers or fewer everyone is a holder. The plan then only decides who comes first.
 
-**What a missing or zero value means.** A peer without a step counts as a newcomer. One without a total has no say in the middle value. If nobody has posted a total, there is no plan and the weights in section 15 decide alone. A network with less than 1 MiB is planned as if it had 1 MiB. A leaving peer has no room and no say.
+**What a missing or zero value means.** A peer without a step counts as a newcomer. One without a total has no say in the middle value. If nobody has posted a total, there is no plan and the weights in section 15 decide alone. A network with less than 1 MiB is planned as if it had 1 MiB. A leaving peer has no room and no say, but the data it still holds counts.
 
 **How a peer estimates the total.** The count must not depend on who holds what, or it can chase its own tail: data moves, so the count changes, so the plan changes, so data moves again. Each peer therefore reports a **sketch** of the archive segments it holds. For each segment, 256 numbers are drawn from its key and its size, and in each of the 256 places the highest number wins. Merging two sketches keeps the higher number in each place. A segment then counts once, whoever holds it and however many copies there are.
 
-At a renewal the peer merges the sketches on its board with its own present one and reads the size of one copy of the archive from the result. Five times that is one copy of everything, because the archive is one fifth and the tables are built from it. The estimate is within a quarter of the true size at least 19 times in 20. The error stays the same while the data does, so it moves nothing. A sketch covers what the peer holds now and what it held at its last renewal, so nothing disappears while it is handed over.
+At a renewal the peer merges the sketches on its board with its own present one and reads the size of one copy of the archive from the result. Five times that is one copy of everything, because the archive is one fifth and the tables are built from it. The estimate is within a quarter of the true size at least 19 times in 20. The error stays the same while the data does, so it moves nothing. For one segment a sketch is accurate up to about 512 TiB. Above that it reads too low.
 
-- **One absurd sketch decides nothing.** A sketch that reads more than twice the storage its peer offers is left out. One full of the highest number reads 54 PiB, more than any report can offer. The total never exceeds what all the peers on the board offer together.
-- **It is worked out at renewals only,** away from other work. It takes about 11 ms for 5,000 segments.
+- **A peer remembers what it let go for as long as a report stays up,** three days in this release. A handover and the reports on the board can take days, so nothing may disappear earlier. `held.json` keeps the key, last size and time of every segment it let go, and what it holds now, so that a restart or a crash loses nothing. A segment the peer still holds counts at its present size. Until the clock is checked nothing is forgotten.
+- **Data that is deleted leaves the total after three days.**
+- **A peer never posts without a sketch.** It works one out for the report at each start, before anyone can count without it.
+- **After a split the total is too high for a while.** The other holders’ reports show the segment at its old size until they renew, usually within six hours. A peer that let the segment go around then remembers the old size for three days. In a small network that can move an unrelated site out and back once.
+- **The total never exceeds what all the peers on the board offer together.** That is the only limit on a made-up sketch. Peers that lie are not yet a concern.
+- **It is worked out at each start and renewal,** and at renewals away from other work. It takes about 11 ms for 5,000 segments.
 - **It feeds only the peer’s own estimate, never the plan.** This is the one place with floating point. Two kinds of computer could draw slightly different numbers for the same segment, which changes a vote by a hair and no plan.
 
-| Count | Small random networks still moving after 20 days |
-|---|---:|
-| Bytes stored, divided by the number of copies | 6 of 3,000 |
-| The larger of that and the archive bytes held by the first peer in each ranking | 15 of 3,000 |
-| Sketch | 0 of 16,000 |
+The quiet test runs the program’s own functions for the memory, the sketch, the renewal, the vote and the ranking. Each peer has its own board and daily hours, starts or sleeps, copies slowly and can run out of room. After 20 days nothing may move for the next 40.
 
-The networks had 2 to 8 very different peers, one very large segment, some peers asleep for part of the day and most totals near the edge of a step.
+| Rule | Random networks where data keeps moving | Larger peers on by day only |
+|---|---:|---:|
+| A sketch of what a peer holds now or held at its last renewal | 0 of 14,000 | 23 of 13,000 |
+| A sketch of what it holds now or held in the last three days | 0 of 25,000 | 0 of 13,000 |
 
-The peer moves its total step only when the size is a quarter of a step past the edge between two steps. It posts no total until its board has matched a neighbour’s once, so a newcomer with an empty board doesn’t report an empty network. As soon as it has matched, and every peer that holds archive data has posted a sketch, it renews its report once to post its first total. The offers alone therefore decide for seconds, not for hours. A peer alone posts none and needs none, because it holds everything.
+In 3 of the 25,000 the named holders alternated for an hour or so each day, although no data moved. Their peers meet only in a chain, so a report can expire before a newer one arrives.
+
+Counts that depend on who holds what were tried before. Stored bytes divided by the copies looped in 6 of 3,000 simpler networks.
+
+The peer moves its total step only when the size is a quarter of a step past the edge between two steps. It posts no total until its board has matched a neighbour’s once, so a newcomer with an empty board doesn’t report an empty network. As soon as it has matched, it renews its report once to post its first total. The offers alone therefore decide for seconds, not for hours. A peer alone posts none and needs none, because it holds everything.
 
 **What it costs.** With 1,000 peers a plan takes 0.13 ms and one ranking 0.29 ms, measured on a twelve-core computer. About half of the peers would have to be wrong before the middle value moves the plan.
 

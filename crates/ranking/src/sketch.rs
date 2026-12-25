@@ -4,7 +4,6 @@ pub const PLACES: usize = 256;
 pub type Sketch = [u8; PLACES];
 
 const LOWEST: f64 = 32.0;
-const MOST_FOR_ITS_OFFER: u64 = 2;
 
 pub fn add_segment(sketch: &mut Sketch, key: &str, bytes: u64) {
     if bytes == 0 {
@@ -23,7 +22,7 @@ pub fn add_segment(sketch: &mut Sketch, key: &str, bytes: u64) {
     }
 }
 
-pub fn merge(sketch: &mut Sketch, other: &Sketch) {
+fn merge(sketch: &mut Sketch, other: &Sketch) {
     for (place, other) in sketch.iter_mut().zip(other) {
         *place = (*place).max(*other);
     }
@@ -45,9 +44,7 @@ pub fn one_copy(reports: impl Iterator<Item = (u64, Option<Sketch>)>) -> u64 {
     let mut offered = 0u64;
     for (storage, sketch) in reports {
         offered = offered.saturating_add(storage);
-        if let Some(sketch) = sketch
-            && archive_bytes(&sketch) <= storage.saturating_mul(MOST_FOR_ITS_OFFER)
-        {
+        if let Some(sketch) = sketch {
             merge(&mut all, &sketch);
         }
     }
@@ -115,16 +112,12 @@ mod tests {
     }
 
     #[test]
-    fn an_absurd_sketch_is_left_out_and_the_offers_limit_the_total() {
-        let held = segments(0, 40);
-        let sane = [(TIB, Some(sketch(&held))), (2 * TIB, None)];
-        let expected = one_copy(sane.into_iter());
-        assert!((1..TIB).contains(&expected));
-        let absurd = (TIB, Some([u8::MAX; PLACES]));
-        let with = one_copy(sane.into_iter().chain([absurd]));
-        assert_eq!(with, expected);
+    fn the_offers_limit_the_total() {
         let full = sketch(&[("large.test".into(), 3 * TIB)]);
-        assert_eq!(one_copy([(4 * TIB, Some(full))].into_iter()), 4 * TIB);
+        let offers = [(TIB, Some(full)), (3 * TIB, None)];
+        assert_eq!(one_copy(offers.into_iter()), 4 * TIB);
+        let highest = [(TIB, Some([u8::MAX; PLACES]))];
+        assert_eq!(one_copy(highest.into_iter()), TIB);
         assert_eq!(one_copy([].into_iter()), 0);
     }
 }

@@ -1,12 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use super::*;
-use crate::{PLACES, add_segment, job_order, one_copy};
+use crate::{Held, Posted, Sketch, job_order, renews, vote};
 
-const DAY: usize = 24;
-const RENEWED_EVERY: usize = 6;
-const DAYS: usize = 60;
-const SETTLED: usize = 20 * DAY;
+const HOUR: u64 = 3600;
+const PERIOD: u64 = 6 * HOUR;
+const STAY_UP: u64 = 72 * HOUR;
+const MIDNIGHT: u64 = 20_833 * 24 * HOUR;
+const DAYS: u64 = 60;
+const SETTLED: u64 = 20 * 24;
 const MIB: u64 = 1 << 20;
 
 struct Random(u64);
@@ -27,15 +30,6 @@ impl Random {
     fn spread(&mut self, low: f64, high: f64) -> f64 {
         low * (high / low).powf(self.next())
     }
-}
-
-struct Network {
-    offers: Vec<Offer<String>>,
-    segments: Vec<(String, [u64; 2])>,
-    renews_at: Vec<usize>,
-    asleep: Vec<Option<(usize, usize)>>,
-    longest_copy: usize,
-    drops_tables: bool,
 }
 
 fn offer(
@@ -63,8 +57,238 @@ fn offer(
     }
 }
 
+struct Network {
+    offers: Vec<Offer<String>>,
+    segments: Vec<(String, [u64; 2])>,
+    rhythms: Vec<Rhythm>,
+    longest_copy: u64,
+    crawled_at: u64,
+    splits_at: Option<u64>,
+}
+
+#[derive(Clone)]
+struct Rhythm {
+    from: u64,
+    hours: u64,
+    sleeps: bool,
+    offset: u64,
+}
+
+impl Rhythm {
+    fn on(&self, hour: u64) -> bool {
+        (hour + 24 - self.from) % 24 < self.hours
+    }
+}
+
+#[derive(Clone)]
+struct Report {
+    posted: u64,
+    total: Option<u16>,
+    sketch: Sketch,
+}
+
+type Holders = Vec<[Vec<usize>; 2]>;
+
+#[derive(Clone, Default)]
+struct Computer {
+    board: Vec<Option<Report>>,
+    matched: bool,
+    held: Held,
+    archive: BTreeMap<usize, u64>,
+    tables: BTreeSet<usize>,
+    confirmed: BTreeMap<usize, BTreeSet<usize>>,
+    arriving: BTreeMap<usize, u64>,
+}
+
+struct Run<'a> {
+    network: &'a Network,
+    segments: Vec<(String, [u64; 2])>,
+    computers: Vec<Computer>,
+    known: BTreeMap<Vec<Option<Option<u16>>>, Rc<Holders>>,
+    random: Random,
+}
+
+impl Run<'_> {
+    fn holders(&mut self, peer: usize) -> Rc<Holders> {
+        let board = &self.computers[peer].board;
+        let totals: Vec<_> = board
+            .iter()
+            .map(|report| report.as_ref().map(|report| report.total))
+            .collect();
+        if let Some(holders) = self.known.get(&totals) {
+            return holders.clone();
+        }
+        let mut offers = Vec::new();
+        for (offer, total) in self.network.offers.iter().zip(&totals) {
+            offers.extend(total.map(|total_step| Offer {
+                total_step,
+                ..offer.clone()
+            }));
+        }
+        let board = Board::from(offers);
+        let named = |key: &str, job| {
+            let order = job_order(&board, job, key.as_bytes());
+            let mut peers: Vec<_> = order.iter().map(|p| p.id.parse().unwrap()).collect();
+            peers.sort_unstable();
+            peers
+        };
+        let holders: Holders = self
+            .segments
+            .iter()
+            .map(|(key, _)| [Job::Archive, Job::Index].map(|job| named(key, job)))
+            .collect();
+        let holders = Rc::new(holders);
+        self.known.insert(totals, holders.clone());
+        holders
+    }
+
+    fn post(&mut self, peer: usize, now: u64, starting: bool) {
+        let sizes = &self.segments;
+        let computer = &mut self.computers[peer];
+        let archive = computer.archive.iter();
+        let archive = archive.map(|(&s, &bytes)| (sizes[s].0.clone(), bytes));
+        let forget_after = (!starting).then_some(STAY_UP);
+        computer.held.update(archive.collect(), now, forget_after);
+        let sketch = computer.held.sketch();
+        let previous = computer.board[peer].as_ref().and_then(|own| own.total);
+        let reports = (0..computer.board.len()).filter_map(|p| {
+            let sketch = match &computer.board[p] {
+                _ if p == peer => sketch,
+                Some(report) => report.sketch,
+                None => return None,
+            };
+            Some((self.network.offers[p].storage, Some(sketch)))
+        });
+        let total = vote(previous, computer.matched && !starting, reports);
+        computer.board[peer] = Some(Report {
+            posted: now,
+            total,
+            sketch,
+        });
+    }
+
+    fn share_boards(&mut self, on: &[usize], now: u64) {
+        for author in 0..self.computers.len() {
+            let newest = on
+                .iter()
+                .filter_map(|&p| self.computers[p].board[author].as_ref())
+                .filter(|report| now - report.posted < STAY_UP)
+                .max_by_key(|report| report.posted)
+                .cloned();
+            for &peer in on {
+                self.computers[peer].board[author] = newest.clone();
+            }
+        }
+        for &peer in on {
+            self.computers[peer].matched |= on.len() > 1;
+        }
+    }
+
+    fn has_room(&self, peer: usize, bytes: u64) -> bool {
+        let computer = &self.computers[peer];
+        let tables = computer.tables.iter().map(|&s| self.segments[s].1[1]);
+        let used: u64 = computer.archive.values().copied().chain(tables).sum();
+        used + bytes <= self.network.offers[peer].storage
+    }
+
+    fn hand_over(&mut self, on: &[usize], hour: u64) -> bool {
+        let views: BTreeMap<_, _> = on.iter().map(|&p| (p, self.holders(p))).collect();
+        let mut moved = false;
+        for segment in 0..self.segments.len() {
+            let names = |peer: usize, job: usize| views[&peer][segment][job].contains(&peer);
+            let sources: Vec<_> = on
+                .iter()
+                .copied()
+                .filter(|&p| self.computers[p].archive.contains_key(&segment))
+                .collect();
+            for &from in &sources {
+                let bytes = self.computers[from].archive[&segment];
+                for &to in &views[&from][segment][0] {
+                    let size = self.computers.get(to).unwrap().archive.get(&segment);
+                    if !on.contains(&to) || !names(to, 0) || size.is_some_and(|&size| size <= bytes)
+                    {
+                        continue;
+                    }
+                    if size.is_some() || !self.has_room(to, bytes) {
+                        continue;
+                    }
+                    let wait = self.random.below(self.network.longest_copy as usize) as u64;
+                    let due = *self.computers[to]
+                        .arriving
+                        .entry(segment)
+                        .or_insert(hour + wait);
+                    if hour >= due {
+                        self.computers[to].arriving.remove(&segment);
+                        self.computers[to].archive.insert(segment, bytes);
+                        moved = true;
+                    }
+                }
+            }
+            for &peer in on {
+                let current = &views[&peer][segment][0];
+                let holding: Vec<_> = current
+                    .iter()
+                    .copied()
+                    .filter(|p| on.contains(p) && names(*p, 0))
+                    .filter(|&p| self.computers[p].archive.contains_key(&segment))
+                    .collect();
+                let tables = names(peer, 1) && !sources.is_empty();
+                let room = self.has_room(peer, self.segments[segment].1[1]);
+                let computer = &mut self.computers[peer];
+                if !names(peer, 1) {
+                    moved |= computer.tables.remove(&segment);
+                } else if tables && room {
+                    moved |= computer.tables.insert(segment);
+                }
+                if names(peer, 0) || !computer.archive.contains_key(&segment) {
+                    computer.confirmed.remove(&segment);
+                    continue;
+                }
+                let confirmed = computer.confirmed.entry(segment).or_default();
+                confirmed.retain(|p| current.contains(p));
+                confirmed.extend(holding);
+                if confirmed.len() == current.len() {
+                    computer.archive.remove(&segment);
+                    computer.confirmed.remove(&segment);
+                    moved = true;
+                }
+            }
+        }
+        moved
+    }
+
+    fn split(&mut self, on: &[usize]) {
+        for &peer in on {
+            let archive = &mut self.computers[peer].archive;
+            if archive.get(&0) == Some(&self.network.segments[0].1[0]) {
+                archive.insert(0, self.segments[0].1[0]);
+                archive.insert(self.segments.len() - 1, self.segments[0].1[0]);
+            }
+        }
+    }
+}
+
 impl Network {
+    fn connected(&self) -> bool {
+        let mut met = BTreeSet::from([0]);
+        for _ in &self.rhythms {
+            for hour in 0..24 {
+                let on = (0..self.rhythms.len()).filter(|&p| self.rhythms[p].on(hour));
+                let on: Vec<_> = on.collect();
+                if on.iter().any(|peer| met.contains(peer)) {
+                    met.extend(on);
+                }
+            }
+        }
+        met.len() == self.rhythms.len()
+    }
+
     fn random(seed: u64) -> Self {
+        let mut attempts = (0..).map(|attempt| Self::attempt(seed + attempt * 1_000_000));
+        attempts.find(Self::connected).unwrap()
+    }
+
+    fn attempt(seed: u64) -> Self {
         let mut random = Random(seed);
         let count = 2 + random.below(7);
         let equal = (random.next() < 0.3).then(|| random.spread(64.0, 4096.0));
@@ -75,14 +299,8 @@ impl Network {
                 let size = equal.unwrap_or_else(|| random.spread(64.0, 4096.0));
                 let (cores, memory) = (1 + random.below(8), 1 + random.below(16));
                 let storage = (size * MIB as f64) as u64;
-                offer(
-                    id,
-                    fleet,
-                    storage,
-                    cores as u64,
-                    memory as u64,
-                    random.below(4) as u8,
-                )
+                let step = random.below(4) as u8;
+                offer(id, fleet, storage, cores as u64, memory as u64, step)
             })
             .collect();
         let room: u64 = offers.iter().map(|offer| offer.storage).sum();
@@ -93,7 +311,7 @@ impl Network {
             copy = edge * (0.96 + 0.08 * random.next());
         }
         let large = 0.3 + 0.69 * random.next();
-        let small: Vec<_> = (0..1 + random.below(10))
+        let small: Vec<_> = (0..random.below(10))
             .map(|_| random.spread(0.001, 0.3))
             .collect();
         let rest: f64 = small.iter().sum();
@@ -108,166 +326,172 @@ impl Network {
                 (format!("site-{}.test", seed * 100 + i as u64), sizes)
             })
             .collect();
+        let rhythms = (0..count).map(|_| {
+            let always = random.next() < 0.35;
+            Rhythm {
+                from: random.below(24) as u64,
+                hours: if always {
+                    24
+                } else {
+                    2 + random.below(15) as u64
+                },
+                sleeps: random.next() < 0.5,
+                offset: random.below(6) as u64 * HOUR,
+            }
+        });
         Self {
             offers,
             segments,
-            renews_at: (0..count).map(|_| random.below(RENEWED_EVERY)).collect(),
-            asleep: (0..count)
-                .map(|_| (random.next() < 0.3).then(|| (random.below(DAY), 4 + random.below(13))))
-                .collect(),
+            rhythms: rhythms.collect(),
             longest_copy: [1, 3, 12][random.below(3)],
-            drops_tables: random.next() < 0.5,
+            crawled_at: random.below(48) as u64,
+            splits_at: None,
         }
     }
 
-    fn four_peers(variation: u64) -> Self {
-        let mut random = Random(variation);
-        let large = match variation {
-            0 => 20 * MIB,
-            _ => (random.spread(15.0, 25.0) * MIB as f64) as u64,
+    fn run(&self) -> (u64, Vec<Option<u16>>) {
+        let count = self.offers.len();
+        let mut segments = self.segments.clone();
+        if self.splits_at.is_some() {
+            segments[0].1 = segments[0].1.map(|bytes| bytes / 2);
+            segments.push((format!("{}/1", segments[0].0), segments[0].1));
+        }
+        let empty = Computer {
+            board: vec![None; count],
+            ..Computer::default()
         };
-        let first = random.below(RENEWED_EVERY);
-        let mut renews_at = vec![0; 4];
-        for (turn, peer) in [0, 3, 2, 1].into_iter().enumerate() {
-            renews_at[peer] = (first + turn) % RENEWED_EVERY;
-        }
-        Self {
-            offers: [(115, 3), (130, 3), (145, 3), (160, 1)]
-                .into_iter()
-                .enumerate()
-                .map(|(id, (mib, step))| offer(id, 0, mib * MIB, 1, 2, step))
-                .collect(),
-            segments: vec![
-                (format!("site-{}.test", 247 + variation), [large; 2]),
-                (format!("site-{}.test", 15 + variation), [32 << 10; 2]),
-            ],
-            renews_at,
-            asleep: vec![None; 4],
-            longest_copy: 1,
-            drops_tables: false,
-        }
-    }
-
-    fn holders(&self, board: &Board<String>) -> Vec<[Vec<usize>; 2]> {
-        let named = |key: &str, job| {
-            let order = job_order(board, job, key.as_bytes());
-            let mut peers: Vec<_> = order.iter().map(|p| p.id.parse().unwrap()).collect();
-            peers.sort_unstable();
-            peers
+        let mut run = Run {
+            network: self,
+            segments,
+            computers: vec![empty; count],
+            known: BTreeMap::new(),
+            random: Random(self.segments[0].1[0]),
         };
-        self.segments
-            .iter()
-            .map(|(key, _)| [Job::Archive, Job::Index].map(|job| named(key, job)))
-            .collect()
-    }
-
-    fn on(&self, peer: usize, hour: usize) -> bool {
-        self.asleep[peer].is_none_or(|(from, hours)| (hour + DAY - from) % DAY >= hours)
-    }
-
-    fn one_copy(&self, counted: u32) -> u64 {
-        let mut sketch = [0; PLACES];
-        for (segment, (key, bytes)) in self.segments.iter().enumerate() {
-            if counted >> segment & 1 == 1 {
-                add_segment(&mut sketch, key, bytes[0]);
-            }
-        }
-        let room = self.offers.iter().map(|offer| offer.storage).sum();
-        one_copy([(room, Some(sketch))].into_iter())
-    }
-
-    fn last_move(&self) -> usize {
-        let peers = self.offers.len();
-        let mut random = Random(self.segments[0].1[0]);
-        let mut offers = self.offers.clone();
-        let mut board = Board::from(offers.clone());
-        let mut holders = self.holders(&board);
-        let mut held = vec![[0u8; 2]; self.segments.len()];
-        let mut arrives = BTreeMap::new();
-        let mut reports = vec![0u32; peers];
-        let mut now = vec![0u32; peers];
-        let mut sizes = BTreeMap::new();
+        let mut waiting: BTreeSet<_> = (0..self.segments.len()).collect();
+        let mut before: Option<Rc<Holders>> = None;
         let mut last = 0;
-        for hour in 0..DAYS * DAY {
-            for (segment, (_, bytes)) in self.segments.iter().enumerate() {
-                for job in 0..2 {
-                    for &peer in &holders[segment][job] {
-                        let sources = held[segment][0];
-                        let from = (0..peers).any(|p| sources >> p & 1 == 1 && self.on(p, hour));
-                        let used: u64 = held
-                            .iter()
-                            .zip(&self.segments)
-                            .flat_map(|(held, (_, bytes))| held.iter().zip(bytes))
-                            .filter(|(held, _)| **held >> peer & 1 == 1)
-                            .map(|(_, bytes)| bytes)
-                            .sum();
-                        if held[segment][job] >> peer & 1 == 1
-                            || !self.on(peer, hour)
-                            || !(from || sources == 0 && job == 0)
-                            || used + bytes[job] > self.offers[peer].storage
-                        {
-                            continue;
-                        }
-                        let due = *arrives
-                            .entry((segment, job, peer))
-                            .or_insert_with(|| hour + random.below(self.longest_copy));
-                        if hour >= due {
-                            arrives.remove(&(segment, job, peer));
-                            held[segment][job] |= 1 << peer;
-                        }
-                    }
-                    let named = &holders[segment][job];
-                    let confirmed = named
-                        .iter()
-                        .all(|&p| held[segment][job] >> p & 1 == 1 && self.on(p, hour));
-                    if confirmed || job == 1 && self.drops_tables {
-                        for peer in (0..peers).filter(|p| !named.contains(p)) {
-                            if self.on(peer, hour) {
-                                held[segment][job] &= !(1 << peer);
-                            }
-                        }
-                    }
+        for hour in 0..DAYS * 24 {
+            let now = MIDNIGHT + hour * HOUR;
+            let on: Vec<_> = (0..count).filter(|&p| self.rhythms[p].on(hour)).collect();
+            for &peer in &on {
+                let rhythm = &self.rhythms[peer];
+                if hour == 0 || !rhythm.on(hour - 1) && !rhythm.sleeps {
+                    run.computers[peer].matched = false;
+                    run.computers[peer].confirmed.clear();
+                    run.post(peer, now, true);
                 }
             }
-            let before = offers.clone();
-            for peer in 0..peers {
-                let woke = hour > 0 && !self.on(peer, hour - 1);
-                let renews = hour % RENEWED_EVERY == self.renews_at[peer];
-                if !self.on(peer, hour) || !(renews || woke) {
-                    continue;
-                }
-                let archive = (0..held.len())
-                    .filter(|&segment| held[segment][0] >> peer & 1 == 1)
-                    .map(|segment| 1 << segment)
-                    .sum();
-                reports[peer] = archive | std::mem::replace(&mut now[peer], archive);
-                let counted = reports.iter().fold(0, |all, report| all | report);
-                let seen = *sizes
-                    .entry(counted)
-                    .or_insert_with(|| self.one_copy(counted));
-                offers[peer].total_step = Some(next_total_step(offers[peer].total_step, seen));
-            }
-            if offers != before {
-                board = offers.clone().into();
-                let next = self.holders(&board);
-                if next != holders {
-                    last = hour;
-                    holders = next;
-                    arrives.retain(|&(s, job, peer), _| holders[s][job].contains(&peer));
+            run.share_boards(&on, now);
+            for &peer in &on {
+                let computer = &run.computers[peer];
+                let own = computer.board[peer].as_ref().map(|own| Posted {
+                    at: own.posted,
+                    total: own.total,
+                });
+                if renews(
+                    own,
+                    computer.matched,
+                    now,
+                    self.rhythms[peer].offset,
+                    PERIOD,
+                ) {
+                    run.post(peer, now + peer as u64, false);
+                    run.share_boards(&on, now + count as u64);
                 }
             }
+            let Some(&first) = on.first() else { continue };
+            let holders = run.holders(first);
+            waiting.retain(|&segment| {
+                let named = holders[segment][0].iter().find(|p| on.contains(p));
+                let (Some(&writer), true) = (named, hour >= self.crawled_at) else {
+                    return true;
+                };
+                let bytes = self.segments[segment].1[0];
+                run.computers[writer].archive.insert(segment, bytes);
+                false
+            });
+            if self.splits_at.is_some_and(|at| hour >= at) {
+                run.split(&on);
+            }
+            let moved = run.hand_over(&on, hour);
+            if moved || before.as_ref().is_some_and(|before| *before != holders) {
+                last = hour;
+            }
+            before = Some(holders);
         }
-        last
+        let totals = (0..count).map(|p| run.computers[p].board[p].as_ref()?.total);
+        (last, totals.collect())
+    }
+
+    fn some_only_by_day(seed: u64) -> Self {
+        let mut random = Random(seed);
+        let (steady, others) = (1 + random.below(5), 1 + random.below(4));
+        let small = random.spread(128.0, 1024.0);
+        let large = small * random.spread(2.0, 12.0);
+        let from = random.below(24) as u64;
+        let hours = 1 + random.below(9) as u64;
+        let mut network = Self::day_and_night();
+        network.offers = (0..steady + others)
+            .map(|id| match id < steady {
+                true => offer(id, 0, (small * MIB as f64) as u64, 1, 2, 3),
+                false => offer(id, 0, (large * MIB as f64) as u64, 1, 2, 1),
+            })
+            .collect();
+        network.rhythms = (0..steady + others)
+            .map(|id| Rhythm {
+                from: if id < steady { 0 } else { from },
+                hours: if id < steady { 24 } else { hours },
+                sleeps: id >= steady && random.next() < 0.3,
+                offset: random.below(6) as u64 * HOUR,
+            })
+            .collect();
+        let archive = (small * MIB as f64 * steady as f64 * random.spread(0.03, 0.4)) as u64;
+        network.segments = (0..1 + random.below(3))
+            .map(|n| {
+                (
+                    format!("site-{seed}-{n}.test"),
+                    [archive >> (2 * n), archive >> (2 * n) << 2],
+                )
+            })
+            .collect();
+        network.crawled_at = random.below(48) as u64;
+        network
+    }
+
+    fn day_and_night() -> Self {
+        let offers = (0..7).map(|id| match id {
+            0..4 => offer(id, 0, 512 * MIB, 1, 2, 3),
+            _ => offer(id, 0, 4096 * MIB, 1, 2, 1),
+        });
+        let rhythms = (0..7).map(|id| match id {
+            0..4 => (0, 24, 0),
+            _ => (13, 6, 4 * HOUR),
+        });
+        Self {
+            offers: offers.collect(),
+            segments: vec![("site-42.test".into(), [200 * MIB, 800 * MIB])],
+            rhythms: rhythms
+                .map(|(from, hours, offset)| Rhythm {
+                    from,
+                    hours,
+                    sleeps: false,
+                    offset,
+                })
+                .collect(),
+            longest_copy: 1,
+            crawled_at: 14,
+            splits_at: None,
+        }
     }
 }
 
-fn settles(networks: u64, network: fn(u64) -> Network) {
+fn settles(name: &str, networks: u64, network: fn(u64) -> Network) {
     std::thread::scope(|scope| {
         for thread in 0..4 {
             scope.spawn(move || {
                 for seed in (thread..networks).step_by(4) {
-                    let last = network(seed).last_move();
-                    assert!(last < SETTLED, "network {seed} moves data in hour {last}");
+                    let (last, _) = network(seed).run();
+                    assert!(last < SETTLED, "{name} {seed} moves data in hour {last}");
                 }
             });
         }
@@ -276,10 +500,47 @@ fn settles(networks: u64, network: fn(u64) -> Network) {
 
 #[test]
 fn quiet_networks_settle_and_then_move_nothing() {
-    settles(400, Network::random);
+    settles("random network", 300, Network::random);
+    settles(
+        "network with peers on by day",
+        300,
+        Network::some_only_by_day,
+    );
 }
 
 #[test]
-fn four_peers_near_the_edge_of_a_step_settle() {
-    settles(200, Network::four_peers);
+fn larger_peers_that_are_on_by_day_keep_what_they_took_over() {
+    let (last, totals) = Network::day_and_night().run();
+    assert!(last < 24, "{last}");
+    let copy = total_bytes(totals[0].unwrap());
+    assert!((750 * MIB..1250 * MIB).contains(&copy), "{copy}");
+}
+
+#[test]
+fn two_peers_that_are_on_for_four_hours_a_day_both_post_a_total() {
+    let mut network = Network::day_and_night();
+    network.offers.truncate(2);
+    network.rhythms.truncate(2);
+    network.rhythms.fill(Rhythm {
+        from: 8,
+        hours: 4,
+        sleeps: false,
+        offset: HOUR,
+    });
+    let (last, totals) = network.run();
+    assert!(last < SETTLED, "{last}");
+    assert!(totals.iter().all(Option::is_some), "{totals:?}");
+}
+
+#[test]
+fn a_split_settles_within_four_days() {
+    for seed in 0..100 {
+        let mut network = Network::random(seed);
+        for rhythm in &mut network.rhythms {
+            (rhythm.from, rhythm.hours) = (0, 24);
+        }
+        network.splits_at = Some(SETTLED);
+        let (last, _) = network.run();
+        assert!((SETTLED..SETTLED + 96).contains(&last), "{seed} {last}");
+    }
 }
