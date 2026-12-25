@@ -2335,6 +2335,9 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
         reports.last_match = Some((key.public(), now(), blake3::hash(b"board")));
         reports.latest.insert(key.public(), other.clone());
     }
+    let clock = crate::browser::Clock::default();
+    let steady = crate::replication::uptime::Uptime::open(dir.path(), &clock, Some([24; 30]));
+    *service.uptime.lock().unwrap() = steady;
     post(Post::Update, 900_000);
     post(
         Post::NoAnswer(no_answer_note(key.public(), other.counter)),
@@ -2343,7 +2346,7 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
     assert_eq!(numbers(), (Some(1), None, Some(100)));
     post(renewal(10_000), 1);
     let (step, total, first) = numbers();
-    assert_eq!((step, first), (Some(1), Some(10_000)));
+    assert_eq!((step, first), (Some(3), Some(10_000)));
     assert!((190_000..=210_000).contains(&total.unwrap()), "{total:?}");
 
     other.contribution.disk_bytes = Some(0);
@@ -2362,7 +2365,7 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
     *service.peer_reports.lock().unwrap() = Reports::default();
     service.load_board();
     service.post_for_test();
-    assert_eq!(numbers(), (Some(1), Some(left), Some(10_000)));
+    assert_eq!(numbers(), (Some(3), Some(left), Some(10_000)));
     Ok(())
 }
 
