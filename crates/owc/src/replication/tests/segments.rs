@@ -590,7 +590,7 @@ async fn peers_that_join_and_take_every_archive_place_do_not_hide_a_saved_count(
 }
 
 #[tokio::test]
-async fn a_question_asks_an_archiver_again_when_it_posts_a_new_report() -> Result<()> {
+async fn a_question_asks_a_silent_archiver_again_only_after_it_renews() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [a, b, c, d] = ranked(&net, &lookup).await;
@@ -610,6 +610,7 @@ async fn a_question_asks_an_archiver_again_when_it_posts_a_new_report() -> Resul
     assert!(d.service.segment_count_to_read(SITE).await.is_err());
     let a = with_board(a, &ids, &net, &lookup).await?;
     let _store = a.attach()?;
+    assert!(d.service.segment_count_to_read(SITE).await.is_err());
     post_to(&a, &d)?;
     assert_eq!(d.service.segment_count_to_read(SITE).await?, 4);
     Ok(())

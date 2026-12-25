@@ -5025,6 +5025,7 @@ dependencies = [
  "anstyle",
  "anyhow",
  "bao-tree",
+ "base64 0.22.1",
  "blake3",
  "bytes",
  "chrono",

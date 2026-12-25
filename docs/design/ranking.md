@@ -157,7 +157,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 - At startup.
 - When its contribution or IP country changes, or its browser first renders a page.
 - Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no holder.
-- When another peer gives it no answer, and when it finds a no-answer note about its own latest report. [No-answer notes](#no-answer-notes) sets this out.
+- When another peer gives it no answer, and when it finds a no-answer note about its own current renewal. [No-answer notes](#no-answer-notes) sets this out.
 - When a leaving peer hands over its last site or holds a site again.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
@@ -201,9 +201,9 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 ```
  (a120) ── asks ──▶ (j990)                          no answer in time
- (a120) ── its report: "no answer from j990, report 41" ──▶ every running peer
+ (a120) ── its report: "no answer from j990, renewal 41" ──▶ every running peer
                                                     j990 is now asked last
- (j990) comes back ── report 42 ──▶ every running peer
+ (j990) comes back ── renewal 42 ──▶ every running peer
                                                     the note was about 41, so it no longer counts
 ```
 
@@ -213,7 +213,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 - **When reading,** if every peer has a note, the ranking names them all. This applies to segment counts, saved crawls and questions about everything. For a question about everything a peer left out still counts in the number expected, so the answer says "2 of 3 peers answered".
 - **When handing over,** a peer keeps its copy until all the holders confirm, even if every holder has a note. It tries again when a note stops counting.
 - **Only silence counts.** A peer that is busy, refuses or runs another version has answered. If a request gets no reply in time, the asker closes that connection. After a restart, the next request can then reach the new peer process.
-- **A note names one report.** It stops counting as soon as that peer posts a newer one. A peer posts a note only if its board has none about that report yet. Each report has room for up to 12 notes. When those places are full, another silent peer can still cost a wait.
+- **A note names a renewal.** A peer signs a new renewal number at startup, when it clears a note about itself and at each routine renewal. It uses the report counter then. Other reports carry that same renewal number, even when the peer posts a note about someone else. A note counts only for the current renewal, and a peer posts one only if the board has none for it yet. A full report can leave another silent peer costing a wait.
 - **A peer clears a note about itself by posting a new report.** The first time it does so at once. If it gets another within the hour, it waits a minute, then twice as long each time, up to its usual repeat. Until then the note still counts. This stops two peers that can never reach each other from answering back and forth.
 - **Nothing else remembers who did not answer.** Lists of silent peers kept outside the ranking go.
 
@@ -260,7 +260,7 @@ In the test world, with real admission and five runs at each size, measured on a
 - **Looking for lost peers costs at most four requests each time a peer renews its report.** With the default of three days that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
-- **One signed report is about 1.4 KB without notes.** With all 12 no-answer notes and the largest usage figures it measured about 2.8 KB. The limit is 3,328 bytes.
+- **One signed report is about 1.4 KB without notes.** A report holds as many no-answer notes as fit within 2,048 bytes. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
 
 ### Tried and set aside
 
@@ -289,7 +289,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can dispatch and fetch at once. Rendering pages in a browser needs both |
 | Connection | Whether the peer mostly reaches its neighbours directly or through a relay. Added 24 December 2026 | It shows how much a network depends on relays. No ranking uses it |
 | Renders pages | Whether the peer’s browser for its release has rendered a real page since the peer started. Added 20 December 2026 | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
-| No-answer notes | Peers that gave this one no answer, each with the number of their latest report. Added 25 December 2026 | The rankings ask those peers last. See [section 2](#no-answer-notes) |
+| No-answer notes | Peers that gave this one no answer, each with its renewal number. Added 25 December 2026 | The rankings ask those peers last. See [section 2](#no-answer-notes) |
 | Handed over | Only a peer offering no storage can sign `handed_over`. It does so when it holds no more sites, using the same count as `owc fleet remove` | Until then a question can miss pages that only this peer has |
 
 The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not current report fields. Section 6 describes the proposed use of fullness and running hours.

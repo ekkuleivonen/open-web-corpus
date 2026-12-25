@@ -413,7 +413,7 @@ impl Replication {
         deadline: Instant,
     ) -> Result<ConnectionRef> {
         let id = peer.id;
-        let counter = self.report_counter(id);
+        let counter = self.renewal_number(id);
         let fresh = self.requests.hint(peer);
         let mut refreshed = false;
         let mut backoff = Duration::from_millis(5);
@@ -521,7 +521,7 @@ impl Replication {
         limit: Duration,
         answer: impl Future<Output = T>,
     ) -> Result<T, tokio::time::error::Elapsed> {
-        let counter = self.report_counter(id);
+        let counter = self.renewal_number(id);
         timeout(limit, answer)
             .await
             .inspect_err(|_| self.no_answer(id, counter))
@@ -539,7 +539,7 @@ impl Replication {
             let opening = self.requests.opening(id).await;
             ensure!(!self.fleets.removed(id), "unavailable frontier peer");
             let deadline = Instant::now() + HANDSHAKE;
-            let counter = self.report_counter(id);
+            let counter = self.renewal_number(id);
             let conn = match timeout_at(deadline, self.requests.pool.get_or_connect(id))
                 .await
                 .inspect_err(|_| self.no_answer(id, counter))?

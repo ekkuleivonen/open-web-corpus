@@ -9,6 +9,7 @@ use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use iroh::{EndpointId, SecretKey, Signature};
 use owc_control::{
     Contribution,
@@ -41,9 +42,25 @@ pub(super) const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
 const OVERDUE_ASKED: usize = 4;
-pub(crate) const MAX_REPORT: usize = 3328;
-const MAX_NOTES: usize = 12;
-const NO_ANSWER: &str = "no_answer:";
+pub(crate) const MAX_REPORT: usize = 2048;
+const NO_ANSWER: &str = "no_answer";
+const RENEWAL: &str = "renewal";
+
+type NoAnswer = [u8; 16];
+
+fn no_answer_note(id: EndpointId, renewal: u64) -> NoAnswer {
+    let mut note = [0; 16];
+    note[..8].copy_from_slice(&id.as_bytes()[..8]);
+    note[8..].copy_from_slice(&renewal.to_be_bytes());
+    note
+}
+
+enum Post {
+    Renewal,
+    Update,
+    NoAnswer(NoAnswer),
+}
+
 const MAX_BYTES: u64 = (1 << 53) - 1;
 const MAX_CORES: u64 = 8192;
 
@@ -108,39 +125,64 @@ impl Signed {
         author: SignedFleetBinding,
         counter: u64,
         published: u64,
-        contribution: Contribution,
-        usage: Usage,
-        fields: BTreeMap<String, String>,
+        mut contribution: Contribution,
+        mut usage: Usage,
+        mut fields: BTreeMap<String, String>,
     ) -> Self {
-        let signature = key.sign(&message(
-            &author,
-            counter,
-            published,
-            &contribution,
-            &usage,
-            &fields,
-        ));
-        Self {
-            author,
-            counter,
-            published,
-            contribution,
-            usage,
-            fields,
-            signature,
+        loop {
+            let signature = key.sign(&message(
+                &author,
+                counter,
+                published,
+                &contribution,
+                &usage,
+                &fields,
+            ));
+            let report = Self {
+                author,
+                counter,
+                published,
+                contribution,
+                usage,
+                fields,
+                signature,
+            };
+            if !report.fields.contains_key(NO_ANSWER)
+                || serde_json::to_vec(&report).unwrap().len() <= MAX_REPORT
+            {
+                return report;
+            }
+            Self {
+                fields,
+                contribution,
+                usage,
+                ..
+            } = report;
+            let notes = fields.get_mut(NO_ANSWER).unwrap();
+            if let Some(end) = notes.rfind(',') {
+                notes.truncate(end);
+            } else {
+                fields.remove(NO_ANSWER);
+            }
         }
     }
 
-    fn no_answer_notes(&self) -> impl Iterator<Item = (EndpointId, u64)> + '_ {
+    fn renewal_number(&self) -> u64 {
         self.fields
-            .iter()
-            .filter_map(|(key, value)| {
-                Some((
-                    key.strip_prefix(NO_ANSWER)?.parse().ok()?,
-                    value.parse().ok()?,
-                ))
+            .get(RENEWAL)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(self.counter)
+    }
+
+    fn no_answer_notes(&self) -> impl Iterator<Item = NoAnswer> + '_ {
+        self.fields
+            .get(NO_ANSWER)
+            .into_iter()
+            .flat_map(|v| v.split(','))
+            .filter_map(|v| {
+                let mut note = [0; 16];
+                (STANDARD_NO_PAD.decode_slice(v, &mut note).ok()? == note.len()).then_some(note)
             })
-            .take(MAX_NOTES)
     }
 
     fn leaving(&self) -> bool {
@@ -253,16 +295,17 @@ pub(super) struct Pull {
 }
 
 impl Reports {
-    fn current_note(&self, (id, counter): (EndpointId, u64)) -> bool {
+    fn current_note(&self, note: NoAnswer) -> bool {
         self.latest
-            .get(&id)
-            .is_some_and(|report| report.counter == counter)
+            .iter()
+            .any(|(&id, report)| no_answer_note(id, report.renewal_number()) == note)
     }
 
     fn noted(&self, id: EndpointId, counter: u64) -> bool {
-        self.latest
-            .values()
-            .any(|r| r.no_answer_notes().any(|note| note == (id, counter)))
+        self.latest.values().any(|r| {
+            r.no_answer_notes()
+                .any(|note| note == no_answer_note(id, counter))
+        })
     }
 
     fn digest(&self) -> blake3::Hash {
@@ -366,8 +409,6 @@ impl Replication {
             .latest
             .values()
             .flat_map(Signed::no_answer_notes)
-            .filter(|&note| reports.current_note(note))
-            .map(|(id, _)| id)
             .collect();
         self.keep.refresh(
             reports
@@ -382,7 +423,7 @@ impl Replication {
                         cpu_millicores: c.cpu_millicores.unwrap_or_default(),
                         memory_bytes: c.memory_bytes.unwrap_or_default(),
                         renders_pages: report.renders_pages(),
-                        no_answer: noted.contains(id),
+                        no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })
                 .collect(),
@@ -518,23 +559,27 @@ impl Replication {
         Ok(counter)
     }
 
-    fn publish(&self, at: u64, mut contribution: Contribution, usage: Usage) {
+    fn publish(&self, at: u64, contribution: Contribution, usage: Usage) {
+        self.publish_report(at, contribution, usage, Post::Renewal);
+    }
+
+    fn publish_report(&self, at: u64, mut contribution: Contribution, usage: Usage, post: Post) {
         if self.settings.read().is_err() {
             return;
         }
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
         let mut reports = self.current_reports(at);
-        self.post(&mut reports, at, contribution, usage, None);
+        self.post(&mut reports, at, contribution, usage, post);
     }
 
-    pub(super) fn report_counter(&self, id: EndpointId) -> Option<u64> {
+    pub(super) fn renewal_number(&self, id: EndpointId) -> Option<u64> {
         self.peer_reports
             .lock()
             .unwrap()
             .latest
             .get(&id)
-            .map(|r| r.counter)
+            .map(Signed::renewal_number)
     }
 
     pub(super) fn no_answer(&self, id: EndpointId, counter: Option<u64>) {
@@ -542,26 +587,30 @@ impl Replication {
         let at = self.report_time();
         let mut reports = self.current_reports(at);
         let own = self.endpoint.id();
-        if own == id || !reports.current_note((id, counter)) || reports.noted(id, counter) {
+        if own == id
+            || reports
+                .latest
+                .get(&id)
+                .is_none_or(|r| r.renewal_number() != counter)
+            || reports.noted(id, counter)
+        {
             return;
         }
         let Some(report) = reports.latest.get(&own) else {
             return;
         };
-        if report
-            .no_answer_notes()
-            .filter(|&note| reports.current_note(note))
-            .count()
-            >= MAX_NOTES
-        {
-            return;
-        }
         let contribution = report.contribution.clone();
         let usage = Usage {
             stored_bytes: self.used(),
             ..Default::default()
         };
-        self.post(&mut reports, at, contribution, usage, Some((id, counter)));
+        self.post(
+            &mut reports,
+            at,
+            contribution,
+            usage,
+            Post::NoAnswer(no_answer_note(id, counter)),
+        );
     }
 
     fn post(
@@ -570,7 +619,7 @@ impl Replication {
         at: u64,
         contribution: Contribution,
         usage: Usage,
-        note: Option<(EndpointId, u64)>,
+        post: Post,
     ) {
         let counter = match self.next_counter(reports) {
             Ok(counter) => counter,
@@ -587,14 +636,25 @@ impl Replication {
             fields.insert(HANDED_OVER.into(), "yes".into());
         }
         let own = self.endpoint.id();
-        let previous = reports
-            .latest
-            .get(&own)
+        let previous = reports.latest.get(&own);
+        if !matches!(post, Post::Renewal)
+            && let Some(report) = previous
+        {
+            fields.insert(RENEWAL.into(), report.renewal_number().to_string());
+        }
+        let note = match post {
+            Post::NoAnswer(note) => Some(note),
+            _ => None,
+        };
+        let notes = previous
             .into_iter()
             .flat_map(Signed::no_answer_notes)
-            .filter(|&note| reports.current_note(note));
-        for (id, number) in previous.chain(note) {
-            fields.insert(format!("{NO_ANSWER}{id}"), number.to_string());
+            .filter(|&note| reports.current_note(note))
+            .chain(note)
+            .map(|note| STANDARD_NO_PAD.encode(note))
+            .collect::<Vec<_>>();
+        if !notes.is_empty() {
+            fields.insert(NO_ANSWER.into(), notes.join(","));
         }
         let signed = Signed::new(
             self.endpoint.secret_key(),
@@ -605,6 +665,9 @@ impl Replication {
             usage,
             fields,
         );
+        if note.is_some_and(|note| !signed.no_answer_notes().any(|n| n == note)) {
+            return;
+        }
         if signed
             .verify(self.fleets.own.binding.network_id, at, self.stay_up())
             .is_ok()
@@ -746,12 +809,12 @@ impl Replication {
                 && reports
                     .clearing
                     .as_ref()
-                    .is_none_or(|last| last.counter != report.counter)
-                && reports.noted(own, report.counter)
+                    .is_none_or(|last| last.counter != report.renewal_number())
+                && reports.noted(own, report.renewal_number())
             {
                 reports.clearing = Some(Clearing::next(
                     reports.clearing.as_ref(),
-                    report.counter,
+                    report.renewal_number(),
                     at,
                     self.report_period(),
                 ));
@@ -1092,32 +1155,37 @@ impl Discovery {
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());
-            let (published, due, same_offer) = {
+            let (published, due, same_offer, renewal) = {
                 let mut reports = replication.peer_reports.lock().unwrap();
                 let own = reports.latest.get(&replication.endpoint.id());
                 let published = own.map(|r| r.published);
-                let renew = published.is_none_or(|time| {
-                    at < time || at >= next(time, offset, period) || reports.revised
-                });
+                let renew =
+                    published.is_none_or(|time| at < time || at >= next(time, offset, period));
                 let clear = own.is_some_and(|report| {
                     reports
                         .clearing
                         .as_ref()
-                        .is_some_and(|note| note.due(report.counter, at))
-                        && reports.noted(replication.endpoint.id(), report.counter)
+                        .is_some_and(|note| note.due(report.renewal_number(), at))
+                        && reports.noted(replication.endpoint.id(), report.renewal_number())
                 });
-                let same_offer = own.filter(|_| !renew).map(|r| r.contribution.clone());
+                let same_offer = own
+                    .filter(|_| !renew && !reports.revised)
+                    .map(|r| r.contribution.clone());
                 let handover_changed = own.is_some_and(|report| {
                     report.leaving()
                         && report.handed_over() != (replication.sites_held() == Some(0))
                 });
-                let due = (renew || clear || handover_changed || reports.connection_known)
+                let due = (renew
+                    || reports.revised
+                    || clear
+                    || handover_changed
+                    || reports.connection_known)
                     && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;
                     reports.connection_known = false;
                 }
-                (published, due, same_offer)
+                (published, due, same_offer, renew || clear)
             };
             if due || wake || at >= sample {
                 let contribution = self.contribution();
@@ -1134,7 +1202,12 @@ impl Discovery {
                 sample = at + 60;
                 if due {
                     let usage = totals.take(replication.used());
-                    replication.publish(at, same_offer.unwrap_or(contribution), usage);
+                    replication.publish_report(
+                        at,
+                        same_offer.unwrap_or(contribution),
+                        usage,
+                        if renewal { Post::Renewal } else { Post::Update },
+                    );
                 }
             }
             if wake {

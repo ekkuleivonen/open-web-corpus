@@ -288,7 +288,7 @@ This describes how a peer reaches its own neighbours, not how it reaches you. It
 
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
 
-Connecting can reveal network addresses to peers and services. Members can pass on your signed [peer report](glossary.md), including your fleet, contribution, IP country when known, software version and whether your peer mostly connects directly or through a relay. Each [no-answer note](glossary.md) identifies a peer that gave yours no answer and the number of its latest report. Your report can include up to 12 such notes. It also says when your computer has handed over its last site while leaving.
+Connecting can reveal network addresses to peers and services. Members can pass on your signed [peer report](glossary.md), including your fleet, contribution, IP country when known, software version and whether your peer mostly connects directly or through a relay. Each [no-answer note](glossary.md) gives the short ID and renewal number of a peer that gave yours no answer. Your report includes as many notes as fit. It also says when your computer has handed over its last site while leaving.
 
 A dispatcher sees the pattern, starting address and limit. A fetcher learns the address it fetches. Holders can read the signed captures, including the fetcher’s identity.
 
@@ -402,11 +402,11 @@ The peer saves its counter before posting. Keep `peer/peer-report-counter.json` 
 
 The peer saves its board in `peer/board.json`. At startup it checks the saved reports again and gets newer ones from its neighbours. A computer that is off can still count towards the expected replies until its report expires. If the file is damaged, OWC sets it aside and starts with an empty board.
 
-**When a peer gives no answer**, your peer can spend five seconds waiting for a connection. A [no-answer note](glossary.md) in the asking peer’s report tells the ranking to ask that peer last. The same peers keep the data. A peer that is busy, refuses work or replies with a different version has answered. A newer report from the silent peer cancels the note. A running peer that sees a note about itself posts again straight away the first time. If it receives further notes within an hour, it waits a minute, then twice as long each time, up to its usual renewal interval.
+**When a peer gives no answer**, your peer can spend five seconds waiting for a connection. A [no-answer note](glossary.md) in the asking peer’s report tells the ranking to ask that peer last. The same peers keep the data. A peer that is busy, refuses work or replies with a different version has answered. The note stops counting when that peer starts again, clears the note or renews its report on schedule. Posting a note about someone else keeps its renewal number unchanged. A running peer that sees a note about itself posts again straight away the first time. If it receives further notes within an hour, it waits a minute, then twice as long each time, up to its usual renewal interval.
 
 Posting time determines age, not which report wins. Future reports don’t count. Reports stay up for three days by default. Choose a different time at creation, for example `owc network create --report-stay-up-seconds 43200` for twelve hours. Invitations carry this setting. Each peer renews every quarter of that time or every six hours, whichever is sooner, staggered by peer ID. The shortest interval is one second. Short stay-up times are for testing: reports can expire before they spread.
 
-Each peer keeps up to 1,024 reports of at most 3,328 bytes each. At the limit a newer report for an existing author can still replace the old one. A neighbour can displace the oldest report from another peer, but not this peer’s own report or another neighbour’s. Other new authors wait for space. Boards can then stay different and keep requesting repairs.
+Each peer keeps up to 1,024 reports of at most 2,048 bytes each. At the limit a newer report for an existing author can still replace the old one. A neighbour can displace the oldest report from another peer, but not this peer’s own report or another neighbour’s. Other new authors wait for space. Boards can then stay different and keep requesting repairs.
 
 ### See what peers contribute
 

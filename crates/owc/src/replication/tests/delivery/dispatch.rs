@@ -1001,7 +1001,7 @@ async fn a_note_cannot_make_the_first_dispatcher_defer_or_hide_its_checkpoint() 
     for p in [first, second] {
         third
             .service
-            .no_answer(p.id(), third.service.report_counter(p.id()));
+            .no_answer(p.id(), third.service.renewal_number(p.id()));
     }
     share_report(third, first)?;
     first.service.dispatch_job(SITE, 1).await?;

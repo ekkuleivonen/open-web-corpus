@@ -22,6 +22,7 @@ rusqlite = { version = "0.44.0", default-features = false, features = ["bundled"
 tempfile = "3.27.0"
 anyhow = "1"
 blake3 = "1"
+base64 = "0.22.1"
 bytes = "1.12.2"
 futures = "0.3"
 hyper-util = { version = "0.1", features = ["tokio"] }

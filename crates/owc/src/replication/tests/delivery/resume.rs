@@ -1377,7 +1377,7 @@ async fn a_wrong_note_about_the_running_dispatcher_does_not_lend_an_address_twic
         tokio::select! { result = &mut run => panic!("early end {result:?}"), result = wait(second, SITE, &name, 1, false) => result? }
         second
             .service
-            .no_answer(first.id(), second.service.report_counter(first.id()));
+            .no_answer(first.id(), second.service.renewal_number(first.id()));
         assert_eq!(
             second
                 .service
@@ -1416,7 +1416,7 @@ async fn the_second_dispatcher_hands_back_a_new_crawl_when_the_noted_first_answe
     };
     second
         .service
-        .no_answer(first.id(), second.service.report_counter(first.id()));
+        .no_answer(first.id(), second.service.renewal_number(first.id()));
     share_report(second, first)?;
     let work = async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);

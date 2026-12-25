@@ -825,7 +825,7 @@ impl Replication {
                     let mut counter = None;
                     let opened = timeout(HANDSHAKE.min(helper.fetch_timeout()), async {
                         let place = self.requests.place(id, Place::Borrow).await;
-                        counter = self.report_counter(id);
+                        counter = self.renewal_number(id);
                         let (conn, tx, rx) = self.frontier_stream(self.address(id).await).await?;
                         anyhow::Ok(Fetcher::Peer(place, conn, tx, rx))
                     })
@@ -902,7 +902,7 @@ impl Replication {
                             }
                             anyhow::Ok(reply)
                         };
-                        let counter = self.report_counter(id);
+                        let counter = self.renewal_number(id);
                         match timeout_at(until, loan)
                             .await
                             .inspect_err(|_| self.no_answer(id, counter))

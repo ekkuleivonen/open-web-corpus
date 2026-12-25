@@ -1856,10 +1856,14 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     let key = SecretKey::from_bytes(&[4; 32]);
     let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
     let mut fields = fields(true, Some(Connection::Relayed));
-    for n in 1..=MAX_NOTES {
-        let peer = SecretKey::from_bytes(&[n as u8; 32]).public();
-        fields.insert(format!("{NO_ANSWER}{peer}"), u64::MAX.to_string());
-    }
+    fields.insert(RENEWAL.into(), u64::MAX.to_string());
+    let notes = (1..=40)
+        .map(|n| {
+            let peer = SecretKey::from_bytes(&[n; 32]).public();
+            STANDARD_NO_PAD.encode(no_answer_note(peer, u64::MAX))
+        })
+        .collect::<Vec<_>>();
+    fields.insert(NO_ANSWER.into(), notes.join(","));
     let elapsed_ms = (MAX_PERIOD + 120) * 1000;
     let report = Signed::new(
         &key,
@@ -1889,14 +1893,17 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
         fields,
     );
     let size = serde_json::to_vec(&report)?.len();
-    println!("{MAX_NOTES} no-answer notes in {size} bytes");
-    assert_eq!(report.no_answer_notes().count(), MAX_NOTES);
+    let count = report.no_answer_notes().count();
+    println!("{count} no-answer notes in {size} bytes");
+    assert!(size <= 2048, "{size} bytes");
+    assert!(count >= 12);
+    assert_eq!(report.fields[NO_ANSWER], notes[..count].join(","));
     report.verify([255; 32], u64::MAX, FRESH)?;
     Ok(())
 }
 
 #[tokio::test]
-async fn one_note_about_a_report_is_enough_and_the_next_report_cancels_it() -> Result<()> {
+async fn one_note_is_enough_until_the_peer_renews() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let first = peer(dir.path(), Network::new(None).unwrap()).await;
     let join = || Network::join(&first.invite()).unwrap().network;
@@ -1917,7 +1924,7 @@ async fn one_note_about_a_report_is_enough_and_the_next_report_cancels_it() -> R
     share(c, a)?;
     share(c, b)?;
     let id = c.endpoint.id();
-    let counter = c.report_counter(id);
+    let counter = c.renewal_number(id);
     a.no_answer(id, counter);
     a.post_for_test();
     share(a, b)?;
@@ -1937,7 +1944,7 @@ async fn one_note_about_a_report_is_enough_and_the_next_report_cancels_it() -> R
     share(c, b)?;
     b.no_answer(id, counter);
     assert_eq!(b.own_peer_report(), before);
-    b.no_answer(id, c.report_counter(id));
+    b.no_answer(id, c.renewal_number(id));
     assert_ne!(b.own_peer_report(), before);
     Ok(())
 }
@@ -1974,6 +1981,76 @@ async fn a_leaving_peer_posts_again_when_it_gains_or_hands_over_its_last_site() 
     };
     tokio::select! {
         _ = reporting => unreachable!(),
+        result = changes => result,
+    }
+}
+
+#[tokio::test]
+async fn posting_another_note_does_not_clear_one_about_this_peer_early() -> Result<()> {
+    let dirs = [
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+        tempfile::tempdir()?,
+    ];
+    let author = peer(dirs[0].path(), Network::new(None).unwrap()).await;
+    let join = || Network::join(&author.invite()).unwrap().network;
+    let target = peer(dirs[1].path(), join()).await;
+    let other = peer(dirs[2].path(), join()).await;
+    let [a, b, c] = [&author.replication, &target.replication, &other.replication];
+    let time = PERIOD + b.report_offset() % PERIOD + 60;
+    let advance = |at| {
+        for p in [a, b, c] {
+            p.peer_reports.lock().unwrap().time = Some(at);
+        }
+        b.report_changed.notify_one();
+    };
+    advance(time);
+    for p in [a, b, c] {
+        p.publish(time, Contribution::default(), Usage::default());
+    }
+    let share = |from: &Replication, to: &Replication| -> Result<()> {
+        let id = from.endpoint.id();
+        to.fleets.admit(id, from.fleets.own)?;
+        to.neighbours.lock().unwrap().connected(id);
+        to.receive_peer_report(id, &from.own_peer_report().unwrap())
+    };
+    let id = b.endpoint.id();
+    let changes = async {
+        share(c, b)?;
+        let mut at = time;
+        for delay in [0, 60, 120] {
+            share(b, a)?;
+            let number = b.renewal_number(id).unwrap();
+            a.no_answer(id, Some(number));
+            share(a, b)?;
+            if delay == 60 {
+                let previous = b.own_peer_report();
+                let other_id = c.endpoint.id();
+                b.no_answer(other_id, b.renewal_number(other_id));
+                assert_ne!(b.own_peer_report(), previous);
+                share(b, a)?;
+                let seen = a.renewal_number(id).unwrap();
+                assert!(a.current_reports(at).noted(id, seen));
+            }
+            if delay > 0 {
+                advance(at + delay - 1);
+                assert!(
+                    !b.current_reports(at)
+                        .clearing
+                        .as_ref()
+                        .unwrap()
+                        .due(number, at + delay - 1)
+                );
+                assert_eq!(b.renewal_number(id), Some(number));
+            }
+            at += delay;
+            advance(at);
+            wait(|| b.renewal_number(id) != Some(number)).await;
+        }
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = target.renew_reports() => unreachable!(),
         result = changes => result,
     }
 }
