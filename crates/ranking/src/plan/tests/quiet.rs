@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::{Held, Posted, Sketch, job_order, next_disk_level, renews, vote};
@@ -328,6 +329,16 @@ impl Network {
         attempts.find(Self::connected).unwrap()
     }
 
+    fn on_for_a_few_hours_each_evening(seed: u64) -> Self {
+        let mut network = Self::attempt(seed);
+        for (offer, rhythm) in network.offers.iter_mut().zip(&mut network.rhythms) {
+            offer.reliability_step = offer.reliability_step.map(|step| step % 3);
+            rhythm.hours = 2 + rhythm.hours % 8;
+            rhythm.from = 18 - rhythm.from % rhythm.hours;
+        }
+        network
+    }
+
     fn attempt(seed: u64) -> Self {
         let mut random = Random(seed);
         let count = 2 + random.below(7);
@@ -537,14 +548,22 @@ impl Network {
     }
 }
 
-fn settles(name: &str, networks: u64, network: fn(u64) -> Network) {
+fn settles(name: &str, networks: u64, network: fn(u64) -> Network) -> u64 {
+    let extra = AtomicU64::new(0);
     std::thread::scope(|scope| {
         for thread in 0..4 {
+            let extra = &extra;
             scope.spawn(move || {
                 for seed in (thread..networks).step_by(4) {
                     let network = network(seed);
                     let (last, totals) = network.run();
                     assert!(last < SETTLED, "{name} {seed} moves data in hour {last}");
+                    let mut offers = network.offers.clone();
+                    for (offer, total) in offers.iter_mut().zip(&totals) {
+                        offer.total_step = *total;
+                    }
+                    let copies = Plan::new(&offers).copies;
+                    extra.fetch_add(u64::from(copies != [FEWEST; 2]), Ordering::Relaxed);
                     let mut totals: Vec<_> = totals.into_iter().flatten().collect();
                     totals.sort_unstable();
                     let middle = total_bytes(totals[(totals.len() - 1) / 2]).max(MIB);
@@ -558,6 +577,7 @@ fn settles(name: &str, networks: u64, network: fn(u64) -> Network) {
             });
         }
     });
+    extra.into_inner()
 }
 
 #[test]
@@ -568,6 +588,13 @@ fn quiet_networks_settle_and_then_move_nothing() {
         300,
         Network::some_only_by_day,
     );
+}
+
+#[test]
+fn networks_that_are_on_for_a_few_hours_settle_with_more_than_three_copies() {
+    let network = Network::on_for_a_few_hours_each_evening;
+    let extra = settles("network on in the evening", 300, network);
+    assert!(extra > 150, "{extra} of 300 have extra copies");
 }
 
 #[test]
