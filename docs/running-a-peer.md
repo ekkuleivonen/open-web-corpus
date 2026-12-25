@@ -397,9 +397,9 @@ The table is made from a dated [OpenASN](https://github.com/openasn/openasn) rel
 
 ### Slow disks
 
-Answering a question takes many small reads. They are much slower on a hard disk than on an SSD, so the ranking gives a peer with a slow disk fewer tables and more of the archive. That applies between peers that are on equally much. An always-on computer with a hard disk still comes before a laptop with an SSD.
+Answering a question takes many small reads. They are much slower on a hard disk than on an SSD, so the ranking gives a peer with a slow disk fewer tables and more of the archive. That applies between peers that are on equally much. An always-on computer with a hard disk still comes before a laptop with an SSD. In a small network where several computers hold everything, the ones with fast disks answer most of the questions.
 
-The peer finds out by itself. A minute after it first starts it writes a file of 32 MiB to its data folder, reads small pieces of it for a few seconds and removes it. It does this again every month, and when the folder has moved to another disk. If a test gives another answer than before, the peer tests again on the following days and changes its report only when three days agree. On another disk the first test counts. A busy computer therefore doesn’t become slow by accident. There is nothing to set. If the test fails, the log says so and the disk counts as fast. The result is in `peer/disk-level.json`. Others see only whether the disk is slow.
+The peer finds out by itself. Once it holds about 1 GiB of data that is more than a day old, it reads small pieces of its own files for a few seconds. Until then its disk counts as fast. It does this again every month, and when the folder has moved to another disk. If a test gives another answer than before, the peer tests again on the following days and changes its report only when three days agree. On another disk the first test counts. A busy computer therefore doesn’t become slow by accident. There is nothing to set. If the test fails, the log says so and the disk counts as fast. The result is in `peer/disk-level.json`. Others see only whether the disk is slow.
 
 ### The browser and a complete peer
 

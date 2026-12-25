@@ -94,16 +94,24 @@ These are candidates for the peer report, not a proposal to collect everything.
 
 **Decided 25 December 2026.** On a hard disk, questions took 6 to 40 times as long as on a fast disk. SD cards and network drives were at most 4 times slower, too little for a level of their own. So there are two levels, fast and slow.
 
-- **The test.** The peer writes a file of 32 MiB to its data folder and reads 64 random blocks of 4 KiB from it, past the system’s cache, for at most 0.4 seconds. It takes the median. It does this five times, a second apart, and keeps the lowest median. Under 2 ms is fast. A computer that is busy for a moment then still counts as fast.
-- **The file is never left behind.** It has no name in the folder, so the system removes it even if the peer crashes.
-- **It runs a minute after the peer starts** if a test is due, so it holds up nothing. One is due if the peer has never tested, if the file system under the folder has changed, or after 30 days. The peer looks every hour.
+- **The test.** The peer reads 64 random blocks of 4 KiB, spread over all its archive and table files, past the system’s cache, for at most 0.4 seconds. It takes the mean time of a read. It does this five times, a second apart, and keeps the lowest mean. Under 2 ms is fast. A computer that is busy for a moment then still counts as fast.
+- **It writes nothing and reads only files that haven’t changed for a day.** A file written a moment ago is answered by a cache in the drive or in the computer that runs a virtual machine.
+- **It needs 1 GiB of such files.** Until then the level is unknown. Little data is answered quickly from any disk.
+- **One is due** if the peer has never tested, if the file system under the folder has changed, or after 30 days. The peer looks a minute after it starts, so it holds up nothing, and then every hour.
 - **The level changes only when tests on three different days agree.** If one gives another level, the next follows on the next day. A test that agrees with the present level ends that. A level from another file system doesn’t count, so there the first test decides.
 - **A failed test changes nothing** and goes into the log. A peer without a level says nothing about its disk and counts as fast.
-- **Without room for the file there is no test.** The same rule as for a capture decides that. The peer tries again an hour later.
 
 `disk-level.json` holds the level, the day of the last test, how many tests in a row gave the other level, and the number the system gives the file system.
 
-**What is not known.** The test reads what it has just written. A cache below the system, in the drive or in the computer that runs a virtual machine, can answer instead of the disk. On our virtual machine the test gave about 0.03 ms, while blocks of files written days earlier took about 0.2 ms. Both are fast, but a hard disk behind such a cache could pass for a fast one. No real hard disk has been tried, and neither has macOS.
+Two other ways were tried on a virtual machine. Each figure is the lowest of five rounds:
+
+| What is measured | At rest | While 3 GB files are copied | Limited to 120 reads a second |
+|---|---:|---:|---:|
+| Median, from a file of 32 MiB just written | 0.03 ms | 0.03 ms | 0.04 to 0.05 ms |
+| Median, from older files | 0.22 to 0.40 ms | 0.23 to 0.25 ms | 0.26 to 0.27 ms |
+| Mean, from older files | 0.24 to 0.27 ms | 0.25 to 0.28 ms | 7.6 to 8.2 ms |
+
+A limited disk answers about 12 reads at once and then waits a tenth of a second. The median misses those waits. No real hard disk has been tried, and neither has macOS.
 
 ### Reliability
 
@@ -454,14 +462,15 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
          * for the tables only
          no peer gets more than one full copy or more than its room
 
- order   1. peers given a full copy    drawn by the weights in section 15
+ order   1. peers given a full copy    drawn by the weights in section 15 *
          2. peers given less           drawn by their share
          3. peers given nothing        drawn by the weights in section 15
 ```
 
 - **Table speed was measured on 25 December 2026.** Eight cores were no faster than four for one question. Within a step, tables go to peers by that speed.
 - **The connection only shares between equals.** It changes neither the most a peer can get nor the order of the steps. With 1.5 for direct and 1 for relayed, instead of 1.25, tables moved to slow disks that happened to be direct.
-- **A slow disk counts an eighth twice:** when a step divides its room for tables, and when the tables are shared out. Its room goes to the archive instead. With ten equal peers, one of them on a slow disk, that peer holds under 2% of the tables and one of the three archive copies of everything. Reliability still comes first: an always-on computer with a slow disk comes before a laptop with a fast one. Where every peer of a step has a slow disk, nothing changes.
+- **Among full copies the same pull decides only the order.** With three peers or fewer everyone may hold everything, and the first in the order answers. There a peer on a slow disk counts an eighth for the tables too. In a family of three it then answers first for 1 site in 17 instead of 1 in 3. It keeps the same data, and the archive order ignores the disk.
+- **A slow disk counts an eighth twice when tables are shared:** when a step divides its room for tables, and when the tables are shared out. Its room goes to the archive instead. With ten equal peers, one of them on a slow disk, that peer holds under 2% of the tables and one of the three archive copies of everything. Reliability still comes first: an always-on computer with a slow disk comes before a laptop with a fast one. Where every peer of a step has a slow disk, nothing changes.
 - **Tables and archive share a disk.** Within each step the tables get no more than makes four fifths of that step’s disks, so there is room for the archive too.
 - **The table limit rises only when it has to.** If all the steps together can’t take the tables, the limit goes up by 10% at a time, by the same factor for everyone.
 - **An equal newcomer takes its fair share,** about 9% when an eleventh joins ten. That spreads the risk and the work of answering.
@@ -990,7 +999,7 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 | Fetch / Fetcher | CPU and memory offered, among complete peers. Peers known to be in a data centre come after the others that can fetch | Nothing |
 | Dispatch / Dispatcher | CPU and memory offered, twice that at reliability step 3, among complete peers | Crawls, checkpoints and end notes |
 | Archive / Archiver | Its share in the plan. Among peers with a full copy, or with none: storage left after counting tables, at least one for a positive offer | Captures in chunks |
-| Index / Indexer | Its share in the plan. Among peers with a full copy, or with none: its table speed, which is 128 GiB per core for up to 4 cores, 64 GiB per GiB of memory or four fifths of the storage offered, whichever is least | All tables, including `dom` |
+| Index / Indexer | Its share in the plan. Among peers with a full copy, or with none: its table speed, which is 128 GiB per core for up to 4 cores, 64 GiB per GiB of memory or four fifths of the storage offered, whichever is least. Among full copies a slow disk counts an eighth | All tables, including `dom` |
 
 ```
  Fetchers ── captures ─────────────▶ Archive 1 ──▶ Archive 2 ──▶ Archive 3

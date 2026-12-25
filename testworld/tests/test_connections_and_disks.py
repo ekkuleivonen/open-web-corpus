@@ -27,7 +27,14 @@ class ConnectionsAndDisks(RankedWorld):
     def begin(self, facts):
         self.ids = self.prepare(3, stay_up=40)
         self.settings = self.world.test_settings | {'uptime_days': [24] * 30}
+        offer = {'cpu_millicores': 20, 'memory_bytes': 2 << 30, 'disk_bytes': 8 << 30}
+        for peer in self.ids:
+            self.world.replace_file(peer, f'{self.root}/contribution.json', json.dumps(offer))
         for peer, fact in zip(self.ids, facts):
+            if not fact:
+                run('docker', 'exec', self.world.container(peer), 'sh', '-c',
+                    f'mkdir -p {self.root}/archive/20000 && cd {self.root}/archive/20000 && '
+                    'head -c 1100M /dev/urandom > .old && touch -d "2 days ago" .old')
             self.start(peer, **fact)
         self.asker = next(iter(self.ids))
         self.board(self.ids)

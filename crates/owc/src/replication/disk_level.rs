@@ -1,11 +1,11 @@
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
@@ -14,8 +14,7 @@ use super::{Replication, disk};
 
 const FILE: &str = "disk-level.json";
 const BLOCK: usize = 4096;
-const CHUNK: usize = 1 << 20;
-const TEST_FILE: usize = 32 << 20;
+const ENOUGH: u64 = (1 << 30) / BLOCK as u64;
 const READS: usize = 64;
 const LONGEST: Duration = Duration::from_millis(400);
 const ROUNDS: usize = 5;
@@ -24,6 +23,7 @@ const DAYS_BETWEEN: u64 = 30;
 const AGREEING_DAYS: u8 = 3;
 const SETTLING: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
+const DAY: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub(super) struct DiskLevel {
@@ -80,49 +80,75 @@ fn skip_the_cache(file: &File) -> io::Result<()> {
     )?)
 }
 
-fn aligned(bytes: &mut [u8]) -> &mut [u8] {
-    let start = bytes.as_ptr().align_offset(BLOCK);
-    let length = bytes.len() - BLOCK;
-    &mut bytes[start..][..length]
+#[derive(Default)]
+struct OldFiles {
+    blocks: u64,
+    starts: Vec<(u64, PathBuf)>,
 }
 
-fn test_file(dir: &Path) -> io::Result<File> {
-    let mut file = tempfile::tempfile_in(dir)?;
-    skip_the_cache(&file)?;
-    let mut bytes = vec![0; CHUNK + BLOCK];
-    let chunk = aligned(&mut bytes);
-    for _ in 0..TEST_FILE / CHUNK {
-        rand::rng().fill(chunk);
-        file.write_all(chunk)?;
+impl OldFiles {
+    fn find(dir: &Path) -> Self {
+        let mut found = Self::default();
+        let mut folders = ["archive", "index", "parts"]
+            .map(|name| dir.join(name))
+            .to_vec();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let Ok(meta) = entry.metadata() else { continue };
+                let age = meta.modified().ok().and_then(|at| at.elapsed().ok());
+                if meta.is_dir() {
+                    folders.push(entry.path());
+                } else if meta.is_file() && age >= Some(DAY) {
+                    found.starts.push((found.blocks, entry.path()));
+                    found.blocks += meta.len() / BLOCK as u64;
+                }
+            }
+        }
+        found
     }
-    Ok(file)
-}
 
-fn median_read(file: &File) -> io::Result<Duration> {
-    let mut bytes = [0; 2 * BLOCK];
-    let block = aligned(&mut bytes);
-    let mut times = Vec::new();
-    let started = Instant::now();
-    while times.len() < READS && (times.is_empty() || started.elapsed() < LONGEST) {
-        let place = rand::rng().random_range(0..TEST_FILE / BLOCK) * BLOCK;
-        let asked = Instant::now();
-        file.read_exact_at(block, place as u64)?;
-        times.push(asked.elapsed());
+    fn place(&self, block: u64) -> (&Path, u64) {
+        let next = self.starts.partition_point(|&(start, _)| start <= block);
+        let (start, path) = &self.starts[next - 1];
+        (path, (block - start) * BLOCK as u64)
     }
-    times.sort_unstable();
-    Ok(times[times.len() / 2])
+
+    fn mean_read(&self) -> Result<Duration> {
+        let mut bytes = [0; 2 * BLOCK];
+        let aligned = bytes.as_ptr().align_offset(BLOCK);
+        let block = &mut bytes[aligned..][..BLOCK];
+        let (mut total, mut reads) = (Duration::ZERO, 0);
+        let started = Instant::now();
+        for _ in 0..READS {
+            let (path, at) = self.place(rand::rng().random_range(0..self.blocks));
+            let file = match File::open(path) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                file => file?,
+            };
+            skip_the_cache(&file)?;
+            let asked = Instant::now();
+            file.read_exact_at(block, at)?;
+            total += asked.elapsed();
+            reads += 1;
+            if started.elapsed() >= LONGEST {
+                break;
+            }
+        }
+        total
+            .checked_div(reads)
+            .context("the files to read are gone")
+    }
 }
 
-async fn measure(dir: &Path) -> Result<Duration> {
-    let dir = dir.to_owned();
-    let file = Arc::new(spawn_blocking(move || test_file(&dir)).await??);
+async fn measure(files: OldFiles) -> Result<Duration> {
+    let files = Arc::new(files);
     let mut lowest = Duration::MAX;
     for round in 0..ROUNDS {
         if round > 0 {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        let file = file.clone();
-        lowest = lowest.min(spawn_blocking(move || median_read(&file)).await??);
+        let files = files.clone();
+        lowest = lowest.min(spawn_blocking(move || files.mean_read()).await??);
     }
     Ok(lowest)
 }
@@ -152,11 +178,13 @@ impl Replication {
         if !self.disk_level.lock().unwrap().due(file_system, day) {
             return Ok(());
         }
-        let Ok(_room) = disk::Reservation::new(&self.used, &self.settings, TEST_FILE as u64) else {
+        let dir = self.dir.clone();
+        let files = spawn_blocking(move || OldFiles::find(&dir)).await?;
+        if files.blocks < ENOUGH {
             return Ok(());
-        };
-        let median = measure(&self.dir).await;
-        let slow = median.as_ref().ok().map(|&median| median >= FAST);
+        }
+        let mean = measure(files).await;
+        let slow = mean.as_ref().ok().map(|&mean| mean >= FAST);
         let level = {
             let mut level = self.disk_level.lock().unwrap();
             level.add(file_system, day, slow);
@@ -164,7 +192,7 @@ impl Replication {
         };
         let path = self.dir.join(FILE);
         spawn_blocking(move || disk::save(&path, &level)).await??;
-        tracing::info!(median = ?median?, slow = level.slow, "tested the disk");
+        tracing::info!(mean = ?mean?, slow = level.slow, "tested the disk");
         Ok(())
     }
 }
@@ -235,20 +263,36 @@ mod tests {
     }
 
     #[test]
-    fn a_test_reads_its_own_file_and_leaves_none_behind() {
+    fn a_test_reads_every_part_of_the_data_older_than_a_day_and_no_other() {
         let dir = tempfile::tempdir_in(".").unwrap();
-        let file = test_file(dir.path()).unwrap();
-        assert_eq!(file.metadata().unwrap().len(), TEST_FILE as u64);
-        assert!(median_read(&file).unwrap() > Duration::ZERO);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-        assert!(test_file(&dir.path().join("missing")).is_err());
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "measures the disk of this computer"]
-    async fn measure_this_disk() {
-        for _ in 0..3 {
-            println!("{:?}", measure(Path::new(".")).await.unwrap());
+        let write = |name: &str, blocks: usize, extra: usize, hours: u32| {
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, vec![1; blocks * BLOCK + extra]).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - hours * HOUR).unwrap();
+            path
+        };
+        let old = [
+            write("archive/20000/a.warc.gz", 3, 100, 25),
+            write("index/parsed/-a.test/b", 1, 0, 25),
+            write("parts/-a.test/c", 2, 0, 700),
+        ];
+        write("parts/-a.test/small", 0, 100, 700);
+        write("parts/-a.test/new", 9, 0, 23);
+        write("peer.key", 9, 0, 700);
+        let files = OldFiles::find(dir.path());
+        assert_eq!(files.blocks, 6);
+        let mut places: Vec<_> = (0..6).map(|block| files.place(block)).collect();
+        places.sort_unstable();
+        let expected = [(0, 0), (0, 4096), (0, 8192), (1, 0), (2, 0), (2, 4096)];
+        assert_eq!(places, expected.map(|(file, at)| (old[file].as_path(), at)));
+        assert!(files.mean_read().unwrap() > Duration::ZERO);
+        std::fs::remove_file(&old[0]).unwrap();
+        assert!(files.mean_read().is_ok(), "one file is gone");
+        for path in &old[1..] {
+            std::fs::remove_file(path).unwrap();
         }
+        assert!(files.mean_read().is_err());
     }
 }
