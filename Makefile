@@ -39,7 +39,7 @@ slow-test: browser
 
 simulate:
 	cargo build --release -p owc-ranking
-	$(PYTHON) -m scripts.simulate $(if $(PEERS),--peers $(PEERS)) $(if $(SITES),--sites $(SITES)) $(if $(FILL),--fill)
+	$(PYTHON) -m scripts.simulate $(if $(PEERS),--peers $(PEERS)) $(if $(SITES),--sites $(SITES))
 
 fingerprint-test:
 	cargo test -p owc-parse --test fingerprints --test limits

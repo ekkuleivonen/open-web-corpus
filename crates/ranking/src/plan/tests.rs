@@ -246,3 +246,40 @@ fn one_copy_is_counted_while_copies_are_still_being_made() {
     assert_eq!(size(&copies_missing), 50);
     assert_eq!(size(&[(u64::MAX, Some(u64::MAX)); 2]), u64::MAX);
 }
+
+#[test]
+fn a_quiet_network_moves_nothing_for_sixty_days() {
+    let mut random = 0u64;
+    let mut wobble = |bytes: u64| {
+        random = random
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        bytes / 100 * (98 + (random >> 33) % 5)
+    };
+    let ids: Vec<_> = (0..60).map(|i| format!("peer-{i:02}")).collect();
+    for copy in [40, 700, 4000, 30_000].map(|gib| gib * GIB) {
+        let mut offers: Vec<_> = (0..60)
+            .map(|i| {
+                let kind = if i < 6 { 0 } else { 1 + i % 2 };
+                let (disk, step) = [(2000, 3), (300, 2), (120, 1)][kind];
+                peer(ids[i].clone().leak(), disk, 4 + i as u64 % 5, 16, step)
+            })
+            .collect();
+        for offer in &mut offers {
+            offer.total_step = None;
+        }
+        let mut before = Vec::new();
+        for renewal in 0..240 {
+            for i in 0..offers.len() {
+                let reports: Vec<_> = (0..60)
+                    .map(|_| (wobble(copy / 20), Some(wobble(copy / 300))))
+                    .collect();
+                let seen = one_copy(reports.into_iter());
+                offers[i].total_step = Some(next_total_step(offers[i].total_step, seen));
+            }
+            let weights = Plan::new(&offers).weights;
+            assert!(renewal == 0 || weights == before, "{copy} {renewal}");
+            before = weights;
+        }
+    }
+}
