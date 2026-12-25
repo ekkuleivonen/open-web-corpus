@@ -16,10 +16,10 @@ import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import {
   CorpusTelemetry,
   HOSTS_OVERVIEW_SQL,
-  StartPageMark,
   buildBrowseCorpusChips,
   useStartPageCorpus,
 } from "@/components/start-page-corpus";
+import { StartPageMark } from "@/components/start-page-mark";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { type Scope } from "@/lib/control";

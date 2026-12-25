@@ -137,3 +137,17 @@ test("the status bar shows pages on the move and views that were skipped", () =>
   const html = renderToStaticMarkup(React.createElement(statusBarMod.StatusBar)).replace(/<[^>]*>/g, " ");
   assert.match(html, /2 of 5.*shared_view/);
 });
+
+test("the tiles behind the logo keep moving and are never all dark or all lit", () => {
+  const { light, columns, rows } = loader({})("@/components/start-page-mark");
+  const at = (seconds) => Array.from({ length: columns * rows }, (_, i) => light(i % columns, Math.floor(i / columns), seconds));
+  const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+  for (let seconds = 0; seconds < 600; seconds++) {
+    const now = at(seconds);
+    assert.ok(now.every((value) => value >= 0 && value <= 1));
+    const lit = average(now);
+    assert.ok(lit > 0.1 && lit < 0.9, `${lit} at ${seconds} s`);
+    const moved = average(at(seconds + 1).map((value, i) => Math.abs(value - now[i])));
+    assert.ok(moved > 0.1, `${moved} at ${seconds} s`);
+  }
+});
