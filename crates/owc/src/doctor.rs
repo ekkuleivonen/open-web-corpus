@@ -88,19 +88,26 @@ pub(crate) async fn examine(
 }
 
 fn captures(store: &CrawlStore, problems: &mut Vec<Problem>) -> u64 {
-    let checks = match store.with_store(|store| store.segment_checks()) {
-        Ok(checks) => checks,
-        Err(error) => {
-            problems.push(Problem {
-                what: "signed captures".into(),
-                detail: error.to_string(),
-                next: crate::replication::health::KEEP.into(),
-            });
-            return 0;
-        }
-    };
     let mut count = 0;
-    for check in checks {
+    for segment in store.with_store(|s| s.segments()) {
+        let check = store.with_store(|s| {
+            if s.paused(&segment.site).is_some() {
+                return Ok(None);
+            }
+            s.segment_check(&segment)
+        });
+        let check = match check {
+            Ok(Some(check)) => check,
+            Ok(None) => continue,
+            Err(error) => {
+                problems.push(Problem {
+                    what: format!("captures of {segment}"),
+                    detail: error.to_string(),
+                    next: crate::replication::health::KEEP.into(),
+                });
+                continue;
+            }
+        };
         let result = check.run().or_else(|_| {
             match store.with_store(|store| store.segment_check(check.segment()))? {
                 Some(again) => again.run(),

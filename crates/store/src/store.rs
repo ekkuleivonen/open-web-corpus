@@ -649,16 +649,29 @@ impl Store {
     }
 
     pub fn damaged_files(&self) -> Vec<(String, String)> {
-        self.broken_rows
+        let mut warnings: Vec<_> = self
+            .broken_rows
             .iter()
-            .filter_map(|(segment, reason)| Some((segment.site.clone(), reason.clone()?)))
-            .chain(
-                self.damage
-                    .files()
-                    .into_iter()
-                    .map(|(site, path)| (site, path.display().to_string())),
-            )
-            .collect()
+            .filter_map(|(segment, reason)| {
+                Some((
+                    segment.site.clone(),
+                    format!(
+                        "{}. Restore the file and restart the peer.",
+                        reason.as_deref()?
+                    ),
+                ))
+            })
+            .collect();
+        for (site, path) in self.damage.files() {
+            let path = path.display().to_string();
+            if !warnings
+                .iter()
+                .any(|(name, detail)| name == &site && detail.contains(&path))
+            {
+                warnings.push((site, path));
+            }
+        }
+        warnings
     }
 
     pub fn damaged(&self, site: &str) -> bool {

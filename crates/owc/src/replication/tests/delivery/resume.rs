@@ -1749,6 +1749,26 @@ async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save
     damaged[at] ^= 1;
     fs::write(&file, &damaged)?;
     let store = peer.attach()?;
+    assert!(
+        store
+            .with_store(|s| s.captures(&Segment::from_key(SITE)))
+            .is_err()
+    );
+    let warnings = store.with_store(|s| s.damaged_files());
+    let report = peer.doctor().await?;
+    let path = file.to_str().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].1.contains(path) && warnings[0].1.contains("restart"));
+    assert_eq!(
+        report
+            .problems
+            .iter()
+            .filter(|p| p.detail.contains(path))
+            .count(),
+        1,
+        "{:?}",
+        report.problems
+    );
     let _other = other.attach()?;
     peer.service.enable_crawling(Arc::new(server.fetcher()));
     peer.service.keep.refresh(offers(&[peer.id()]));
