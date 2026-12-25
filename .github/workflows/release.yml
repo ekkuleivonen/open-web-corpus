@@ -108,8 +108,9 @@ jobs:
           mkdir -p dist-release stage desktop/src-tauri/binaries
           cp "target/${{ matrix.target }}/release/owc" stage/owc
           cp LICENSE stage/LICENSE
+          cp crates/owc/data-centres/NOTICES.md stage/NOTICES.md
           chmod 755 stage/owc
-          tar -czf "dist-release/owc-${{ matrix.target }}.tar.gz" -C stage owc LICENSE
+          tar -czf "dist-release/owc-${{ matrix.target }}.tar.gz" -C stage owc LICENSE NOTICES.md
           cp stage/owc "desktop/src-tauri/binaries/owc-${{ matrix.target }}"
       - env:
           CARGO_PROFILE_RELEASE_LTO: thin
@@ -135,14 +136,16 @@ jobs:
             done
             cp -pR "$app_bundle" "stage-desktop/Open Web Corpus.app"
             cp LICENSE stage-desktop/LICENSE
-            COPYFILE_DISABLE=1 tar -czf "dist-release/open-web-corpus-desktop-${{ matrix.target }}.tar.gz" -C stage-desktop "Open Web Corpus.app" LICENSE
+            cp crates/owc/data-centres/NOTICES.md stage-desktop/NOTICES.md
+            COPYFILE_DISABLE=1 tar -czf "dist-release/open-web-corpus-desktop-${{ matrix.target }}.tar.gz" -C stage-desktop "Open Web Corpus.app" LICENSE NOTICES.md
           else
             cp "desktop/src-tauri/target/${{ matrix.target }}/release/owc-desktop" stage-desktop/owc-desktop
             cp stage/owc stage-desktop/owc
             cp desktop/src-tauri/icons/128x128.png stage-desktop/open-web-corpus.png
             cp LICENSE stage-desktop/LICENSE
+            cp crates/owc/data-centres/NOTICES.md stage-desktop/NOTICES.md
             chmod 755 stage-desktop/owc-desktop stage-desktop/owc
-            tar -czf "dist-release/open-web-corpus-desktop-${{ matrix.target }}.tar.gz" -C stage-desktop owc-desktop owc open-web-corpus.png LICENSE
+            tar -czf "dist-release/open-web-corpus-desktop-${{ matrix.target }}.tar.gz" -C stage-desktop owc-desktop owc open-web-corpus.png LICENSE NOTICES.md
           fi
       - run: |
           check() {

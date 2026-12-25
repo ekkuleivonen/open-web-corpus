@@ -1,0 +1,13 @@
+{
+  "release": "v2026.12.20",
+  "sha256": "cbc4bae88b26318584a6bba1495091f6a97fa45d9b5e8f25969b8fd630ecd02b",
+  "licences": {
+    "routeviews": "0887cbd21eab3dce8a4765ca0a11c862827091d062d4a40eec9378ffc1f2c2a9",
+    "ipverse-as-metadata": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+    "ipverse-as-ip-blocks": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499",
+    "x4bnet-lists_vpn": "8ddb0a9ea44366c5b827782fa00a205037772e2297f33a5ec64a3695d0e36eb6",
+    "brianhama-bad-asn-list": "67690d0688b2b17b2fb74446e0bf58132a389b2e543d9ba0c4c44a60fedd4e67",
+    "wikidata-p3797": "a6c536658d81a4e11e73451e4ff309169a09a319a6a54993bc1cd306d8c2002f",
+    "openasn-overrides": null
+  }
+}

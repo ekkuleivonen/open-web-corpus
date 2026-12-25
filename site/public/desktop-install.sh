@@ -193,9 +193,11 @@ install_linux() {
   cp "${tmp}/owc-desktop" "${staged}/owc-desktop"
   cp "${tmp}/owc" "${staged}/owc"
   chmod 755 "${staged}/owc-desktop" "${staged}/owc"
-  if [ -f "${tmp}/LICENSE" ]; then
-    cp "${tmp}/LICENSE" "${staged}/LICENSE"
-  fi
+  for notice in LICENSE NOTICES.md; do
+    if [ -f "${tmp}/${notice}" ]; then
+      cp "${tmp}/${notice}" "${staged}/${notice}"
+    fi
+  done
   stop_peer "${staged}/owc"
   if [ -e "$desktop_dir" ]; then
     mv "$desktop_dir" "$backup"
