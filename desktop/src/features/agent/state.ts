@@ -765,37 +765,6 @@ export function enqueueAgentCrawlWakeup(
   };
 }
 
-export function startAgentCrawlWakeupTurn(
-  tab: AgentTab,
-  crawlKey: string,
-  summary: string,
-  startingSession: boolean,
-  now = Date.now(),
-): AgentTab {
-  const seq = tab.nextItemSeq;
-  const wakeupItem: AgentCrawlWakeupItem = {
-    id: `agent-wakeup-${tab.id}-${seq}`,
-    kind: "crawl-wakeup",
-    crawlKey,
-    summary,
-    startedAt: now,
-    endedAt: null,
-  };
-  return {
-    ...tab,
-    fromStartPage: false,
-    sessionStatus: startingSession ? "starting" : "streaming",
-    statusMessage: startingSession ? "Starting AI harness…" : null,
-    items: [...expirePendingApprovals(finishStreamingAssistant(tab.items)), wakeupItem],
-    lastSubmittedDraft: null,
-    bannerError: null,
-    activeTurnStartedAt: now,
-    turnHadOutput: false,
-    lastTurnOutcome: null,
-    nextItemSeq: seq + 1,
-  };
-}
-
 export function startQueuedAgentTurn(
   tab: AgentTab,
   queueId: string,

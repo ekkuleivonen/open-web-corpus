@@ -1158,27 +1158,13 @@ export function ResearchProvider({
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     if (!existingSessionId) return;
 
-    const wakeupContext = buildCrawlWakeupContext(crawlKey, status, leftList);
-
-    if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
-      dispatch({
-        type: "agent-enqueue-crawl-wakeup",
-        id: researchId,
-        crawlKey,
-        summary,
-        context: wakeupContext,
-      });
-      return;
-    }
-
     dispatch({
-      type: "agent-start-crawl-wakeup",
+      type: "agent-enqueue-crawl-wakeup",
       id: researchId,
       crawlKey,
       summary,
-      startingSession: false,
+      context: buildCrawlWakeupContext(crawlKey, status, leftList),
     });
-    void deliverAgentPrompt(researchId, "", [wakeupContext], existingSessionId, found.agent.harnessId ?? null);
   }
 
   function focusOmnibox() {

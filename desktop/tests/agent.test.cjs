@@ -2354,6 +2354,39 @@ async function waitingAgent(t, initial) {
   return { ui, emit, accepted, update, prompts: ui.mockAgent.calls.prompt };
 }
 
+test("two crawls settling together each wake the Agent for one turn", async (t) => {
+  const { ui, emit, accepted, prompts } = await waitingAgent(t, makeCrawlStatus());
+  await emit({
+    ...accepted,
+    id: "other",
+    outputText: JSON.stringify({ state: "accepted", crawl: "other.test/second" }),
+  });
+  const done = { type: "turnDone", stopReason: "end_turn" };
+  const { sessionId, tabId } = ui.mockAgent.calls.startSession[0];
+  await act(async () => {
+    ui.queryClient.setQueriesData(
+      { queryKey: ["agent-crawl-status"] },
+      makeCrawlStatus({ state: "finished", ready_captures: 12 }),
+    );
+    ui.mockAgent.emit({ sessionId, tabId, event: done });
+  });
+  await flush();
+  const agent = () => ui.getResearch().active.agent;
+  const turns = () => agent().items.filter((item) => item.kind === "crawl-wakeup");
+  assert.equal(prompts.length, 2);
+  assert.equal(agent().queuedPrompts.length, 1);
+  assert.equal(turns().length, 1);
+  assert.ok(turns()[0].endedAt === null);
+  await emit(done);
+  assert.equal(prompts.length, 3);
+  assert.equal(agent().queuedPrompts.length, 0);
+  assert.deepEqual(turns().map((item) => item.crawlKey).sort(), ["books.toscrape.com/k9f2a1", "other.test/second"]);
+  assert.ok(turns()[0].endedAt !== null && turns()[1].endedAt === null);
+  await emit(done);
+  assert.ok(turns().every((item) => item.endedAt !== null));
+  assert.equal(prompts.length, 3);
+});
+
 test("a crawl leaving the list wakes the Agent with its last counts but a lost connection does not", async (t) => {
   const { emit, update, prompts, ui } = await waitingAgent(t, makeCrawlStatus());
   await emit({ type: "turnDone", stopReason: "end_turn" });
