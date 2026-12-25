@@ -46,6 +46,13 @@ impl Replication {
 }
 
 async fn peer(dir: &std::path::Path, network: Network) -> Arc<Discovery> {
+    let peer = unchecked_peer(dir, network).await;
+    peer.replication.clock.lock().unwrap().checked(0);
+    peer.replication.expire_reports();
+    peer
+}
+
+async fn unchecked_peer(dir: &std::path::Path, network: Network) -> Arc<Discovery> {
     let builder = Endpoint::builder(presets::Minimal)
         .clear_ip_transports()
         .bind_addr("127.0.0.1:0")
@@ -1179,6 +1186,31 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
         panic!()
     };
     assert_eq!(batch[0].published, at - 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_clock_cannot_expire_or_overwrite_the_saved_board() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let first = peer(dir.path(), Network::new(None).unwrap()).await;
+    let invite = first.invite();
+    let fleet = FleetSecret::load(dir.path())?;
+    let key = SecretKey::generate();
+    let saved = make(&key, &fleet, now() - FRESH, Contribution::default());
+    first.replication.fleets.admit(key.public(), saved.author)?;
+    first.shutdown().await;
+    let path = dir.path().join(BOARD);
+    disk::save(&path, &[saved])?;
+    let bytes = std::fs::read(&path)?;
+    let second = unchecked_peer(dir.path(), Network::join(&invite).unwrap().network).await;
+    assert_eq!(second.replication.board_peers(), 1);
+    second.replication.post_for_test();
+    second.replication.save_board(true);
+    assert_eq!(std::fs::read(&path)?, bytes);
+    second.replication.clock.lock().unwrap().checked(0);
+    second.replication.expire_reports();
+    assert_eq!(second.replication.board_peers(), 1);
+    assert!(second.replication.own_peer_report().is_some());
     Ok(())
 }
 

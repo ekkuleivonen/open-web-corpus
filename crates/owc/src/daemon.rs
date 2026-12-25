@@ -301,7 +301,6 @@ where
                     && (check.clock_problem.is_none() || check.page.is_some())
             })
             .await;
-        discovery.replication.load_board();
         discovery.reporting().await
     });
     let mut sealing = Box::pin(seal_when_due(

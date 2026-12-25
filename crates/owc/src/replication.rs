@@ -174,7 +174,7 @@ impl Replication {
             + disk::stored(dir, network.network_id())?
             + segments.values().sum::<u64>();
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
-        Ok(Self {
+        let replication = Self {
             crawls,
             fleet_views,
             dir: dir.to_owned(),
@@ -234,7 +234,9 @@ impl Replication {
             lookups: Mutex::default(),
             #[cfg(test)]
             traffic: Mutex::default(),
-        })
+        };
+        replication.load_board();
+        Ok(replication)
     }
 
     pub(crate) fn contribution_from(

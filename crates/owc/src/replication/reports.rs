@@ -263,7 +263,6 @@ pub(super) struct Reports {
     last_match: Option<(EndpointId, u64, blake3::Hash)>,
     repair_from: BTreeMap<EndpointId, blake3::Hash>,
     board_digest_only: BTreeMap<EndpointId, Instant>,
-    loaded: bool,
     save_due: bool,
     revised: bool,
     connection_known: bool,
@@ -353,7 +352,7 @@ impl Replication {
         self.report_now().as_secs()
     }
 
-    pub(crate) fn load_board(&self) {
+    pub(super) fn load_board(&self) {
         let path = self.dir.join(BOARD);
         let read = || -> Result<Vec<Signed>> {
             if let Ok(meta) = path.metadata() {
@@ -368,11 +367,12 @@ impl Replication {
         };
         match read() {
             Ok(saved) => {
-                let at = self.report_time();
                 let network = self.fleets.own.binding.network_id;
-                let verified = saved
-                    .into_iter()
-                    .filter(|report| report.verify(network, at, self.stay_up()).is_ok());
+                let verified = saved.into_iter().filter(|report| {
+                    report
+                        .verify(network, report.published, self.stay_up())
+                        .is_ok()
+                });
                 let mut reports = self.peer_reports.lock().unwrap();
                 self.merge_reports(&mut reports, verified);
                 reports.save_due = false;
@@ -389,13 +389,15 @@ impl Replication {
                 }
             }
         }
-        self.peer_reports.lock().unwrap().loaded = true;
     }
 
     pub(crate) fn save_board(&self, stopping: bool) {
+        if !self.time_confirmed() {
+            return;
+        }
         let board = {
-            let mut reports = self.peer_reports.lock().unwrap();
-            if !reports.loaded || (!std::mem::take(&mut reports.save_due) && !stopping) {
+            let mut reports = self.current_reports(self.report_time());
+            if !std::mem::take(&mut reports.save_due) && !stopping {
                 return;
             }
             reports.latest.values().cloned().collect::<Vec<_>>()
@@ -407,8 +409,10 @@ impl Replication {
     }
 
     fn retain_reports(&self, reports: &mut Reports, at: u64) {
+        let confirmed = self.time_confirmed();
         reports.latest.retain(|_, report| {
-            report.fresh(at, self.stay_up()) && self.fleets.accepts_report(&report.author)
+            (!confirmed || report.fresh(at, self.stay_up()))
+                && self.fleets.accepts_report(&report.author)
         });
     }
 
