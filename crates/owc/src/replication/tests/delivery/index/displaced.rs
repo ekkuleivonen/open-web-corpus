@@ -306,7 +306,14 @@ impl Change {
         let run = start(&self.nodes[0].peer, PER_SITE).await?;
         let status = run.status.clone();
         assert_eq!(collect(run).await?.0, self.expected(), "{status}");
-        let settling = status.indexer_warning().is_some();
+        let owc_control::QueryStatus::Holders {
+            answered, expected, ..
+        } = status
+        else {
+            unreachable!()
+        };
+        let settling = status.indexer_warning().is_some() || answered < expected;
+        assert!(Self::missing(&status).is_empty(), "{status}");
         assert!(status.is_complete() || settling, "{status}");
         Ok(())
     }
@@ -422,6 +429,11 @@ async fn a_reader_that_lost_its_tables_is_replaced_even_if_it_usually_answers_or
     let usual = change.nodes[0].peer.service.keep.indexers(site)[0];
     let n = (6..9).find(|&n| change.nodes[n].id() == usual).unwrap();
     change.build(n..n + 1, &change.sites[..2]);
+    until(|| {
+        let board = change.nodes[0].peer.service.keep.board();
+        change.held(n, &change.sites[..2]) == 2 && board.peers_for_everything().0.contains(&usual)
+    })
+    .await?;
     until(|| (3..6).all(|by| change.confirmed(by, n, site))).await?;
     change.building.lock().unwrap().clear();
     let store = &change.nodes[n].store;
