@@ -415,18 +415,21 @@ impl Replication {
         site: &str,
         name: &str,
         accepts: impl Fn(&Crawl) -> bool,
-    ) -> Option<(Crawl, Activity)> {
+    ) -> Result<Option<(Crawl, Activity)>> {
         let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let mut newest: Option<(Crawl, Activity)> = None;
+        let mut missing = 0;
         for id in order {
-            let Ok(Some((state, activity))) = self.fetch_dispatch(id, site, name).await else {
-                continue;
+            let (state, activity) = match self.fetch_dispatch(id, site, name).await {
+                Ok(Some(pair)) if accepts(&pair.0) => pair,
+                Ok(None) => {
+                    missing += 1;
+                    continue;
+                }
+                _ => continue,
             };
-            if !accepts(&state) {
-                continue;
-            }
             if state.end.is_some() || matches!(activity, Activity::Collecting) {
-                return Some((state, activity));
+                return Ok(Some((state, activity)));
             }
             if newest.as_ref().is_none_or(|(old, previous)| {
                 state.priority(&ranks) > old.priority(&ranks)
@@ -437,7 +440,12 @@ impl Replication {
                 newest = Some((state, activity));
             }
         }
-        newest
+        ensure!(
+            newest.is_some()
+                || (missing > 0 && missing == ranks.len() && self.keep.dispatchers(site) == ranks),
+            owc_crawl::Waiting::Dispatcher
+        );
+        Ok(newest)
     }
 
     async fn fetch_dispatch(

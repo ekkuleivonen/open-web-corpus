@@ -1448,6 +1448,23 @@ async fn the_second_dispatcher_hands_back_a_new_crawl_when_the_noted_first_answe
     }
 }
 
+async fn memory_wait(
+    rx: &mut tokio::sync::mpsc::Receiver<owc_crawl::Update>,
+    site: &str,
+) -> Result<(String, String)> {
+    let key = format!("{site}/{}", saved_name(rx, site).await?);
+    while let Some(update) = rx.recv().await {
+        if let owc_crawl::Update::Waiting(reason) = update {
+            assert_eq!(
+                reason.to_string(),
+                "waiting for memory (1152 MiB needed, 512 MiB available to fetch)"
+            );
+            return Ok((key, reason.to_string()));
+        }
+    }
+    anyhow::bail!("no memory wait")
+}
+
 #[tokio::test]
 async fn the_dispatcher_reports_a_memory_shortage_until_it_can_fetch() -> Result<()> {
     let net = Network::new(None).unwrap();
@@ -1475,18 +1492,17 @@ async fn the_dispatcher_reports_a_memory_shortage_until_it_can_fetch() -> Result
     let request = request(&server)?;
     let work = async {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-        let error = starter.service.register(&request, tx).await.unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "waiting for memory (1152 MiB needed, 512 MiB available to fetch)"
-        );
-        let key = format!("{SITE}/{}", saved_name(&mut rx, SITE).await?);
-        let expected = Some(error.to_string());
+        let mut run = Box::pin(starter.service.register(&request, tx));
+        let (key, reason) = tokio::select! {
+            r = &mut run => panic!("early end {r:?}"),
+            r = memory_wait(&mut rx, SITE) => r?,
+        };
+        let expected = Some(reason);
         assert_eq!(starter.service.crawl_status(&key).await?.reason, expected);
         assert_eq!(starter.service.crawl_status(&key).await?.reason, expected);
         assert!(server.log().await.is_empty());
         limit(2 << 30).replace(dir)?;
-        wait(&dispatcher, SITE, key.split_once('/').unwrap().1, 2, true).await?;
+        assert_eq!(run.await?.captured, 2);
         tokio::time::sleep(Duration::from_secs(2)).await;
         let status = starter.service.crawl_status(&key).await?;
         assert!(status.reason.is_none() && !status.last_known && status.ended.is_some());
@@ -1594,14 +1610,19 @@ async fn a_redirect_reports_the_destination_dispatchers_memory_shortage() -> Res
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let work = async {
         let starter = &world.peers[0].service;
-        let error = starter.register(&request, tx).await.unwrap_err();
-        let name = saved_name(&mut rx, "status.test").await?;
-        let status = starter.crawl_status(&format!("status.test/{name}")).await?;
-        assert_eq!(
-            status.reason.as_deref(),
-            Some("waiting for memory (1152 MiB needed, 512 MiB available to fetch)"),
-            "{error:#}"
-        );
+        let mut run = Box::pin(starter.register(&request, tx));
+        let (key, reason) = tokio::select! {
+            r = &mut run => panic!("early end {r:?}"),
+            r = memory_wait(&mut rx, "status.test") => r?,
+        };
+        assert_eq!(starter.crawl_status(&key).await?.reason, Some(reason));
+        Limits {
+            memory_bytes: Some(2 << 30),
+            ..Default::default()
+        }
+        .replace(dest.dir.path())?;
+        dest.service.keep.refresh(world.board.clone());
+        assert!(run.await?.captured >= 2);
         Ok(())
     };
     tokio::select! {_=world.run(None)=>unreachable!(),r=timeout(Duration::from_secs(20),work)=>r?}
@@ -1659,15 +1680,27 @@ async fn the_starter_catches_up_after_the_observer_fills_without_delaying_collec
 
 #[tokio::test]
 async fn handover_stops_checking_when_the_command_leaves() -> Result<()> {
-    handover_wait(false).await
+    handover_wait(Handover::Closed).await
 }
 
 #[tokio::test]
 async fn handover_checks_every_few_seconds_and_passes_on_a_fetch_wait() -> Result<()> {
-    handover_wait(true).await
+    handover_wait(Handover::Waiting).await
 }
 
-async fn handover_wait(listening: bool) -> Result<()> {
+#[tokio::test]
+async fn handover_ends_when_every_dispatcher_confirms_the_crawl_is_missing() -> Result<()> {
+    handover_wait(Handover::Missing).await
+}
+
+enum Handover {
+    Closed,
+    Waiting,
+    Missing,
+}
+
+async fn handover_wait(case: Handover) -> Result<()> {
+    let listening = !matches!(case, Handover::Closed);
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -1705,6 +1738,17 @@ async fn handover_wait(listening: bool) -> Result<()> {
                 )
                 .await
                 .is_err()
+            );
+            return Ok(());
+        }
+        if matches!(case, Handover::Missing) {
+            starter.service.keep.refresh(offers(&[starter.id()]));
+            assert_eq!(
+                timeout(Duration::from_secs(5), run)
+                    .await?
+                    .unwrap_err()
+                    .to_string(),
+                "No computer has this crawl any more."
             );
             return Ok(());
         }

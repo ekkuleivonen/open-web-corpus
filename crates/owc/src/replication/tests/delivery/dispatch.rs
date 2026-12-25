@@ -1090,7 +1090,7 @@ async fn reading_progress_needs_no_space_for_a_copy() -> Result<()> {
     let (answer, _) = c
         .service
         .first_dispatch(SITE, NAME, |_| true)
-        .await
+        .await?
         .unwrap();
     assert_eq!(answer, saved);
     Ok(())

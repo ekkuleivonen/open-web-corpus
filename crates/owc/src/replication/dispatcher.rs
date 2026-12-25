@@ -269,17 +269,26 @@ impl Replication {
             crawl: crawl.clone(),
             updates: progress.clone(),
         });
-        let Some(report) = self.route_crawl(&Crawl::Start(crawl), &mut here).await? else {
-            self.crawls.disconnected(&key);
-            let _ = progress.try_send(Update::Waiting(Waiting::Dispatcher));
-            return tokio::select! {
-                biased;
-                _ = progress.closed() => anyhow::bail!("stopped watching the crawl"),
-                report = self.wait_for_report(&key, &mut here) => report,
-            };
+        let waiting = match self.route_crawl(&Crawl::Start(crawl), &mut here).await {
+            Ok(Some(report)) => {
+                self.crawls.finish(&key, &report);
+                return Ok(report);
+            }
+            Ok(None) => {
+                self.crawls.disconnected(&key);
+                let _ = progress.try_send(Update::Waiting(Waiting::Dispatcher));
+                Waiting::Dispatcher
+            }
+            Err(error) => match error.downcast_ref::<Waiting>() {
+                Some(reason @ Waiting::Memory { .. }) => *reason,
+                _ => return Err(error),
+            },
         };
-        self.crawls.finish(&key, &report);
-        Ok(report)
+        tokio::select! {
+            biased;
+            _ = progress.closed() => anyhow::bail!("stopped watching the crawl"),
+            report = self.wait_for_report(&key, &mut here, waiting) => report,
+        }
     }
 
     async fn route_crawl(
@@ -529,7 +538,13 @@ impl Replication {
         self.collect_crawl(&request, &mut progress, state).await
     }
 
-    async fn wait_for_report(&self, key: &str, progress: &mut Progress<'_>) -> Result<Report> {
+    async fn wait_for_report(
+        &self,
+        key: &str,
+        progress: &mut Progress<'_>,
+        waiting: Waiting,
+    ) -> Result<Report> {
+        let mut previous = Some(waiting);
         let (site, name) = key.split_once('/').unwrap();
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -540,30 +555,44 @@ impl Replication {
                 .first_dispatch(site, name, |state| state.crawl == starter.crawl)
                 .await;
             #[cfg(test)]
-            if state.is_none() {
+            if state.is_err() {
                 self.reached_gate.notify_one();
             }
             ensure!(
-                state.is_some() || !self.keep.dispatchers(site).is_empty(),
+                state.is_ok() || !self.keep.dispatchers(site).is_empty(),
                 "Crawl paused: no dispatcher is available. Its saved progress resumes when one returns."
             );
-            let Some((state, activity)) = state else {
-                continue;
-            };
-            if let Some(note) = &state.end {
-                let report = Report {
-                    ended: Some(note.ended),
-                    ..Tally {
-                        capped: note.capped,
-                        ..state.checkpoint.tally()
+            let reason = match state {
+                Ok(None) => anyhow::bail!("No computer has this crawl any more."),
+                Err(_) => Waiting::Dispatcher,
+                Ok(Some((state, activity))) => {
+                    if let Some(note) = &state.end {
+                        let report = Report {
+                            ended: Some(note.ended),
+                            ..Tally {
+                                capped: note.capped,
+                                ..state.checkpoint.tally()
+                            }
+                            .into()
+                        };
+                        self.record_progress(key, Some((state, activity)));
+                        return Ok(report);
                     }
-                    .into()
-                };
-                self.record_progress(key, Some((state, activity)));
-                return Ok(report);
-            }
-            if let Activity::Waiting(reason) = activity {
+                    match activity {
+                        Activity::Waiting(reason) => reason,
+                        Activity::Idle => Waiting::Dispatcher,
+                        Activity::Collecting => {
+                            previous = None;
+                            continue;
+                        }
+                    }
+                }
+            };
+            if previous != Some(reason) {
                 progress.update(Update::Waiting(reason)).await?;
+                previous = Some(reason);
+            }
+            if reason == Waiting::Fetcher {
                 return Err(reason.into());
             }
         }

@@ -446,7 +446,9 @@ impl Replication {
             .first_dispatch(site, name, |state| {
                 state.crawl == summary.crawl && (summary.ended.is_none() || state.end.is_some())
             })
-            .await;
+            .await
+            .ok()
+            .flatten();
         self.record_progress(key, state);
     }
 
