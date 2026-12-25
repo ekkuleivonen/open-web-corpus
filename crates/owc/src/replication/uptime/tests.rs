@@ -98,10 +98,9 @@ impl Computer {
 
     fn save_as_older_version(&self) {
         let path = self.dir.path().join(FILE);
-        let mut saved: serde_json::Value =
-            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        saved["version"] = "0.0.1".into();
-        fs::write(path, saved.to_string()).unwrap();
+        let mut record = Record::parse(&fs::read(&path).unwrap()).unwrap();
+        record.version = "0.0.1".into();
+        record.save(&path).unwrap();
     }
 
     fn week(&self) -> (u64, u64) {
@@ -166,11 +165,7 @@ fn a_clock_a_day_out_adds_and_removes_nothing() {
         assert_eq!(computer.week(), (4 * HOUR, 0), "locked for a wrong clock");
         computer.restart(6 * HOUR);
         computer.run(HOUR, true);
-        assert_eq!(
-            computer.week(),
-            (4 * HOUR, 0),
-            "the time is not checked yet"
-        );
+        assert_eq!(computer.uptime.info(), None, "the time is not checked yet");
         computer.check_clock();
         computer.run(60, true);
         assert_eq!(computer.week(), (5 * HOUR + 60, 6 * HOUR));
@@ -190,14 +185,12 @@ fn time_without_a_checked_clock_waits_across_restarts() {
     computer.run(2 * HOUR, true);
     computer.restart(HOUR);
     computer.run(3 * HOUR, true);
-    assert_eq!(computer.week(), (2 * HOUR, 0));
-    assert_eq!(computer.uptime.info().unwrap().waiting_seconds, 3 * HOUR);
+    assert_eq!(computer.uptime.info(), None);
     computer.restart(HOUR);
     computer.run(HOUR, true);
     computer.check_clock();
     computer.run(60, true);
     assert_eq!(computer.week(), (6 * HOUR + 60, 2 * HOUR));
-    assert_eq!(computer.uptime.info().unwrap().waiting_seconds, 0);
 }
 
 #[test]
@@ -330,7 +323,7 @@ fn time_on_stays_in_its_day_while_the_clock_is_unchecked() {
     computer.run(60, true);
     let on = |days: u64| computer.uptime.last(days * DAY, 0).on_seconds;
     assert_eq!([1, 2, 3, 4].map(on), [DAY, DAY + 60, DAY + 60, 2 * DAY]);
-    assert_eq!(computer.uptime.days_below(50), 2);
+    assert_eq!(computer.uptime.days_below(50), Some(2));
 }
 
 #[test]
@@ -358,17 +351,19 @@ fn a_record_that_cannot_be_read_is_never_replaced() {
 #[test]
 fn a_damaged_record_is_set_aside_and_starts_again() {
     let cut = |bytes: Vec<u8>| bytes[..bytes.len() / 2].to_vec();
-    let digit = |bytes: Vec<u8>| {
-        let text = String::from_utf8(bytes).unwrap();
-        assert!(text.contains("[7200]"), "{text}");
-        text.replace("[7200]", "[7800]").into_bytes()
+    let digit = |old: &'static str, new: &'static str| {
+        move |bytes: Vec<u8>| {
+            let text = String::from_utf8(bytes).unwrap();
+            assert_eq!(text.matches(old).count(), 1, "{text}");
+            text.replace(old, new).into_bytes()
+        }
     };
-    let huge = |bytes: Vec<u8>| {
-        let text = String::from_utf8(bytes).unwrap();
-        text.replace("[7200]", "[18446744073709550000]")
-            .into_bytes()
-    };
-    for damage in [&cut as &dyn Fn(Vec<u8>) -> Vec<u8>, &digit, &huge] {
+    for damage in [
+        &cut as &dyn Fn(Vec<u8>) -> Vec<u8>,
+        &digit("[7200]", "[7800]"),
+        &digit("[7200]", "[18446744073709550000]"),
+        &digit("\"until\":18000", "\"until\":18100"),
+    ] {
         let mut computer = Computer::new();
         computer.run(2 * HOUR, true);
         let path = computer.dir.path().join(FILE);
@@ -399,6 +394,8 @@ fn internet_that_comes_and_goes_all_month_keeps_the_file_readable() {
     assert!(size < 160 << 10, "{size}");
     let before = computer.uptime.info();
     computer.start();
+    computer.check_clock();
+    computer.sample(true);
     assert_eq!(computer.uptime.info(), before);
     assert_eq!(before.unwrap().last_30_days.share(), 0.5);
 }
@@ -418,7 +415,105 @@ fn stretches_of_a_few_seconds_are_joined_without_losing_time() {
     assert!(stretches < 125, "{stretches}");
 }
 
-struct Error {
+#[test]
+fn a_clock_corrected_while_running_adds_no_time_off() {
+    let mut computer = Computer::unchecked();
+    computer.ahead = -(DAY as i64);
+    computer.start();
+    computer.run(20 * 60, true);
+    computer.restart(600);
+    computer.run(60, true);
+    computer.ahead = 0;
+    computer.run(60, true);
+    computer.check_clock();
+    computer.run(60, true);
+    assert_eq!(computer.week(), (23 * 60, 600));
+    assert_eq!(computer.since(), JOINED);
+}
+
+#[test]
+fn an_old_figure_is_not_shown_while_a_gap_waits() {
+    let mut computer = Computer::new();
+    computer.run(2 * DAY, true);
+    assert_eq!(computer.uptime.days_below(50), Some(0));
+    computer.restart(WEEK);
+    computer.run(3 * HOUR, true);
+    assert_eq!(computer.uptime.info(), None);
+    assert_eq!(computer.uptime.days_below(50), None);
+    computer.check_clock();
+    computer.run(60, true);
+    assert_eq!(computer.week(), (3 * HOUR + 60, WEEK - 3 * HOUR - 60));
+}
+
+#[test]
+fn many_starts_without_a_checked_clock_stay_readable() {
+    let mut computer = Computer::new();
+    for minute in 0..MONTH / 60 {
+        computer.pass(60);
+        computer.sample(minute % 2 == 0);
+    }
+    computer.restart(HOUR);
+    for _ in 0..13_000 {
+        computer.pass(60);
+        computer.sample(true);
+        computer.pass(HOUR);
+        computer.uptime.record.waiting.push(Run {
+            gap: HOUR as i64,
+            ..Run::default()
+        });
+        computer.uptime.record.join_oldest();
+        computer.uptime.sampled = computer.now;
+    }
+    computer.uptime.save();
+    computer.start();
+    assert_eq!(computer.uptime.problem(), None);
+    computer.check_clock();
+    computer.run(60, true);
+    assert_eq!(computer.since(), JOINED);
+    let month = computer.uptime.info().unwrap().last_30_days;
+    assert!(month.on_seconds.abs_diff(MONTH * 60 / (HOUR + 60)) <= 120);
+}
+
+#[test]
+fn internet_that_comes_and_goes_without_a_checked_clock_stays_readable() {
+    let mut computer = Computer::unchecked();
+    for minute in 0..200 * DAY / 60 {
+        computer.pass(60);
+        computer.sample(minute % 2 == 0);
+    }
+    let entries = computer.uptime.record.waiting[0].stretches.len();
+    assert!(entries < MOST_WAITING, "{entries}");
+    computer.restart(HOUR);
+    computer.check_clock();
+    computer.run(60, true);
+    assert_eq!(computer.since(), JOINED);
+}
+
+#[test]
+fn the_record_begins_on_joining_and_not_in_solo_mode() {
+    let now = || SystemTime::UNIX_EPOCH.elapsed().unwrap();
+    let network = || Network::new(None).unwrap();
+    let joined = tempfile::tempdir().unwrap();
+    let solo = tempfile::tempdir().unwrap();
+    let before = now().as_secs();
+    network().initialise(joined.path()).unwrap();
+    let mut saved = network().initialise_solo(solo.path()).unwrap();
+    assert!(!solo.path().join(FILE).exists());
+    saved.promote(solo.path(), None).unwrap();
+    let after = now().as_secs();
+    for dir in [&joined, &solo] {
+        let start = now() + Duration::from_secs(HOUR);
+        let mut clock = Clock::at(start, start);
+        let mut uptime = Uptime::open(dir.path(), &clock);
+        clock.checked(0);
+        uptime.sample(&clock, true);
+        let info = uptime.info().unwrap();
+        assert!((before..=after).contains(&info.since_seconds));
+        assert!((HOUR..HOUR + 60).contains(&info.last_7_days.off_seconds));
+    }
+}
+
+struct Lost {
     from: u64,
     to: u64,
     seconds: u64,
@@ -428,18 +523,14 @@ struct History {
     computer: Computer,
     random: StdRng,
     truth: Vec<(u64, u64, bool)>,
-    errors: Vec<Error>,
+    lost: Vec<Lost>,
     saved: Record,
+    saved_at: u64,
     online: bool,
-    checked: bool,
-    confirmed_time_saved: bool,
     unsampled: u64,
     samples: u32,
-    gaps: Vec<u64>,
     clock_changed: bool,
-    placed_until: u64,
-    saved_gaps: (Vec<u64>, u64),
-    saved_at: u64,
+    check_first: bool,
 }
 
 impl History {
@@ -450,34 +541,21 @@ impl History {
         computer.start();
         Self {
             saved: computer.uptime.record.clone(),
+            saved_at: JOINED,
             computer,
             random,
             truth: vec![],
-            errors: vec![],
+            lost: vec![],
             online: true,
-            checked: false,
-            confirmed_time_saved: false,
             unsampled: 0,
             samples: 0,
-            gaps: vec![],
             clock_changed: false,
-            placed_until: JOINED,
-            saved_gaps: (vec![], JOINED),
-            saved_at: JOINED,
+            check_first: false,
         }
     }
 
     fn now(&self) -> u64 {
         self.computer.now.as_secs()
-    }
-
-    fn uncertain(&mut self, seconds: u64) {
-        let now = self.now();
-        self.errors.push(Error {
-            from: now.saturating_sub(seconds),
-            to: now,
-            seconds,
-        });
     }
 
     fn pass(&mut self, seconds: u64, on: bool) {
@@ -489,25 +567,12 @@ impl History {
     fn sample(&mut self) {
         self.computer.sample(self.online);
         self.unsampled = 0;
-        if self.checked {
-            if self.clock_changed && self.gaps.len() > 1 {
-                self.errors.push(Error {
-                    from: self.placed_until,
-                    to: self.now(),
-                    seconds: self.gaps.iter().map(|gap| gap + UPDATE).sum(),
-                });
-            }
-            self.gaps.clear();
-            self.placed_until = self.now();
-        }
     }
 
     fn save(&mut self) {
         self.saved = self.computer.uptime.record.clone();
-        self.saved_gaps = (self.gaps.clone(), self.placed_until);
         self.saved_at = self.now();
-        self.clock_changed &= !self.checked;
-        self.confirmed_time_saved = self.saved.since.is_some();
+        self.clock_changed = false;
     }
 
     fn run(&mut self, mut seconds: u64) {
@@ -527,68 +592,80 @@ impl History {
     }
 
     fn change_clock(&mut self) {
-        if self.confirmed_time_saved {
-            let far = [240, 2 * HOUR as i64, 3 * DAY as i64][self.random.random_range(0..3)];
-            self.computer.ahead = self.random.random_range(-far..=far);
-            self.clock_changed = true;
-        }
+        let far = [240, 2 * HOUR as i64, 3 * DAY as i64][self.random.random_range(0..3)];
+        self.computer.ahead = self.random.random_range(-far..=far);
+        self.clock_changed = true;
+    }
+
+    fn time_is_saved(&self) -> bool {
+        self.saved.since.is_some() && self.saved.waiting.is_empty()
     }
 
     fn stop(&mut self) {
-        let crash = self.random.random_ratio(1, 3);
-        if crash {
-            self.uncertain(6 * 60 + UPDATE);
-        } else {
+        if self.check_first {
+            self.computer.check_clock();
+            self.sample();
+            self.save();
+        }
+        let crash = self.random.random_ratio(1, 3) && (!self.clock_changed || self.time_is_saved());
+        if !crash {
             self.sample();
             self.save();
         }
         let update = self.random.random_ratio(1, 3);
-        let longest = [100, 2 * HOUR, 3 * DAY][self.random.random_range(0..3)];
+        let longest = [150, 2 * HOUR, 3 * DAY][self.random.random_range(0..3)];
         let gap = self.random.random_range(1..=longest);
-        self.pass(gap, update && gap <= UPDATE);
+        let on = update && gap <= UPDATE;
+        let lost = self.now() - self.saved_at;
+        self.pass(gap, on);
+        if crash {
+            self.lost.push(Lost {
+                from: self.saved_at,
+                to: self.now(),
+                seconds: lost + if on { gap } else { 0 },
+            });
+        }
         if update {
             self.saved.version = "0.0.1".into();
         }
-        if self.random.random_ratio(1, 4) {
+        if self.time_is_saved() && self.random.random_ratio(1, 4) {
             self.change_clock();
         }
-        (self.gaps, self.placed_until) = self.saved_gaps.clone();
-        self.gaps.push(self.now() - self.saved_at);
+        self.check_first = self.clock_changed;
         let path = self.computer.dir.path().join(FILE);
-        fs::write(path, serde_json::to_vec(&self.saved).unwrap()).unwrap();
+        let file = (self.saved.hash().unwrap(), &self.saved);
+        fs::write(path, serde_json::to_vec(&file).unwrap()).unwrap();
         self.computer.start();
-        self.checked = false;
+        self.save();
         self.online = true;
         self.unsampled = 0;
         self.samples = 0;
+        let seconds = self.random.random_range(60..HOUR);
+        self.run(seconds);
     }
 
     fn event(&mut self) {
         match self.random.random_range(0..12) {
             0..5 => {
                 let longest = [90, 3 * HOUR, 2 * DAY][self.random.random_range(0..3)];
-                let seconds = self.random.random_range(1..=longest);
+                let seconds = self.random.random_range(60..=longest);
                 self.run(seconds);
             }
             5 => {
-                self.uncertain(60);
+                self.sample();
                 self.online = !self.online;
+                self.run(60);
             }
             6 => {
-                self.uncertain(60);
-                let seconds = self.random.random_range(1..12 * HOUR);
+                self.sample();
+                let seconds = self.random.random_range(LONGEST_SAMPLE + 1..12 * HOUR);
                 self.pass(seconds, false);
-                self.uncertain(seconds.min(LONGEST_SAMPLE));
                 self.sample();
             }
             7 => self.change_clock(),
-            8..10 => {
-                self.computer.check_clock();
-                self.checked = true;
-            }
+            8..10 => self.computer.check_clock(),
             _ => self.stop(),
         }
-        self.uncertain(60);
     }
 
     fn within(&self, longest: u64, latest: u64) -> (u64, u64, u64) {
@@ -597,45 +674,35 @@ impl History {
         for &(start, end, on) in &self.truth {
             time[usize::from(on)] += end.min(to).saturating_sub(start.max(from));
         }
-        let error = self
-            .errors
-            .iter()
-            .filter(|error| error.from <= to + 600 && error.to + 600 >= from)
-            .map(|error| error.seconds)
-            .sum();
-        (time[1], time[0], error)
+        let lost = self.lost.iter().filter(|l| l.from < to && l.to > from);
+        (time[1], time[0], lost.map(|l| l.seconds).sum())
     }
 
     fn compare(&mut self) {
-        if !self.checked {
+        if self.computer.clock.true_time().is_none() {
+            assert_eq!(self.computer.uptime.info(), None);
+            assert_eq!(self.computer.uptime.days_below(50), None);
             return;
         }
         self.sample();
         let info = self.computer.uptime.info().unwrap();
+        assert_eq!(info.since_seconds, JOINED);
         let history = self.now() - JOINED;
-        assert!(info.since_seconds.abs_diff(JOINED) <= 6 * 60);
-        let known = info.last_30_days.on_seconds + info.last_30_days.off_seconds;
-        assert!(known.abs_diff(history.min(MONTH)) <= 6 * 60);
         for (window, got) in [(WEEK, info.last_7_days), (MONTH, info.last_30_days)] {
-            let (on, off, error) = self.within(window.min(history), 0);
-            assert!(got.on_seconds.abs_diff(on) <= error, "{got:?} {on} {error}");
-            assert!(
-                got.off_seconds.abs_diff(off) <= error,
-                "{got:?} {off} {error}"
-            );
+            let (on, off, lost) = self.within(window.min(history), 0);
+            assert_eq!(got.on_seconds + got.off_seconds, on + off);
+            assert!(got.on_seconds.abs_diff(on) <= lost, "{got:?} {on} {lost}");
         }
-        let edge = (history + 600) % DAY < 1200;
         for percent in [20, 50, 90] {
             let (mut surely, mut perhaps) = (0, 0);
             for day in 0..(history / DAY).min(30) {
-                let (on, _, error) = self.within((day + 1) * DAY, day * DAY);
-                surely += u32::from((on + error) * 100 < percent * DAY);
-                perhaps += u32::from(on.saturating_sub(error) * 100 < percent * DAY);
+                let (on, _, lost) = self.within((day + 1) * DAY, day * DAY);
+                surely += u32::from((on + lost) * 100 < percent * DAY);
+                perhaps += u32::from(on.saturating_sub(lost) * 100 < percent * DAY);
             }
-            let days = self.computer.uptime.days_below(percent);
-            let edge = u32::from(edge);
+            let days = self.computer.uptime.days_below(percent).unwrap();
             assert!(
-                days + edge >= surely && days <= perhaps + edge,
+                (surely..=perhaps).contains(&days),
                 "below {percent}%: {days}, not {surely} to {perhaps}"
             );
         }
@@ -696,7 +763,7 @@ async fn a_running_peer_saves_its_record_within_five_minutes() {
     tokio::time::pause();
     let mut running = Box::pin(peer.reporting());
     let minute = SAMPLED_EVERY + Duration::from_secs(1);
-    let read = || disk::read::<Record>(&path).unwrap();
+    let read = || Record::parse(&fs::read(&path).unwrap()).unwrap();
     assert!(
         tokio::time::timeout(Duration::from_secs(1), &mut running)
             .await

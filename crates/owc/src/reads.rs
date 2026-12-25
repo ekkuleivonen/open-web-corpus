@@ -519,14 +519,9 @@ fn uptime_line(uptime: Option<Uptime>) -> String {
         .unwrap_or_default()
         .date_naive();
     format!(
-        "{}% over 7 days, {}% over 30 days, recorded since {since}{}",
+        "{}% over 7 days, {}% over 30 days, recorded since {since}",
         percent(uptime.last_7_days),
         percent(uptime.last_30_days),
-        if uptime.waiting_seconds > 0 {
-            " (time since the last start waits for the clock check)"
-        } else {
-            ""
-        }
     )
 }
 
@@ -542,7 +537,6 @@ fn uptime_json(uptime: Uptime) -> Value {
         "sinceSeconds": uptime.since_seconds,
         "last7Days": time(uptime.last_7_days),
         "last30Days": time(uptime.last_30_days),
-        "waitingSeconds": uptime.waiting_seconds,
     })
 }
 
@@ -1423,7 +1417,6 @@ mod tests {
             since_seconds: 1_800_000_000,
             last_7_days: time(604_799, 1),
             last_30_days: time(3, 1),
-            waiting_seconds: 0,
         };
         info.uptime = Some(uptime);
         let shown = "Uptime:        99% over 7 days, 75% over 30 days, recorded since 2027-01-15";
@@ -1432,13 +1425,6 @@ mod tests {
         uptime.last_30_days = time(29, 71);
         info.uptime = Some(uptime);
         assert!(line(&info).unwrap().contains(", 29% over 30 days"));
-        uptime.last_30_days = time(3, 1);
-        uptime.waiting_seconds = 60;
-        info.uptime = Some(uptime);
-        assert_eq!(
-            line(&info).unwrap(),
-            format!("{shown} (time since the last start waits for the clock check)")
-        );
         info.solo = Some(true);
         assert_eq!(line(&info), None);
     }

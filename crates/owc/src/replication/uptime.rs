@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::ensure;
 use iroh::Watcher;
@@ -17,7 +17,7 @@ const SAMPLED_EVERY: Duration = Duration::from_secs(60);
 const SAMPLES_PER_SAVE: u32 = 5;
 const LONGEST_SAMPLE: u64 = 120;
 const LONGEST_UPDATE: i64 = 120;
-const LATEST: i64 = u32::MAX as i64;
+const MOST_WAITING: usize = 5000;
 
 fn length(stretches: &[i32]) -> i64 {
     stretches.iter().map(|s| i64::from(s.unsigned_abs())).sum()
@@ -61,20 +61,38 @@ struct Record {
 }
 
 impl Record {
+    fn hash(&self) -> anyhow::Result<String> {
+        Ok(blake3::hash(&serde_json::to_vec(self)?).to_string())
+    }
+
     fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
-        let record: Self = serde_json::from_slice(bytes)?;
-        let kept = record
-            .since
-            .map_or(0, |since| record.until.saturating_sub(since).min(KEPT));
-        let times = record.waiting.iter().map(|run| &run.gap);
-        ensure!(
-            length(&record.stretches) == kept
-                && times
-                    .chain([&record.until])
-                    .all(|time| (0..=LATEST).contains(time)),
-            "the times do not add up"
-        );
+        let (hash, record): (String, Self) = serde_json::from_slice(bytes)?;
+        ensure!(hash == record.hash()?, "the record does not match its hash");
         Ok(record)
+    }
+
+    fn save(&self, path: &Path) -> anyhow::Result<()> {
+        disk::save(path, &(self.hash()?, self))
+    }
+
+    fn join_oldest(&mut self) {
+        let entries = |run: &Run| 1 + run.stretches.len();
+        while self.waiting.iter().map(entries).sum::<usize>() > MOST_WAITING {
+            let first = &mut self.waiting[0].stretches;
+            if first.len() > 2 {
+                let oldest = first.remove(0);
+                first[1] += oldest;
+                continue;
+            }
+            let mut joined = self.waiting.remove(0);
+            let next = &mut self.waiting[0];
+            for &seconds in &next.stretches {
+                add(&mut joined.stretches, seconds);
+            }
+            joined.gap += next.gap;
+            joined.update = false;
+            *next = joined;
+        }
     }
 
     fn place(&mut self, seconds: i64) {
@@ -119,10 +137,19 @@ impl Record {
     }
 }
 
+pub(crate) fn begin(dir: &Path) -> anyhow::Result<()> {
+    let now = SystemTime::UNIX_EPOCH.elapsed()?;
+    let record = Record {
+        version: VERSION.into(),
+        clock: Some(now.as_secs() as i64),
+        ..Record::default()
+    };
+    record.save(&dir.join(FILE))
+}
+
 pub(crate) struct Uptime {
     path: PathBuf,
     record: Record,
-    stopped: Option<i64>,
     problem: Option<String>,
     sampled: Duration,
 }
@@ -141,18 +168,19 @@ impl Uptime {
                 (Record::default(), Some(problem))
             }
         };
-        let update = std::mem::replace(&mut record.version, VERSION.into()) != VERSION;
-        record.waiting.push(Run {
-            update,
-            ..Run::default()
-        });
         let (sampled, wall) = clock.times();
-        let stopped = record.clock;
-        record.clock.get_or_insert(wall.as_secs() as i64);
+        let wall = wall.as_secs() as i64;
+        let update = std::mem::replace(&mut record.version, VERSION.into()) != VERSION;
+        let stopped = record.clock.replace(wall).unwrap_or(wall);
+        record.waiting.push(Run {
+            gap: (wall - stopped).max(0),
+            update,
+            stretches: vec![],
+        });
+        record.join_oldest();
         Self {
             path,
             record,
-            stopped,
             problem,
             sampled,
         }
@@ -164,16 +192,12 @@ impl Uptime {
         self.sampled += Duration::from_secs(passed);
         let on = online && passed <= LONGEST_SAMPLE;
         let seconds = if on { passed as i64 } else { -(passed as i64) };
-        let wall = wall.as_secs() as i64;
-        self.record.clock = Some(wall);
+        self.record.clock = Some(wall.as_secs() as i64);
         let Some(run) = self.record.waiting.last_mut() else {
             return self.record.place(seconds);
         };
         add(&mut run.stretches, seconds as i32);
-        if let Some(stopped) = self.stopped {
-            let gap = wall.saturating_sub(stopped) - length(&run.stretches);
-            run.gap = gap.clamp(0, LATEST);
-        }
+        self.record.join_oldest();
         if let Some(now) = clock.true_time() {
             self.record.confirm(now.as_secs() as i64);
         }
@@ -181,7 +205,7 @@ impl Uptime {
 
     fn save(&self) {
         if self.problem.is_none()
-            && let Err(error) = disk::save(&self.path, &self.record)
+            && let Err(error) = self.record.save(&self.path)
         {
             tracing::warn!(
                 error = format!("{error:#}"),
@@ -208,24 +232,25 @@ impl Uptime {
         }
     }
 
-    #[cfg(test)]
-    fn days_below(&self, percent: u64) -> u32 {
+    fn known(&self) -> bool {
+        self.problem.is_none() && self.record.waiting.is_empty()
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn days_below(&self, percent: u64) -> Option<u32> {
         let full_days = length(&self.record.stretches) as u64 / DAY;
-        (0..full_days)
-            .filter(|day| self.last((day + 1) * DAY, day * DAY).on_seconds * 100 < percent * DAY)
-            .count() as u32
+        let below =
+            |day: &u64| self.last((day + 1) * DAY, day * DAY).on_seconds * 100 < percent * DAY;
+        self.known()
+            .then(|| (0..full_days).filter(below).count() as u32)
     }
 
     pub(crate) fn info(&self) -> Option<owc_control::Uptime> {
-        if self.problem.is_some() {
-            return None;
-        }
-        let waiting = &self.record.waiting;
+        let since = self.record.since.filter(|_| self.known())?;
         Some(owc_control::Uptime {
-            since_seconds: self.record.since? as u64,
+            since_seconds: since as u64,
             last_7_days: self.last(7 * DAY, 0),
             last_30_days: self.last(30 * DAY, 0),
-            waiting_seconds: waiting.iter().map(|r| length(&r.stretches) as u64).sum(),
         })
     }
 }
@@ -250,18 +275,12 @@ impl Discovery {
         if self.is_solo() {
             return;
         }
-        {
-            let uptime = self.replication.uptime.lock().unwrap();
-            if uptime.stopped.is_none() {
-                uptime.save();
-            }
-        }
         loop {
+            self.replication.uptime.lock().unwrap().save();
             for _ in 0..SAMPLES_PER_SAVE {
                 tokio::time::sleep(SAMPLED_EVERY).await;
                 self.sample_uptime().await;
             }
-            self.replication.uptime.lock().unwrap().save();
         }
     }
 
