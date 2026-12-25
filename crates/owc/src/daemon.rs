@@ -786,13 +786,14 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         checked = true;
     };
-    if matches!(request.command, COMMAND_SQL | COMMAND_CRAWL | COMMAND_QUERY) {
+    let reports = request.command == owc_control::protocol::COMMAND_REPORTS;
+    if reports || matches!(request.command, COMMAND_SQL | COMMAND_CRAWL | COMMAND_QUERY) {
         let _ = timeout(
             FIRST_BROWSER_CHECK,
             discovery.replication.first_browser_check(),
         )
         .await;
-        if !discovery.replication.renders_pages() {
+        if !reports && !discovery.replication.renders_pages() {
             let refusal = discovery.replication.browser_check().refusal();
             let _ = write_bounded(
                 &mut stream,
@@ -837,7 +838,8 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_REPORTS => {
-            let response = Response::reports(discovery.replication.network_view());
+            let mut response = Response::reports(discovery.replication.network_view());
+            response.browser = Some(discovery.replication.browser_check());
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
         owc_control::protocol::COMMAND_FLEET => {

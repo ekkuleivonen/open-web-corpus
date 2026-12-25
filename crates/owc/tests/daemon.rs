@@ -932,7 +932,8 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
     wait::peer_answers(dir.path(), &daemon).await;
     let mut client = Client::connect(dir.path()).await.unwrap();
     let status = client.check_target().await.unwrap();
-    let view = client.reports().await.unwrap();
+    let (view, check) = client.reports_with_browser().await.unwrap();
+    assert!(check.unwrap().checked_at.is_some());
     assert_eq!(view.connected_peer, status.peer_id);
     assert!(!view.neighbours);
     assert_eq!(view.reports.len(), 1);
