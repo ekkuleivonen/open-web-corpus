@@ -1574,7 +1574,13 @@ async fn a_remote_crawl_stays_queryable_after_the_client_leaves_and_the_starter_
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(350)).await;
+                loop {
+                    let (saved, _) = crate::replication::crawls::Crawls::open(starter.dir.path())?;
+                    if saved.saved_status(&key)?.ready_captures >= 2 {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 anyhow::Ok(key)
             };
             tokio::select! {
