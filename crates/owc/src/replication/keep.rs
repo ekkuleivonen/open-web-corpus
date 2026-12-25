@@ -109,13 +109,11 @@ impl View {
     pub(super) fn same_indexers(&self, peers: &super::sql::Indexers) -> bool {
         let offers = owc_ranking::peers_for_everything(&self.board, Job::Index);
         let own = self.question(&ids(offers).into_iter().collect());
-        let weights = |indexers: &super::sql::Indexers| {
-            let taking_part = indexers.peers.iter().filter(|(_, p)| p.taking_part);
-            taking_part
-                .map(|(&id, p)| (id, p.weight))
-                .collect::<Vec<_>>()
-        };
-        peers.copies == own.copies && weights(peers) == weights(&own)
+        peers.copies == own.copies
+            && peers.peers.len() == own.peers.len()
+            && peers.peers.iter().zip(&own.peers).all(|((a, x), (b, y))| {
+                (a, x.weight, x.taking_part) == (b, y.weight, y.taking_part)
+            })
     }
 
     pub(super) fn peers_for_everything(&self) -> (BTreeSet<EndpointId>, usize) {

@@ -605,7 +605,7 @@ For named sites the asker assigns each segment in turn. A peer checks that its o
 
 For a question about everything, the asker sends each peer the same Index weights, who is taking part and who is ready. It includes weights for peers outside the question so the ranking still stops at the same three holders. Each peer uses that view for both word counts and rows. Among the holders taking part, the first ready one answers. If none is ready, the first taking part answers. A lone peer can always answer for its own segments.
 
-If at least one holder takes part, the ranking assigns the segment exactly once, even when boards differ. If an answering peer’s board names different peers or Index weights for the question, a full set of replies still carries a warning until the boards agree. A difference in readiness alone gives no warning.
+If at least one holder takes part, the ranking assigns the segment exactly once, even when boards differ. If an answering peer’s board gives any peer another Index weight, or names others to take part, a full set of replies still carries a warning until the boards agree. That includes peers outside the question, because their weights decide who the three holders are. A difference in readiness alone gives no warning.
 
 If the board names no holder, a collection question fails, whether or not it names sites. The asker never substitutes its own copy. Questions that read no collection data still run locally.
 
