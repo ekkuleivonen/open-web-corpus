@@ -76,7 +76,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Disk level** — Whether the disk under a peer’s data folder is **fast** or **slow** at small reads. The peer measures it and puts it in its **peer report**. The ranking gives a **slow disk** fewer tables. A disk that hasn’t been measured counts as fast.
 
-**Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps**, **connections**, **disk levels** and **total steps**. It gives each peer a **share**, which is at most one full copy. The plan is the same on every peer with the same board and names no segment.
+**Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps**, **connections**, **disk levels** and **total steps**. It gives each peer a **share**, which is at most one full copy, and sets the **number of copies**. The plan is the same on every peer with the same board and names no segment.
+
+**Number of copies** — How many archivers and how many indexers each segment has. The **plan** works out one number for the archive and one for the tables, from 3 to 6. It is 3 when there are reliable peers with room, and higher when the peers are on less often and have room for more. With 3.5 copies, half of the segments have three holders and half have four. A network with fewer peers has one copy on each. Dispatch always has up to three holders.
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
