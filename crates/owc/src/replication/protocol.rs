@@ -60,6 +60,7 @@ pub(super) enum Request {
     CanAnswer(Vec<String>),
     CountWords(Box<super::sql::Count>),
     EmptySegment(String),
+    Archived(String, Vec<super::Hash>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
@@ -376,6 +377,7 @@ impl Request {
                 | Self::CanAnswer(_)
                 | Self::CountWords(_)
                 | Self::EmptySegment(_)
+                | Self::Archived(..)
         )
     }
 
@@ -848,6 +850,7 @@ impl Replication {
             Request::CanAnswer(sites) => self.can_answer(sites),
             Request::CountWords(count) => self.answer_word_counts(*count).await?,
             Request::EmptySegment(key) => self.empty_segment(&key).await,
+            Request::Archived(site, hashes) => self.archived(site, hashes).await?,
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().contains(&peer));
