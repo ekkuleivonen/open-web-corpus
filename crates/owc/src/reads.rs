@@ -853,14 +853,6 @@ pub async fn status(
             stderr_theme,
         )));
     }
-    let mut protection = json!(saved.network.protection);
-    if let Some(bytes) = protection
-        .as_object_mut()
-        .unwrap()
-        .remove("piece_archive_bytes")
-    {
-        protection["segment_archive_bytes"] = bytes;
-    }
     let moving = status
         .as_ref()
         .and_then(|s| s.moving.clone())
@@ -877,7 +869,6 @@ pub async fn status(
         "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
         "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
-        "protection": protection,
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),

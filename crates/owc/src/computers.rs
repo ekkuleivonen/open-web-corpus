@@ -264,13 +264,7 @@ impl Add {
             .ok_or(remote::LOST)?;
         if saved.solo {
             Start::quiet(Limits::default())
-                .create(
-                    data,
-                    None,
-                    Some(OWN_NETWORK.into()),
-                    saved.network.protection,
-                    false,
-                )
+                .create(data, None, Some(OWN_NETWORK.into()), false)
                 .await?;
         }
         let (saved, key) = Membership::load(&folder)?;

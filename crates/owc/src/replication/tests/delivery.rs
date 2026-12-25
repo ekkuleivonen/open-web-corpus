@@ -498,7 +498,7 @@ async fn a_large_list_of_links_caps_discovery_without_losing_the_capture() -> Re
 #[tokio::test]
 async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let mut peers = Vec::new();
@@ -1235,7 +1235,7 @@ fn next_page(
 async fn losing_the_reply_does_not_stop_a_saved_crawl_and_repeating_starts_a_new_one() -> Result<()>
 {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let a = Peer::new(&net, &lookup).await;

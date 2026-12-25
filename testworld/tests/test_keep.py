@@ -11,9 +11,10 @@ class RankedWorld(WorldTest):
 
     def prepare(self, age, stay_up=None, first_fleet=()):
         first = self.world.peers[0]
-        options = ['--report-stay-up-seconds', str(stay_up)] if stay_up else []
-        self.world.owc(first, 'network', 'create', '--yes', '--max-age-seconds', str(age),
-                       '--site-requests-per-second', '1', *options)
+        self.world.test_settings = {'max_age_seconds': age, 'site_requests_per_second': 1}
+        if stay_up:
+            self.world.test_settings['report_stay_up_seconds'] = stay_up
+        self.world.owc(first, 'network', 'create', '--yes')
         ticket = self.world.owc(first, 'network', 'invite').strip()
         if first_fleet:
             self.world.owc(first, 'fleet', 'invite', '/tmp/fleet.invitation')

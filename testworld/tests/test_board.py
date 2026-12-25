@@ -59,11 +59,11 @@ class PeerBoard(WorldTest):
         peers = world.open_peers[:3] + world.home_peers + world.open_peers[3:]
         expected = {}
         stay_up = 86400
+        world.test_settings = {"report_stay_up_seconds": stay_up}
         for i, peer in enumerate(peers, 1):
             offer = i * 1000000
             if i == 1:
-                world.owc(peer, "network", "create", "--yes", "--no-start", "--disk-bytes", str(offer),
-                          "--report-stay-up-seconds", str(stay_up))
+                world.owc(peer, "network", "create", "--yes", "--no-start", "--disk-bytes", str(offer))
             else:
                 ticket = world.owc(peers[0], "network", "invite").strip()
                 world.join(peer, ticket, "--no-start", "--disk-bytes", str(offer))

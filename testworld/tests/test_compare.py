@@ -99,7 +99,7 @@ class Comparison(unittest.TestCase):
         from testworld.comparison import ComparisonWorld, SCENARIOS
 
         world = ComparisonWorld(SCENARIOS['keep'], 'test', '/tmp/owc')
-        status = {'archives': {}, 'protection': {'copies': 3, 'max_age_seconds': 8}}
+        status = {'archives': {}}
         with patch.object(world, 'replace_file'), patch.object(world, 'start'), patch.object(world, 'status_of', return_value=status):
             with self.assertRaisesRegex(ValueError, 'placement'):
                 world.placement('holders', {p: p for p in world.peers}, ['http://sample.test/'])

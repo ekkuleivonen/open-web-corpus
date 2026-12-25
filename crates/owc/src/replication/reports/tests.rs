@@ -514,46 +514,11 @@ async fn a_blocked_report_request_cannot_block_a_removal_on_the_same_pool() -> R
 }
 
 #[tokio::test]
-async fn frontier_pace_is_shared_through_the_network_invitation() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut network = Network::new(None).unwrap();
-    assert_eq!(network.protection.site_requests_per_second.get(), 100);
-    let settings = serde_json::to_value(network.protection)?;
-    assert!(settings.get("site_requests_per_second").is_none());
-    let original = network.membership_key();
-    network.protection.site_requests_per_second = 10.try_into()?;
-    assert_ne!(network.membership_key(), original);
-    let local = peer(dir.path(), network).await;
-    let joined = Network::join(&local.invite()).unwrap();
-    assert_eq!(joined.network.protection.site_requests_per_second.get(), 10);
-    Ok(())
-}
-
-#[tokio::test]
-async fn segment_size_is_omitted_by_default_and_preserved_in_invitations() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let mut network = Network::new(None).unwrap();
-    let settings = serde_json::to_value(network.protection)?;
-    assert!(settings.get("piece_archive_bytes").is_none());
-    network.protection = serde_json::from_value(settings)?;
-    assert_eq!(network.protection.segment_archive_bytes.get(), 256 << 20);
-    let original = network.membership_key();
-    network.protection.segment_archive_bytes = 65536.try_into()?;
-    assert_ne!(network.membership_key(), original);
-    let local = peer(dir.path(), network).await;
-    let joined = Network::join(&local.invite()).unwrap();
-    assert_eq!(joined.network.protection.segment_archive_bytes.get(), 65536);
-    Ok(())
-}
-
-#[tokio::test]
 async fn short_stay_up_time_sets_both_the_repeat_and_expiry() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 20.try_into()?;
+    network.test_settings.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
-    let joined = Network::join(&local.invite()).unwrap();
-    assert_eq!(joined.network.protection.report_stay_up_seconds.get(), 20);
     let service = &local.replication;
     assert_eq!(service.report_period(), 5);
     service.publish(100, Contribution::default(), Usage::default());
@@ -1503,7 +1468,7 @@ async fn the_ranking_changes_on_arrival_expiry_and_return_but_not_before_expiry(
     let dir = tempfile::tempdir()?;
 
     let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 20.try_into()?;
+    network.test_settings.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
     let service = &local.replication;
     let fleet = FleetSecret::load(dir.path())?;
@@ -1803,7 +1768,7 @@ async fn at_most_four_of_a_hundred_known_peers_are_asked_and_none_before_their_r
 -> Result<()> {
     let dir = tempfile::tempdir()?;
     let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 20.try_into()?;
+    network.test_settings.report_stay_up_seconds = 20.try_into()?;
     let local = peer(dir.path(), network).await;
     let service = &local.replication;
     let fleet = FleetSecret::load(dir.path())?;

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use owc::daemon::serve;
 use owc::mcp::{MAX_OUTPUT_BYTES, SCHEMA_RESOURCE_URI};
-use owc::network::{Network, Protection};
+use owc::network::Network;
 use owc_control::{
     COMMAND_LOGS, COMMAND_SQL, COMMAND_STATUS, CaptureCoverage, ControlListener, ErrorCode,
     LogEntry, PROTOCOL_VERSION, QueryAnswer, QueryStatus, RecentLogs, Request, Response,
@@ -37,10 +37,7 @@ fn temp_data_dir() -> tempfile::TempDir {
         .unwrap();
     let peer = peer_dir(dir.path());
     std::fs::create_dir_all(&peer).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&peer)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&peer).unwrap();
     dir
 }
 

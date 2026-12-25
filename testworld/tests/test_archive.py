@@ -11,7 +11,8 @@ class OriginalResponse(WorldTest):
     def test_an_independent_reader_can_seek_to_the_original_gzip_body_and_repeated_headers(self):
         peer = "laptop-1"
         url = "http://size.test/terms"
-        self.world.owc(peer, "network", "create", "--yes", "--max-age-seconds", "6")
+        self.world.test_settings = {"max_age_seconds": 6}
+        self.world.owc(peer, "network", "create", "--yes")
         for _ in range(2):
             self.world.owc(peer, "crawl", url, "--limit", "1")
         self.wait_for_count(peer, "SELECT count(DISTINCT capture_id) FROM captures", 2)

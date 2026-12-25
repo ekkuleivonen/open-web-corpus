@@ -76,7 +76,6 @@ async fn status_lists_only_neighbours_even_when_the_board_has_all_three_reports(
             serde_json::to_value(&invite).unwrap(),
             serde_json::json!({
                 "topic": hub.network.topic,
-                "protection": hub.network.protection,
                 "name": hub.network.name,
                 "bootstrap": invite.bootstrap,
             })
@@ -524,8 +523,7 @@ impl EndpointHooks for Side {
 
 #[tokio::test]
 async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
-    let mut network = Network::new(None).unwrap();
-    network.protection.report_stay_up_seconds = 4.try_into().unwrap();
+    let network = Network::new(None).unwrap();
     let dirs = [(); 5].map(|()| tempfile::tempdir().unwrap());
     let keys: Vec<_> = dirs
         .iter()
@@ -536,7 +534,8 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
         .collect();
     let cut = Cut::default();
     *cut.0.lock().unwrap() = Some((1..5).map(|n| (keys[n], (n - 1) / 2)).collect());
-    let start = async |n: usize, network| {
+    let start = async |n: usize, mut network: Network| {
+        network.test_settings.report_stay_up_seconds = 4.try_into().unwrap();
         let builder = Endpoint::builder(presets::Minimal).hooks(Side(keys[n], cut.clone()));
         Arc::new(
             Discovery::with_builder(dirs[n].path(), network, builder)

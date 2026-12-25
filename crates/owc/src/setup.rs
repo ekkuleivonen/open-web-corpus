@@ -11,7 +11,7 @@ use owc::display::{
     parse_gib_bytes, short_id, terminal_prose_width, wrap_prose, write_stderr, write_stdout,
 };
 use owc::format::start_command_hint;
-use owc::network::{Joined, Membership, Network, Protection};
+use owc::network::{Joined, Membership, Network};
 use owc_control::{Contribution, MAX_INVITATION, check_network_name, check_socket_path, peer_dir};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -319,7 +319,6 @@ impl Start {
         data: &Path,
         data_flag: Option<&Path>,
         name: Option<String>,
-        protection: Protection,
         solo: bool,
     ) -> Result<Option<String>, String> {
         let existing = replace::found(data)?;
@@ -328,9 +327,7 @@ impl Start {
             && let Some(found) = &existing
             && found.is_solo()
         {
-            return self
-                .promote_solo(data, data_flag, name, protection, found)
-                .await;
+            return self.promote_solo(data, data_flag, name, found).await;
         }
         let theme = Theme::for_stderr();
         let name = if solo {
@@ -341,8 +338,8 @@ impl Start {
                 other => other,
             }
         };
-        let fingerprint = blake3::hash(&serde_json::to_vec(&(&name, protection, solo)).unwrap());
-        let network = Network::create(name, protection)?;
+        let fingerprint = blake3::hash(&serde_json::to_vec(&(&name, solo)).unwrap());
+        let network = Network::new(name)?;
         self.finish(
             data,
             data_flag,
@@ -363,19 +360,12 @@ impl Start {
         data: &Path,
         data_flag: Option<&Path>,
         name: Option<String>,
-        protection: Protection,
         found: &Found,
     ) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
         let (mut saved, _) = Membership::load(&folder)?;
         if !saved.solo {
             return Err("this peer is already in a network".into());
-        }
-        if protection != saved.network.protection {
-            return Err(
-                "cannot change network protection settings when starting a network from solo mode"
-                    .into(),
-            );
         }
         let theme = Theme::for_stderr();
         let name = match name {
@@ -386,9 +376,8 @@ impl Start {
             check_network_name(label)?;
         }
         let label = super::reads::network_label(name.as_deref());
-        let fingerprint = blake3::hash(
-            &serde_json::to_vec(&("promote", &name, protection, found.key())).unwrap(),
-        );
+        let fingerprint =
+            blake3::hash(&serde_json::to_vec(&("promote", &name, found.key())).unwrap());
         let recommended = Limits::recommended(data);
         if self.review {
             return Ok(Some(
@@ -938,10 +927,7 @@ mod tests {
         let data = tempfile::tempdir_in("/tmp").unwrap();
         let folder = peer_dir(data.path());
         fs::create_dir(&folder).unwrap();
-        let old = Network::create(None, Protection::default())
-            .unwrap()
-            .initialise(&folder)
-            .unwrap();
+        let old = Network::new(None).unwrap().initialise(&folder).unwrap();
         let start = Start {
             yes: true,
             replace: true,
@@ -954,7 +940,7 @@ mod tests {
             quiet: false,
         };
         let joined = Joined {
-            network: Network::create(None, Protection::default()).unwrap(),
+            network: Network::new(None).unwrap(),
             fleet: Some(FleetSecret::generate([0; 32])),
         };
         let existing = replace::found(data.path()).unwrap();

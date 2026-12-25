@@ -236,7 +236,7 @@ def trial(world, way, result):
     if world.scenario.load == 'history':
         pages = {'http://sample.test/set/0': pages['http://sample.test/set/0']}
     result['pages'] = pages
-    ids = world.membership(way)
+    ids = world.membership()
     result['peers'] = ids
     holders = world.placement(way, ids, pages)
     result['holders'] = holders
@@ -311,7 +311,7 @@ def column(name, scenario, way, folder, dry):
     print('Calculated rates; copy times from crawl start until observed, not disk confirmations.')
     print('No harness throttle. Requested captures:', scenario.pages)
     if way == 'holders':
-        print('Site limit: the dispatcher shares the network setting across fetchers (default 100 per second).')
+        print('Site limit: the dispatcher shares 100 requests per second across fetchers.')
     else:
         print('Site limit: each fetcher waits at least a second between requests to a site.')
     if scenario.question:

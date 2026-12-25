@@ -26,7 +26,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**. The desktop app calls the computers in your fleet **your computers**.
 
-**Invitation** — A signed message that lets a new peer join a network. It includes the network settings and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
+**Invitation** — A signed message that lets a new peer join a network. It includes the network name, if any, and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
 
 **Network invitation** — A reusable invitation to join a network with your own fleet. It doesn’t contain the sender’s fleet secret. Anyone with a copy can join and invite others.
 
