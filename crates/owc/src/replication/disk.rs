@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -67,8 +67,21 @@ impl Drop for Reservation {
     }
 }
 
+const MAX_FILE: u64 = 32 << 20;
+
+pub(super) fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(io::Error::other("the file is too large"));
+    }
+    Ok(bytes)
+}
+
 pub(super) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
-    match fs::read(path) {
+    match read_file(path) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(T::default()),
         Err(error) => Err(error.into()),
@@ -83,8 +96,8 @@ pub(super) fn read_list<T: Default>(
         return Ok((T::default(), 0));
     };
     ensure!(meta.is_file(), "{} is not a regular file", path.display());
-    let list = if meta.len() <= super::protocol::MAX_METADATA as u64 {
-        decode(&fs::read(path)?)
+    let list = if meta.len() <= MAX_FILE {
+        decode(&read_file(path)?)
     } else {
         Err(anyhow::anyhow!("the file is too large"))
     };
@@ -112,6 +125,7 @@ pub(super) fn damaged_lists(
             "fleet-views" => "The saved views are in the file set aside at",
             "crawls" => "The crawl list was set aside at",
             "uptime" => "The uptime record was set aside at",
+            "held" => "The list of segments this peer held was set aside at",
             _ => return None,
         };
         Some((entry.path(), detail))
@@ -133,7 +147,12 @@ pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
 
 pub(super) fn save(path: &Path, value: &impl Serialize) -> Result<()> {
     let bytes = serde_json::to_vec(value)?;
-    if fs::read(path).is_ok_and(|old| old == bytes) {
+    ensure!(
+        bytes.len() as u64 <= MAX_FILE,
+        "the file would be too large"
+    );
+    let same_size = |meta: fs::Metadata| meta.len() == bytes.len() as u64;
+    if path.metadata().is_ok_and(same_size) && fs::read(path).is_ok_and(|old| old == bytes) {
         return Ok(());
     }
     let dir = path.parent().unwrap();
@@ -306,4 +325,31 @@ fn disk_accounting_includes_other_sites_when_one_folder_cannot_be_read() {
         fs::write(blocked.with_file_name("other"), b"abc").unwrap();
     }
     assert_eq!(index_bytes(dir.path()).unwrap(), 6);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_huge_damaged_file_is_never_taken_into_memory() -> Result<()> {
+    let most_memory = || -> Result<u64> {
+        let status = fs::read_to_string("/proc/self/status")?;
+        let line = status.lines().find(|line| line.starts_with("VmHWM"));
+        Ok(line.unwrap().split_whitespace().nth(1).unwrap().parse()?)
+    };
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("held.json");
+    let before = most_memory()?;
+    let huge = || File::create(&path)?.set_len(512 << 20);
+    huge()?;
+    assert!(read::<u64>(&path).is_err());
+    let decode = |bytes: &[u8]| Ok(serde_json::from_slice::<u64>(bytes)?);
+    assert_eq!(read_list(&path, decode)?.0, 0);
+    assert!(!path.exists());
+    assert_eq!(damaged_lists(dir.path())?.count(), 1);
+    huge()?;
+    save(&path, &7)?;
+    assert_eq!(read_list(&path, decode)?.0, 7);
+    assert!(save(&path, &"x".repeat(MAX_FILE as usize)).is_err());
+    assert_eq!(read_list(&path, decode)?.0, 7);
+    assert!(most_memory()? - before < 200 << 10);
+    Ok(())
 }

@@ -92,6 +92,7 @@ pub(crate) struct Replication {
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
     pub(crate) clock: Mutex<crate::browser::Clock>,
     pub(crate) uptime: Mutex<uptime::Uptime>,
+    held: Mutex<Option<owc_ranking::Held>>,
     pub(crate) browser_recheck: Notify,
     pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
@@ -211,6 +212,7 @@ impl Replication {
             peer_report_posted: Notify::new(),
             clock: Mutex::new(clock),
             uptime: Mutex::new(uptime),
+            held: Mutex::default(),
             browser_recheck: Notify::new(),
             browser: tokio::sync::watch::Sender::new(owc_control::BrowserCheck {
                 version: owc_browser::pin().version.into(),

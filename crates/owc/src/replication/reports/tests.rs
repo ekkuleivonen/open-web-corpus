@@ -2513,7 +2513,14 @@ async fn a_start_posts_a_sketch_of_what_the_peer_holds_or_held_in_the_last_three
     let site = &sites[0];
     store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
     set_time(at + 100);
+    let file = dir.path().join(HELD);
+    std::fs::remove_file(&file)?;
+    std::fs::create_dir_all(file.join("blocked"))?;
     assert_eq!(service.archive_sketch(), sketch(&held));
+    assert_eq!(service.archive_sketch(), sketch(&held), "nothing was saved");
+    std::fs::remove_dir_all(&file)?;
+    assert_eq!(service.archive_sketch(), sketch(&held));
+    assert!(std::fs::read_to_string(&file)?.contains(site));
     set_time(at + 99 + FRESH);
     assert_eq!(service.archive_sketch(), sketch(&held));
     set_time(at + 100 + FRESH);
@@ -2605,4 +2612,79 @@ async fn a_peer_that_returns_with_a_lower_step_posts_it_once_at_once() -> Result
         _ = reporting => unreachable!(),
         result = tokio::time::timeout(Duration::from_secs(20), changes) => result?,
     }
+}
+
+#[tokio::test]
+async fn a_peer_forgets_old_segments_once_its_clock_is_checked_without_a_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let file = dir.path().join(HELD);
+    let left = now() - FRESH - 10;
+    let held = format!(r#"[{{}},{{"gone.com":[1000,{left}]}}]"#);
+    std::fs::write(&file, held)?;
+    let remembers = || std::fs::read_to_string(&file).unwrap().contains("gone.com");
+    let posts = || service.peer_reports.lock().unwrap().posts;
+    let reporting = local.reporting();
+    let changes = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let before = posts();
+        assert!(remembers());
+        service.clock.lock().unwrap().checked(0);
+        wait(|| !remembers()).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(posts(), before);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(30), changes) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_segment_that_cannot_be_read_counts_as_last_known_beside_the_rest() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let sites = ["missing.com", "damaged.com", "fine.com"];
+    for site in sites {
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new(&format!("https://{site}/"), 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])?;
+            s.seal_site(site)
+        })?;
+    }
+    let whole = service.archive_sketch().unwrap();
+    let file = |site| Ok::<_, anyhow::Error>(store.with_store(|s| s.sealed_files(site))?.remove(0));
+    std::fs::remove_file(file("missing.com")?)?;
+    let damaged = file("damaged.com")?;
+    let bytes = std::fs::read(&damaged)?;
+    std::fs::write(&damaged, [&[bytes[0] ^ 1], &bytes[1..]].concat())?;
+    let stamp = owc_store::Stamp::read(&damaged)?;
+    store.with_store(|s| s.report_damage(&damaged, stamp));
+    assert!(store.with_store(|s| s.damaged("damaged.com")));
+    assert_eq!(service.archive_sketch().unwrap(), whole);
+    service.peer_reports.lock().unwrap().time = Some(now() + 2 * FRESH);
+    assert_eq!(service.archive_sketch().unwrap(), whole);
+
+    std::fs::remove_file(dir.path().join(HELD))?;
+    *service.held.lock().unwrap() = None;
+    let mut fine = Box::new([0; owc_ranking::PLACES]);
+    let bytes = store.with_store(|s| s.archive_bytes("fine.com"))?;
+    owc_ranking::add_segment(&mut fine, "fine.com", bytes);
+    assert_eq!(service.archive_sketch().unwrap(), fine);
+    Ok(())
 }

@@ -68,6 +68,7 @@ struct Network {
     longest_copy: u64,
     crawled_at: u64,
     splits_at: Option<u64>,
+    deleted_at: Option<u64>,
 }
 
 type Facts = (Option<u8>, bool);
@@ -157,14 +158,19 @@ impl Run<'_> {
         holders
     }
 
-    fn post(&mut self, peer: usize, now: u64, starting: bool) {
+    fn sketch(&mut self, peer: usize, now: u64, confirmed: bool) -> Sketch {
         let sizes = &self.segments;
         let computer = &mut self.computers[peer];
         let archive = computer.archive.iter();
         let archive = archive.map(|(&s, &bytes)| (sizes[s].0.clone(), bytes));
-        let forget_after = (!starting).then_some(STAY_UP);
+        let forget_after = confirmed.then_some(STAY_UP);
         computer.held.update(archive.collect(), now, forget_after);
-        let sketch = computer.held.sketch();
+        computer.held.sketch()
+    }
+
+    fn post(&mut self, peer: usize, now: u64, starting: bool) {
+        let sketch = self.sketch(peer, now, !starting);
+        let computer = &mut self.computers[peer];
         let previous = computer.board[peer].as_ref().and_then(|own| own.total);
         let reports = (0..computer.board.len()).filter_map(|p| {
             let sketch = match &computer.board[p] {
@@ -385,6 +391,7 @@ impl Network {
             crawled_at: random.below(48) as u64,
             splits_at: None,
             changes: Self::random_changes(&mut random, count),
+            deleted_at: None,
         }
     }
 
@@ -418,6 +425,7 @@ impl Network {
                     run.computers[peer].matched = false;
                     run.computers[peer].confirmed.clear();
                     run.post(peer, now, true);
+                    run.sketch(peer, now, true);
                 }
             }
             run.share_boards(&on, now);
@@ -451,6 +459,12 @@ impl Network {
             });
             if self.splits_at.is_some_and(|at| hour >= at) {
                 run.split(&on);
+            }
+            if self.deleted_at.is_some_and(|at| hour >= at) {
+                for &peer in &on {
+                    run.computers[peer].archive.clear();
+                    run.computers[peer].tables.clear();
+                }
             }
             let moved = run.hand_over(&on, hour);
             if moved || before.as_ref().is_some_and(|before| *before != holders) {
@@ -522,6 +536,7 @@ impl Network {
             longest_copy: 1,
             crawled_at: 14,
             splits_at: None,
+            deleted_at: None,
         }
     }
 }
@@ -567,24 +582,39 @@ fn larger_peers_that_are_on_by_day_keep_what_they_took_over() {
     assert!((750 * MIB..1250 * MIB).contains(&copy), "{copy}");
 }
 
+fn two_peers_never_on_at_their_renewal_hour() -> Network {
+    let mut network = Network::day_and_night();
+    network.offers.truncate(2);
+    network.offers[1].fleet = "other".into();
+    network.crawled_at = 34;
+    network.rhythms = vec![
+        Rhythm {
+            from: 8,
+            hours: 4,
+            sleeps: false,
+            offset: HOUR,
+        };
+        2
+    ];
+    network
+}
+
 #[test]
 fn two_peers_that_are_never_on_at_their_renewal_hour_follow_the_data() {
-    let mut network = Network::day_and_night();
-    network.crawled_at = 34;
-    network.offers.truncate(2);
-    network.rhythms.truncate(2);
-    network.rhythms.fill(Rhythm {
-        from: 8,
-        hours: 4,
-        sleeps: false,
-        offset: HOUR,
-    });
-    let (last, totals) = network.run();
+    let (last, totals) = two_peers_never_on_at_their_renewal_hour().run();
     assert!(last < SETTLED, "{last}");
     for total in totals {
         let copy = total_bytes(total.unwrap());
         assert!((750 * MIB..=1024 * MIB).contains(&copy), "{copy}");
     }
+}
+
+#[test]
+fn two_peers_that_are_never_on_at_their_renewal_hour_forget_deleted_data() {
+    let mut network = two_peers_never_on_at_their_renewal_hour();
+    network.deleted_at = Some(2 * 24);
+    let (_, totals) = network.run();
+    assert_eq!(totals, [Some(0); 2]);
 }
 
 #[test]
