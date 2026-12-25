@@ -199,7 +199,7 @@ export type ResearchAction =
     }
   | { type: "agent-visual-resolved"; id: string; itemId: string; summary: VisualResolvedSummary }
   | { type: "agent-toggle-crawl-watch"; id: string; itemId: string }
-  | { type: "agent-settle-crawl"; id: string; itemId: string; captured: number | null; capped: boolean; stalled: boolean; message?: string; unavailable?: "gone" }
+  | { type: "agent-settle-crawl"; id: string; itemId: string; captured: number | null; capped: boolean; stalled: boolean; message?: string; unavailable?: "gone" | "statusLost" }
   | {
       type: "agent-enqueue-crawl-wakeup";
       id: string;

@@ -195,6 +195,7 @@ impl Entry {
 pub(super) struct Crawls {
     entries: Mutex<BTreeMap<String, Entry>>,
     pending: Mutex<BTreeMap<String, Summary>>,
+    damaged_list: bool,
     size: Mutex<u64>,
     changed: Notify,
     #[cfg(test)]
@@ -228,6 +229,8 @@ impl Crawls {
         Ok((
             Arc::new(Self {
                 entries: Mutex::new(entries),
+                damaged_list: disk::damaged_lists(dir)?
+                    .any(|(path, _)| path.file_stem() == Path::new(FILE).file_stem()),
                 size: Mutex::new(size),
                 ..Default::default()
             }),
@@ -404,6 +407,13 @@ impl Replication {
             .get(key)
             .map(|e| e.status(key, self))
             .ok_or_else(|| {
+                if self.crawls.damaged_list {
+                    return owc_control::ControlError::new(
+                        owc_control::ErrorCode::CrawlStatusLost,
+                        "This crawl’s status was lost when the damaged crawl list was set aside.",
+                    )
+                    .into();
+                }
                 owc_control::ControlError::new(
                     owc_control::ErrorCode::CrawlNotListed,
                     "This crawl is not on this computer’s crawl list.",

@@ -179,6 +179,22 @@ async fn resume_alone(damaged: bool, seconds: i64) -> Result<()> {
         wait(&a, SITE, &name, 2, true).await?;
         if damaged {
             assert!(a.service.list_crawls().await?.is_empty());
+            let error = a
+                .service
+                .crawl_status(&format!("{SITE}/{name}"))
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error
+                    .downcast_ref::<owc_control::ControlError>()
+                    .unwrap()
+                    .error_code(),
+                owc_control::ErrorCode::CrawlStatusLost
+            );
+            assert_eq!(
+                error.to_string(),
+                "This crawl’s status was lost when the damaged crawl list was set aside."
+            );
             let kept = fs::read_dir(a.dir.path())?
                 .flatten()
                 .find(|e| {

@@ -118,18 +118,20 @@ pub async fn crawl_status(
     network_id: String,
     key: String,
 ) -> Result<Value, String> {
-    let status = state
+    state
         .session(generation)?
         .call(false, Some(&network_id), |client| async move {
             match client.crawl_status(key).await {
                 Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::CrawlNotListed => {
-                    Ok(None)
+                    Ok(Ok(Value::Null))
                 }
-                result => result.map(Some),
+                Err(ClientError::Remote(e)) if e.error_code() == ErrorCode::CrawlStatusLost => {
+                    Ok(Ok(Value::String("statusLost".into())))
+                }
+                result => result.map(crawl_json),
             }
         })
-        .await?;
-    status.map_or(Ok(Value::Null), crawl_json)
+        .await?
 }
 
 #[cfg(test)]

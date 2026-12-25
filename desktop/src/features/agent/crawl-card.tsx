@@ -212,7 +212,7 @@ export function CrawlStatusCard({
     );
   }
 
-  const live = statusQuery.data;
+  const live = statusQuery.data === "statusLost" ? null : statusQuery.data;
   const liveBadge = live ? liveCrawlState(live) : null;
   const isActive =
     item.state === "accepted" && (live === undefined || (live !== null && isCrawlActiveStatus(live)));
@@ -240,8 +240,8 @@ export function CrawlStatusCard({
               <StatusTile tone={liveBadge.tone} />
               <span>{liveBadge.label}</span>
             </span>
-          ) : item.state === "gone" ? (
-            <span className="type-tag text-muted-foreground">Gone</span>
+          ) : item.state === "gone" || item.state === "statusLost" ? (
+            <span className="type-tag text-muted-foreground">{item.state === "gone" ? "Gone" : "Status lost"}</span>
           ) : item.state === "finished" ? (
             <span className="type-tag text-muted-foreground">
               <StatusTile tone="success" />
@@ -298,7 +298,7 @@ export function CrawlStatusCard({
           </div>
           <p className="type-telemetry text-[11px] text-muted-foreground">{crawlCounts(live, statusQuery.isError)}</p>
         </div>
-      ) : item.state === "finished" || item.state === "gone" ? (
+      ) : item.state === "finished" || item.state === "gone" || item.state === "statusLost" ? (
         <div className="mt-3 space-y-2">
           {item.captured !== null && item.captured !== undefined && (
             <div className="flex flex-wrap items-center justify-between gap-3">

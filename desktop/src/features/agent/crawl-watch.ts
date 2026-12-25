@@ -20,7 +20,7 @@ export function crawlStatusQueryKey(scope: Scope, crawlKey: string) {
   return ["agent-crawl-status", scope.generation, scope.networkId, crawlKey] as const;
 }
 
-export type CrawlAbsence = "leftList" | "gone" | undefined;
+export type CrawlAbsence = "leftList" | "gone" | "statusLost" | undefined;
 
 export function buildCrawlWakeupContext(
   crawlKey: string,
@@ -59,7 +59,11 @@ export function formatCrawlWakeupSummary(
   absence: CrawlAbsence,
 ): string {
   if (absence || !status) {
-    const summary = absence === "gone" ? `Crawl ${crawlKey}. No computer has this crawl any more.` : `Crawl ${crawlKey} finished and left the crawl list`;
+    const summary = {
+      gone: `Crawl ${crawlKey}. No computer has this crawl any more.`,
+      statusLost: `Crawl ${crawlKey}. Its status was lost when the damaged crawl list was set aside.`,
+      leftList: `Crawl ${crawlKey} finished and left the crawl list`,
+    }[absence ?? "leftList"];
     return `${summary}${status ? ` · ${crawlCounts(status, true)}` : ""}`;
   }
   const outcome = status.state === "limit_reached" ? "limit reached" : "finished";

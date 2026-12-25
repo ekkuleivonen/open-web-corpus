@@ -104,6 +104,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Gone** — The state of a crawl when every dispatcher in the current ranking has answered that it has no copy. The starting peer shows the last known counts.
 
+**Status lost** — This computer had to set aside a damaged crawl list and can no longer tell what happened to a crawl. The crawl may still be running.
+
 **Place** — One unit of a crawl’s page limit. Each address the crawl picks up uses one, and a redirect passes its place on to the address it points to.
 
 **Pattern** — The rule for which addresses a crawl follows. For example, `books.toscrape.com/*` matches every path on that host, and `*.toscrape.com/*` matches the site and its subdomains.

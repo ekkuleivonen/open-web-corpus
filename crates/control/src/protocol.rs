@@ -61,6 +61,7 @@ pub enum ErrorCode {
     Internal,
     Incomplete,
     CrawlNotListed,
+    CrawlStatusLost,
     Unknown(u32),
 }
 
@@ -75,6 +76,7 @@ impl ErrorCode {
             ErrorCode::Internal => 6,
             ErrorCode::Incomplete => 7,
             ErrorCode::CrawlNotListed => 8,
+            ErrorCode::CrawlStatusLost => 9,
             ErrorCode::Unknown(code) => code,
         }
     }
@@ -89,6 +91,7 @@ impl ErrorCode {
             6 => ErrorCode::Internal,
             7 => ErrorCode::Incomplete,
             8 => ErrorCode::CrawlNotListed,
+            9 => ErrorCode::CrawlStatusLost,
             other => ErrorCode::Unknown(other),
         }
     }

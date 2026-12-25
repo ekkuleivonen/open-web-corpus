@@ -2403,6 +2403,21 @@ test("a gone crawl wakes the Agent once with its last known counts", async (t) =
   assert.ok(prompts.length === 2);
 });
 
+test("a damaged list wakes the Agent once without claiming the crawl finished", async (t) => {
+  const { emit, update, prompts, ui } = await waitingAgent(t, makeCrawlStatus());
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update("statusLost");
+  assert.ok(prompts.length === 2);
+  const context = prompts[1].contexts[0];
+  assert.ok(context.outcome === "statusLost");
+  assert.ok(context.captures === 12 && context.readyCaptures === 10 && context.readyLastKnown);
+  assert.match(ui.text(), /status was lost.*12 collected \(last known\).*10 ready to query \(last known\)/i);
+  assert.doesNotMatch(ui.text(), /finished and left the crawl list/i);
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update();
+  assert.ok(prompts.length === 2);
+});
+
 test("a crawl leaving the list wakes the Agent with its last counts but a lost connection does not", async (t) => {
   const { emit, update, prompts, ui } = await waitingAgent(t, makeCrawlStatus());
   await emit({ type: "turnDone", stopReason: "end_turn" });

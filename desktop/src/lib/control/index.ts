@@ -196,7 +196,7 @@ export const control = {
   sql,
   query,
   listCrawls: (scope: Scope) => invoke<CrawlStatus[]>("list_crawls", { ...scope }),
-  crawlStatus: (scope: Scope, key: string) => invoke<CrawlStatus | null>("crawl_status", { ...scope, key }),
+  crawlStatus: (scope: Scope, key: string) => invoke<CrawlStatus | null | "statusLost">("crawl_status", { ...scope, key }),
   checkPattern: (pattern: string) => invoke<BadPattern | null>("check_pattern", { pattern }),
   crawlChoices: (start: string) => invoke<CrawlChoice[]>("crawl_choices", { start }),
   patternStart: (pattern: string) => invoke<string | null>("pattern_start", { pattern }),

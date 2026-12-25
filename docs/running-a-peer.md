@@ -169,7 +169,7 @@ In the desktop app, switch to **Agent** in the top bar (Ctrl+3 or Cmd+3), or cli
 
 The eye icon turns **Resume when done** on or off. By default, the Agent resumes when collection ends and all captures are ready to query. If indexing makes no progress for 30 seconds after collection ends, the Agent resumes with the ready count and a warning that results may be incomplete. It knows whether that count is **last known**, even when no indexer answers. To wait again after a stall, turn **Resume when done** back on.
 
-If the finished crawl leaves a full list between checks, the Agent resumes with any counts it last saw marked **last known**. If the peer is unreachable, the Agent keeps trying. If the Agent is busy, it resumes as soon as its turn ends, even if the turn fails or you cancel it. Closing the session cancels the wait.
+If the finished crawl leaves a full list between checks, the Agent resumes with any counts it last saw marked **last known**. If the peer had to set aside a damaged crawl list, the Agent resumes with **Status lost** and any last known counts. The crawl may still be running. If the peer is unreachable, the Agent keeps trying. If the Agent is busy, it resumes as soon as its turn ends, even if the turn fails or you cancel it. Closing the session cancels the wait.
 
 The wait continues if you switch screens or research, minimise or hide the app, or close the window to the menu bar on macOS. If you turn off **Resume when done**, checks stop when you leave the Agent screen unless another screen or client is asking.
 - **This computer’s peer:** the desktop app routes the session’s MCP tools through the peer on this computer, and closes the session cleanly if you close the research.

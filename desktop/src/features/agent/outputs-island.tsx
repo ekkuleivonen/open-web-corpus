@@ -59,7 +59,7 @@ function CrawlOutputRow({
     enabled: false,
   });
 
-  const live = statusQuery.data;
+  const live = statusQuery.data === "statusLost" ? null : statusQuery.data;
   const isActive =
     entry.state === "accepted" && (live === undefined || (live !== null && isCrawlActiveStatus(live)));
   const label = entry.crawlKey ?? entry.pattern;
@@ -73,6 +73,9 @@ function CrawlOutputRow({
   if (entry.state === "failed") {
     tone = "error";
     metaText = "Failed";
+  } else if (entry.state === "statusLost") {
+    tone = "error";
+    metaText = entry.message ?? "Status lost";
   } else if (entry.state === "gone") {
     tone = "error";
     metaText = entry.message ?? "No computer has this crawl any more.";

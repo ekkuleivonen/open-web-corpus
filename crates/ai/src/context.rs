@@ -30,6 +30,7 @@ pub enum CrawlWakeupOutcome {
     LimitReached,
     LeftList,
     Gone,
+    StatusLost,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,11 +254,15 @@ fn format_crawl_wakeup_fact(
     let outcome_text = match outcome {
         CrawlWakeupOutcome::LimitReached => "reached its page limit",
         CrawlWakeupOutcome::Finished => "finished",
-        CrawlWakeupOutcome::LeftList | CrawlWakeupOutcome::Gone => {
-            let mut message = if outcome == CrawlWakeupOutcome::Gone {
-                format!("Crawl {key}. No computer has this crawl any more.")
-            } else {
-                format!("Crawl {key} finished and left the crawl list.")
+        outcome => {
+            let mut message = match outcome {
+                CrawlWakeupOutcome::Gone => {
+                    format!("Crawl {key}. No computer has this crawl any more.")
+                }
+                CrawlWakeupOutcome::StatusLost => format!(
+                    "Crawl {key}. Its status was lost when the damaged crawl list was set aside. The crawl may still be running."
+                ),
+                _ => format!("Crawl {key} finished and left the crawl list."),
             };
             if let (Some(collected), Some(ready)) = (captures, ready_captures) {
                 let _ = write!(
@@ -703,10 +708,15 @@ mod tests {
         let counts = "12 collected (last known) · 10 ready to query (last known). Neither count is confirmed.";
         assert!(prompt(wake.clone()).contains(counts));
         wake["outcome"] = "gone".into();
-        let gone = prompt(wake);
+        let gone = prompt(wake.clone());
         assert!(gone.contains("No computer has this crawl any more."));
         assert!(gone.contains(counts));
         assert!(!gone.contains("finished"));
+        wake["outcome"] = "statusLost".into();
+        let lost = prompt(wake);
+        assert!(lost.contains("status was lost"));
+        assert!(lost.contains(counts));
+        assert!(!lost.contains("finished"));
     }
 
     #[test]

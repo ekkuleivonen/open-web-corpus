@@ -180,7 +180,7 @@ function CrawlWatcherEntry({
     refetchInterval: (query) => {
       if (settledRef.current) return false;
       const data = query.state.data;
-      if (data === null) return false;
+      if (data === null || data === "statusLost") return false;
       if (!data) return pollMs;
       return isCrawlActiveStatus(data) ? pollMs : false;
     },
@@ -189,9 +189,9 @@ function CrawlWatcherEntry({
   useEffect(() => {
     const data = statusQuery.data;
     if (data === undefined || settledRef.current || item.state !== "accepted") return;
-    if (data === null) {
+    if (data === null || data === "statusLost") {
       settledRef.current = true;
-      emitSettled(researchId, item.id, crawlKey, lastStatus.current, "leftList");
+      emitSettled(researchId, item.id, crawlKey, lastStatus.current, data ?? "leftList");
       return;
     }
     if (data.state === "gone") {
@@ -1154,7 +1154,7 @@ export function ResearchProvider({
       type: "agent-settle-crawl",
       id: researchId,
       itemId,
-      unavailable: absence === "gone" ? absence : undefined,
+      unavailable: absence === "leftList" ? undefined : absence,
       captured: absence ? null : status?.captures ?? null,
       capped: status?.state === "limit_reached",
       stalled: !absence && Boolean(status && isCrawlActiveStatus(status)),

@@ -130,7 +130,7 @@ export type AgentCrawlStatusItem = {
   from: string | null;
   limit: number | null;
   crawlKey: string | null;
-  state: "starting" | "accepted" | "finished" | "failed" | "gone";
+  state: "starting" | "accepted" | "finished" | "failed" | "gone" | "statusLost";
   watch: CrawlWatchState;
   message?: string | null;
   captured?: number | null;
@@ -826,7 +826,7 @@ export function settleAgentCrawl(
   capped: boolean,
   stalled: boolean,
   message?: string,
-  unavailable?: "gone",
+  unavailable?: "gone" | "statusLost",
 ): AgentTab {
   let changed = false;
   const items = tab.items.map((item) => {
