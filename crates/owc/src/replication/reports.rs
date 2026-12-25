@@ -93,6 +93,7 @@ const SKETCH: &str = "sketch";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
 const DATA_CENTRE: &str = "data_centre";
+const SLOW_DISK: &str = "slow_disk";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
@@ -228,7 +229,7 @@ impl Signed {
             .collect()
     }
 
-    fn holds(&self, field: &str) -> Option<bool> {
+    fn flag(&self, field: &str) -> Option<bool> {
         match self.fields.get(field)?.as_str() {
             "yes" => Some(true),
             "no" => Some(false),
@@ -307,9 +308,7 @@ pub(super) struct Reports {
     board_digest_only: BTreeMap<EndpointId, Instant>,
     save_due: bool,
     revised: bool,
-    connection_known: bool,
     counter: u64,
-    checks: connection::Checks,
     clearing: Option<Clearing>,
     #[cfg(test)]
     time: Option<u64>,
@@ -355,7 +354,7 @@ impl Reports {
             old.leaving() != report.leaving()
                 || old.handed_over() != report.handed_over()
                 || old.not_ready() != report.not_ready()
-                || HOLDS.map(|held| old.holds(held)) != HOLDS.map(|held| report.holds(held))
+                || HOLDS.map(|held| old.flag(held)) != HOLDS.map(|held| report.flag(held))
         });
         self.latest.insert(id, report);
     }
@@ -501,11 +500,13 @@ impl Replication {
                         renders_pages: report.renders_pages(),
                         reliability_step: report.number(RELIABILITY_STEP),
                         total_step: report.number(TOTAL_STEP),
-                        holds_archive: report.holds(HOLDS_ARCHIVE),
-                        holds_index: report.holds(HOLDS_INDEX),
+                        holds_archive: report.flag(HOLDS_ARCHIVE),
+                        holds_index: report.flag(HOLDS_INDEX),
                         not_ready: report.not_ready(),
                         data_centre: report.data_centre(),
-                        displaced: report.holds(DISPLACED) == Some(true),
+                        displaced: report.flag(DISPLACED) == Some(true),
+                        connection: report.connection().map(connection::level),
+                        slow_disk: report.flag(SLOW_DISK) == Some(true),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })
@@ -578,13 +579,14 @@ impl Replication {
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
                     data_centre: report.data_centre().then_some(true),
+                    slow_disk: report.flag(SLOW_DISK),
                     not_ready: report
                         .not_ready()
                         .into_iter()
                         .map(|job| format!("{job:?}"))
                         .collect(),
-                    holds_index: report.holds(HOLDS_INDEX),
-                    holds_archive: report.holds(HOLDS_ARCHIVE),
+                    holds_index: report.flag(HOLDS_INDEX),
+                    holds_archive: report.flag(HOLDS_ARCHIVE),
                     reliability_step: report.number(RELIABILITY_STEP),
                     total_step: report.number(TOTAL_STEP),
                 })
@@ -625,15 +627,6 @@ impl Replication {
             }
         }
         best.map(|version| version.to_string())
-    }
-
-    pub(crate) fn check_connections(&self, active: &[iroh::EndpointAddr]) {
-        let mut reports = self.peer_reports.lock().unwrap();
-        reports.checks.add(active);
-        if reports.checks.first_known() {
-            reports.connection_known = true;
-            self.report_changed.notify_one();
-        }
     }
 
     pub(crate) fn revise_report(&self) {
@@ -778,7 +771,7 @@ impl Replication {
             stored_bytes: self.used(),
             ..Default::default()
         };
-        let [archive, index, displaced] = HOLDS.map(|held| report.holds(held));
+        let [archive, index, displaced] = HOLDS.map(|held| report.flag(held));
         let holds = archive
             .zip(index)
             .map(|(archive, index)| [archive, index, displaced == Some(true)]);
@@ -812,8 +805,18 @@ impl Replication {
                 return;
             }
         };
-        let period = self.report_period();
-        let connection = reports.checks.take(at, period);
+        let own = self.endpoint.id();
+        let previous = reports.latest.get(&own);
+        let renewal = matches!(post, Post::Renewal { .. });
+        let (connection, slow_disk) = match previous {
+            Some(report) if !renewal => (report.connection(), report.flag(SLOW_DISK)),
+            _ => {
+                let steady = self.uptime.lock().unwrap().connection();
+                let slow = self.disk_level.lock().unwrap().slow;
+                let policy = &self.policy;
+                (policy.connection.or(steady), policy.slow_disk.or(slow))
+            }
+        };
         let mut fields = fields(self.renders_pages(), connection);
         let [archive, index] = self.keep.copying();
         let mut jobs = Vec::new();
@@ -832,17 +835,16 @@ impl Replication {
         if self.data_centre() {
             fields.insert(DATA_CENTRE.into(), "yes".into());
         }
-        if let Some(holds) = holds {
-            for (field, held) in HOLDS.into_iter().zip(holds) {
-                fields.insert(field.into(), if held { "yes" } else { "no" }.into());
+        let held = HOLDS.into_iter().enumerate();
+        let held = held.map(|(n, field)| (field, holds.map(|holds| holds[n])));
+        for (field, flag) in held.chain([(SLOW_DISK, slow_disk)]) {
+            if let Some(flag) = flag {
+                fields.insert(field.into(), if flag { "yes" } else { "no" }.into());
             }
         }
         if contribution.disk_bytes == Some(0) && self.sites_held() == Some(0) {
             fields.insert(HANDED_OVER.into(), "yes".into());
         }
-        let own = self.endpoint.id();
-        let previous = reports.latest.get(&own);
-        let renewal = matches!(post, Post::Renewal { .. });
         if !renewal && let Some(report) = previous {
             fields.insert(RENEWAL.into(), report.renewal_number().to_string());
         }
@@ -1368,6 +1370,7 @@ impl Discovery {
             tokio::join!(
                 self.renew_reports(),
                 self.keep_uptime(),
+                self.replication.keep_disk_level(),
                 self.replication.compare_boards(),
                 self.replication.confirm_board()
             );
@@ -1445,15 +1448,12 @@ impl Discovery {
                     })
                     || clear
                     || own.is_some_and(|r| {
-                        holds
-                            .is_some_and(|holds| HOLDS.map(|held| r.holds(held)) != holds.map(Some))
+                        holds.is_some_and(|holds| HOLDS.map(|held| r.flag(held)) != holds.map(Some))
                     })
-                    || handover_changed
-                    || reports.connection_known)
+                    || handover_changed)
                     && !replication.fleets.removed(replication.endpoint.id());
                 if due {
                     reports.revised = false;
-                    reports.connection_known = false;
                 }
                 (published, due, same_offer, renew || clear)
             };

@@ -53,7 +53,7 @@ impl Replication {
             .is_some_and(|report| {
                 let jobs = report.not_ready();
                 report.contribution.disk_bytes == contribution.disk_bytes
-                    && Some(HOLDS.map(|held| report.holds(held))) == holds
+                    && Some(HOLDS.map(|held| report.flag(held))) == holds
                     && [jobs.contains(&Job::Archive), jobs.contains(&Job::Index)] == copying
             });
         if !same {
@@ -135,8 +135,8 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     };
     let mut forwarded = batch.pop().unwrap();
     forwarded.verify(network, at, FRESH)?;
-    assert_eq!(forwarded.holds(HOLDS_ARCHIVE), None);
-    assert_eq!(forwarded.holds(HOLDS_INDEX), None);
+    assert_eq!(forwarded.flag(HOLDS_ARCHIVE), None);
+    assert_eq!(forwarded.flag(HOLDS_INDEX), None);
     assert!(forwarded.not_ready().is_empty());
     assert!(!forwarded.data_centre());
     forwarded
@@ -1780,6 +1780,8 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
             no_answer: false,
             data_centre: false,
             displaced: false,
+            connection: None,
+            slow_disk: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -1883,101 +1885,68 @@ async fn newer_fleet_version_only_follows_active_peers_in_own_fleet() -> Result<
 }
 
 #[tokio::test]
-async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result<()> {
+async fn a_report_gives_the_disk_level_only_at_a_renewal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
-    let id = SecretKey::from_bytes(&[1; 32]).public();
-    let relay: iroh::RelayUrl = "https://relay.example".parse()?;
-    let relayed = iroh::EndpointAddr::new(id).with_relay_url(relay.clone());
-    let direct = relayed.clone().with_ip_addr("127.0.0.1:1".parse()?);
-    let check = |direct_checks: usize, relayed_checks: usize| {
-        let mut active = vec![direct.clone(); direct_checks];
-        active.extend(vec![relayed.clone(); relayed_checks]);
-        active.push(iroh::EndpointAddr::new(id));
-        service.check_connections(&active);
-    };
     let posted = || {
-        let view = service.network_view();
-        (
-            service.peer_reports.lock().unwrap().counter,
-            view.reports[0].connection,
-        )
+        let ranked = service.keep.board().board[0].slow_disk;
+        (service.network_view().reports[0].slow_disk, ranked)
+    };
+    let level = |slow| {
+        let saved =
+            serde_json::json!({"file_system": 1, "slow": slow, "tested": 1, "disagreed": 0});
+        *service.disk_level.lock().unwrap() = serde_json::from_value(saved).unwrap();
     };
     service.post_for_test();
-    assert_eq!(posted().1, None);
-    check(9, 0);
-    service.post_for_test();
-    assert_eq!(posted().1, None);
-    let first_known = || std::mem::take(&mut service.peer_reports.lock().unwrap().connection_known);
-    assert!(!first_known());
-    check(0, 1);
-    let before = posted();
-    assert_eq!(before.1, None);
-    assert!(first_known());
-    service.post_for_test();
-    assert!(posted().0 > before.0);
-    assert_eq!(posted().1, Some(Connection::Direct));
-    for (direct_checks, relayed_checks, expected) in [
-        (0, 9, Connection::Direct),
-        (0, 1, Connection::Relayed),
-        (89, 11, Connection::Mixed),
-        (11, 89, Connection::Mixed),
-        (10, 90, Connection::Relayed),
-        (90, 10, Connection::Direct),
-    ] {
-        check(direct_checks, relayed_checks);
-        assert!(!first_known());
+    assert_eq!(posted(), (None, false));
+    for (slow, before) in [(true, (None, false)), (false, (Some(true), true))] {
+        level(slow);
+        let (at, usage) = (service.report_time().seconds, Usage::default());
+        let mut reports = service.peer_reports.lock().unwrap();
+        let contribution = reports.latest[&service.endpoint.id()].contribution.clone();
+        service.post(&mut reports, at, contribution, usage, Post::Update, None);
+        drop(reports);
+        assert_eq!(posted(), before);
         service.post_for_test();
-        assert_eq!(
-            posted().1,
-            Some(expected),
-            "{direct_checks} {relayed_checks}"
-        );
+        assert_eq!(posted(), (Some(slow), slow));
     }
     Ok(())
 }
 
-#[test]
-fn a_connection_is_repeated_between_reports_but_not_after_hours_without_checks() {
-    let id = SecretKey::from_bytes(&[1; 32]).public();
-    let direct = iroh::EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse().unwrap());
-    let mut checks = connection::Checks::default();
-    checks.add(&vec![direct.clone(); 10]);
-    assert!(checks.first_known());
-    assert_eq!(checks.take(0, PERIOD), Some(Connection::Direct));
-    assert_eq!(
-        checks.take(PERIOD / 2 - 1, PERIOD),
-        Some(Connection::Direct)
-    );
-    assert_eq!(checks.take(PERIOD / 2, PERIOD), None);
-    checks.add(&vec![direct; 10]);
-    assert!(!checks.first_known());
-}
-
 #[tokio::test]
-async fn posting_the_first_known_connection_repeats_the_offer_so_no_ranking_changes() -> Result<()>
-{
+async fn a_report_gives_the_steady_connection_only_at_a_renewal_and_only_from_the_record()
+-> Result<()> {
+    use crate::replication::uptime::Uptime;
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
-    let start = PERIOD + service.report_offset() % PERIOD + 60;
-    service.peer_reports.lock().unwrap().time = Some(start);
-    let own = || service.network_view().reports[0].clone();
-    let id = SecretKey::from_bytes(&[1; 32]).public();
-    let direct = iroh::EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse()?);
-    let check = async {
-        wait(|| !service.network_view().reports.is_empty()).await;
-        let before = own();
-        let less = before.contribution.memory_bytes.map(|bytes| bytes / 2);
-        service.own_contribution.lock().unwrap().memory_bytes = less;
-        service.check_connections(&vec![direct; 10]);
-        wait(|| own().connection == Some(Connection::Direct)).await;
-        assert_eq!(own().contribution, before.contribution);
-        service.revise_report();
-        wait(|| own().contribution.memory_bytes == less).await;
+    let own = service.endpoint.id();
+    let posted = || service.network_view().reports[0].connection;
+    let ranked = || service.keep.board().board[0].connection;
+    let update = || {
+        let (at, usage) = (service.report_time().seconds, Usage::default());
+        let mut reports = service.peer_reports.lock().unwrap();
+        let contribution = reports.latest[&own].contribution.clone();
+        service.post(&mut reports, at, contribution, usage, Post::Update, None);
     };
-    tokio::select! { _ = local.reporting() => unreachable!(), () = check => Ok(()) }
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (None, None));
+    *service.uptime.lock().unwrap() = Uptime::with_connection(dir.path(), Connection::Direct);
+    update();
+    assert_eq!(posted(), None);
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (Some(Connection::Direct), Some(2)));
+    *service.uptime.lock().unwrap() = Uptime::with_connection(dir.path(), Connection::Relayed);
+    update();
+    assert_eq!(posted(), Some(Connection::Direct));
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (Some(Connection::Relayed), Some(0)));
+    let clock = crate::browser::Clock::default();
+    *service.uptime.lock().unwrap() = Uptime::open(&dir.path().join("lost"), &clock, None);
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (None, None));
+    Ok(())
 }
 
 #[tokio::test]
@@ -2047,6 +2016,7 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     fields.insert(HOLDS_INDEX.into(), "yes".into());
     fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
     fields.insert(DATA_CENTRE.into(), "yes".into());
+    fields.insert(SLOW_DISK.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());
     fields.insert(RELIABILITY_STEP.into(), "3".into());
     fields.insert(TOTAL_STEP.into(), "447".into());
@@ -2364,7 +2334,7 @@ async fn the_first_and_last_archive_and_tables_change_the_report() -> Result<()>
         wait(|| holds("yes", "no")).await;
         service.save_board(false);
         let board: Vec<Signed> = disk::read(&dir.path().join(BOARD))?;
-        assert_eq!(board[0].holds(HOLDS_ARCHIVE), Some(true));
+        assert_eq!(board[0].flag(HOLDS_ARCHIVE), Some(true));
         let last = service.own_peer_report();
         store.with_store(|s| {
             for n in 2..12 {
@@ -2534,6 +2504,8 @@ async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
                 no_answer: false,
                 data_centre: false,
                 displaced: false,
+                connection: None,
+                slow_disk: false,
             }
         });
         keep.refresh(offers.collect());

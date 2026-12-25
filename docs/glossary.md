@@ -44,7 +44,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Neighbour** — A peer this peer exchanges messages with through Iroh Gossip, over a direct or relayed connection.
 
-**Connection** — How a peer reaches its neighbours. **Direct** means straight to the other computer. **Relayed** means through a relay server, which passes on encrypted traffic it can’t read. On the board it sums up many checks, so it can also be **mixed**, or **not known yet**.
+**Connection** — How a peer reaches its neighbours. **Direct** means straight to the other computer. **Relayed** means through a relay server, which passes on encrypted traffic it can’t read. On the board it sums up the last seven days, so it can also be **mixed**, or **not known yet**. It changes only when the week is clearly different, and it is the **steady connection** the ranking uses. `owc status` shows the connection to each neighbour as it is now.
 
 **Removal** — A signed decision by a fleet to stop accepting one of its peer IDs in the network. It doesn’t change which fleet made past captures or invalidate the fleet secret.
 
@@ -72,11 +72,15 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Total step** — A peer’s estimate of the size of one copy of everything in the network, archive and tables together. It goes up and down in steps of 10% and is part of the **peer report**. The estimate says nothing about one peer.
 
-**Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps** and **total steps**. It gives each peer a **share**, which is at most one full copy. The plan is the same on every peer with the same board and names no segment.
+**Table speed** — How much table data the ranking expects a peer to serve well, worked out from what the peer offers. It is 128 GiB for each core, counting at most four, or 64 GiB for each GiB of memory, or four fifths of the storage, whichever is least.
+
+**Disk level** — Whether the disk under a peer’s data folder is **fast** or **slow** at small reads. The peer measures it and puts it in its **peer report**. The ranking gives a **slow disk** fewer tables. A disk that hasn’t been measured counts as fast.
+
+**Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps**, **connections**, **disk levels** and **total steps**. It gives each peer a **share**, which is at most one full copy. The plan is the same on every peer with the same board and names no segment.
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
-**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It says whether the peer holds any archive data and whether it holds any index data. It gives the peer’s **reliability step**, its **total step** and a **sketch** of the archive it holds. It says whether the peer has any **displaced** segments. It lists any jobs the peer is **not ready** for. It says when the peer is known to be in a **data centre**. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It says whether the peer holds any archive data and whether it holds any index data. It gives the peer’s **reliability step**, its **total step** and a **sketch** of the archive it holds. It says whether the peer has any **displaced** segments. It lists any jobs the peer is **not ready** for. It says when the peer is known to be in a **data centre**, and gives its **disk level** once that has been measured. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, saved on disk, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports, for three days in this release.
 
@@ -121,6 +125,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 **Gone** — The state of a crawl when all dispatchers in the same non-empty ranking have confirmed in checks spanning at least a minute that they have no copy. A missing reply starts the minute again. The starting peer shows the last known counts.
 
 **Status lost** — This computer had to set aside a damaged crawl list and can no longer tell what happened to a crawl. The crawl may still be running.
+
+**Crawl request** — One `crawl` call from the **Agent** or another MCP client, asking for 1 to 20 crawls. In the desktop app you approve or decline the whole request. Each crawl then has its own key, progress and result.
 
 **Place** — One unit of a crawl’s page limit. Each address the crawl picks up uses one, and a redirect passes its place on to the address it points to.
 

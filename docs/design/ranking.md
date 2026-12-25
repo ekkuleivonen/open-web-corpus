@@ -68,7 +68,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 - **Changes** is how often the fact moves. A fact every peer must agree on has to move slowly.
 - **Others can check** says whether another peer can observe the fact for itself, or has to take the peer’s word.
 
-[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known, software version and connection. Section 2 explains when reports are posted and renewed. The tables below also include ideas that are not in the report.
+[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known, software version, connection and disk level. Section 2 explains when reports are posted and renewed. The tables below also include ideas that are not in the report.
 
 ### Capacity
 
@@ -82,13 +82,37 @@ These are candidates for the peer report, not a proposal to collect everything.
 | C5 | Memory contributed | The largest capture or query it can take | Rarely | No |
 | C6 | Capacity: total cores, memory and filesystem space | The size of the computer behind the contribution | Rarely | No |
 | C7 | Measured parsing speed | Cores differ, so who builds tables fastest | Rarely | Yes, by timing its work |
-| C8 | Disk kind and measured read speed | Who answers SQL fastest | Rarely | Partly, by timing replies |
+| C8 | Measured read speed of the disk. On the board only as a [disk level](#the-disk-level), fast or slow | Who answers SQL fastest | Rarely | Partly, by timing replies |
 | C9 | Measured upload speed | How long a copy or a repair takes | Daily | Yes, by timing a transfer |
 | C10 | Measured download speed | How fast it can fill up or catch up | Daily | Yes, by timing a transfer |
-| C11 | Reachable directly, or only through a relay | Relayed transfers are slower and use someone else’s relay | When its network changes | Yes, by connecting |
+| C11 | How it reaches its neighbours: directly, through a relay or a mix. On the board as a [steady connection](#the-steady-connection) | Relayed transfers are usually slower and use someone else’s relay | Daily at most | Partly, by connecting |
 | C12 | Metered connection, and allowance left this month | Whether to send it repair traffic | Daily | No |
 | C13 | Jobs a peer would accept | Which kinds of work to offer it | Rarely | Partly: it refuses other work |
 | C14 | Free work slots and queue length | Whom to ask this second | Seconds | Yes: it answers that it is busy |
+
+#### The disk level
+
+**Decided 25 December 2026.** On a hard disk, questions took 6 to 40 times as long as on a fast disk. SD cards and network drives were at most 4 times slower, too little for a level of their own. So there are two levels, fast and slow.
+
+- **The test.** The peer reads 64 random blocks of 4 KiB, spread over all its archive and table files, past the system’s cache, for at most 0.4 seconds. It takes the mean time of a read. It does this five times, a second apart, and keeps the lowest mean. A computer that is busy for a moment then still counts as fast.
+- **It writes nothing and reads only files that haven’t changed for a day.** A file written a moment ago is answered by a cache in the drive or in the computer that runs a virtual machine.
+- **It needs 1 GiB of such files.** Until then the level is unknown. Little data is answered quickly from any disk.
+- **One is due** if the peer has never tested, if the file system under the folder has changed, or after 30 days. The peer looks a minute after it starts, so it holds up nothing, and then every hour.
+- **There are two borders.** A disk is slow from 3 ms, and a slow one is fast again only under 1.5 ms. With a single border a disk close to it would change its level again and again.
+- **The level changes only when tests on three different days agree.** If one gives another level, the next follows on the next day. A test that agrees with the present level ends that. A level from another file system doesn’t count, so there the first test decides.
+- **A failed test changes nothing** and goes into the log. A result counts only once it is saved. If it can’t be saved, the peer tests again the next day. A peer without a level says nothing about its disk and counts as fast.
+
+`disk-level.json` holds the level, the day of the last test, how many tests in a row gave the other level, and the number the system gives the file system.
+
+Two other ways were tried on a virtual machine. Each figure is the lowest of five rounds:
+
+| What is measured | At rest | While 3 GB files are copied | Limited to 120 reads a second |
+|---|---:|---:|---:|
+| Median, from a file of 32 MiB just written | 0.03 ms | 0.03 ms | 0.04 to 0.05 ms |
+| Median, from older files | 0.22 to 0.40 ms | 0.23 to 0.25 ms | 0.26 to 0.27 ms |
+| Mean, from older files | 0.24 to 0.27 ms | 0.25 to 0.28 ms | 7.6 to 8.2 ms |
+
+A limited disk answers about 12 reads at once and then waits a tenth of a second. The median misses those waits. No real hard disk has been tried, and neither has macOS.
 
 ### Reliability
 
@@ -145,6 +169,18 @@ Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner s
 - **It goes out with the next renewal and causes no report of its own,** with one exception. A peer that starts again posts its last step first, because it can’t check the time off before its clock is confirmed. If the step turns out to be lower, it renews its report once, at once.
 - **An old step doesn’t outlive what it was based on.** If the clock has not been confirmed for a day of running, or the record has not been readable for a day, the peer leaves the step out. That counts as step 1.
 
+#### The steady connection
+
+**Decided 25 December 2026.** The rankings give a peer with direct connections a little more weight, so the fact must not come and go.
+
+- **Once a minute the peer looks at its neighbours,** together with the check for its uptime record. If it reaches at least 90% of them directly, that counts as direct. If it reaches 10% or fewer directly, that counts as relayed. Anything between is mixed.
+- **It notes the answer once an hour, at half past,** and keeps it for seven days: relayed as 0, mixed as 1 and direct as 2. An hour in which it was off or had no neighbour then gives nothing.
+- **Once a day it works out the mean** if it has at least 24 such hours. The value it reports goes up when the mean is at least 0.75 above it and down when it is at least 0.75 below. It starts at mixed.
+- **With fewer than 24 such hours in the last seven days the report says nothing.** The rankings count that as mixed, and people see that it is not known yet. A computer that is on for three hours a day stays there.
+- **It goes out with a renewal and causes no report of its own.** A restart keeps it, because it is saved in `uptime.json`. If that record is lost or can’t be read, the connection is not known. The peer never takes the value from an older report.
+
+There is one field, not two. The word on the board used to sum up the last hours. A second, steady field would have shown people two answers that can differ. What people see stays true, but it now describes a week. `owc status` shows each neighbour as it is now.
+
 ### What it holds now
 Use `owc status` to check the local peer. Not everything it shows is posted on the board.
 
@@ -192,16 +228,15 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 - At startup, without waiting for the browser. The peer posts, renews and compares boards even if no check page is reachable. Its report says it cannot render pages until the check passes.
 - When its contribution or IP country changes, or it becomes complete or stops being complete.
 - When its public addresses become known to belong to a data centre. It takes that back only after ten minutes without such an answer, so an address that comes and goes causes no reports. Ten minutes is a first guess. At every start the peer works the answer out again from its addresses, so an old answer never outlives the program.
-- Once after starting, as soon as it knows its connection. That report repeats the offer in the last one, so it changes no holder.
 - When another peer gives it no answer, and when it finds a no-answer note about its own current renewal. [No-answer notes](#no-answer-notes) sets this out.
 - When it first holds archive data or index data, or stops holding either. The peer checks both once a second. More captures or tables alone cause no report.
 - When it starts or finishes copying segments it lacks as a holder. It reports which jobs it is **not ready** for. It checks this with the data it holds. A brief refusal needs no report.
 - When a leaving peer hands over its last site or holds a site again.
 - On a slow repeat, as proof that it is still there. Without the repeat nobody can tell an unchanged peer from a silent one.
 
-Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
+Figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
 
-The reliability step, the total step and the sketch change at a renewal and at no other time. A peer without a total renews once, early, when its board first matches a neighbour’s. Any other report repeats the last ones, because they can move data.
+The reliability step, the total step, the sketch, the connection and the disk level change at a renewal and at no other time. A peer without a total renews once, early, when its board first matches a neighbour’s. Any other report repeats the last ones, because they can move data.
 
 A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. This release keeps reports for three days and renews them every six hours, as section 10 sets out.
 
@@ -308,7 +343,7 @@ In the test world, with real admission and five runs at each size, measured on a
 - **Looking for lost peers costs at most four requests each time a peer renews its report.** With a renewal every six hours that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
-- **One signed report is about 1.8 KB without notes,** 350 bytes of it for the sketch. The largest possible one takes 2,147 bytes. A report holds as many no-answer notes as fit within 2,560 bytes, at least 17. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
+- **One signed report is about 1.8 KB without notes,** 350 bytes of it for the sketch. The largest possible one takes 2,156 bytes. A report holds as many no-answer notes as fit within 2,560 bytes, at least 16. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
 
 ### Tried and set aside
 
@@ -343,7 +378,8 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Data centre | Whether all the peer’s public addresses are known to belong to a data centre. Missing means not known. That covers older reports, a peer with no public address or reached only through a relay, and IPv4 and IPv6 that disagree. The report never says that an address is a home. Added 25 December 2026 | Some sites block data centres. Only the Fetch ranking uses it |
 | Software version | The one version of the program | It tells others how this peer behaves. See section 4 |
 | CPU and memory offered | What OWC may use on the peer. The program suggests both from the hardware and the owner can change them | How much table data a peer can serve, and how much it can dispatch and fetch at once. Rendering pages in a browser needs both |
-| Connection | Whether the peer mostly reaches its neighbours directly or through a relay. Added 24 December 2026 | It shows how much a network depends on relays. No ranking uses it |
+| Connection | Whether the peer mostly reached its neighbours directly or through a relay over the last seven days, as a [steady connection](#the-steady-connection). Added 24 December 2026, steady since 25 December | It shows how much a network depends on relays. All four rankings give direct connections a little more weight. Missing counts as mixed |
+| Slow disk | The [disk level](#the-disk-level): `yes` for a slow disk, `no` for a fast one. Added 25 December 2026 | The Index ranking gives a slow disk fewer tables. Missing counts as fast |
 | Renders pages | Whether the peer is [complete](../glossary.md). Its browser for this release has rendered a real page since startup and the [clock check](#checking-the-clock) has left it unlocked | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
 | No-answer notes | Peers that gave this one no answer, each with its renewal number. Added 25 December 2026 | The rankings try those peers last within each group. Fetch names them separately. See [section 2](#no-answer-notes) |
 | Handed over | Only a peer offering no storage can sign `handed_over`. It does so when it holds no more sites, using the same count as `owc fleet remove` | Until then a question can miss pages that only this peer has |
@@ -387,14 +423,14 @@ choose(ranking, enough, fits = any) -> [peer ID]
 
 - A question uses one reading of the board to choose the holders, decide who to ask first and count the computers handing over pages.
 - The same board and the same purpose give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
-- **Who keeps data** depends on [the plan](#the-plan), which uses the offers, the reliability steps and the total. The ranking ignores whether a peer already holds data or is ready for the job. An empty peer can receive its first copy. Handover, repair and copying use the same holders and order as before.
+- **Who keeps data** depends on [the plan](#the-plan), which uses the offers, the reliability steps, the connections, the disk levels and the total. The ranking ignores whether a peer already holds data or is ready for the job. An empty peer can receive its first copy. Handover, repair and copying use the same holders and order as before.
 - **Who to ask** depends on the job. For tables the ranking leaves out peers that say they hold no index data. For original pages it does the same for archive data. It chooses a segment’s holders before applying this rule, so it never promotes a fourth holder. A peer that reports [displaced](../glossary.md) segments is asked as well, after the holders, as section 8 sets out.
 - If no eligible peer on the board reports the data, the ranking leaves everyone in. An older report can lack either field. The ranking keeps that peer in for the missing field because it might have data.
 - **Who does the work now** comes from the same ranking. It tries peers ready for that job first, then the others. It keeps the order within each group, including no-answer notes. A named question can still reach a ready copy with a note before trying a peer that may lack the segment. A question about everything first uses the notes to decide who to contact.
 - **Archive and Index.** A holder receiving an existing segment it lacks records the jobs it needs to catch up on before it saves the first copy. It recognises a missing sealed chunk on the first exchange. The feed says when it offers an existing open chunk after a change of holders. An archiver that becomes an indexer can already have the originals. It checks whether it needs to build the tables when the ranking changes. New captures on the live feed and updates to a segment already held do not count.
 - Offers can come a few at a time. The peer waits for transfers to finish, then allows thirty seconds for another offer of a missing segment. A sender repeats a failed offer every ten seconds, so this covers three tries. It also lets the peer finish if the sender stops. For Index it waits for the tables as well. It saves the two answers in `copying.json` and on restart checks its tables again. It cannot know about a later offer after a quiet spell.
 - An indexer looking for inputs tries ready sources first. Deliveries, handover, repair, segment counts and checks for empty segments follow their usual order. None can take a report of readiness as confirmation.
-- **Fetch prefers peers that aren’t in a data centre.** For each page, the ranking names the peers to try now: those ready for Fetch before those that are not, then those not known to be in a data centre before those that are, and the draw weighted by CPU and memory decides the rest. It names the peers with a no-answer note separately, in the same order. If all have a note, all are to be tried now. If every peer is in a data centre, or none is, the order is the same as without the fact. No other ranking looks at it, and a change to it moves no data.
+- **Fetch prefers peers that aren’t in a data centre.** For each page, the ranking names the peers to try now: those ready for Fetch before those that are not, then those not known to be in a data centre before those that are, and the draw weighted by CPU, memory and connection decides the rest. It names the peers with a no-answer note separately, in the same order. If all have a note, all are to be tried now. If every peer is in a data centre, or none is, the order is the same as without the fact. No other ranking looks at it, and a change to it moves no data.
 - **Fetch and Dispatch.** A peer offering too little memory for one page reports that it is not ready for Fetch. A busy fetcher still refuses one address at a time. A missing checkpoint concerns one crawl, so the dispatcher checks the other copies as usual. It makes no report about Dispatch. A peer that cannot render pages stays outside both rankings.
 - With one peer on the board, the answer is that peer.
 - A peer joining or leaving moves a few positions, not the whole order.
@@ -412,25 +448,36 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
  archive   = one fifth of it, tables = four fifths
  copies    = 3, or the number of peers if there are fewer
 
- tables a peer can take  = up to 256 GiB per core and 128 GiB per GiB of memory,
-                           at most 90% of its storage
+ table speed  = 128 GiB per core for up to 4 cores, 64 GiB per GiB of memory
+                or 80% of the storage, whichever is least
+ connection   = 20 if direct, 18 if mixed or not known, 16 if relayed
+ slow disk    = counts an eighth where marked *
+
+ tables a peer can take  = its part of the step by table speed *,
+                           up to 8 times its table speed and 90% of its storage
  room for tables         = 80% of that
  room for the archive    = 80% of its storage, less the room for tables
 
  for the archive and for the tables
      from step 3 down to step 0
-         share what is left in proportion to room
+         share what is left in proportion to room x connection *
+         * for the tables only
          no peer gets more than one full copy or more than its room
 
- order   1. peers given a full copy    drawn by the weights in section 15
+ order   1. peers given a full copy    archive: drawn by storage offered
+                                       tables: drawn by table speed x connection *
          2. peers given less           drawn by their share
          3. peers given nothing        drawn by the weights in section 15
 ```
 
+- **Table speed was measured on 25 December 2026.** Eight cores were no faster than four for one question. Within a step, tables go to peers by that speed.
+- **The connection only shares between equals.** It changes neither the most a peer can get nor the order of the steps. With 1.5 for direct and 1 for relayed, instead of 1.25, tables moved to slow disks that happened to be direct.
+- **Among full copies the weights decide only the order.** With three peers or fewer everyone may hold everything, and the first in the order answers. For the tables that order goes by table speed and connection, and a slow disk counts an eighth. For the archive it goes by the storage offered alone. The second copy goes to another fleet than the first, so anything that changes who comes first can change who holds the archive. In a family of three it then answers first for 1 site in 17 instead of 1 in 3. It keeps the same data.
+- **A slow disk counts an eighth twice when tables are shared:** when a step divides its room for tables, and when the tables are shared out. Its room goes to the archive instead. With ten equal peers, one of them on a slow disk, that peer holds under 2% of the tables and one of the three archive copies of everything. Reliability still comes first: an always-on computer with a slow disk comes before a laptop with a fast one. Where every peer of a step has a slow disk, nothing changes.
 - **Tables and archive share a disk.** Within each step the tables get no more than makes four fifths of that step’s disks, so there is room for the archive too.
-- **The table limit rises only when it has to.** If all the steps together can’t take the tables, the limit goes up by 10% at a time, by the same factor for everyone.
+- **The limit of eight times the table speed is not a hard one.** It sends tables on to the next step while there is room there. If all the steps together can’t take the tables, it goes up by 10% at a time, by the same factor for everyone. A peer can then get more than eight times its table speed, but never more than its room on disk.
 - **An equal newcomer takes its fair share,** about 9% when an eleventh joins ten. That spreads the risk and the work of answering.
-- **Whole numbers only.** Shares, rooms and limits are rounded down to a byte. The sizes of the total steps are rounded up. There is no floating point, so every computer gets the same plan.
+- **Whole numbers only.** Shares, rooms and limits are rounded down to a byte. An eighth is rounded up, so that a peer never gets nothing by rounding. The sizes of the total steps are rounded up. There is no floating point, so every computer gets the same plan.
 - **Small networks need no rule of their own.** With three peers or fewer everyone is a holder. The plan then only decides who comes first.
 
 **What a missing or zero value means.** A peer without a step counts as a newcomer. One without a total has no say in the middle value. If nobody has posted a total, there is no plan and the weights in section 15 decide alone. A network with less than 1 MiB is planned as if it had 1 MiB. A leaving peer has no room and no say, but the data it still holds counts.
@@ -453,6 +500,7 @@ The quiet test runs the program’s own functions for the memory, the sketch, th
 |---|---:|---:|
 | A sketch of what a peer holds now or held at its last renewal | 0 of 14,000 | 23 of 13,000 |
 | A sketch of what it holds now or held in the last three days | 0 of 25,000 | 0 of 13,000 |
+| The same, with connections and disk levels that change in the first ten days | 0 of 6,000 | 0 of 6,000 |
 
 In 3 of the 25,000 the named holders alternated for an hour or so each day, although no data moved. Their peers meet only in a chain, so a report can expire before a newer one arrives.
 
@@ -473,7 +521,8 @@ In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has 
 ### Still to decide
 
 - What happens to a peer whose disk is later taken by other things. Its offer says it has room that it does not have, so it refuses files and those copies wait.
-- Whether 256 GiB of tables per core and 128 GiB per GiB of memory are right. Both are guesses. Time real questions on a weak computer before the release.
+- Whether to drop the limit of eight times the table speed. Simulated without it, the same data was reached with less code. The maintainer decides, because the limit was agreed. It is `TABLE_LIMIT` and what uses it in the plan.
+- How slow relayed peers really are and how many there are. The weights for connections are a first guess.
 
 ## 6. A site’s captures are kept together
 
@@ -971,14 +1020,14 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 
 ## 15. Four separate rankings
 
-**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** The four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. [How the offers are weighed](../running-a-peer.md#read-the-board).
+**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** The four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. In all four a direct [connection](#the-steady-connection) weighs 20, a mixed or unknown one 18 and a relayed one 16. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. [How the offers are weighed](../running-a-peer.md#read-the-board).
 
 | Job | Weighed by | Keeps |
 |---|---|---|
 | Fetch / Fetcher | CPU and memory offered, among complete peers. Peers known to be in a data centre come after the others that can fetch | Nothing |
 | Dispatch / Dispatcher | CPU and memory offered, twice that at reliability step 3, among complete peers | Crawls, checkpoints and end notes |
-| Archive / Archiver | Its share in the plan. Among peers with a full copy, or with none: storage left after counting tables, at least one for a positive offer | Captures in chunks |
-| Index / Indexer | Its share in the plan. Among peers with a full copy, or with none: up to four fifths of the storage offered, 64 GiB per core and 32 GiB per GiB of memory, whichever is least | All tables, including `dom` |
+| Archive / Archiver | Its share in the plan. Among peers with a full copy: storage offered. Among peers with none: storage left after counting tables, at least one for a positive offer | Captures in chunks |
+| Index / Indexer | Its share in the plan. Among peers with a full copy, or with none: its table speed, which is 128 GiB per core for up to 4 cores, 64 GiB per GiB of memory or four fifths of the storage offered, whichever is least. Among full copies a slow disk counts an eighth | All tables, including `dom` |
 
 ```
  Fetchers ── captures ─────────────▶ Archive 1 ──▶ Archive 2 ──▶ Archive 3

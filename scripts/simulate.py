@@ -25,6 +25,10 @@ FLEET_NETWORKS = {
     "a fleet of 3 big peers and 2 laptops": [("mine", 1000, 4, 8)] * 3
     + [("b", 100, 4, 8), ("c", 100, 4, 8)],
 }
+PAIRS = {
+    "connection": (("direct", "connection=2"), ("relayed", "connection=0")),
+    "disk": (("fast", ""), ("slow", "slow-disk")),
+}
 HOLDERS = 3
 GIB = 1 << 30
 
@@ -41,7 +45,8 @@ def holders(board, sites, job, size=None):
     lines = [f"job {job}"] + [
         f"offer {peer} {fleet} {storage * GIB} {cores * 1000} {memory * GIB} renders"
         + ("" if size is None else f" step={step} total={total}")
-        for peer, (storage, cores, memory, fleet, step) in board.items()
+        + "".join(f" {fact}" for fact in facts)
+        for peer, (storage, cores, memory, fleet, step, *facts) in board.items()
     ]
     lines += [f"key {site}" for site in sites]
     lines.append(f"take {HOLDERS}")
@@ -100,6 +105,25 @@ def fleet_networks(sites):
         print(f"  {name}")
         board = {f"peer-{i}": (*offer[1:], offer[0], 1) for i, offer in enumerate(offers)}
         spread_over_fleets(board, sites)
+    print()
+
+
+def pairs(sites):
+    print("Ten equal peers that are always on. Two of them differ in one thing. Each figure is a share of all copies or work.")
+    print("  data       peer       archive    tables     crawls     fetches")
+    for load in (10, 50, 80):
+        for (first, fact), (second, other) in PAIRS.values():
+            board = {f"peer-{i}": (1000, 4, 8, f"peer-{i}", 3) for i in range(8)}
+            board |= {first: (1000, 4, 8, first, 3, fact), second: (1000, 4, 8, second, 3, other)}
+            size = 10_000 * GIB * load // 100 // HOLDERS
+            shares = {}
+            for job in ("archive", "index", "dispatch", "fetch"):
+                count = HOLDERS if job in ("archive", "index") else 1
+                named = [p for peers in holders(board, sites, job, size)[0].values() for p in peers[:count]]
+                shares[job] = {peer: named.count(peer) / len(named) for peer in (first, second)}
+            for peer in (first, second):
+                cells = "".join(f"{share[peer]:.1%}".ljust(11) for share in shares.values())
+                print(f"  {f'{load}% full':11}{peer:11}{cells}".rstrip())
     print()
 
 
@@ -180,6 +204,7 @@ def main():
     arguments = parser.parse_args()
     sites = [f"site-{index:06}.test" for index in range(arguments.sites)]
     fleet_networks(sites)
+    pairs(sites)
     print("Full means three copies as a share of the servers’ room, or of everyone’s without a server.")
     print("Offers alone is the ranking for a board without any step or total. Moves count tables as four fifths.")
     print()

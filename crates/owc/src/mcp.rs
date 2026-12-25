@@ -118,6 +118,7 @@ pub const MAX_ROWS_LIMIT: usize = 1_000;
 pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const DEFAULT_MAX_CRAWLS: usize = 20;
 const MAX_CRAWLS_LIMIT: usize = 50;
+const MAX_REQUESTED_CRAWLS: usize = 20;
 const DEFAULT_LOG_LIMIT: u16 = 50;
 const MAX_PROBLEMS_RETURNED: usize = 30;
 const MAX_VISUALIZE_TITLE_CHARS: usize = 200;
@@ -585,6 +586,15 @@ struct SqlParams {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct CrawlParams {
     #[schemars(
+        length(min = 1, max = MAX_REQUESTED_CRAWLS),
+        description = "The crawls to start, 1 to 20. Put every page you already know you need in one call."
+    )]
+    crawls: Vec<RequestedCrawl>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct RequestedCrawl {
+    #[schemars(
         description = "Address pattern to crawl, such as 'example.com/docs/*' or 'https://example.com/'."
     )]
     pattern: String,
@@ -679,6 +689,53 @@ impl OwcMcp {
             allow_views,
             tool_router,
         }
+    }
+
+    async fn start_requested_crawl(&self, crawl: RequestedCrawl) -> serde_json::Value {
+        let args = CrawlArgs {
+            pattern: crawl.pattern,
+            from: crawl.from,
+            limit: Some(crawl.limit),
+        };
+        let mut result = json!({
+            "pattern": args.pattern,
+            "from": args.from,
+            "limit": args.limit,
+        });
+        let outcome = match self.start_crawl(args).await {
+            Ok(StartedCrawl::Saved(message)) => json!({
+                "state": "accepted",
+                "crawl": parse_saved_crawl_key(&message),
+                "message": "Crawl accepted.",
+            }),
+            Ok(StartedCrawl::Finished(report)) => json!({
+                "state": "finished",
+                "captured": report.captured,
+                "pages": report.pages(),
+                "redirects": report.redirects,
+                "flagged": report.flagged,
+                "moved": report.moved,
+                "lost": report.lost,
+                "capped": report.capped,
+                "message": crawl_summary(&report),
+            }),
+            Err(error) => json!({ "state": "failed", "error": error }),
+        };
+        if let (Some(result), serde_json::Value::Object(outcome)) =
+            (result.as_object_mut(), outcome)
+        {
+            result.extend(outcome);
+        }
+        result
+    }
+
+    async fn start_crawl(&self, args: CrawlArgs) -> Result<StartedCrawl, String> {
+        parse_crawl_request(&args)?;
+        self.connect()
+            .await?
+            .start_crawl(args)
+            .await
+            .map_err(|error| format_client_error(error, self.data_flag.as_deref()))
     }
 
     async fn connect(&self) -> Result<Client, String> {
@@ -872,7 +929,7 @@ impl OwcMcp {
 
     #[tool(
         name = "crawl",
-        description = "Start a crawl of a public URL pattern on the connected peer. Requires an explicit limit. Returns once accepted and continues collecting in the background; check progress with status.",
+        description = "Start 1 to 20 crawls of public URL patterns on the connected peer. The user may have to approve each call, so ask for every page you already know you need in one call. Each crawl requires an explicit limit. Returns one result per crawl, in order: accepted crawls continue collecting in the background, and one that fails does not stop the others. Check progress with status.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -883,41 +940,23 @@ impl OwcMcp {
         if !self.allow_crawl {
             return tool_error("crawl is disabled");
         }
-        let args = CrawlArgs {
-            pattern: params.pattern,
-            from: params.from,
-            limit: Some(params.limit),
-        };
-        if let Err(error) = parse_crawl_request(&args) {
-            return tool_error(error);
+        let asked = params.crawls.len();
+        if !(1..=MAX_REQUESTED_CRAWLS).contains(&asked) {
+            return tool_error(format!(
+                "Ask for 1 to {MAX_REQUESTED_CRAWLS} crawls in one call, not {asked}. No crawl was started."
+            ));
         }
-        let client = match self.connect().await {
-            Ok(client) => client,
-            Err(error) => return tool_error(error),
-        };
-        match client.start_crawl(args).await {
-            Ok(StartedCrawl::Saved(message)) => {
-                let crawl_key = parse_saved_crawl_key(&message);
-                tool_json(json!({
-                    "state": "accepted",
-                    "crawl": crawl_key,
-                    "message": "Crawl accepted.",
-                }))
-            }
-            Ok(StartedCrawl::Finished(report)) => tool_json(json!({
-                "state": "finished",
-                "pattern": report.pattern,
-                "captured": report.captured,
-                "pages": report.pages(),
-                "redirects": report.redirects,
-                "flagged": report.flagged,
-                "moved": report.moved,
-                "lost": report.lost,
-                "capped": report.capped,
-                "message": crawl_summary(&report),
-            })),
-            Err(error) => tool_error(format_client_error(error, self.data_flag.as_deref())),
-        }
+        let crawls = futures::future::join_all(
+            params
+                .crawls
+                .into_iter()
+                .map(|crawl| self.start_requested_crawl(crawl)),
+        )
+        .await;
+        let all_failed = crawls.iter().all(|crawl| crawl["state"] == "failed");
+        let mut result = tool_json(json!({ "crawls": crawls }));
+        result.is_error = Some(all_failed);
+        result
     }
 
     #[tool(
@@ -1330,9 +1369,11 @@ mod tests {
         );
         let crawl_res = views_only
             .crawl(Parameters(CrawlParams {
-                pattern: "example.com/*".into(),
-                limit: 1,
-                from: None,
+                crawls: vec![RequestedCrawl {
+                    pattern: "example.com/*".into(),
+                    limit: 1,
+                    from: None,
+                }],
             }))
             .await;
         assert_eq!(crawl_res.is_error, Some(true));

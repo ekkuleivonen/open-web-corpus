@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::*;
-use crate::{Held, Posted, Sketch, job_order, renews, vote};
+use crate::{Held, Posted, Sketch, job_order, next_disk_level, renews, vote};
 
 const HOUR: u64 = 3600;
 const PERIOD: u64 = 6 * HOUR;
@@ -11,6 +11,7 @@ const MIDNIGHT: u64 = 20_833 * 24 * HOUR;
 const DAYS: u64 = 60;
 const SETTLED: u64 = 20 * 24;
 const MIB: u64 = 1 << 20;
+const LAST_CHANGE: u64 = 10;
 
 struct Random(u64);
 
@@ -55,6 +56,8 @@ fn offer(
         no_answer: false,
         data_centre: false,
         displaced: false,
+        connection: None,
+        slow_disk: false,
     }
 }
 
@@ -62,11 +65,15 @@ struct Network {
     offers: Vec<Offer<String>>,
     segments: Vec<(String, [u64; 2])>,
     rhythms: Vec<Rhythm>,
+    facts: Vec<Vec<Facts>>,
     longest_copy: u64,
     crawled_at: u64,
     splits_at: Option<u64>,
     deleted_at: Option<u64>,
 }
+
+type Facts = (Option<u8>, bool);
+type BoardFacts = Vec<Option<(Option<u16>, Facts)>>;
 
 #[derive(Clone)]
 struct Rhythm {
@@ -86,6 +93,7 @@ impl Rhythm {
 struct Report {
     posted: u64,
     total: Option<u16>,
+    facts: Facts,
     sketch: Sketch,
 }
 
@@ -106,24 +114,26 @@ struct Run<'a> {
     network: &'a Network,
     segments: Vec<(String, [u64; 2])>,
     computers: Vec<Computer>,
-    known: BTreeMap<Vec<Option<Option<u16>>>, Rc<Holders>>,
+    known: BTreeMap<BoardFacts, Rc<Holders>>,
     random: Random,
 }
 
 impl Run<'_> {
     fn holders(&mut self, peer: usize) -> Rc<Holders> {
         let board = &self.computers[peer].board;
-        let totals: Vec<_> = board
+        let posted: Vec<_> = board
             .iter()
-            .map(|report| report.as_ref().map(|report| report.total))
+            .map(|report| report.as_ref().map(|report| (report.total, report.facts)))
             .collect();
-        if let Some(holders) = self.known.get(&totals) {
+        if let Some(holders) = self.known.get(&posted) {
             return holders.clone();
         }
         let mut offers = Vec::new();
-        for (offer, total) in self.network.offers.iter().zip(&totals) {
-            offers.extend(total.map(|total_step| Offer {
+        for (offer, posted) in self.network.offers.iter().zip(&posted) {
+            offers.extend(posted.map(|(total_step, (connection, slow_disk))| Offer {
                 total_step,
+                connection,
+                slow_disk,
                 ..offer.clone()
             }));
         }
@@ -140,7 +150,7 @@ impl Run<'_> {
             .map(|(key, _)| [Job::Archive, Job::Index].map(|job| named(key, job)))
             .collect();
         let holders = Rc::new(holders);
-        self.known.insert(totals, holders.clone());
+        self.known.insert(posted, holders.clone());
         holders
     }
 
@@ -170,6 +180,7 @@ impl Run<'_> {
         computer.board[peer] = Some(Report {
             posted: now,
             total,
+            facts: self.network.facts(peer, (now - MIDNIGHT) / HOUR),
             sketch,
         });
     }
@@ -276,6 +287,29 @@ impl Run<'_> {
 }
 
 impl Network {
+    fn facts(&self, peer: usize, hour: u64) -> Facts {
+        let days = self.facts.get(peer);
+        days.map_or((None, false), |days| days[(hour / 24) as usize])
+    }
+
+    fn random_facts(random: &mut Random, count: usize) -> Vec<Vec<Facts>> {
+        let mut days = || {
+            let (mut connection, mut disk) = (None, (None, 0));
+            let mut facts = |day| {
+                let changing = day < LAST_CHANGE;
+                if changing && random.next() < 0.3 {
+                    connection = Some(random.below(3) as u8);
+                }
+                let (low, high) = if changing { (1000, 4000) } else { (1500, 3000) };
+                let read = (low + random.below(high - low)) as u64;
+                disk = next_disk_level(disk, read);
+                (connection, disk.0 == Some(true))
+            };
+            (0..DAYS).map(&mut facts).collect()
+        };
+        (0..count).map(|_| days()).collect()
+    }
+
     fn connected(&self) -> bool {
         let mut met = BTreeSet::from([0]);
         for _ in &self.rhythms {
@@ -353,6 +387,7 @@ impl Network {
             longest_copy: [1, 3, 12][random.below(3)],
             crawled_at: random.below(48) as u64,
             splits_at: None,
+            facts: Self::random_facts(&mut random, count),
             deleted_at: None,
         }
     }
@@ -470,6 +505,7 @@ impl Network {
             })
             .collect();
         network.crawled_at = random.below(48) as u64;
+        network.facts = Self::random_facts(&mut random, steady + others);
         network
     }
 
@@ -493,6 +529,7 @@ impl Network {
                     offset,
                 })
                 .collect(),
+            facts: Vec::new(),
             longest_copy: 1,
             crawled_at: 14,
             splits_at: None,
