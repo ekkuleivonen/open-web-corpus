@@ -513,7 +513,8 @@ fn uptime_line(uptime: Option<Uptime>) -> String {
     let Some(uptime) = uptime else {
         return "not known yet".into();
     };
-    let percent = |time: TimeOn| (time.share() * 100.0).floor();
+    let percent =
+        |time: TimeOn| time.on_seconds * 100 / (time.on_seconds + time.off_seconds).max(1);
     let since = chrono::DateTime::from_timestamp(uptime.since_seconds as i64, 0)
         .unwrap_or_default()
         .date_naive();
@@ -1428,6 +1429,10 @@ mod tests {
         let shown = "Uptime:        99% over 7 days, 75% over 30 days, recorded since 2027-01-15";
         assert_eq!(line(&info).unwrap(), shown);
         assert_eq!(super::uptime_json(uptime)["last30Days"]["share"], 0.75);
+        uptime.last_30_days = time(29, 71);
+        info.uptime = Some(uptime);
+        assert!(line(&info).unwrap().contains(", 29% over 30 days"));
+        uptime.last_30_days = time(3, 1);
         uptime.waiting_seconds = 60;
         info.uptime = Some(uptime);
         assert_eq!(
