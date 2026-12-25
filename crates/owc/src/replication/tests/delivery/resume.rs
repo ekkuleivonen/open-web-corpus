@@ -279,7 +279,8 @@ async fn starting_a_crawl_does_not_wait_for_a_sleeping_dispatcher() -> Result<()
 }
 
 #[tokio::test]
-async fn a_full_fetcher_is_waited_for_before_one_with_a_note_but_nobody_is_dropped() -> Result<()> {
+async fn a_page_goes_through_the_whole_fetch_order_before_it_returns_to_a_full_fetcher()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
@@ -297,9 +298,10 @@ async fn a_full_fetcher_is_waited_for_before_one_with_a_note_but_nobody_is_dropp
         assert!(peer.service.capacity.set(capacity).is_ok());
     }
     let limit = crawl::fetch_concurrency(&own.service.capacity()?);
-    let fill = || {
+    let fill = |peer: &'static str| {
+        let slots = if peer == "own" { &own } else { &noted };
         (0..limit)
-            .map(|_| own.service.fetching.try_acquire(limit).unwrap())
+            .map(|_| slots.service.fetching.try_acquire(limit).unwrap())
             .collect::<Vec<_>>()
     };
     let loans = || {
@@ -316,22 +318,21 @@ async fn a_full_fetcher_is_waited_for_before_one_with_a_note_but_nobody_is_dropp
             attempt: 1,
             render_hint: None,
         };
-        let started = tokio::time::Instant::now();
-        own.service.visit(job, true, &Default::default()).await?;
-        anyhow::Ok(started.elapsed())
+        own.service.visit(job, true, &Default::default()).await
     };
     let work = async {
-        let full = fill();
+        let full = fill("own");
+        timeout(protocol::HANDSHAKE / 2, fetch("first")).await??;
+        assert_eq!(loans(), 1);
+        let _noted_full = fill("noted");
         let release = async {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            while loans() == 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             drop(full);
         };
-        let (waited, ()) = tokio::join!(fetch("first"), release);
-        assert!(waited? < protocol::HANDSHAKE);
-        assert_eq!(loans(), 0);
-        let _full = fill();
-        assert!(fetch("second").await? >= protocol::HANDSHAKE);
-        assert_eq!(loans(), 1);
+        let both = async { tokio::join!(fetch("second"), release) };
+        timeout(protocol::HANDSHAKE / 2, both).await?.0?;
         anyhow::Ok(())
     };
     tokio::select! {
