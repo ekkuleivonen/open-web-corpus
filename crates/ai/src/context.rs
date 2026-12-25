@@ -746,7 +746,10 @@ mod tests {
         assert!(!ready.contains(warning), "{ready}");
 
         let stalled = render(vec![ended("site.one/c1", 5), ended("site.two/c2", 3)]);
-        assert!(stalled.contains("5 collected · 3 ready to query"), "{stalled}");
+        assert!(
+            stalled.contains("5 collected · 3 ready to query"),
+            "{stalled}"
+        );
         assert_eq!(stalled.matches(warning).count(), 1, "{stalled}");
         assert!(stalled.ends_with(continues), "{stalled}");
     }
