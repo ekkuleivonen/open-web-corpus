@@ -1363,6 +1363,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         holders,
         handing_over: 0,
         unconfirmed_segments: false,
+        damaged: None,
     } = &prices_run.status
     else {
         panic!("expected holders status, got {:?}", prices_run.status);
@@ -1536,5 +1537,62 @@ async fn one_silent_archiver_cannot_hide_a_split_but_two_can() -> Result<()> {
         "Some computers that keep this site didn’t answer, so some pages may be missing."
     ));
     assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
+    Ok(())
+}
+
+fn damage_sealed(store: &CrawlStore) -> Result<(std::path::PathBuf, Vec<u8>)> {
+    let path = store.with_store(|s| s.seal())?.unwrap();
+    let mut bytes = fs::read(&path)?;
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    fs::write(&path, &bytes)?;
+    Ok((path, bytes))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_original_with_finished_tables_yields_to_the_next_indexer() -> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let store = indexed(&first).await?;
+    let _other = indexed(&second).await?;
+    let _reader = attach(&asker)?;
+    let (path, damaged) = damage_sealed(&store)?;
+    let report = first.doctor().await?;
+    assert!(report.sealed.iter().any(|f| !f.intact));
+    assert!(store.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
+    answered_by(&asker, &second).await?;
+    assert_eq!(fs::read(path)?, damaged);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn damage_before_indexing_keeps_other_sites_in_an_incomplete_answer() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let store = attach(&peer)?;
+    add_capture(&store, 1)?;
+    let (path, damaged) = damage_sealed(&store)?;
+    wikipedia(&store, 2, 1)?;
+    let builder = RowsBuilder::start(peer.dir.path().into(), store.readers().clone(), |_| {});
+    timeout(Duration::from_secs(10), async {
+        while !builder.is_waiting() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let all = start(&peer, "SELECT site FROM captures").await?;
+    assert!(!all.status.is_complete());
+    assert!(all.status.to_string().contains("damaged"), "{}", all.status);
+    assert_eq!(
+        collect(all).await?.0,
+        [vec![Value::Text("wikipedia.org".into())]]
+    );
+    let healthy = start(
+        &peer,
+        "SELECT count(*) FROM captures WHERE site = 'wikipedia.org'",
+    )
+    .await?;
+    assert!(healthy.status.is_complete());
+    assert_eq!(collect(healthy).await?.0, [vec![Value::Integer(1)]]);
+    assert_eq!(fs::read(path)?, damaged);
     Ok(())
 }

@@ -8,13 +8,25 @@ use tokio::sync::OwnedSemaphorePermit;
 pub(in crate::replication) struct Progress {
     ready: u64,
     archived: u64,
+    #[serde(default)]
+    damaged: Option<String>,
 }
 
 impl Progress {
     pub(super) fn add_to(&self, status: &mut QueryStatus) -> Result<()> {
-        let QueryStatus::Holders { captures, .. } = status else {
+        let QueryStatus::Holders {
+            captures, damaged, ..
+        } = status
+        else {
             anyhow::bail!("unexpected site coverage")
         };
+        if let Some(site) = &self.damaged {
+            ensure!(
+                owc_ranking::split_segment_key(site).is_some(),
+                "invalid site"
+            );
+            damaged.get_or_insert_with(|| site.clone());
+        }
         ensure!(self.ready <= self.archived, "invalid site coverage");
         captures.ready = captures
             .ready
@@ -110,7 +122,8 @@ impl Replication {
         }
         let own = self.endpoint.id();
         sites.retain(|site| {
-            self.keep.indexers(site).contains(&own) && writer.with_store(|s| s.indexed(site))
+            self.keep.indexers(site).contains(&own)
+                && writer.with_store(|s| s.indexed(site) && !s.damaged(site))
         });
         Reply::Available(sites)
     }
@@ -355,10 +368,22 @@ impl Replication {
                     .then(|| guard.text_processed(&segment))
                     .transpose()
                     .map_err(anyhow::Error::msg)?;
-                let (view, read) = ReadView::open(&dir, segment, Some(&guard))?;
+                let damage = writer.with_store(|s| s.damaged(&site));
+                if damage {
+                    progress.damaged.get_or_insert_with(|| site.clone());
+                }
+                let opened =
+                    ReadView::open(&dir, segment, Some(&guard)).and_then(|(view, read)| {
+                        let files = read.ready_files(&guard)?;
+                        Ok((view, files))
+                    });
+                let (view, mut files) = match opened {
+                    Ok(ready) => ready,
+                    Err(_) if !named && damage => continue,
+                    Err(error) => return Err(error.into()),
+                };
                 progress.ready += searched.map_or(view.ready, |ready| ready.min(view.ready));
                 progress.archived += view.committed;
-                let mut files = read.ready_files(&guard)?;
                 files.segments_of_site = segments_of_site(&site, &segment_counts);
                 segments.push(files);
             }
@@ -453,6 +478,7 @@ impl Replication {
             expected: expected as u64,
             handing_over: board.handing_over,
             unconfirmed_segments,
+            damaged: None,
             answered: assigned.len() as u64,
             missing,
             captures: Default::default(),

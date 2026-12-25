@@ -1414,6 +1414,7 @@ mod tests {
         let status = QueryStatus::Holders {
             handing_over: 2,
             unconfirmed_segments: false,
+            damaged: None,
             answered: 1,
             expected: 2,
             missing: vec!["other.test".into()],

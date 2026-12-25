@@ -371,6 +371,7 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
     let status = QueryStatus::Holders {
         handing_over: 0,
         unconfirmed_segments: false,
+        damaged: None,
         answered: 1,
         expected: 1,
         missing: vec![],
@@ -426,6 +427,7 @@ async fn query_request_and_reply_round_trip_over_the_wire() {
         status: QueryStatus::Holders {
             handing_over: 0,
             unconfirmed_segments: false,
+            damaged: None,
             answered: 1,
             expected: 1,
             missing: vec![],

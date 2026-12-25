@@ -161,6 +161,10 @@ fn coverage_summary(status: &QueryStatus) -> String {
             } else {
                 text.push_str(&captures.to_string());
             }
+            if let Some(warning) = status.damage_warning() {
+                text.push(' ');
+                text.push_str(&warning);
+            }
             if let Some(warning) = status.segment_warning() {
                 text.push(' ');
                 text.push_str(warning);

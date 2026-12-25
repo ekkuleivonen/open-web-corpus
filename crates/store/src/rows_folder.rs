@@ -773,8 +773,13 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.checked.remove(&root);
+                    if let Ok(meta) = root.metadata() {
+                        self.readers
+                            .damage
+                            .record(&segment.site, &root, crate::Stamp::of(&meta));
+                    }
                     self.failed.insert(root);
-                    self.readers.set_build_error(Some(error.to_string()));
+                    self.readers.published();
                     report(error);
                 }
             }
@@ -852,7 +857,14 @@ impl Builder {
                 }
                 self.checked.remove(root);
                 self.failed.insert(archive.path.clone());
-                self.readers.set_build_error(Some(error.to_string()));
+                if !self.readers.damage.at(&segment.site)
+                    && let Ok(stamp) = crate::Stamp::read(&archive.path)
+                {
+                    self.readers
+                        .damage
+                        .record(&segment.site, &archive.path, stamp);
+                }
+                self.readers.published();
                 report(error);
             }
             return Ok(true);
@@ -983,9 +995,7 @@ impl RowsBuilder {
                 match builder.pass(&stopping, &mut report) {
                     Ok(true) => continue,
                     Ok(false) => {
-                        if builder.failed.is_empty() {
-                            builder.readers.set_build_error(None);
-                        }
+                        builder.readers.set_build_error(None);
                     }
                     Err(error) => {
                         if stopping.load(Ordering::Relaxed) {

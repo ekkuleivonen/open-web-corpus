@@ -557,6 +557,8 @@ pub enum QueryStatus {
         handing_over: u64,
         #[n(6)]
         unconfirmed_segments: bool,
+        #[n(7)]
+        damaged: Option<String>,
     },
 }
 
@@ -571,9 +573,11 @@ impl QueryStatus {
                 captures,
                 handing_over,
                 unconfirmed_segments,
+                damaged,
                 ..
             } => {
-                !unconfirmed_segments
+                damaged.is_none()
+                    && !unconfirmed_segments
                     && *handing_over == 0
                     && answered >= expected
                     && missing.is_empty()
@@ -586,6 +590,18 @@ impl QueryStatus {
         match self {
             Self::Holders { handing_over, .. } => *handing_over,
             Self::Local => 0,
+        }
+    }
+
+    pub fn damage_warning(&self) -> Option<String> {
+        match self {
+            Self::Holders {
+                damaged: Some(site),
+                ..
+            } => Some(format!(
+                "A file for {site} is damaged. Some pages may be missing."
+            )),
+            _ => None,
         }
     }
 
@@ -632,6 +648,9 @@ impl fmt::Display for QueryStatus {
                     f.write_str("No captures on the answering holders.")?;
                 } else {
                     captures.fmt(f)?;
+                }
+                if let Some(warning) = self.damage_warning() {
+                    write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.segment_warning() {
                     write!(f, " {warning}")?;
