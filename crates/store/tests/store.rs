@@ -545,12 +545,9 @@ fn truncating_a_confirmed_capture_or_corrupting_the_checkpoint_does_not_look_lik
     ] {
         let bytes = fs::read(&file).unwrap();
         fs::write(&file, &bytes[..bytes.len() - 1]).unwrap();
-        assert!(
-            Store::open(dir.path())
-                .unwrap()
-                .paused("example.com")
-                .is_some()
-        );
+        let store = Store::open(dir.path()).unwrap();
+        assert!(store.paused("example.com").is_some());
+        assert!(store.segments().contains(&segment()));
         assert_eq!(fs::read(&file).unwrap(), &bytes[..bytes.len() - 1]);
         fs::write(&file, bytes).unwrap();
     }
@@ -1421,5 +1418,25 @@ fn finding_damage_while_writing_stops_appends_and_sealing_for_that_site_only() {
     assert!(store.seal().unwrap().is_some());
     assert!(store.seal().unwrap().is_none());
     assert_eq!(store.sealed_chunks("other.test").unwrap().len(), 1);
+    assert_eq!(fs::read(file).unwrap(), damaged);
+}
+
+#[test]
+fn a_damaged_writer_record_pauses_the_site_named_by_its_checkpoint() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    let chunk = store.open_chunk("example.com").unwrap();
+    drop(store);
+    let file = dir.path().join(format!("archive/writer-{}", chunk.id));
+    let damaged = damage_file(&file, &[]);
+    let store = Store::open(dir.path()).unwrap();
+    assert!(
+        store
+            .paused("example.com")
+            .unwrap()
+            .contains(&format!("writer-{}", chunk.id))
+    );
+    assert!(store.open_bytes("example.com").unwrap().is_none());
     assert_eq!(fs::read(file).unwrap(), damaged);
 }

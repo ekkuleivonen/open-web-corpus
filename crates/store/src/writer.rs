@@ -340,7 +340,7 @@ impl Writer {
     pub fn recover(
         root: &Path,
         policy: &ArchivePolicy,
-        commits: &BTreeMap<u64, Commit>,
+        commits: &BTreeMap<u64, (Commit, Segment)>,
         paused: &mut BTreeMap<Segment, Option<String>>,
     ) -> io::Result<BTreeMap<u64, Self>> {
         let dir = root.join("archive");
@@ -362,7 +362,21 @@ impl Writer {
                 if !entry.file_type()?.is_file() {
                     return Err(corrupt("invalid open WARC file".into()));
                 }
-                let mut writer = Self::new(Active::load(root, id)?, policy);
+                let active = match Active::load(root, id) {
+                    Ok(active) => active,
+                    Err(error) => {
+                        let Some((_, segment)) = commits.get(&id) else {
+                            return Err(error);
+                        };
+                        let path = dir.join(format!("writer-{id}"));
+                        paused.insert(
+                            segment.clone(),
+                            Some(format!("{}: {error}", path.display())),
+                        );
+                        continue;
+                    }
+                };
+                let mut writer = Self::new(active, policy);
                 let segment = Segment {
                     site: writer.active.site.clone(),
                     prefix: writer.active.prefix.clone(),
@@ -372,7 +386,7 @@ impl Writer {
                 }
                 let latest = commits
                     .get(&id)
-                    .copied()
+                    .map(|(commit, _)| *commit)
                     .into_iter()
                     .chain(writer.active.saved)
                     .max_by_key(|c| c.end);

@@ -495,9 +495,11 @@ impl Store {
                 }
             };
             if let Some(commit) = state.latest {
-                let last = latest.entry(commit.id).or_insert(commit);
-                if last.end < commit.end {
-                    *last = commit;
+                let last = latest
+                    .entry(commit.id)
+                    .or_insert_with(|| (commit, segment.clone()));
+                if last.0.end < commit.end {
+                    *last = (commit, segment.clone());
                 }
             }
             store.segments.insert(segment, state);
@@ -637,7 +639,15 @@ impl Store {
     }
 
     pub fn segments(&self) -> Vec<Segment> {
-        self.segments.keys().cloned().collect()
+        self.segments
+            .keys()
+            .chain(
+                self.broken_rows
+                    .keys()
+                    .filter(|s| !self.segments.contains_key(*s)),
+            )
+            .cloned()
+            .collect()
     }
 
     pub fn pending(&self, id: [u8; 32]) -> Option<bool> {
@@ -692,7 +702,10 @@ impl Store {
         }
         if let Some(archive) = open {
             let head = checkpoint.as_ref().unwrap();
-            let file = OpenOptions::new().append(true).open(&archive.path)?;
+            let file = OpenOptions::new()
+                .append(true)
+                .open(&archive.path)
+                .map_err(|error| corrupt(format!("{}: {error}", archive.path.display())))?;
             let length = file.metadata()?.len();
             if length < head.length {
                 return Err(corrupt(format!(
