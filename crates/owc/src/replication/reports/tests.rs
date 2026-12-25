@@ -224,8 +224,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             },
         ),
         bad_usage,
-        signed(at + 1),
-        signed(at + 3600),
+        signed(at + 301),
     ] {
         receive(report)?;
         let Reply::PeerReports(sent, more) = service.report_reply(other, vec![])? else {
@@ -251,8 +250,18 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             .is_empty()
     );
     receive(good)?;
+    receive(signed(at + 1))?;
+    assert_eq!(service.network_view().reports[0].published, at + 1);
+    receive(signed(at + 300))?;
+    assert_eq!(service.network_view().reports[0].published, at + 300);
+    assert!(
+        service
+            .current_reports(at + 300 + FRESH - 1)
+            .latest
+            .contains_key(&id)
+    );
+    assert!(service.current_reports(at + 300 + FRESH).latest.is_empty());
     receive(signed(at))?;
-    assert_eq!(service.network_view().reports[0].published, at);
     service.fleets.remove(id)?;
     assert!(service.network_view().reports.is_empty());
     receive(signed(at))?;
@@ -1183,7 +1192,7 @@ async fn a_saved_board_is_checked_again_and_a_damaged_file_is_set_aside() -> Res
     let path = dir.path().join(BOARD);
     let at = now();
     let mut saved = Vec::new();
-    for when in [at, at - FRESH, at + 600, at] {
+    for when in [at + 300, at - FRESH, at + 600, at] {
         let key = SecretKey::generate();
         let report = make(&key, &fleet, when, Contribution::default());
         first

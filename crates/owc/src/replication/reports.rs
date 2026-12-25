@@ -214,8 +214,8 @@ impl Signed {
     }
 
     fn fresh(&self, at: u64, stay_up: u64) -> bool {
-        at.checked_sub(self.published)
-            .is_some_and(|age| age < stay_up)
+        self.published.saturating_sub(at) <= owc_browser::CLOCK_LIMIT
+            && at.saturating_sub(self.published) < stay_up
     }
 
     fn verify(&self, network: [u8; 32], at: u64, stay_up: u64) -> Result<()> {

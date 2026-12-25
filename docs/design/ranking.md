@@ -193,7 +193,7 @@ Everyone learns a120’s facts. j990 learns which peers k310 has heard from.
 
 - **A peer’s reports are ordered by a counter the peer keeps on disk.** The counter is signed with the report. A higher counter wins, whatever the posting times say.
 - **The counter never starts below the current time.** So a clock that steps back does no harm, and a peer that has lost the file is still heard.
-- **A report’s age is judged by its signed posting time.** A report dated ahead of the reader’s clock is refused. One that has been up longer than the set time is dropped.
+- **A report’s age is judged by its signed posting time.** The reader accepts a report dated up to five minutes ahead, both from a neighbour and from its saved board. The report expires when the reader’s clock reaches the posting time plus the set time. A fast clock can therefore keep a report up for at most five minutes extra. Earlier builds of 0.1.29 refuse any report dated ahead, so peers running different builds can temporarily disagree about who is on the board.
 
 ### Checking the clock
 
@@ -235,7 +235,7 @@ This follows [SWIM](https://www.cs.cornell.edu/projects/Quicksilver/public_pdfs/
 |---|---|
 | Who wrote it | The peer’s signature, checked with its signed fleet binding |
 | That the peer is known | A report is kept only from a peer whose fleet binding has arrived and that has no removal |
-| That it is not from the future | A report dated ahead of the reader’s clock is refused |
+| That its date is in range | The report is at most five minutes ahead of the reader’s clock and has yet to reach its expiry time |
 | That it is newer | Its counter is higher than the one held |
 | That only admitted peers take part | Broadcasts travel over connections that passed admission, and a peer compares only with neighbours |
 
