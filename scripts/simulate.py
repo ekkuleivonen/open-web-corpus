@@ -6,11 +6,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PROGRAM = ROOT / "target" / "release" / ("owc-ranking.exe" if os.name == "nt" else "owc-ranking")
-STORAGE_GIB = (100, 250, 500, 1000, 2000, 8000)
-HOW_COMMON = (0.25, 0.30, 0.20, 0.15, 0.08, 0.02)
-HARDWARE = ((1, 2), (2, 4), (4, 8), (8, 16))
-FLEET_SIZES = (1, 2, 5)
-HOW_COMMON_FLEETS = (0.6, 0.2, 0.2)
+KINDS = {
+    "server": ((1000, 2000, 4000), ((4, 16), (8, 32), (16, 64)), 3),
+    "desktop": ((200, 400), ((4, 8), (6, 16)), 2),
+    "laptop": ((60, 120, 200, 400), ((4, 4), (4, 8), (6, 16)), 1),
+}
+NETWORKS = {
+    1: {"laptop": 1},
+    3: {"server": 1, "laptop": 2},
+    10: {"server": 2, "desktop": 3, "laptop": 5},
+}
+LOADS = (10, 50, 80, 120)
 FLEET_NETWORKS = {
     "a fleet of 3": [("mine", 500, 4, 8)] * 3,
     "a fleet of 3 and 2 other peers, all equal": [("mine", 500, 4, 8)] * 3
@@ -19,31 +25,35 @@ FLEET_NETWORKS = {
     "a fleet of 3 big peers and 2 laptops": [("mine", 1000, 4, 8)] * 3
     + [("b", 100, 4, 8), ("c", 100, 4, 8)],
 }
-TABLES_PER_ARCHIVE = 4.2
 HOLDERS = 3
 GIB = 1 << 30
 
 
-def holders(board, sites, job=None):
-    if job is None:
-        lines = [f"peer {peer} {weight}" for peer, weight in board.items()]
-    else:
-        lines = [f"job {job}"] + [
-            f"offer {peer} {fleet} {storage * GIB} {cores * 1000} {memory * GIB} 1"
-            for peer, (storage, cores, memory, fleet) in board.items()
-        ] + [f"data-centre {peer}" for peer in list(board)[::3]]
+def total_step(size):
+    step, value = 0, 1
+    while 2 * (size - value) >= (following := -(-value * 11 // 10)) - value:
+        step, value = step + 1, following
+    return step
+
+
+def holders(board, sites, job, size=None):
+    total = size and total_step(size)
+    lines = [f"job {job}"] + [
+        f"offer {peer} {fleet} {storage * GIB} {cores * 1000} {memory * GIB} renders"
+        + ("" if size is None else f" step={step} total={total}")
+        for peer, (storage, cores, memory, fleet, step) in board.items()
+    ]
     lines += [f"key {site}" for site in sites]
     lines.append(f"take {HOLDERS}")
     done = subprocess.run(
         [PROGRAM], input="\n".join(lines) + "\n", capture_output=True, text=True, check=True
     )
     printed = done.stdout.splitlines()
-    nanoseconds = int(printed[0].split()[1])
     chosen = {}
     for line in printed[1:]:
         site, _, peers = line.partition("\t")
         chosen[site] = tuple(peers.split())
-    return chosen, nanoseconds
+    return chosen, [int(n) / 1_000_000 for n in printed[0].split()[1:]]
 
 
 def arrivals(before, after):
@@ -51,34 +61,11 @@ def arrivals(before, after):
 
 
 def moved(before, after):
-    copies = sum(len(peers) for peers in after.values())
-    if not copies:
-        return "nobody is left to hold them"
-    arrived = arrivals(before, after)
-    return f"{arrived / copies:.2%} of copies move"
+    return arrivals(before, after) / sum(len(peers) for peers in after.values())
 
 
 def share(board, peers):
     return sum(board[peer][0] for peer in peers) / sum(offer[0] for offer in board.values())
-
-
-def most_loaded(board, chosen):
-    held = dict.fromkeys(board, 0)
-    for job, size in (("archive", 1), ("index", TABLES_PER_ARCHIVE)):
-        for peers in chosen[job].values():
-            for peer in peers:
-                held[peer] += size
-    total = sum(held.values())
-    return max(held[peer] / total / share(board, [peer]) for peer in board)
-
-
-def draw_fleets(peers, draw):
-    fleets = {}
-    while len(fleets) < len(peers):
-        size = draw.choices(FLEET_SIZES, HOW_COMMON_FLEETS)[0]
-        name = f"fleet-{len(fleets):05}"
-        fleets |= dict.fromkeys(peers[len(fleets):len(fleets) + size], name)
-    return fleets
 
 
 def in_one_fleet(board, chosen, count):
@@ -87,7 +74,7 @@ def in_one_fleet(board, chosen, count):
 
 
 def spread_over_fleets(board, sites):
-    ignored = {peer: (*offer[:3], "same") for peer, offer in board.items()}
+    ignored = {peer: (*offer[:3], "same", 1) for peer, offer in board.items()}
     before, _ = holders(ignored, sites, "archive")
     after, _ = holders(board, sites, "archive")
     held = dict.fromkeys(board, 0)
@@ -102,7 +89,7 @@ def spread_over_fleets(board, sites):
           f"{in_one_fleet(board, after, HOLDERS)}")
     print(f"      first two in one fleet        {in_one_fleet(board, before, 2)}, "
           f"{in_one_fleet(board, after, 2)}")
-    print(f"      difference                    {moved(before, after)}")
+    print(f"      difference                    {moved(before, after):.2%} of copies move")
     print(f"      most loaded archiver          {held[most] / total:.1%} of copies, "
           f"{loads[most]:.1f} times its share of storage")
 
@@ -111,103 +98,93 @@ def fleet_networks(sites):
     print(f"Fleets, {len(sites)} sites")
     for name, offers in FLEET_NETWORKS.items():
         print(f"  {name}")
-        board = {f"peer-{i}": (*offer[1:], offer[0]) for i, offer in enumerate(offers)}
+        board = {f"peer-{i}": (*offer[1:], offer[0], 1) for i, offer in enumerate(offers)}
         spread_over_fleets(board, sites)
     print()
 
 
-def filling(board, sites):
-    print("  copies moved: filling, halving one offer, joining, leaving")
-    first = next(iter(board))
-    for rule in ("additional", "stored + additional", "sum in 32 GiB steps", "capacity capped by offer"):
-        def weight(capacity, limit, stored):
-            additional = min((capacity - stored) // 2, limit - stored)
-            if rule == "additional":
-                return additional
-            if rule == "stored + additional":
-                return stored + additional
-            if rule == "sum in 32 GiB steps":
-                return (stored + additional) // 32 * 32
-            return min(capacity // 2, limit)
-
-        previous = None
-        moves = 0
-        for step in range(11):
-            weights = {}
-            for i, (peer, offer) in enumerate(board.items()):
-                capacity = offer * (4 if i % 2 else 2)
-                stored = offer * step * (i % 8 + 1) // 100
-                weights[peer] = weight(capacity, offer if i % 2 else capacity, stored)
-            current, _ = holders(weights, sites)
-            if previous is not None:
-                moves += arrivals(previous, current)
-            previous = current
-        weights[first] = weight(board[first] * 2, board[first] // 2, board[first] // 10)
-        changed, _ = holders(weights, sites)
-        weights["peer-new"] = weight(1000, 1000, 0)
-        joined, _ = holders(weights, sites)
-        del weights[first]
-        left, _ = holders(weights, sites)
-        print(f"  {rule:26} {moves}, {arrivals(current, changed)}, "
-              f"{arrivals(changed, joined)}, {arrivals(joined, left)}")
-
-
-def simulate(peer_count, site_count, seed, fill=False):
+def network(count, seed):
     draw = random.Random(seed)
-    storage = {
-        f"peer-{index:05}": draw.choices(STORAGE_GIB, HOW_COMMON)[0] for index in range(peer_count)
+    steady = count // 10
+    kinds = NETWORKS.get(count) or {
+        "server": steady, "desktop": 3 * steady, "laptop": count - 4 * steady
     }
-    fleets = draw_fleets(list(storage), random.Random(seed))
-    board = {
-        peer: (offered, *draw.choice(HARDWARE), fleets[peer]) for peer, offered in storage.items()
+    return {
+        f"{kind}-{i:04}": (
+            draw.choice(KINDS[kind][0]), *draw.choice(KINDS[kind][1]), f"{kind}-{i}", KINDS[kind][2]
+        )
+        for kind, number in kinds.items() for i in range(number)
     }
-    sites = [f"site-{index:06}.test" for index in range(site_count)]
-    if fill:
-        filling(storage, sites)
 
-    joined = board | {"peer-new": (500, 2, 4, "fleet-new")}
-    leaver = draw.choice(sorted(board))
-    left = {peer: offer for peer, offer in board.items() if peer != leaver}
-    growers = draw.sample(sorted(board), max(1, peer_count // 100))
-    grown = board | {peer: (board[peer][0] * 2, *board[peer][1:]) for peer in growers}
 
-    wanted = min(HOLDERS, peer_count)
-    print(f"{peer_count} peers, {site_count} sites, {wanted} holders each")
-    chosen = {}
-    for job in ("archive", "index"):
-        before, nanoseconds = holders(board, sites, job)
-        chosen[job] = before
-        short = sum(1 for peers in before.values() if len(set(peers)) != wanted)
-        print(f"  {job}")
-        print(f"    sites with too few holders      {short}")
-        print(f"    one ranking takes               {nanoseconds / 1_000_000:.3f} ms")
-        for change, after in (
-            ("a peer joins", joined),
-            ("a peer leaves", left),
-            (f"{len(growers)} double their storage", grown),
-        ):
-            print(f"    {change:31} {moved(before, holders(after, sites, job)[0])}")
-    spread_over_fleets(board, sites)
-    print("  share of all storage")
-    print(f"    the peer that joins             {share(joined, ['peer-new']):.2%}")
-    print(f"    the peer that leaves            {share(board, [leaver]):.2%}")
-    print(f"    gained by doubling              {share(grown, growers) - share(board, growers):.2%}")
-    print(f"  most loaded peer                  {most_loaded(board, chosen):.2f} times its share of storage")
+def on_servers(chosen):
+    copies = [peer for group in chosen.values() for peer in group]
+    return sum(peer.startswith("server") for peer in copies) / len(copies)
+
+
+def simulate(count, sites, seed):
+    board = network(count, seed)
+    servers = [peer for peer in board if peer.startswith("server")]
+    room = sum(board[peer][0] for peer in servers or board) * GIB
+    changes = {"joins": board | {"server-new": (2000, 8, 32, "new", 3)}}
+    if servers:
+        changes["leaves"] = {peer: offer for peer, offer in board.items() if peer != servers[0]}
+        changes["falls"] = board | {servers[0]: (*board[servers[0]][:4], 2)}
+    print(f"{count} peers, {len(servers)} of them servers that are always on")
+    print("                 on servers           a question  crawls on   copies that move when a server      when data")
+    print("  data           archive    tables    asks        servers     joins      leaves     falls        grows 10%")
+    for load in (None, *LOADS):
+        size = load and room * load // 100 // min(HOLDERS, count)
+
+        def place(peers=board, size=size):
+            return {job: holders(peers, sites, job, size)[0] for job in ("archive", "index")}
+
+        before = place()
+        crawls, times = holders(board, sites, "dispatch", size)
+        crawls = {site: group[:1] for site, group in crawls.items()}
+        asked = {peer for group in before["index"].values() for peer in group}
+
+        def move(after):
+            archive, index = (moved(before[job], after[job]) for job in before)
+            return f"{(archive + 4 * index) / 5:.1%}"
+
+        moves = [move(place(changes[name])) if name in changes else "–" for name in ("joins", "leaves", "falls")]
+        moves.append(move(place(size=size * 11 // 10)) if size else "–")
+        cells = [
+            f"{on_servers(before['archive']):.0%}", f"{on_servers(before['index']):.0%}",
+            f"{len(asked)}", f"{on_servers(crawls):.0%}", *moves,
+        ]
+        name = f"{load}% full" if load else "offers alone"
+        widths = (11, 10, 12, 12, 11, 11, 13, 0)
+        print(f"  {name:15}" + "".join(cell.ljust(width) for cell, width in zip(cells, widths)))
+    print("  Crawls that change dispatcher when a server joins, leaves and drops to step 2")
+    for size in (None, room // min(HOLDERS, count)):
+        before = holders(board, sites, "dispatch", size)[0]
+        cells = []
+        for name in ("joins", "leaves", "falls"):
+            after = name in changes and holders(changes[name], sites, "dispatch", size)[0]
+            changed = after and sum(before[site][0] != after[site][0] for site in sites) / len(sites)
+            cells.append(f"{changed:.1%}" if after else "–")
+        print(f"  {'with steps' if size else 'offers alone':15}" + ", ".join(cells))
+    print(f"  One ranking takes {times[0]:.3f} ms and one plan {times[1]:.3f} ms.")
     print()
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Show how the ranking spreads sites over peers and how much moves when peers change."
+        description="Show where the ranking puts data and how much moves when peers or the amount of data change."
     )
-    parser.add_argument("--peers", type=int, nargs="+", default=[1, 4, 10, 100, 1000])
+    parser.add_argument("--peers", type=int, nargs="+", default=[1, 3, 10, 100])
     parser.add_argument("--sites", type=int, default=5000)
     parser.add_argument("--seed", type=int, default=7)
-    parser.add_argument("--fill", action="store_true")
     arguments = parser.parse_args()
-    fleet_networks([f"site-{index:06}.test" for index in range(arguments.sites)])
-    for peer_count in arguments.peers:
-        simulate(peer_count, arguments.sites, arguments.seed, arguments.fill)
+    sites = [f"site-{index:06}.test" for index in range(arguments.sites)]
+    fleet_networks(sites)
+    print("Full means three copies as a share of the servers’ room, or of everyone’s without a server.")
+    print("Offers alone is the ranking for a board without any step or total. Moves count tables as four fifths.")
+    print()
+    for count in arguments.peers:
+        simulate(count, sites, arguments.seed)
 
 
 if __name__ == "__main__":

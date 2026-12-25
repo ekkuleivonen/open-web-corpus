@@ -88,22 +88,22 @@ fn first_with_tables(
 }
 
 fn assign(
-    peers: &Arc<BTreeMap<EndpointId, Indexer>>,
+    indexers: &Arc<Indexers>,
     displaced: &BTreeMap<String, [BTreeSet<EndpointId>; 2]>,
     retry_read: bool,
 ) -> (BTreeMap<EndpointId, Work>, Vec<String>) {
-    let indexers = ranked(peers);
+    let ranked = ranked(&indexers.peers);
     let mut lists = BTreeMap::<EndpointId, [BTreeSet<String>; 2]>::new();
     let mut missing = Vec::new();
     for (site, [ready, unsure]) in displaced {
-        let sure = first_with_tables(&indexers, site, ready);
+        let sure = first_with_tables(&ranked, site, ready);
         if sure.is_none() {
             missing.push(site.clone());
         }
-        let Some(reader) = sure.or_else(|| first_with_tables(&indexers, site, unsure)) else {
+        let Some(reader) = sure.or_else(|| first_with_tables(&ranked, site, unsure)) else {
             continue;
         };
-        let usual = owc_ranking::answering_indexer(&indexers, site.as_bytes())
+        let usual = owc_ranking::answering_indexer(&ranked, indexers.copies, site.as_bytes())
             .map(|id| id.parse().unwrap());
         if usual != Some(reader) {
             lists.entry(reader).or_default()[0].insert(site.clone());
@@ -112,17 +112,20 @@ fn assign(
             }
         }
     }
-    let assigned = peers.iter().filter(|(_, p)| p.taking_part).map(|(&id, _)| {
-        let [read, skip] = lists.remove(&id).unwrap_or_default();
-        let peers = peers.clone();
-        let work = Work::All {
-            peers,
-            retry_read,
-            read,
-            skip,
-        };
-        (id, work)
-    });
+    let assigned = indexers
+        .peers
+        .iter()
+        .filter(|(_, p)| p.taking_part)
+        .map(|(&id, _)| {
+            let [read, skip] = lists.remove(&id).unwrap_or_default();
+            let work = Work::All {
+                indexers: indexers.clone(),
+                retry_read,
+                read,
+                skip,
+            };
+            (id, work)
+        });
     (assigned.collect(), missing)
 }
 
@@ -241,8 +244,8 @@ impl Replication {
         );
         let view = self.keep.board();
         let handing_over = !named && view.leaving;
-        let different_indexers =
-            !handing_over && matches!(&work, Work::All { peers, .. } if !view.same_indexers(peers));
+        let different_indexers = !handing_over
+            && matches!(&work, Work::All { indexers, .. } if !view.same_indexers(indexers));
         let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
         let (mut segments, mut progress) = self
@@ -419,19 +422,24 @@ impl Replication {
                 Ok(sites)
             }
             Work::All {
-                peers, read, skip, ..
+                indexers,
+                read,
+                skip,
+                ..
             } => {
+                let peers = &indexers.peers;
                 let own = self.endpoint.id();
                 ensure!(
                     peers.len() <= reports::LIMIT && peers.get(&own).is_some_and(|p| p.taking_part),
                     "invalid SQL peer list"
                 );
-                let board = ranked(&peers);
+                let board = ranked(peers);
                 let own = own.to_string();
                 let include = move |site: &str| {
+                    let key = site.as_bytes();
                     !skip.contains(site)
-                        && owc_ranking::answering_indexer(&board, site.as_bytes())
-                            == Some(own.as_str())
+                        && owc_ranking::answering_indexer(&board, indexers.copies, key)
+                            == Some(&*own)
                 };
                 let writer = self.archive_writer()?;
                 Ok(blocking(move || {
@@ -574,7 +582,7 @@ impl Replication {
                     ensure!(!peers.is_empty(), "0 of {expected} peers answered");
                     let mut indexers = board.question(&peers);
                     for id in &peers {
-                        indexers.get_mut(id).unwrap().not_ready = copying.contains(id);
+                        indexers.peers.get_mut(id).unwrap().not_ready = copying.contains(id);
                     }
                     let indexers = Arc::new(indexers);
                     let retry_read = report.retry_read;
@@ -685,7 +693,7 @@ impl Replication {
         }
         let (mut peers, _) = board.peers_for_everything();
         peers.retain(|id| !report.unavailable.contains(id));
-        let indexers = ranked(&board.question(&peers));
+        let indexers = ranked(&board.question(&peers).peers);
         let names: Vec<_> = unread.keys().cloned().collect();
         let asked = peers.into_iter().map(|id| (id, names.clone())).collect();
         let mut replies = self.sql_availability(asked);

@@ -17,6 +17,10 @@ const SAMPLED_EVERY: Duration = Duration::from_secs(60);
 const SAMPLES_PER_SAVE: u32 = 5;
 const LONGEST_SAMPLE: u64 = 120;
 const LONGEST_UPDATE: i64 = 120;
+const NEWCOMER: u8 = 1;
+const UP: [u64; 4] = [0, 25, 55, 95];
+const DOWN: [u64; 4] = [0, 15, 45, 85];
+const POOR_DAYS: u32 = 5;
 const MOST_WAITING: usize = 5000;
 
 fn length(stretches: &[i32]) -> i64 {
@@ -58,6 +62,8 @@ struct Record {
     until: i64,
     stretches: Vec<i32>,
     waiting: Vec<Run>,
+    step: Option<u8>,
+    step_day: i64,
 }
 
 impl Record {
@@ -69,6 +75,21 @@ impl Record {
         let (hash, record): (String, Self) = serde_json::from_slice(bytes)?;
         ensure!(hash == record.hash()?, "the record does not match its hash");
         Ok(record)
+    }
+
+    fn set_days(&mut self, days: [u8; 30], now: i64) {
+        *self = Self {
+            clock: self.clock,
+            since: Some(now - KEPT),
+            until: now - KEPT,
+            step: self.step,
+            ..Self::default()
+        };
+        for hours in days {
+            let on = i64::from(hours.min(24)) * 3600;
+            self.place(on);
+            self.place(on - DAY as i64);
+        }
     }
 
     fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -151,11 +172,13 @@ pub(crate) struct Uptime {
     path: PathBuf,
     record: Record,
     problem: Option<String>,
+    readable_until: i64,
+    confirmed: bool,
     sampled: Duration,
 }
 
 impl Uptime {
-    pub(super) fn open(dir: &Path, clock: &Clock) -> Self {
+    pub(super) fn open(dir: &Path, clock: &Clock, days: Option<[u8; 30]>) -> Self {
         let path = dir.join(FILE);
         let (mut record, problem) = match disk::read_list(&path, Record::parse) {
             Ok((record, _)) => (record, None),
@@ -170,20 +193,32 @@ impl Uptime {
         };
         let (sampled, wall) = clock.times();
         let wall = wall.as_secs() as i64;
+        if let Some(days) = days {
+            record.set_days(days, wall);
+        }
         let update = std::mem::replace(&mut record.version, VERSION.into()) != VERSION;
         let stopped = record.clock.replace(wall).unwrap_or(wall);
-        record.waiting.push(Run {
+        let readable_until = std::fs::metadata(&path)
+            .and_then(|file| file.modified())
+            .ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |at| at.as_secs() as i64);
+        let mut uptime = Self {
+            path,
+            record,
+            problem,
+            readable_until,
+            confirmed: false,
+            sampled,
+        };
+        uptime.update_step();
+        uptime.record.waiting.push(Run {
             gap: (wall - stopped).max(0),
             update,
             stretches: vec![],
         });
-        record.join_oldest();
-        Self {
-            path,
-            record,
-            problem,
-            sampled,
-        }
+        uptime.record.join_oldest();
+        uptime
     }
 
     fn sample(&mut self, clock: &Clock, online: bool) {
@@ -194,12 +229,70 @@ impl Uptime {
         let seconds = if on { passed as i64 } else { -(passed as i64) };
         self.record.clock = Some(wall.as_secs() as i64);
         let Some(run) = self.record.waiting.last_mut() else {
-            return self.record.place(seconds);
+            self.record.place(seconds);
+            return self.update_step();
         };
         add(&mut run.stretches, seconds as i32);
         self.record.join_oldest();
         if let Some(now) = clock.true_time() {
             self.record.confirm(now.as_secs() as i64);
+            self.confirmed = true;
+            self.update_step();
+        }
+    }
+
+    pub(super) fn step(&self, posted: Option<u8>) -> Option<u8> {
+        let (step, unknown) = if self.problem.is_some() {
+            let now = self.record.clock.unwrap_or_default();
+            (posted, now - self.readable_until)
+        } else {
+            let waiting = self.record.waiting.iter();
+            let unknown = waiting.map(|run| length(&run.stretches)).sum();
+            (self.record.step.or(Some(NEWCOMER)), unknown)
+        };
+        step.filter(|_| unknown <= DAY as i64)
+    }
+
+    pub(super) fn fell_below(&mut self, posted: Option<u8>) -> bool {
+        std::mem::take(&mut self.confirmed)
+            && self.step(None).unwrap_or(NEWCOMER) < posted.unwrap_or(NEWCOMER)
+    }
+
+    fn update_step(&mut self) {
+        if !self.known() {
+            return;
+        }
+        let record = &self.record;
+        let day = (record.until - record.since.unwrap_or(record.until)) / DAY as i64;
+        if day > record.step_day {
+            self.record.step = Some(self.next_step(record.step.unwrap_or(NEWCOMER)));
+            self.record.step_day = day;
+        }
+    }
+
+    fn next_step(&self, step: u8) -> u8 {
+        let week = self.last(7 * DAY, 0);
+        let month = self.last(30 * DAY, 0);
+        let highest = |lines: [u64; 4], earned: bool| {
+            let reached = |&step: &u8| {
+                let line = lines[usize::from(step)];
+                [week, month]
+                    .iter()
+                    .all(|t| t.on_seconds * 100 >= line * (t.on_seconds + t.off_seconds))
+                    && (!earned || week.on_seconds * 100 >= line * 7 * DAY)
+            };
+            (0..=3).rev().find(reached).unwrap_or(0)
+        };
+        let up = highest(UP, true);
+        if up > step {
+            up
+        } else if self
+            .days_below(DOWN[usize::from(step)])
+            .is_some_and(|days| days >= POOR_DAYS)
+        {
+            step.min(highest(DOWN, false))
+        } else {
+            step
         }
     }
 
@@ -236,8 +329,7 @@ impl Uptime {
         self.problem.is_none() && self.record.waiting.is_empty()
     }
 
-    #[allow(dead_code)]
-    pub(super) fn days_below(&self, percent: u64) -> Option<u32> {
+    fn days_below(&self, percent: u64) -> Option<u32> {
         let full_days = length(&self.record.stretches) as u64 / DAY;
         let below =
             |day: &u64| self.last((day + 1) * DAY, day * DAY).on_seconds * 100 < percent * DAY;
@@ -289,6 +381,18 @@ impl Discovery {
             self.sample_uptime().await;
             self.replication.uptime.lock().unwrap().save();
         }
+    }
+}
+
+#[cfg(test)]
+impl Uptime {
+    pub(super) fn confirmed_days(dir: &Path, days: [u8; 30]) -> Self {
+        let now = Duration::from_secs(1_800_000_000);
+        let mut clock = Clock::at(now, now);
+        clock.checked(0);
+        let mut uptime = Self::open(dir, &clock, Some(days));
+        uptime.sample(&clock, true);
+        uptime
     }
 }
 

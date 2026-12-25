@@ -24,6 +24,8 @@ The running world's networks are isolated from the real internet and your machin
 
 `make world-test TEST=test_board` compares boards as the network grows to one, four and ten peers, including a laptop behind the router. Add `PEERS=50` to grow to fifty. It checks a newcomer’s board, changes an offer, cuts a peer off, reconnects it without new contacts and kills and restarts it. To check expiry it stops the peer and advances the peers’ wall clocks together with `libfaketime`. It does not change the host clock, the monotonic clock or the two-second comparison interval.
 
+`make world-test TEST=test_reliable_peers` gives five peers uptime records through `uptime_days`. One proves itself and takes over the data while another keeps asking for all of it. Three bad days then move nothing, and five do.
+
 `make world-test TEST=test_uptime` checks the hours a peer records about itself. It stops a peer, moves the wall clocks on five hours and starts it again. The faked clock does not move the clock that measures running time, so the test cuts the network for some real seconds and checks that they count as off. Last, the peer starts a new network and a new record.
 
 The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. Each address has its own fetch ranking. The dispatcher can also rank first for a fetch.

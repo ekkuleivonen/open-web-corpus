@@ -81,6 +81,10 @@ pub struct PeerReport {
     #[n(10)]
     pub not_ready: Vec<String>,
     #[n(11)]
+    pub reliability_step: Option<u8>,
+    #[n(12)]
+    pub total_step: Option<u16>,
+    #[n(13)]
     pub data_centre: Option<bool>,
 }
 

@@ -47,7 +47,7 @@ impl Replication {
                 sites.retain(|segment| s.indexed(&segment.site));
                 sites
             });
-            let asked = view.question(&BTreeSet::new()).contains_key(&own);
+            let asked = view.question(&BTreeSet::new()).peers.contains_key(&own);
             let displaced_now = |site: &str| asked && !view.indexes(site).contains(&own);
             known.retain(|site, tables| {
                 tables.ready.clear();
