@@ -249,7 +249,7 @@ pub(super) fn confirm(
         "\n{}\n{}",
         theme.heading("What this peer does"),
         wrap_prose(
-            "The peer can fetch and index public pages, help answer queries, and store and share pages.\n\nPeers can pass on signed reports of your peer and fleet IDs, contribution, IP country when known and OWC CPU, memory and storage usage while the report stays on the board. IP Geolocation by DB-IP (https://db-ip.com/).",
+            "The peer can fetch and index public pages, help answer queries, and store and share pages.\n\nPeers can pass on signed reports of your peer and fleet IDs, contribution, IP country when known, whether your address is known to belong to a data centre and OWC CPU, memory and storage usage while the report stays on the board. IP Geolocation by DB-IP (https://db-ip.com/).",
             width,
         )
     ));

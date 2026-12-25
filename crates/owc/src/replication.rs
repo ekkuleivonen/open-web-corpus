@@ -74,6 +74,7 @@ pub(crate) struct Replication {
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
     leaving: AtomicBool,
+    data_centre: AtomicBool,
     pub(crate) deletion: Notify,
     pub(crate) settings: Settings,
     inspections: Arc<Semaphore>,
@@ -215,6 +216,7 @@ impl Replication {
             active_crawls: Default::default(),
             limits_changed: Notify::new(),
             leaving: AtomicBool::new(false),
+            data_centre: AtomicBool::default(),
             deletion: Notify::new(),
             settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
@@ -257,6 +259,7 @@ impl Replication {
         };
         replication.keep.resume_copying(dir);
         replication.load_board();
+        replication.resume_data_centre();
         Ok(replication)
     }
 

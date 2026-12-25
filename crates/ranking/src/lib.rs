@@ -83,6 +83,7 @@ pub struct Offer<I> {
     pub holds_archive: Option<bool>,
     pub not_ready: Vec<Job>,
     pub no_answer: bool,
+    pub data_centre: bool,
 }
 
 impl<I> Offer<I> {
@@ -258,6 +259,15 @@ fn ready_first<I>(mut order: Vec<&Offer<I>>, job: impl Fn(&Offer<I>) -> Job) -> 
 
 pub fn for_work<I>(order: Vec<&Offer<I>>, job: Job) -> Vec<&Offer<I>> {
     ready_first(ask_first(order), |_| job)
+}
+
+pub fn fetch_order<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a [Offer<I>],
+    page: &[u8],
+) -> Vec<&'a Offer<I>> {
+    let mut order = for_work(job_order(board, Job::Fetch, page), Job::Fetch);
+    order.sort_by_key(|offer| offer.data_centre);
+    order
 }
 
 pub fn ask_first<I>(mut order: Vec<&Offer<I>>) -> Vec<&Offer<I>> {
@@ -518,6 +528,7 @@ mod tests {
             holds_index: None,
             not_ready: Vec::new(),
             no_answer: false,
+            data_centre: false,
         }
     }
 
@@ -680,6 +691,52 @@ mod tests {
     }
 
     #[test]
+    fn a_peer_in_a_data_centre_fetches_after_every_other_and_each_group_keeps_its_order() {
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        let mut before = ["a", "b", "c", "d", "e", "f"].map(|id| offer(id, 64, 1, 2));
+        for (peer, not_ready, no_answer) in [(0, true, false), (1, false, true), (3, true, true)] {
+            before[peer].no_answer = no_answer;
+            before[peer].not_ready = if not_ready { vec![Job::Fetch] } else { vec![] };
+        }
+        let mut some = before.clone();
+        for peer in &mut some[3..] {
+            peer.data_centre = true;
+        }
+        let mut all = some.clone();
+        all.iter_mut().for_each(|peer| peer.data_centre = true);
+        let mut moved = false;
+        for page in keys(50) {
+            let key = page.as_bytes();
+            let today = ids(for_work(job_order(&before, Job::Fetch, key), Job::Fetch));
+            let (first, last): (Vec<&str>, Vec<&str>) = today.iter().partition(|id| **id < "d");
+            assert_eq!(first[1..], ["b", "a"]);
+            assert_eq!(last[2], "d");
+            assert_eq!(
+                ids(fetch_order(&some, key)),
+                [first.as_slice(), &last].concat()
+            );
+            assert_eq!(ids(fetch_order(&before, key)), today);
+            assert_eq!(ids(fetch_order(&all, key)), today);
+            moved |= [first.as_slice(), &last].concat() != today;
+            let others = |board: &[Offer<&'static str>]| {
+                [Job::Archive, Job::Index, Job::Dispatch].map(|job| {
+                    let order = job_order(board, job, key);
+                    let own: &str = order[0].id;
+                    (
+                        ids(for_work(order.clone(), job)),
+                        ids(read_order(board, job, key)),
+                        ids(dispatch_order(order, &own)),
+                        ids(index_sources(board, key, &own)),
+                    )
+                })
+            };
+            assert_eq!(others(&some), others(&before));
+        }
+        assert!(moved);
+    }
+
+    #[test]
     fn an_indexer_tries_a_ready_archiver_first_for_its_inputs() {
         let mut board = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";
@@ -762,6 +819,7 @@ mod tests {
             peer.holds_archive = Some(peer.id == "a");
             peer.holds_index = Some(peer.id == "b");
             peer.not_ready.extend(JOBS);
+            peer.data_centre = peer.id < "d";
         }
         let ids =
             |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
@@ -817,6 +875,7 @@ mod tests {
             holds_index: None,
             not_ready: Vec::new(),
             no_answer: false,
+            data_centre: false,
         }];
         let empty = offer("empty", 0, 0, 0);
         for job in JOBS {

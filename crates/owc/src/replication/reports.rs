@@ -87,6 +87,7 @@ const JOBS: [(Job, &str); 4] = [
 const HOLDS_INDEX: &str = "holds_index";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
+const DATA_CENTRE: &str = "data_centre";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Signed {
@@ -225,6 +226,10 @@ impl Signed {
 
     fn renders_pages(&self) -> bool {
         self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
+    }
+
+    fn data_centre(&self) -> bool {
+        self.fields.get(DATA_CENTRE).is_some_and(|v| v == "yes")
     }
 
     fn connection(&self) -> Option<Connection> {
@@ -484,6 +489,7 @@ impl Replication {
                         holds_archive: report.holds(HOLDS_ARCHIVE),
                         holds_index: report.holds(HOLDS_INDEX),
                         not_ready: report.not_ready(),
+                        data_centre: report.data_centre(),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })
@@ -555,6 +561,7 @@ impl Replication {
                     software_version: report.fields.get("software_version").cloned(),
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
+                    data_centre: report.data_centre().then_some(true),
                     not_ready: report
                         .not_ready()
                         .into_iter()
@@ -614,6 +621,30 @@ impl Replication {
     pub(crate) fn revise_report(&self) {
         self.peer_reports.lock().unwrap().revised = true;
         self.report_changed.notify_one();
+    }
+
+    pub(super) fn resume_data_centre(&self) {
+        let own = self.endpoint.id();
+        let reports = self.peer_reports.lock().unwrap();
+        let reported = reports.latest.get(&own).is_some_and(Signed::data_centre);
+        self.data_centre.store(
+            reported || self.policy.data_centre,
+            super::Ordering::Relaxed,
+        );
+    }
+
+    pub(crate) fn data_centre(&self) -> bool {
+        self.data_centre.load(super::Ordering::Relaxed)
+    }
+
+    pub(crate) fn in_data_centre(&self, addr: &iroh::EndpointAddr) -> bool {
+        self.policy.data_centre || crate::data_centre::known(addr)
+    }
+
+    pub(crate) fn set_data_centre(&self, known: bool) {
+        if self.data_centre.swap(known, super::Ordering::Relaxed) != known {
+            self.report_changed.notify_one();
+        }
     }
 
     fn next_counter(&self, reports: &Reports) -> Result<u64> {
@@ -745,6 +776,9 @@ impl Replication {
         }
         if !jobs.is_empty() {
             fields.insert(NOT_READY.into(), jobs.join(","));
+        }
+        if self.data_centre() {
+            fields.insert(DATA_CENTRE.into(), "yes".into());
         }
         if let Some((archive, index)) = holds {
             for (field, held) in [(HOLDS_ARCHIVE, archive), (HOLDS_INDEX, index)] {
@@ -1316,7 +1350,10 @@ impl Discovery {
                 let due = (renew
                     || copying_changed
                     || reports.revised
-                    || own.is_some_and(|r| r.renders_pages() != replication.renders_pages())
+                    || own.is_some_and(|r| {
+                        r.renders_pages() != replication.renders_pages()
+                            || r.data_centre() != replication.data_centre()
+                    })
                     || clear
                     || own.is_some_and(|r| {
                         holds.is_some_and(|(archive, index)| {

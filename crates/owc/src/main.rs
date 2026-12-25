@@ -47,7 +47,7 @@ enum SqlOutputFormat {
 #[command(
     name = "owc",
     version,
-    after_help = "IP Geolocation by DB-IP (https://db-ip.com/) · Country Lite, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)"
+    after_help = "IP Geolocation by DB-IP (https://db-ip.com/) · Country Lite, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)\nData-centre addresses from OpenASN. This product utilizes data provided by RouteViews (www.routeviews.org). Use of this data is subject to the CC BY 4.0 license. Notices: https://github.com/ekkuleivonen/open-web-corpus/blob/main/crates/owc/data-centres/NOTICES.md"
 )]
 struct Owc {
     /// Where OWC keeps its data. Defaults to ~/.local/share/owc.

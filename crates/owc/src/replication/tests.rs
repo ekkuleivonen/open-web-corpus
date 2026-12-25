@@ -58,6 +58,7 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
             holds_index: None,
             not_ready: Vec::new(),
             no_answer: false,
+            data_centre: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,
@@ -93,6 +94,16 @@ fn a_change_to_who_answers_does_not_restart_copying_or_dispatch() {
         changes.borrow().read_indexers(b"site")[0].to_string(),
         board[1].id
     );
+    let fetchers = keep.fetch_ranking(b"page");
+    let first = fetchers[0].to_string();
+    board
+        .iter_mut()
+        .find(|p| p.id == first)
+        .unwrap()
+        .data_centre = true;
+    keep.refresh(board.clone());
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(keep.fetch_ranking(b"page"), [fetchers[1], fetchers[0]]);
     board[0].storage += 1;
     keep.refresh(board);
     assert!(changes.has_changed().unwrap());

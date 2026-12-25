@@ -148,6 +148,7 @@ pub fn board(
                     "holdsIndex": report.holds_index,
                     "notReady": report.not_ready,
                     "connection": report.connection,
+                    "dataCentre": report.data_centre,
                 })
             })
             .collect();
@@ -287,6 +288,9 @@ fn render_board(
             if !report.renders_pages {
                 peer_cell.push('!');
             }
+            if report.data_centre == Some(true) {
+                peer_cell.push('#');
+            }
             let connection = report
                 .connection
                 .map_or("—", |connection| connection.as_str());
@@ -340,6 +344,9 @@ fn render_board(
         sections.push(
             theme.muted("! cannot render pages · Holds: A archive, I index, – none, ? unknown"),
         );
+        if shown.iter().any(|report| report.data_centre == Some(true)) {
+            sections.push(theme.muted("# known to be in a data centre"));
+        }
 
         if !show_all {
             let notice = wrap_prose(
@@ -1326,6 +1333,7 @@ mod tests {
                     vec![]
                 },
                 connection: Connection::ALL.get(i % 4).copied(),
+                data_centre: (i == 3).then_some(true),
             });
         }
         NetworkView {
@@ -1481,6 +1489,11 @@ mod tests {
         assert_eq!(json["board"][1]["holdsArchive"], true);
         assert_eq!(json["board"][1]["holdsIndex"], false);
         assert!(json["board"][3]["holdsIndex"].is_null());
+        assert_eq!(json["board"][3]["dataCentre"], true);
+        assert!(json["board"][0]["dataCentre"].is_null());
+        assert_eq!(four.matches("# known to be in a data centre").count(), 1);
+        assert_eq!(four.matches('#').count(), 2, "{four}");
+        assert!(!two.contains('#'), "{two}");
         assert!(four.contains("Cores"), "{four}");
         assert!(four.contains(" 0.5 "), "{four}");
         for connection in ["direct", "mixed", "relayed", "—"] {

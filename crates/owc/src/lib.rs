@@ -2,6 +2,7 @@ mod browser;
 mod contribution;
 pub use contribution::Limits;
 pub mod daemon;
+mod data_centre;
 mod discovery;
 pub mod display;
 mod doctor;

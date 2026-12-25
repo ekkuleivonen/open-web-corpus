@@ -31,7 +31,7 @@ def holders(board, sites, job=None):
         lines = [f"job {job}"] + [
             f"offer {peer} {fleet} {storage * GIB} {cores * 1000} {memory * GIB} 1"
             for peer, (storage, cores, memory, fleet) in board.items()
-        ]
+        ] + [f"data-centre {peer}" for peer in list(board)[::3]]
     lines += [f"key {site}" for site in sites]
     lines.append(f"take {HOLDERS}")
     done = subprocess.run(

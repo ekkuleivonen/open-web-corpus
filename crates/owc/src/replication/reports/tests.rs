@@ -116,6 +116,7 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     assert_eq!(forwarded.holds(HOLDS_ARCHIVE), None);
     assert_eq!(forwarded.holds(HOLDS_INDEX), None);
     assert!(forwarded.not_ready().is_empty());
+    assert!(!forwarded.data_centre());
     forwarded
         .fields
         .insert("not_ready".into(), "Index,Fetch,Future,Index".into());
@@ -676,6 +677,81 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     wait(|| service.network_view().reports[0].contribution.ip_country == local.country()).await;
     assert_eq!(service.network_view().reports[0].published, start);
     assert!(service.traffic.lock().unwrap().is_empty());
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_reports_a_data_centre_once_while_its_address_comes_and_goes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let network = Network::join(&local.invite()).unwrap().network;
+    let run = |peer: &Arc<Discovery>| {
+        let peer = peer.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                result = peer.exchange(peer.replication.dir()) => result.unwrap(),
+                _ = peer.reporting() => unreachable!(),
+            }
+        })
+    };
+    let service = &local.replication;
+    let task = run(&local);
+    let reported = || {
+        let reports = service.network_view().reports;
+        reports.first().and_then(|report| report.data_centre)
+    };
+    let posted = || service.peer_reports.lock().unwrap().counter;
+    let looked_up = || local.country();
+    wait(|| !service.network_view().reports.is_empty()).await;
+    assert_eq!(reported(), None);
+    let hetzner = "95.216.1.1:1234".parse()?;
+    let comcast = "73.0.0.1:1234".parse()?;
+    service.endpoint.add_external_addr(hetzner).await;
+    wait(|| reported() == Some(true)).await;
+    wait(|| looked_up().is_some()).await;
+    let bytes = serde_json::to_string(&service.peer_reports.lock().unwrap().latest)?;
+    assert!(!bytes.contains("95.216"));
+    let settled = async {
+        let mut last = posted();
+        loop {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if last == posted() {
+                return last;
+            }
+            last = posted();
+        }
+    };
+    settled.await;
+    for _ in 0..2 {
+        service.endpoint.add_external_addr(comcast).await;
+        wait(|| looked_up().is_none()).await;
+        assert_eq!(reported(), Some(true));
+        service.endpoint.remove_external_addr(&comcast).await;
+        wait(|| looked_up().is_some()).await;
+        assert_eq!(reported(), Some(true));
+    }
+    service.endpoint.add_external_addr(comcast).await;
+    wait(|| looked_up().is_none()).await;
+    assert_eq!(reported(), Some(true));
+    wait(|| reported().is_none()).await;
+    service.endpoint.remove_external_addr(&comcast).await;
+    wait(|| reported() == Some(true)).await;
+    task.abort();
+    let _ = task.await;
+    local.shutdown().await;
+    drop(local);
+
+    let again = peer(dir.path(), network).await;
+    again.replication.post_for_test();
+    let own = again.replication.network_view().reports.remove(0);
+    assert_eq!(own.data_centre, Some(true));
+    let task = run(&again);
+    wait(|| {
+        let own = again.replication.network_view().reports.remove(0);
+        own.data_centre.is_none()
+    })
+    .await;
     task.abort();
     Ok(())
 }
@@ -1684,6 +1760,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
             holds_index: None,
             not_ready: Vec::new(),
             no_answer: false,
+            data_centre: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -1944,6 +2021,7 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     fields.insert("not_ready".into(), "Archive,Index,Dispatch,Fetch".into());
     fields.insert(HOLDS_INDEX.into(), "yes".into());
     fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
+    fields.insert(DATA_CENTRE.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());
     let notes = (1..=40)
         .map(|n| {

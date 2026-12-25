@@ -1,7 +1,7 @@
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-use owc_ranking::{Job, Offer, Peer, choose, ranking, ranking_for};
+use owc_ranking::{Job, Offer, Peer, choose, fetch_order, ranking, ranking_for};
 
 fn main() -> io::Result<()> {
     let mut board = Vec::new();
@@ -22,6 +22,7 @@ fn main() -> io::Result<()> {
                 holds_index: None,
                 not_ready: Vec::new(),
                 no_answer: false,
+                data_centre: false,
                 id: id.to_string(),
                 fleet: fleet.to_string(),
                 storage: storage.parse().map_err(invalid)?,
@@ -49,6 +50,10 @@ fn main() -> io::Result<()> {
                 id: id.to_owned(),
                 weight: weight.parse().map_err(invalid)?,
             }),
+            (Some("data-centre"), Some(id), None, None) => {
+                let offer = offers.iter_mut().find(|offer| offer.id == id);
+                offer.ok_or_else(|| invalid("unknown peer"))?.data_centre = true;
+            }
             (Some("key"), Some(key), None, None) => keys.push(key.to_owned()),
             (Some("take"), Some(count), None, None) => take = count.parse().map_err(invalid)?,
             (None, ..) => {}
@@ -60,6 +65,10 @@ fn main() -> io::Result<()> {
         .iter()
         .map(|key| {
             let order = match job {
+                Some(Job::Fetch) => fetch_order(&offers, key.as_bytes())
+                    .into_iter()
+                    .map(|offer| offer.id.clone())
+                    .collect(),
                 Some(job) => ranking_for(&offers, job, key.as_bytes()),
                 None => ranking(&board, key.as_bytes()),
             };
