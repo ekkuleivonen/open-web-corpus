@@ -4,7 +4,11 @@ use super::{
     protocol::{MAX_METADATA, blocking},
 };
 use anyhow::{Context, Result, ensure};
-use futures::{StreamExt, stream};
+use futures::{
+    FutureExt, StreamExt,
+    future::{BoxFuture, Shared},
+    stream,
+};
 use owc_control::{CrawlState, CrawlStatus};
 use owc_crawl::{
     Report,
@@ -22,7 +26,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{Notify, watch},
+    sync::Notify,
     time::{Instant, timeout},
 };
 
@@ -45,7 +49,7 @@ struct Summary {
 type Captures = BTreeMap<String, Vec<(u64, [u8; 32])>>;
 
 struct Entry {
-    checking: Option<watch::Receiver<()>>,
+    checking: Option<Shared<BoxFuture<'static, ()>>>,
     checked: Option<Instant>,
     waiting: Option<owc_crawl::Waiting>,
     captures: Captures,
@@ -306,7 +310,7 @@ impl Crawls {
 impl Replication {
     async fn check_crawls(self: &Arc<Self>, key: Option<&str>) {
         let mut checks = Vec::new();
-        let mut waiting = Vec::new();
+        let mut started = false;
         {
             let mut entries = self.crawls.entries.lock().unwrap();
             for (name, entry) in entries.iter_mut() {
@@ -316,38 +320,31 @@ impl Replication {
                 {
                     continue;
                 }
-                let receiver = entry.checking.get_or_insert_with(|| {
-                    let (tx, rx) = watch::channel(());
-                    checks.push((name.clone(), tx));
-                    rx
+                let check = entry.checking.get_or_insert_with(|| {
+                    started = true;
+                    let peer = Arc::downgrade(self);
+                    let name = name.clone();
+                    async move {
+                        let Some(peer) = peer.upgrade() else { return };
+                        peer.follow_crawl(&name).await;
+                        if let Some(entry) = peer.crawls.entries.lock().unwrap().get_mut(&name) {
+                            entry.checked = Some(Instant::now());
+                            entry.checking = None;
+                        }
+                    }
+                    .boxed()
+                    .shared()
                 });
-                waiting.push(receiver.clone());
+                checks.push(check.clone());
             }
         }
-        if !checks.is_empty() {
-            let peer = self.clone();
-            tokio::spawn(async move {
-                stream::iter(checks)
-                    .for_each_concurrent(super::routes::FANOUT, |(name, done)| {
-                        let peer = &peer;
-                        async move {
-                            peer.follow_crawl(&name).await;
-                            if let Some(entry) = peer.crawls.entries.lock().unwrap().get_mut(&name)
-                            {
-                                entry.checked = Some(Instant::now());
-                                entry.checking = None;
-                            }
-                            drop(done);
-                        }
-                    })
-                    .await;
-            });
+        let run =
+            stream::iter(checks).for_each_concurrent(super::routes::FANOUT, std::convert::identity);
+        if started {
+            let _ = timeout(RESPONSE, tokio::spawn(run)).await;
+        } else {
+            let _ = timeout(RESPONSE, run).await;
         }
-        let _ = timeout(
-            RESPONSE,
-            futures::future::join_all(waiting.iter_mut().map(watch::Receiver::changed)),
-        )
-        .await;
     }
 
     pub(crate) async fn list_crawls(self: &Arc<Self>) -> Result<Vec<CrawlStatus>> {

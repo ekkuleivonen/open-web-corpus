@@ -1137,6 +1137,56 @@ async fn an_idle_first_dispatcher_cannot_hide_the_next_dispatchers_end_note() ->
 }
 
 #[tokio::test]
+async fn a_list_waiting_for_one_dispatcher_does_not_delay_another_crawl() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let starter = Peer::new(&net, &lookup).await;
+    let silent = SecretKey::generate().public();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0")?;
+    lookup.add_endpoint_info(EndpointAddr::new(silent).with_ip_addr(socket.local_addr()?));
+    let mut board = offers(&[silent, starter.id()]);
+    board[0].storage = 1;
+    let service = &starter.service;
+    service.keep.refresh(board);
+    let site_for = |prefix, first| {
+        (0..)
+            .map(|i| format!("{prefix}{i}.test"))
+            .find(|site| service.keep.dispatchers(site)[0] == first)
+            .unwrap()
+    };
+    let slow = site_for("a", silent);
+    let fast = site_for("z", starter.id());
+    let request = |site: &str, name| SavedCrawl {
+        name,
+        pattern: format!("https://{site}/*"),
+        from: format!("https://{site}/"),
+        ..crawl()
+    };
+    for i in 0..crate::replication::routes::FANOUT {
+        let crawl = request(&slow, format!("slow{i}"));
+        let key = format!("{slow}/{}", crawl.name);
+        service.start_following(&key, &crawl).await?;
+        service.crawls.disconnected(&key);
+    }
+    let fast_crawl = request(&fast, NAME.into());
+    let key = format!("{fast}/{NAME}");
+    service.start_following(&key, &fast_crawl).await?;
+    service.crawls.disconnected(&key);
+    let mut state = service.new_dispatch(fast_crawl);
+    state.end = Some(EndNote {
+        site: fast,
+        ..end()
+    });
+    service.save_dispatch(&state).await?;
+    let list = service.list_crawls().await?;
+    assert!(list.iter().any(|status| status.last_known));
+    let status = service.crawl_status(&key).await?;
+    assert_eq!(status.ended, Some(5));
+    assert!(!status.last_known);
+    Ok(())
+}
+
+#[tokio::test]
 async fn only_readers_check_progress_and_share_a_slow_answer() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
