@@ -176,41 +176,26 @@ export type NewCrawl = {
   limit: number | null;
 };
 
-type Crawl = {
+export type CrawlStatus = {
   site: string;
   name: string;
-  pattern: string | null;
-  from: string | null;
-  limit: number | null;
-  began: string | null;
-};
-
-export type FleetCrawl = Crawl & { fleet_id: string; starter: string | null };
-
-export type CrawlStatus = Crawl & {
-  state: "Unknown" | "StillCollecting" | "LimitReached" | "Finished";
+  pattern: string;
+  from: string;
+  limit: number;
+  began: string;
+  state: "collecting" | "waiting" | "limit_reached" | "finished";
+  reason: string | null;
   ended: string | null;
-  updated: string | null;
-  partial: boolean;
+  updated: string;
+  last_known: boolean;
+  ready_last_known: boolean;
   captures: number;
   ready_captures: number;
-  awaiting_indexing: number;
   places: number;
   redirects: number;
   flagged: number;
   moved: string | null;
   lost: boolean;
-  crawl_copies: number;
-  end_note_copies: number;
-  dispatchers: number;
-  dispatch_answered: number;
-  archive_copies: number;
-  archive_fleets: number;
-  archivers: number;
-  archive_answered: number;
-  indexers: number;
-  index_answered: number;
-  holders: { peer_id: string; job: "Archiver" | "Indexer" | "Both"; ready: number; archived: number }[];
   text: string;
 };
 

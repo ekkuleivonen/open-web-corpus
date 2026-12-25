@@ -86,7 +86,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 ## Crawling
 
-**Crawl** — A request to collect pages, identified by an auto-generated `site/<id>` key. The dispatcher saves its ID, pattern, starting address, page limit and start time before lending the first address. Any peer can look it up by `site/<id>`. Your [fleet’s crawl list](running-a-peer.md#find-a-saved-crawl) shows crawls your fleet started or watches.
+**Crawl** — A request to collect pages, identified by an auto-generated `site/<id>` key. The dispatcher saves its ID, pattern, starting address, page limit and start time before lending the first address. The [crawl list](running-a-peer.md#find-a-saved-crawl) on this computer shows only crawls started here.
 
 **Collected** — The number of captures reported by the dispatcher for a crawl, including redirects and failed attempts. After an interruption the starting peer catches up from the saved checkpoint.
 

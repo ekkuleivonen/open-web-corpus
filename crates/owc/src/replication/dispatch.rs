@@ -377,10 +377,13 @@ impl Replication {
         &self,
         site: &str,
         name: &str,
+        accepts: impl Fn(&Crawl) -> bool,
     ) -> Option<(Crawl, Option<owc_crawl::Waiting>)> {
         for id in self.keep.dispatchers(site) {
             if id == self.endpoint.id() {
-                if let Ok(Some(state)) = self.local_dispatch(site, name).await {
+                if let Ok(Some(state)) = self.local_dispatch(site, name).await
+                    && accepts(&state)
+                {
                     let waiting = self
                         .dispatch
                         .waiting
@@ -390,7 +393,9 @@ impl Replication {
                         .copied();
                     return Some((state, waiting));
                 }
-            } else if let Ok(Some((state, _, waiting))) = self.read_snapshot(id, site, name).await {
+            } else if let Ok(Some((state, _, waiting))) = self.read_snapshot(id, site, name).await
+                && accepts(&state)
+            {
                 return Some((state, waiting));
             }
         }
@@ -413,25 +418,13 @@ impl Replication {
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
-        let (state, answered, _, _) = self.dispatch_coverage(site, name).await?;
-        ensure!(answered > 0, "no dispatcher answered");
-        Ok(state)
-    }
-
-    pub(super) async fn dispatch_coverage(
-        &self,
-        site: &str,
-        name: &str,
-    ) -> Result<(Option<Crawl>, usize, usize, usize)> {
         let mut found: Option<Crawl> = None;
         let mut answered = 0;
-        let mut notes = Vec::new();
         let ranks = self.keep.dispatchers(site);
         for &id in &ranks {
             if let Ok(reply) = self.fetch_dispatch(id, site, name).await {
                 answered += 1;
                 if let Some(state) = reply {
-                    notes.push(state.end.clone());
                     if let Some(old) = &found {
                         ensure!(
                             old.crawl == state.crawl
@@ -451,11 +444,8 @@ impl Replication {
         if answered == 0 {
             self.reached_gate.notify_one();
         }
-        let ended = notes
-            .iter()
-            .filter(|n| n.is_some() && found.as_ref().is_some_and(|s| s.end == **n))
-            .count();
-        Ok((found, answered, notes.len(), ended))
+        ensure!(answered > 0, "no dispatcher answered");
+        Ok(found)
     }
 
     pub(super) async fn resume_dispatch(

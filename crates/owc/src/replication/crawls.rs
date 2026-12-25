@@ -4,6 +4,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream};
+use owc_control::{CrawlState, CrawlStatus};
 use owc_crawl::{Report, frontier::Tally, work::CaptureReport};
 use owc_ranking::{place_of_address, segment_key, segment_of_place};
 use owc_store::SavedCrawl;
@@ -37,6 +38,62 @@ struct Entry {
     summary: Summary,
     streaming: bool,
     last_known: bool,
+}
+
+impl Entry {
+    fn status(&self, key: &str) -> CrawlStatus {
+        let summary = &self.summary;
+        let crawl = &summary.crawl;
+        let tally = &summary.tally;
+        let reason = if self.last_known && summary.ended.is_none() {
+            Some("waiting for a dispatcher".to_owned())
+        } else {
+            self.waiting.map(|reason| reason.to_string())
+        };
+        let state = match summary.ended {
+            Some(_) if tally.capped => CrawlState::LimitReached,
+            Some(_) => CrawlState::Finished,
+            None if reason.is_some() => CrawlState::Waiting,
+            None => CrawlState::Collecting,
+        };
+        let label = reason.clone().unwrap_or_else(|| state.to_string());
+        let ready_last_known = self.last_known || self.ready_last_known;
+        let mark = |last| if last { " (last known)" } else { "" };
+        let text = format!(
+            "{} · {label}\n{} collected{} · {} ready to query{}{}",
+            crawl.pattern,
+            tally.captured,
+            mark(self.last_known),
+            summary.ready,
+            mark(ready_last_known),
+            crate::format::ended_elsewhere(
+                tally.moved.as_ref().map(|url| url.as_str()),
+                tally.lost
+            )
+        );
+        CrawlStatus {
+            site: key.split_once('/').unwrap().0.into(),
+            name: crawl.name.clone(),
+            pattern: crawl.pattern.clone(),
+            from: crawl.from.clone(),
+            limit: crawl.limit,
+            began: crawl.began,
+            ended: summary.ended,
+            updated: summary.updated,
+            state,
+            reason,
+            last_known: self.last_known,
+            ready_last_known,
+            captures: tally.captured,
+            ready_captures: summary.ready,
+            places: tally.matched,
+            redirects: tally.redirects,
+            flagged: tally.flagged,
+            moved: tally.moved.as_ref().map(ToString::to_string),
+            lost: tally.lost,
+            text,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -95,6 +152,9 @@ impl Crawls {
                 .or_default()
                 .push((place_of_address(page.address.as_str()), id));
             let summary = &mut entry.summary;
+            if summary.tally.captured == 0 {
+                entry.ready_last_known = true;
+            }
             summary.tally.captured += 1;
             summary.tally.redirects += u64::from(page.redirect.is_some());
             summary.tally.flagged += u64::from(page.redirect.is_none() && page.flag.is_some());
@@ -111,11 +171,6 @@ impl Crawls {
             e.waiting = Some(reason);
             e.streaming = false;
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn reason(&self, key: &str) -> Option<owc_crawl::Waiting> {
-        self.entries.lock().unwrap()[key].waiting
     }
 
     pub(super) fn disconnected(&self, key: &str) {
@@ -149,27 +204,40 @@ impl Crawls {
             self.changed.notify_one();
         }
     }
-
-    #[cfg(test)]
-    pub(super) fn readiness(&self, key: &str) -> (u64, bool) {
-        let entries = self.entries.lock().unwrap();
-        let entry = &entries[key];
-        (entry.summary.ready, entry.ready_last_known)
-    }
-
-    #[cfg(test)]
-    pub(super) fn count(&self, key: &str) -> Option<(u64, bool, bool)> {
-        self.entries.lock().unwrap().get(key).map(|e| {
-            (
-                e.summary.tally.captured,
-                e.summary.ended.is_some(),
-                e.last_known,
-            )
-        })
-    }
 }
 
 impl Replication {
+    pub(crate) fn list_crawls(&self) -> Result<Vec<CrawlStatus>> {
+        ensure!(
+            self.fleets.in_my_fleet(self.endpoint.id()),
+            "Not in this fleet."
+        );
+        let mut entries: Vec<_> = self
+            .crawls
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(key, e)| e.status(key))
+            .collect();
+        entries.sort_by_key(|e| std::cmp::Reverse(e.began));
+        Ok(entries)
+    }
+
+    pub(crate) async fn crawl_status(&self, key: &str) -> Result<CrawlStatus> {
+        ensure!(
+            self.fleets.in_my_fleet(self.endpoint.id()),
+            "Not in this fleet."
+        );
+        self.crawls
+            .entries
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|e| e.status(key))
+            .context("No crawl with that key was started on this computer.")
+    }
+
     async fn save_crawls(&self) -> Result<()> {
         let crawls = self.crawls.clone();
         let used = self.used.clone();
@@ -226,7 +294,14 @@ impl Replication {
 
     async fn catch_up(&self, key: &str) {
         let (site, name) = key.split_once('/').unwrap();
-        let state = self.first_dispatch(site, name).await;
+        let summary = self.crawls.entries.lock().unwrap()[key].summary.clone();
+        let state = self
+            .first_dispatch(site, name, |state| {
+                state.crawl == summary.crawl
+                    && (summary.ended.is_none() || state.end.is_some())
+                    && state.checkpoint.tally().captured >= summary.tally.captured
+            })
+            .await;
         let mut captures = Captures::new();
         if let Some((state, _)) = &state {
             for (address, id) in &state.checkpoint.visited {
@@ -252,20 +327,15 @@ impl Replication {
         let mut entries = self.crawls.entries.lock().unwrap();
         let entry = entries.get_mut(key).unwrap();
         entry.last_known = true;
-        if let Some((state, waiting)) = state
-            && state.crawl == entry.summary.crawl
-        {
+        if let Some((state, waiting)) = state {
             let tally = state.checkpoint.tally();
-            if state.end.is_none() && tally.captured < entry.summary.tally.captured {
-                return;
-            }
             if entry.captures != captures {
                 entry.ready_last_known = tally.captured != 0;
             }
             entry.captures = captures;
             entry.waiting = waiting.filter(|_| state.end.is_none());
             entry.summary = Summary {
-                ready: entry.summary.ready.min(tally.captured),
+                ready: entry.summary.ready,
                 crawl: state.crawl,
                 updated: state.checkpoint.clock.max(entry.summary.crawl.began),
                 ended: state.end.map(|note| note.ended),
@@ -305,7 +375,7 @@ impl Replication {
     pub(super) async fn follow_crawl(&self, key: &str) {
         let catch_up = {
             let entries = self.crawls.entries.lock().unwrap();
-            let e = &entries[key];
+            let Some(e) = entries.get(key) else { return };
             !e.streaming && (e.summary.ended.is_none() || e.captures.is_empty())
         };
         if catch_up {
@@ -313,7 +383,7 @@ impl Replication {
         }
         let captures = {
             let entries = self.crawls.entries.lock().unwrap();
-            let e = &entries[key];
+            let Some(e) = entries.get(key) else { return };
             if e.last_known || e.captures.is_empty() {
                 return;
             }

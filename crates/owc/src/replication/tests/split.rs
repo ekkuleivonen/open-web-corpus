@@ -687,7 +687,7 @@ async fn progress_and_empty_segment_reject_out_of_range_and_invalid_segments() -
     let peer_100 = &peers[rank(&peers, holder_100)].service;
     assert!(
         peer_100
-            .holder_progress(holder_100, &segment_key(SITE, 100), &[[1; 32]])
+            .index_progress(holder_100, &segment_key(SITE, 100), &[[1; 32]])
             .await
             .is_err()
     );
@@ -835,12 +835,12 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
                 segments
             );
         }
-        let status = service.crawl_status(&key).await?;
-        assert!(!status.partial, "{}", status.text);
-        assert_eq!((status.captures, status.ready_captures), (4, 4));
-        if segments == 4 {
-            assert!(status.text.contains("4 segments"), "{}", status.text);
+        while service.crawl_status(&key).await?.ready_captures != 4 {
+            tokio::task::yield_now().await;
         }
+        let status = service.crawl_status(&key).await?;
+        assert!(!status.ready_last_known);
+        assert_eq!(status.captures, 4);
         for peer in &peers {
             let report = peer.doctor().await?;
             assert!(report.problems.is_empty(), "{:?}", report.problems);

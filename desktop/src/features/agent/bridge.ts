@@ -57,11 +57,8 @@ export type CrawlWakeupPromptContext = {
   redirects?: number;
   flagged?: number;
   readyCaptures: number;
-  awaitingIndexing: number;
   moved?: string | null;
   lost?: boolean;
-  stalledIndexing?: boolean;
-  partial?: boolean;
 };
 
 export type AgentPromptContext =

@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
-import { createContext, type ReactNode, useContext, useEffect, useEffectEvent, useState } from "react";
-import { openNewCrawl, watchedCrawl } from "@/app/session";
+import { createContext, type ReactNode, useContext, useState } from "react";
+import { openNewCrawl } from "@/app/session";
 import { type Column, DataTable } from "@/components/data-table";
 import { EmptyState, Inspector, InspectorButton, Screen } from "@/components/layout/screen";
 import { Button, RefreshButton } from "@/components/ui/button";
@@ -11,11 +11,8 @@ import { Kbd } from "@/components/ui/kbd";
 import { useStatus } from "@/features/peer/queries";
 import type { PeerStatus, Scope } from "@/lib/control";
 import { copyText, shortcut, showContextMenu } from "@/lib/native";
-import { useStore } from "@/lib/store";
-import { CrawlDetails, CrawlStatus, indexedCount, savedCount } from "./details";
-import { useKnownPeers } from "@/features/peer/fleet";
+import { CrawlDetails, CrawlStatus, readyCount, collectedCount } from "./details";
 import { Timestamp } from "@/components/timestamp";
-import { PeerNames } from "./display";
 import { changeHistory, type Crawl, duration, type History, historyPage, initialHistory, type SortKey, statuses, timestamp } from "./history";
 import { useHistory } from "./queries";
 
@@ -33,23 +30,21 @@ export function CrawlView({ children }: { children: ReactNode }) {
 }
 
 export function CrawlsScreen() {
-  const known = useKnownPeers(useQueryClient());
   const status = useStatus();
   if (!status.isSuccess || !status.data.peer) return null;
   const { generation, peer } = status.data;
   const scope = { generation, networkId: peer.networkId };
-  const name = (peerId: string) => known({ ...scope, fleetId: peer.fleetId, peerId })?.data?.profile.name;
-  return <PeerNames.Provider value={name}><Crawls peer={peer} scope={scope} /></PeerNames.Provider>;
+  return <Crawls peer={peer} scope={scope} />;
 }
 
 function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
   const { history, setHistory, selected, select } = useContext(View)!;
   const [open, show] = useState(true);
   const client = useQueryClient();
-  const { list, crawls, checking } = useHistory(scope, peer.activeCrawls > 0);
+  const { list, crawls } = useHistory(scope, peer.activeCrawls > 0);
   const { sort } = history;
   const now = Date.now();
-  const { rows, page, pages, crawl } = historyPage(crawls, history, peer.peerId, selected, now);
+  const { rows, page, pages, crawl } = historyPage(crawls, history, selected, now);
 
   function change(next: Partial<History>) {
     if ("page" in next) select(null);
@@ -61,19 +56,10 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     show(true);
   }
 
-  const watched = useStore(watchedCrawl);
-  const showWatched = useEffectEvent((key: string) => {
-    watchedCrawl.set(null);
-    setHistory(initialHistory);
-    pick(key);
-  });
-  useEffect(() => {
-    if (watched) showWatched(watched);
-  }, [watched]);
-
   function column(key: SortKey, header: string, cell: Column<Crawl>["cell"], align?: "right"): Column<Crawl> {
     return {
       key, header, cell, align, fill: key === "pattern",
+      className: ["status", "collected", "ready"].includes(key) ? "whitespace-normal wrap-anywhere" : undefined,
       sort: {
         direction: sort?.key !== key ? undefined : sort.descending ? "descending" : "ascending",
         toggle: () => change({ sort: { key, descending: sort?.key === key && !sort.descending } }),
@@ -81,21 +67,21 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
     };
   }
   const columns = [
-    column("pattern", "Pattern / key", (row) => <span className="type-telemetry block max-w-[36vw] truncate text-[12px] font-medium text-foreground" title={row.pattern ?? row.id}>
-      {row.pattern ?? row.id}
+    column("pattern", "Pattern / key", (row) => <span className="type-telemetry block max-w-[36vw] truncate text-[12px] font-medium text-foreground" title={row.pattern}>
+      {row.pattern}
       {row.pattern && <span className="block truncate text-[10.5px] font-normal text-muted-foreground/85" title={row.id}>{row.id}</span>}
     </span>),
     column("status", "Status", (row) => <CrawlStatus crawl={row} />),
-    column("saved", "Saved", savedCount, "right"),
-    column("indexed", "Indexed", indexedCount, "right"),
-    column("started", "Started", (row) => row.began ? <Timestamp value={timestamp(row.began)} short /> : "—"),
-    column("updated", "Last update", (row) => row.updated ? <Timestamp value={timestamp(row.updated)} now={now} /> : "—"),
+    column("collected", "Collected", collectedCount, "right"),
+    column("ready", "Ready to query", readyCount, "right"),
+    column("started", "Started", (row) => <Timestamp value={timestamp(row.began)} short />),
+    column("updated", "Last update", (row) => <Timestamp value={timestamp(row.updated)} now={now} />),
     column("duration", "Duration", (row) => duration(row, now), "right"),
   ];
   return (
     <Screen
       title="Crawls"
-      subtitle={sort ? "Last known progress" : "Active first, then newest"}
+      subtitle={sort ? "Started on this computer" : "Active first, then newest"}
       actions={
         <>
           {crawl && <InspectorButton label="crawl details" open={open} toggle={() => show(!open)} />}
@@ -105,18 +91,11 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       }
       inspector={crawl &&
         <Inspector open={open}>
-          <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} />
+          <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} now={now} />
         </Inspector>
       }
     >
       <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-xs">
-        <div role="group" aria-label="Crawl starters" className="flex shrink-0 rounded-md border bg-accent p-0.5">
-          {[false, true].map((mine) => (
-            <Button key={String(mine)} size="xs" variant="segment" aria-pressed={history.mine === mine} onClick={() => change({ mine })}>
-              {mine ? "Started here" : "All crawls"}
-            </Button>
-          ))}
-        </div>
         <Input type="search" aria-label="Search patterns or keys" placeholder="Search patterns or keys" className="h-7 min-w-28 flex-1 text-xs"
           value={history.pattern} onChange={(event) => change({ pattern: event.target.value })} />
         <Select aria-label="Status" value={history.status} onChange={(event) => change({ status: event.target.value })}>
@@ -136,10 +115,10 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
           ])} />
       ) : (
         <EmptyState>{list.isPending ? "Looking up crawls…" : list.isError ? "No confirmed rows to show from this lookup."
-          : checking ? "Checking progress…" : crawls.length ? "No crawls match these filters." : "Start a crawl or watch a crawl key to add it to your list."}</EmptyState>
+          : crawls.length ? "No crawls match these filters." : "Start a crawl to add it to your list."}</EmptyState>
       )}
       <div className="flex items-center justify-end gap-3 border-t px-3 py-2 text-xs">
-        {(list.isFetching || checking) && <span className="mr-auto text-muted-foreground">Updating…</span>}
+        {list.isFetching && <span className="mr-auto text-muted-foreground">Updating…</span>}
         <Button variant="outline" size="xs" disabled={page === 1} onClick={() => change({ page: page - 1 })}>Previous</Button>
         <span className="type-telemetry text-[11px] text-muted-foreground">Page {page} of {pages}</span>
         <Button variant="outline" size="xs" disabled={page === pages} onClick={() => change({ page: page + 1 })}>Next</Button>

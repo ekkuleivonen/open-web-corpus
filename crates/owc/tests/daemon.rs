@@ -945,7 +945,7 @@ async fn network_reads_the_connected_peer_without_a_desktop_or_neighbours() {
 }
 
 #[tokio::test]
-async fn cli_lists_started_and_watched_crawls_after_restart() {
+async fn cli_lists_local_crawls_after_restart() {
     let server = TestServer::start().await;
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = owc_control::peer_dir(root.path());
@@ -1006,7 +1006,7 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     assert_eq!(status.text, text.trim());
     assert_eq!(status.captures, 1);
     assert_eq!(status.state, owc_control::CrawlState::LimitReached);
-    assert_eq!(status.holders[0].archived, 1);
+    assert!(text.contains("1 collected · 1 ready to query"));
     assert!(cli(&["list"]).await.contains(&key));
     let (_, second_err) = cli_output(&[&pattern, "--limit", "1"]).await;
     let second_key = saved_key(&second_err);
@@ -1014,8 +1014,6 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     let second_id = second_key.strip_prefix("big.test/").unwrap();
     assert_eq!(second_id.len(), 32);
     assert!(second_id.bytes().all(|b| b.is_ascii_hexdigit()));
-    cli(&["watch", "other.test/later"]).await;
-    cli(&["watch", &key]).await;
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
     let daemon = start();
@@ -1023,13 +1021,9 @@ async fn cli_lists_started_and_watched_crawls_after_restart() {
     wait::complete(&data).await;
     let rows: Vec<serde_json::Value> =
         serde_json::from_str(&cli(&["list", "--json"]).await).unwrap();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["name"], second_id);
-    assert_eq!(rows[1]["name"], id);
-    assert_eq!(rows[1]["began"], status.began.unwrap());
-    assert_eq!(rows[1]["status"]["captures"], 1);
-    assert_eq!(rows[2]["name"], "later");
-    assert_eq!(rows[2]["status"]["state"], "Unknown");
+    assert_eq!(rows[1], serde_json::json!(status));
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
 }

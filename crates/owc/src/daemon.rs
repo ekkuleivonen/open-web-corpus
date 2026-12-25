@@ -607,8 +607,7 @@ async fn run_crawl_worker(
         signal.subscribe(),
         |capture| {
             let response = match capture {
-                owc_crawl::Update::CatchUp => return,
-                owc_crawl::Update::Waiting(reason) => Response::crawl(reason.to_string()),
+                owc_crawl::Update::CatchUp | owc_crawl::Update::Waiting(_) => return,
                 owc_crawl::Update::Page(page) => Response::capture(capture_event(page)),
                 owc_crawl::Update::Saved {
                     name,
@@ -1000,14 +999,9 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;
         }
-        owc_control::protocol::COMMAND_CRAWL_STATUS
-        | owc_control::protocol::COMMAND_WATCH_CRAWL => {
+        owc_control::protocol::COMMAND_CRAWL_STATUS => {
             let key = request.crawl.as_deref().unwrap_or_default();
-            let result = if request.command == owc_control::protocol::COMMAND_WATCH_CRAWL {
-                discovery.replication.watch_crawl(key).await
-            } else {
-                discovery.replication.crawl_status(key).await
-            };
+            let result = discovery.replication.crawl_status(key).await;
             let response = match result {
                 Ok(status) => Response::crawl_status(status),
                 Err(e) => Response::error(ErrorCode::InvalidRequest, e.to_string()),

@@ -102,7 +102,7 @@ impl Client {
         Ok(response)
     }
 
-    pub async fn list_crawls(self) -> Result<Vec<crate::FleetCrawl>, ClientError> {
+    pub async fn list_crawls(self) -> Result<Vec<crate::CrawlStatus>, ClientError> {
         self.crawl_response(Request::list_crawls(), crate::protocol::RESPONSE_CRAWLS)
             .await?
             .crawls
@@ -110,19 +110,14 @@ impl Client {
     }
 
     pub async fn crawl_status(self, name: String) -> Result<crate::CrawlStatus, ClientError> {
-        self.read_crawl(Request::crawl_status(name)).await
-    }
-
-    pub async fn watch_crawl(self, name: String) -> Result<crate::CrawlStatus, ClientError> {
-        self.read_crawl(Request::watch_crawl(name)).await
-    }
-
-    async fn read_crawl(self, request: Request) -> Result<crate::CrawlStatus, ClientError> {
-        self.crawl_response(request, crate::protocol::RESPONSE_CRAWL_STATUS)
-            .await?
-            .crawl_status
-            .map(|s| *s)
-            .ok_or_else(|| ClientError::Protocol("missing crawl status".into()))
+        self.crawl_response(
+            Request::crawl_status(name),
+            crate::protocol::RESPONSE_CRAWL_STATUS,
+        )
+        .await?
+        .crawl_status
+        .map(|s| *s)
+        .ok_or_else(|| ClientError::Protocol("missing crawl status".into()))
     }
 
     async fn crawl_response(

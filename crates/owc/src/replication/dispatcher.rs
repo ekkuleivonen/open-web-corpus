@@ -158,7 +158,6 @@ impl Progress<'_> {
                     Update::Saved { name, copies, .. } => {
                         ensure!(name == key.as_str());
                         if *copies == 1 {
-                            peer.remember_start(&crawl.site()?, crawl).await?;
                             peer.start_following(key, crawl).await.with_context(|| {
                                 format!("crawl {name} saved but could not add it to the crawl list")
                             })?;
@@ -481,7 +480,7 @@ impl Replication {
         drop(progress);
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            let state = self.first_dispatch(&site, &name).await;
+            let state = self.first_dispatch(&site, &name, |_| true).await;
             #[cfg(test)]
             if state.is_none() {
                 self.reached_gate.notify_one();

@@ -666,7 +666,6 @@ pub fn run() {
             crawls::pattern_start,
             crawls::list_crawls,
             crawls::crawl_status,
-            crawls::watch_crawl,
             views::list_views,
             views::save_view,
             views::delete_view,

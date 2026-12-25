@@ -853,9 +853,10 @@ async fn a_changed_checkpoint_is_invalid_on_disk_and_on_both_transfers() -> Resu
     assert!(here(&b).await.is_err());
     assert!(b.service.pass_dispatch(SITE, &file, c.id()).await.is_err());
     assert_eq!(here(&c).await?, None);
-    let (found, answered, copies, _) = c.service.dispatch_coverage(SITE, NAME).await?;
-    assert_eq!(found, here(&a).await?);
-    assert_eq!((answered, copies), (2, 1));
+    assert_eq!(
+        c.service.dispatch_status(SITE, NAME).await?,
+        here(&a).await?
+    );
     Ok(())
 }
 

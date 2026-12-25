@@ -123,6 +123,12 @@ mod tests {
 
     #[test]
     fn fetch_concurrency_scales_with_cpu_and_memory_up_to_contacts() {
+        assert_eq!(shortfall(&contribution(Some(0), Some(512 << 20))), None);
+        assert_eq!(shortfall(&contribution(Some(1000), None)), None);
+        assert_eq!(
+            shortfall(&contribution(Some(1000), Some(FETCH_MEMORY))),
+            None
+        );
         assert_eq!(fetch_concurrency(&contribution(None, Some(4 << 30))), 0);
         assert_eq!(fetch_concurrency(&contribution(Some(0), Some(4 << 30))), 0);
         assert_eq!(

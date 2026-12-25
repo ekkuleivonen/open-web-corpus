@@ -1,6 +1,5 @@
 use super::*;
 use crate::{ArchiveChunk, ReadView, writer};
-use minicbor::bytes::ByteSlice;
 
 pub(super) fn finish(root: &Path) -> io::Result<()> {
     let pending = root.join("dropping-input");
@@ -22,53 +21,10 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
     remove_file(&writer::sealed(root, file.id, hash))?;
     forget(root, file.id, &takeover::location(root, &site, file))?;
     remove_file(&dir.with_file_name(format!("through-{hash}")))?;
-    remove_file(&dir.with_file_name(format!("captures-{hash}")))?;
     remove_file(&pending)
 }
 
 impl Store {
-    pub fn each_archived_id(
-        &self,
-        site: &str,
-        mut take: impl FnMut(&[u8; 32]) -> bool,
-    ) -> io::Result<()> {
-        if self.broken {
-            return Err(io::Error::other("the store must be opened again"));
-        }
-        if let Some(file) = self.open_chunk(site) {
-            if fs::metadata(writer::opened(&self.dir, file.id))?.len() < file.end {
-                return Err(corrupt("truncated WARC".into()));
-            }
-            if !self.writers[&file.id].pending.iter().all(&mut take) {
-                return Ok(());
-            }
-        }
-        let dir = self.segment_dir(&Segment::from_key(site));
-        for file in writer::segment_files(&self.dir, site)? {
-            let path = dir.join(format!("captures-{}", file.hash));
-            let end = file.path.metadata()?.len();
-            if !path.try_exists()? {
-                let mut ids = Vec::new();
-                crate::scan_warc(&file.path, 0, Bodies::None, |row, _| {
-                    ids.push(row.capture_id);
-                    Ok(true)
-                })?;
-                writer::save_ids(&path, end, &ids)?;
-            }
-            let data = crate::parsed::checked(&path)?;
-            let (length, bytes): (u64, &ByteSlice) =
-                minicbor::decode(&data).map_err(io::Error::other)?;
-            let (ids, rest) = bytes.as_chunks::<32>();
-            if length != end || !rest.is_empty() {
-                return Err(corrupt("invalid archive capture list".into()));
-            }
-            if !ids.iter().all(&mut take) {
-                break;
-            }
-        }
-        Ok(())
-    }
-
     pub fn wake_rows(&self) {
         self.tell();
     }

@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
+import { crawlCounts, crawlLabel } from "@/features/crawls/history";
 import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
 import type { AgentOutputs, OutputCrawlEntry } from "@/features/agent/state";
 import type { VisualKind } from "@/features/agent/visual-spec";
@@ -76,22 +77,13 @@ function CrawlOutputRow({
     tone = "error";
     metaText = "Failed";
   } else if (live) {
-    if (isCrawlActiveStatus(live)) {
-      tone = "info";
-      const progress =
-        entry.limit !== null
-          ? `${formatNumber(live.places)} / ${formatNumber(entry.limit)}`
-          : `${formatNumber(live.captures)} captured`;
-      metaText = live.awaiting_indexing > 0 ? `${progress} · ${formatNumber(live.awaiting_indexing)} idx` : progress;
-    } else {
-      tone = "success";
-      metaText = `${formatNumber(live.ready_captures)} indexed`;
-    }
+    tone = isCrawlActiveStatus(live) ? "info" : "success";
+    metaText = `${crawlLabel(live)} · ${crawlCounts(live, statusQuery.isError)}`;
   } else if (entry.state === "finished") {
     tone = "success";
     metaText =
       entry.captured !== null && entry.captured !== undefined
-        ? `${formatNumber(entry.captured)} captured`
+        ? `${entry.capped ? "Limit reached" : "Finished"} · ${formatNumber(entry.captured)} collected · ${formatNumber(entry.captured)} ready to query`
         : "Finished";
   } else {
     tone = "info";
@@ -119,7 +111,7 @@ function CrawlOutputRow({
           {entry.state !== "failed" && (live || (entry.state === "finished" && entry.captured !== null && entry.captured !== undefined)) && (
             <CrawlTileMeter
               indexed={live ? live.ready_captures : (entry.captured ?? 0)}
-              awaiting={live ? live.awaiting_indexing : 0}
+              awaiting={live ? live.captures - live.ready_captures : 0}
               captured={live ? live.captures : (entry.captured ?? 0)}
               places={live?.places}
               limit={live?.limit ?? entry.limit}
@@ -136,7 +128,7 @@ function CrawlOutputRow({
                 tone === "success" ? "bg-success" : tone === "error" ? "bg-destructive" : "bg-info"
               }`}
             />
-            <span className="truncate">{metaText}</span>
+            <span className="wrap-anywhere">{metaText}</span>
           </span>
         </span>
       </button>
@@ -155,8 +147,8 @@ function CrawlOutputRow({
             }
             title={
               watching
-                ? "Watching — wakes agent when indexed (click to stop)"
-                : "Not watching — click to wake agent when indexed"
+                ? "Watching — wakes agent when ready to query (click to stop)"
+                : "Not watching — click to wake agent when ready to query"
             }
             onClick={onToggleWatch}
             className={

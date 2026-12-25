@@ -712,6 +712,10 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         })?;
     }
     dispatcher.service.save_dispatch(&saved).await?;
+    service
+        .start_following("example.com/news", &saved.crawl)
+        .await?;
+    service.crawls.disconnected("example.com/news");
     let sql = "SELECT count(*), count(DISTINCT capture_id), count(DISTINCT url) FROM captures WHERE site = 'example.com'";
     let key = segment_key(SITE, 2);
     let indexes = service.keep.indexers(&key);
@@ -756,20 +760,10 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         assert_eq!(holders[&key], id.to_string());
         assert_eq!((captures.ready, captures.archived), (4, 4));
         assert_eq!(collect(run).await?.0, [vec![Value::Integer(4); 3]]);
+        service.follow_crawl("example.com/news").await;
         let status = service.crawl_status("example.com/news").await?;
-        assert!(status.text.contains("4 segments"), "{}", status.text);
         assert_eq!((status.captures, status.ready_captures), (4, 4));
-        assert_eq!(
-            (
-                status.archive_copies,
-                status.archive_answered,
-                status.index_answered
-            ),
-            (3, 3, 3 - rank as u64)
-        );
-        assert_eq!(status.partial, rank == 1);
-        assert_eq!(status.holders.len(), 6 - rank);
-        assert!(status.holders.iter().all(|h| h.ready + h.archived == 4));
+        assert!(!status.ready_last_known);
     }
     let seg2_url = (0..)
         .map(|i| format!("https://example.com/{i}"))

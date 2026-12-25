@@ -19,7 +19,6 @@ pub const COMMAND_REMOVE: u32 = 11;
 pub const COMMAND_FLEET: u32 = 12;
 pub const COMMAND_CRAWL_STATUS: u32 = 14;
 pub const COMMAND_LIST_CRAWLS: u32 = 15;
-pub const COMMAND_WATCH_CRAWL: u32 = 16;
 pub const COMMAND_REPORTS: u32 = 13;
 pub const COMMAND_QUERY: u32 = 17;
 pub const COMMAND_BROWSER_SANDBOX: u32 = 18;
@@ -324,45 +323,14 @@ pub struct Contribution {
 }
 
 #[derive(
-    Clone,
-    Debug,
-    PartialEq,
-    Eq,
-    Encode,
-    Decode,
-    serde::Serialize,
-    serde::Deserialize,
-    PartialOrd,
-    Ord,
-)]
-#[cbor(map)]
-pub struct FleetCrawl {
-    #[n(0)]
-    pub site: String,
-    #[n(1)]
-    pub name: String,
-    #[n(2)]
-    pub pattern: Option<String>,
-    #[n(3)]
-    pub from: Option<String>,
-    #[n(4)]
-    pub limit: Option<u64>,
-    #[n(5)]
-    pub began: Option<i64>,
-    #[n(6)]
-    pub starter: Option<String>,
-    #[n(7)]
-    pub fleet_id: String,
-}
-
-#[derive(
     Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
 )]
+#[serde(rename_all = "snake_case")]
 pub enum CrawlState {
     #[n(0)]
-    Unknown,
+    Waiting,
     #[n(1)]
-    StillCollecting,
+    Collecting,
     #[n(2)]
     LimitReached,
     #[n(3)]
@@ -372,37 +340,12 @@ pub enum CrawlState {
 impl fmt::Display for CrawlState {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Unknown => "progress unknown",
-            Self::StillCollecting => "still collecting",
+            Self::Waiting => "waiting",
+            Self::Collecting => "collecting",
             Self::LimitReached => "limit reached",
             Self::Finished => "finished",
         })
     }
-}
-
-#[derive(
-    Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize, Copy,
-)]
-pub enum HolderJob {
-    #[n(0)]
-    Archiver,
-    #[n(1)]
-    Indexer,
-    #[n(2)]
-    Both,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
-#[cbor(map)]
-pub struct HolderReadiness {
-    #[n(0)]
-    pub peer_id: String,
-    #[n(1)]
-    pub job: HolderJob,
-    #[n(2)]
-    pub ready: u64,
-    #[n(3)]
-    pub archived: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
@@ -413,21 +356,21 @@ pub struct CrawlStatus {
     #[n(1)]
     pub name: String,
     #[n(2)]
-    pub pattern: Option<String>,
+    pub pattern: String,
     #[n(3)]
-    pub from: Option<String>,
+    pub from: String,
     #[n(4)]
-    pub limit: Option<u64>,
+    pub limit: u64,
     #[n(5)]
-    pub began: Option<i64>,
+    pub began: i64,
     #[n(6)]
     pub ended: Option<i64>,
     #[n(7)]
-    pub updated: Option<i64>,
+    pub updated: i64,
     #[n(8)]
     pub state: CrawlState,
     #[n(9)]
-    pub partial: bool,
+    pub last_known: bool,
     #[n(10)]
     pub captures: u64,
     #[n(30)]
@@ -440,32 +383,12 @@ pub struct CrawlStatus {
     pub moved: Option<String>,
     #[n(29)]
     pub lost: bool,
-    #[n(12)]
-    pub awaiting_indexing: u64,
     #[n(13)]
     pub ready_captures: u64,
     #[n(14)]
-    pub crawl_copies: u64,
+    pub ready_last_known: bool,
     #[n(15)]
-    pub end_note_copies: u64,
-    #[n(16)]
-    pub dispatchers: u64,
-    #[n(17)]
-    pub dispatch_answered: u64,
-    #[n(18)]
-    pub archive_copies: u64,
-    #[n(25)]
-    pub archive_fleets: u64,
-    #[n(19)]
-    pub archivers: u64,
-    #[n(20)]
-    pub archive_answered: u64,
-    #[n(21)]
-    pub indexers: u64,
-    #[n(22)]
-    pub index_answered: u64,
-    #[n(23)]
-    pub holders: Vec<HolderReadiness>,
+    pub reason: Option<String>,
     #[n(24)]
     pub text: String,
 }
@@ -837,11 +760,6 @@ impl Request {
     pub fn list_crawls() -> Request {
         Request::base(COMMAND_LIST_CRAWLS)
     }
-    pub fn watch_crawl(name: String) -> Request {
-        let mut req = Request::base(COMMAND_WATCH_CRAWL);
-        req.crawl = Some(name);
-        req
-    }
     pub fn crawl_status(name: String) -> Request {
         let mut req = Request::base(COMMAND_CRAWL_STATUS);
         req.crawl = Some(name);
@@ -955,7 +873,7 @@ pub struct Response {
     #[n(16)]
     pub crawl_status: Option<Box<CrawlStatus>>,
     #[n(17)]
-    pub crawls: Option<Vec<FleetCrawl>>,
+    pub crawls: Option<Vec<CrawlStatus>>,
     #[n(15)]
     pub crawl: Option<String>,
     #[n(0)]
@@ -1058,7 +976,7 @@ impl Response {
         resp.crawl_status = Some(Box::new(status));
         resp
     }
-    pub fn crawls(crawls: Vec<FleetCrawl>) -> Response {
+    pub fn crawls(crawls: Vec<CrawlStatus>) -> Response {
         let mut resp = Response::base(RESPONSE_CRAWLS);
         resp.crawls = Some(crawls);
         resp

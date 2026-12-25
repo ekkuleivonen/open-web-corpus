@@ -677,7 +677,7 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     outputText: JSON.stringify({
       state: "accepted",
       crawl: "books.example/c1",
-      message: "crawl books.example/c1: saved on 1 dispatcher",
+      message: "Crawl accepted.",
     }),
   });
   const crawlItem = tab.items.find((item) => item.kind === "crawl-status");
@@ -1040,25 +1040,13 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
         from: "https://acme.example/docs/",
         limit: 10,
         began: "2026-12-21T10:00:00Z",
-        state: "Finished",
+        state: "finished",
         ended: "2026-12-21T10:01:00Z",
         updated: "2026-12-21T10:01:00Z",
-        partial: false,
+        last_known: false, ready_last_known: false, reason: null,
         captures: 10,
         ready_captures: 10,
-        awaiting_indexing: 0,
         places: 10, redirects: 0, flagged: 0, moved: null, lost: false,
-        crawl_copies: 1,
-        end_note_copies: 1,
-        dispatchers: 1,
-        dispatch_answered: 1,
-        archive_copies: 1,
-        archive_fleets: 1,
-        archivers: 1,
-        archive_answered: 1,
-        indexers: 1,
-        index_answered: 1,
-        holders: [],
         text: "Finished",
       };
     },
@@ -1212,7 +1200,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
         outputText: JSON.stringify({
           state: "accepted",
           crawl: "acme.example/crawl-1",
-          message: "crawl acme.example/crawl-1: saved on 1 dispatcher",
+          message: "Crawl accepted.",
         }),
       },
     });
@@ -1225,8 +1213,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   await flush();
 
   assert.deepEqual(crawlStatusCalls, ["acme.example/crawl-1"]);
-  assert.match(ui.text(), /10 \/ 10/);
-  assert.match(ui.text(), /10 indexed/);
+  assert.match(ui.text(), /10 collected · 10 ready to query/);
 
   const island = document.querySelector('aside[data-outputs-island="true"][aria-label="Outputs"]');
   assert.ok(island !== null);
@@ -2101,25 +2088,13 @@ function makeCrawlStatus(overrides = {}) {
     from: null,
     limit: 50,
     began: "2026-12-22T10:00:00Z",
-    state: "StillCollecting",
+    state: "collecting",
     ended: null,
     updated: "2026-12-22T10:00:10Z",
-    partial: false,
+    last_known: false, ready_last_known: false, reason: null,
     captures: 12,
     ready_captures: 10,
-    awaiting_indexing: 2,
     places: 10, redirects: 2, flagged: 0, moved: null, lost: false,
-    crawl_copies: 1,
-    end_note_copies: 0,
-    dispatchers: 1,
-    dispatch_answered: 1,
-    archive_copies: 1,
-    archive_fleets: 1,
-    archivers: 1,
-    archive_answered: 1,
-    indexers: 1,
-    index_answered: 1,
-    holders: [],
     text: "still collecting",
     ...overrides,
   };
@@ -2127,14 +2102,13 @@ function makeCrawlStatus(overrides = {}) {
 
 test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x2 loading tiles while active", async (t) => {
   let currentStatus = makeCrawlStatus({
-    state: "StillCollecting",
+    state: "collecting",
     captures: 12,
     ready_captures: 10,
-    awaiting_indexing: 2,
   });
 
   const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    crawlWatchOptions: { pollMs: 15 },
     controlImpl: {
       crawlStatus: async () => currentStatus,
     },
@@ -2166,7 +2140,7 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
         outputText: JSON.stringify({
           state: "accepted",
           crawl: "books.toscrape.com/k9f2a1",
-          message: "crawl books.toscrape.com/k9f2a1: saved on 1 dispatcher",
+          message: "Crawl accepted.",
         }),
       },
     });
@@ -2180,17 +2154,17 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   const eyeBtn = island.querySelector('button[aria-label="Stop watching crawl books.toscrape.com/k9f2a1"]');
   assert.ok(eyeBtn !== null);
   assert.equal(eyeBtn.getAttribute("aria-pressed"), "true");
-  assert.match(island.textContent, /10 \/ 50/);
+  assert.match(island.textContent, /12 collected · 10 ready to query/);
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
 
-  currentStatus = makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 18, awaiting_indexing: 2 });
+  currentStatus = makeCrawlStatus({ state: "finished", captures: 20, ready_captures: 18 });
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 45));
   });
   await flush();
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
 
-  currentStatus = makeCrawlStatus({ state: "Finished", captures: 20, ready_captures: 20, awaiting_indexing: 0 });
+  currentStatus = makeCrawlStatus({ state: "finished", captures: 20, ready_captures: 20 });
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
   });
@@ -2203,7 +2177,6 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].crawlKey, "books.toscrape.com/k9f2a1");
   assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].outcome, "finished");
   assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyCaptures, 20);
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].awaitingIndexing, 0);
   assert.ok(document.querySelector('[data-crawl-wakeup="books.toscrape.com/k9f2a1"]') !== null);
   assert.ok(island.querySelector('button[aria-label*="watching crawl"]') === null);
 
@@ -2217,12 +2190,12 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
 
 test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-up behind active turn", async (t) => {
   const states = {
-    "site.one/c1": makeCrawlStatus({ site: "site.one", name: "c1", state: "StillCollecting" }),
-    "site.two/c2": makeCrawlStatus({ site: "site.two", name: "c2", state: "StillCollecting" }),
+    "site.one/c1": makeCrawlStatus({ site: "site.one", name: "c1", state: "collecting" }),
+    "site.two/c2": makeCrawlStatus({ site: "site.two", name: "c2", state: "collecting" }),
   };
 
   const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    crawlWatchOptions: { pollMs: 15 },
     controlImpl: {
       crawlStatus: async (_scope, key) => states[key],
     },
@@ -2284,18 +2257,16 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   states["site.one/c1"] = makeCrawlStatus({
     site: "site.one",
     name: "c1",
-    state: "Finished",
+    state: "finished",
     captures: 5,
     ready_captures: 5,
-    awaiting_indexing: 0,
   });
   states["site.two/c2"] = makeCrawlStatus({
     site: "site.two",
     name: "c2",
-    state: "LimitReached",
+    state: "limit_reached",
     captures: 50,
     ready_captures: 50,
-    awaiting_indexing: 0,
   });
 
   await act(async () => {
@@ -2321,17 +2292,12 @@ test("toggling eye icon off suppresses wake-up; finishing mid-turn queues wake-u
   assert.ok(document.querySelector('[data-crawl-wakeup="site.two/c2"]') !== null);
 });
 
-test("stalled indexing after end note wakes agent with partial-indexing note", async (t) => {
+test("equal last known counts cannot wake the Agent", async (t) => {
+  let status = makeCrawlStatus({ state: "limit_reached", captures: 50, ready_captures: 50, ready_last_known: true });
   const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 40 },
+    crawlWatchOptions: { pollMs: 15 },
     controlImpl: {
-      crawlStatus: async () =>
-        makeCrawlStatus({
-          state: "LimitReached",
-          captures: 50,
-          ready_captures: 47,
-          awaiting_indexing: 3,
-        }),
+      crawlStatus: async () => status,
     },
   });
 
@@ -2369,16 +2335,21 @@ test("stalled indexing after end note wakes agent with partial-indexing note", a
   });
   await flush();
 
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.match(ui.text(), /ready to query \(last known\)/);
+  status = { ...status, ready_last_known: false };
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  });
+  await flush();
   assert.equal(ui.mockAgent.calls.prompt.length, 2);
   assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].awaitingIndexing, 3);
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].stalledIndexing, true);
 });
 
 test("inactive Agent tab shows watching dot while crawl runs and green dot when wake-up finishes, clearing on focus", async (t) => {
-  let crawlStatus = makeCrawlStatus({ state: "StillCollecting", captures: 4, ready_captures: 2, awaiting_indexing: 2 });
+  let crawlStatus = makeCrawlStatus({ state: "collecting", captures: 4, ready_captures: 2 });
   const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    crawlWatchOptions: { pollMs: 15 },
     controlImpl: {
       crawlStatus: async () => crawlStatus,
     },
@@ -2418,7 +2389,7 @@ test("inactive Agent tab shows watching dot while crawl runs and green dot when 
   assert.ok(agentViewBtn !== null);
   assert.ok(agentViewBtn.querySelector('[aria-label="Watching crawl"]') !== null);
 
-  crawlStatus = makeCrawlStatus({ state: "Finished", captures: 10, ready_captures: 10, awaiting_indexing: 0 });
+  crawlStatus = makeCrawlStatus({ state: "finished", captures: 10, ready_captures: 10 });
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
   });

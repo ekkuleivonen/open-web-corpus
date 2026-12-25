@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ArrowUpRight, CheckCircle2, Eye, EyeOff, ShieldAlert, Workflow, XCircle } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Eye, EyeOff, ShieldAlert, Workflow, XCircle } from "lucide-react";
 import { LoadingTiles } from "@/components/loading-progress";
 import type { Tone } from "@/components/state-dot";
-import { CrawlTileMeter, CrawlTileSwatch } from "@/components/tile-meters";
+import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { CRAWL_POLL_INTERVAL_MS, crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
 import type { AgentCrawlApprovalItem, AgentCrawlStatusItem } from "@/features/agent/state";
+import { crawlCounts, crawlLabel } from "@/features/crawls/history";
 import { control, type CrawlStatus, type Scope } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 
@@ -148,16 +149,8 @@ export function CrawlApprovalCard({
 }
 
 function liveCrawlState(status: CrawlStatus): { tone: Tone; label: string } {
-  if (status.state === "StillCollecting" || status.state === "Unknown") {
-    return { tone: "info", label: "Collecting" };
-  }
-  if (status.awaiting_indexing > 0) {
-    return { tone: "info", label: "Indexing" };
-  }
-  if (status.state === "LimitReached") {
-    return { tone: "success", label: "Limit reached" };
-  }
-  return { tone: "success", label: "Finished" };
+  const tone = status.state === "waiting" ? "warning" : status.state === "collecting" ? "info" : "success";
+  return { tone, label: crawlLabel(status) };
 }
 
 const statusTileTone: Record<Tone, string> = {
@@ -258,7 +251,7 @@ export function CrawlStatusCard({
           ) : item.state === "finished" ? (
             <span className="type-tag text-muted-foreground">
               <StatusTile tone="success" />
-              <span>Finished</span>
+              <span>{item.capped ? "Limit reached" : "Finished"}</span>
             </span>
           ) : (
             <span className="type-tag text-muted-foreground">
@@ -300,7 +293,7 @@ export function CrawlStatusCard({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <CrawlTileMeter
               indexed={live.ready_captures}
-              awaiting={live.awaiting_indexing}
+              awaiting={live.captures - live.ready_captures}
               captured={live.captures}
               places={live.places}
               limit={effectiveLimit}
@@ -308,40 +301,8 @@ export function CrawlStatusCard({
               tiles={50}
               size="md"
             />
-            <span className="type-telemetry text-[11px] text-muted-foreground">
-              <span className="font-medium text-foreground">{formatNumber(effectiveLimit !== null ? live.places : live.captures)}</span>
-              {effectiveLimit !== null ? ` / ${formatNumber(effectiveLimit)}` : " captured"}
-            </span>
           </div>
-          <div className="type-telemetry flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
-              <CrawlTileSwatch kind="indexed" />
-              <span>
-                <span className="text-foreground/90">{formatNumber(live.ready_captures)}</span> indexed
-              </span>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <CrawlTileSwatch kind="awaiting" pulsing={live.awaiting_indexing > 0} />
-              <span>
-                <span className={live.awaiting_indexing > 0 ? "text-foreground/90" : undefined}>
-                  {formatNumber(live.awaiting_indexing)}
-                </span>{" "}
-                awaiting indexing
-              </span>
-            </span>
-            {effectiveLimit !== null && (
-              <span className="inline-flex items-center gap-1.5">
-                <CrawlTileSwatch kind="remaining" />
-                <span>{formatNumber(Math.max(0, effectiveLimit - live.places))} remaining</span>
-              </span>
-            )}
-            {live.partial && (
-              <span className="inline-flex items-center gap-1 font-sans tracking-normal text-warning-foreground">
-                <AlertTriangle className="size-3" aria-hidden="true" />
-                Partial holder answers
-              </span>
-            )}
-          </div>
+          <p className="type-telemetry text-[11px] text-muted-foreground">{crawlCounts(live, statusQuery.isError)}</p>
         </div>
       ) : item.state === "finished" ? (
         <div className="mt-3 space-y-2">
@@ -356,22 +317,18 @@ export function CrawlStatusCard({
                 tiles={50}
                 size="md"
               />
-              <span className="type-telemetry text-[11px] text-muted-foreground">
-                <span className="font-medium text-foreground">{formatNumber(item.captured)}</span>
-                {effectiveLimit !== null ? ` / ${formatNumber(effectiveLimit)}` : " captured"}
-              </span>
             </div>
           )}
           <p className="type-telemetry text-[11px] text-muted-foreground">
             {item.captured !== null && item.captured !== undefined
-              ? `${count(item.captured, "page")} captured${item.capped ? " (limit reached)" : ""}.`
+              ? `${formatNumber(item.captured)} collected · ${formatNumber(item.captured)} ready to query`
               : item.message ?? "Crawl finished."}
           </p>
         </div>
       ) : (
         <p className="mt-2.5 text-[11px] text-muted-foreground">
           {statusQuery.isError
-            ? "Crawl accepted; live progress is unavailable right now."
+            ? "Crawl accepted. Live progress is unavailable right now."
             : item.message ?? "Crawl accepted and collecting in the background."}
         </p>
       )}

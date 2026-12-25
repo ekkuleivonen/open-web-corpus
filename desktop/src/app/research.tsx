@@ -14,12 +14,10 @@ import { agentBridge, type AgentPromptContext, type HarnessInfo } from "@/featur
 import {
   CRAWL_POLL_INTERVAL_MS,
   type CrawlWatchOptions,
-  INDEXING_STALL_TIMEOUT_MS,
   buildCrawlWakeupContext,
   crawlStatusQueryKey,
   formatCrawlWakeupSummary,
   isCrawlActiveStatus,
-  isCrawlTerminal,
 } from "@/features/agent/crawl-watch";
 import {
   type AgentContextChip,
@@ -155,19 +153,16 @@ function CrawlWatcherEntry({
   item,
   scope,
   pollMs,
-  stallTimeoutMs,
   onSettled,
 }: {
   researchId: string;
   item: AgentCrawlStatusItem;
   scope: Scope;
   pollMs: number;
-  stallTimeoutMs: number;
-  onSettled: (researchId: string, itemId: string, crawlKey: string, status: CrawlStatus, stalledIndexing: boolean) => void;
+  onSettled: (researchId: string, itemId: string, crawlKey: string, status: CrawlStatus) => void;
 }) {
   const crawlKey = item.crawlKey!;
   const settledRef = useRef(false);
-  const stallRef = useRef<{ awaiting: number; ready: number; since: number } | null>(null);
   const emitSettled = useEffectEvent(onSettled);
 
   const statusQuery = useQuery({
@@ -188,31 +183,11 @@ function CrawlWatcherEntry({
     const data = statusQuery.data;
     if (!data || settledRef.current || item.state !== "accepted") return;
 
-    if (isCrawlTerminal(data) && data.awaiting_indexing === 0) {
+    if (!statusQuery.isError && !isCrawlActiveStatus(data)) {
       settledRef.current = true;
-      emitSettled(researchId, item.id, crawlKey, data, false);
-      return;
+      emitSettled(researchId, item.id, crawlKey, data);
     }
-
-    if (isCrawlTerminal(data) && data.awaiting_indexing > 0) {
-      const now = Date.now();
-      const prev = stallRef.current;
-      const stall =
-        !prev || prev.awaiting !== data.awaiting_indexing || prev.ready !== data.ready_captures
-          ? { awaiting: data.awaiting_indexing, ready: data.ready_captures, since: now }
-          : prev;
-      stallRef.current = stall;
-      const remaining = Math.max(0, stallTimeoutMs - (now - stall.since));
-      const timer = window.setTimeout(() => {
-        if (settledRef.current) return;
-        settledRef.current = true;
-        emitSettled(researchId, item.id, crawlKey, data, true);
-      }, remaining);
-      return () => window.clearTimeout(timer);
-    }
-
-    stallRef.current = null;
-  }, [statusQuery.data, item.id, item.state, researchId, crawlKey, stallTimeoutMs]);
+  }, [statusQuery.data, statusQuery.isError, item.id, item.state, researchId, crawlKey]);
 
   return null;
 }
@@ -1126,7 +1101,6 @@ export function ResearchProvider({
     itemId: string,
     crawlKey: string,
     status: CrawlStatus,
-    stalledIndexing: boolean,
   ) {
     if (closedResearchesRef.current.has(researchId)) return;
     const found = stateRef.current.researches.find((item) => item.id === researchId);
@@ -1141,16 +1115,16 @@ export function ResearchProvider({
       type: "agent-settle-crawl",
       id: researchId,
       itemId,
-      captured: status.captures - status.redirects - status.flagged,
-      capped: status.state === "LimitReached",
+      captured: status.captures,
+      capped: status.state === "limit_reached",
     });
 
     if (!shouldWake || found.agent.sessionStatus === "closed") return;
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     if (!existingSessionId) return;
 
-    const wakeupContext = buildCrawlWakeupContext(crawlKey, status, stalledIndexing);
-    const summary = formatCrawlWakeupSummary(crawlKey, status, stalledIndexing);
+    const wakeupContext = buildCrawlWakeupContext(crawlKey, status);
+    const summary = formatCrawlWakeupSummary(crawlKey, status);
 
     if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
       dispatch({
@@ -1355,7 +1329,6 @@ export function ResearchProvider({
   };
 
   const pollMs = crawlWatchOptions?.pollMs ?? CRAWL_POLL_INTERVAL_MS;
-  const stallTimeoutMs = crawlWatchOptions?.stallTimeoutMs ?? INDEXING_STALL_TIMEOUT_MS;
   const activeCrawls: { researchId: string; item: AgentCrawlStatusItem }[] = [];
   for (const research of state.researches) {
     for (const item of research.agent.items) {
@@ -1374,7 +1347,6 @@ export function ResearchProvider({
           item={item}
           scope={scope}
           pollMs={pollMs}
-          stallTimeoutMs={stallTimeoutMs}
           onSettled={handleCrawlSettled}
         />
       ))}

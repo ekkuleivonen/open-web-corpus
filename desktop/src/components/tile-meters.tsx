@@ -116,31 +116,6 @@ export function CrawlTileMeter({
   );
 }
 
-export function CrawlTileSwatch({
-  kind,
-  pulsing = false,
-}: {
-  kind: "indexed" | "awaiting" | "remaining";
-  pulsing?: boolean;
-}) {
-  if (kind === "indexed") {
-    return <span aria-hidden="true" className="inline-block size-[6px] shrink-0 rounded-[1px] bg-foreground/90" />;
-  }
-  if (kind === "remaining") {
-    return <span aria-hidden="true" className="inline-block size-[6px] shrink-0 rounded-[1px] bg-foreground/[0.14]" />;
-  }
-  return (
-    <span aria-hidden="true" className="relative inline-block size-[6px] shrink-0 overflow-hidden rounded-[1px] bg-foreground/34">
-      {pulsing && (
-        <span
-          className="absolute inset-0 bg-foreground/95 animate-[owc-cell_2.4s_ease-in-out_infinite_backwards] motion-reduce:animate-none motion-reduce:opacity-50"
-          style={{ animationDelay: "-0.6s" }}
-        />
-      )}
-    </span>
-  );
-}
-
 export function TileBar({ share }: { share: number }) {
   const lit = litTiles(share, 0.05, 20);
   return (
