@@ -392,13 +392,10 @@ impl Replication {
         let saved = self.commit_dispatch(state, ranks).await?;
         let site = saved.crawl.site()?;
         let file = store::path(&self.dir, &site, &saved.crawl.name);
-        let (holders, order) = self.keep.holders_and_order(Job::Dispatch, &site);
-        ensure!(holders == ranks, RankingChanged);
-        let earlier = ranks
-            .iter()
-            .position(|&id| id == self.endpoint.id())
-            .unwrap_or(ranks.len());
-        for id in order.into_iter().filter(|id| ranks[..earlier].contains(id)) {
+        let board = self.keep.board();
+        ensure!(board.dispatchers(&site) == ranks, RankingChanged);
+        let [_, earlier] = board.repair_order(Job::Dispatch, &site, self.endpoint.id());
+        for id in earlier {
             if matches!(self.pass_dispatch(&site, &file, id).await, Ok(Reply::Saved)) {
                 break;
             }
@@ -433,8 +430,9 @@ impl Replication {
         site: &str,
         name: &str,
     ) -> Result<(Option<Crawl>, usize, usize, usize)> {
-        let ranks = self.keep.dispatchers(site);
-        let (ask, _) = self.keep.try_now(Job::Dispatch, site, Purpose::Read);
+        let board = self.keep.board();
+        let ranks = board.dispatchers(site);
+        let (ask, _) = board.try_now(Job::Dispatch, site, Purpose::Read);
         self.read_dispatchers(site, name, &ranks, &ask).await
     }
 
@@ -559,7 +557,8 @@ impl Replication {
     }
 
     pub(super) async fn repair_dispatch(&self, site: &str, name: &str, scan: bool) -> Result<()> {
-        let ranks = self.keep.dispatchers(site);
+        let board = self.keep.board();
+        let ranks = board.dispatchers(site);
         ensure!(scan || !ranks.is_empty());
         let state = self.local_dispatch(site, name).await?;
         if scan {
@@ -589,7 +588,7 @@ impl Replication {
                 return Ok(());
             }
             let path = store::path(&self.dir, site, name);
-            let (ask, unanswered) = self.keep.try_now(Job::Dispatch, site, Purpose::Handover);
+            let (ask, unanswered) = board.try_now(Job::Dispatch, site, Purpose::Handover);
             let mut confirmed = unanswered.is_empty() && ask == ranks;
             for id in ask {
                 confirmed &= match self.fetch_dispatch(id, site, name).await {
@@ -614,8 +613,8 @@ impl Replication {
             return Ok(());
         };
         let mut higher_has_it = rank == 0;
-        for neighbours in [&ranks[rank + 1..], &ranks[..rank]] {
-            for &id in neighbours {
+        for neighbours in board.repair_order(Job::Dispatch, site, own) {
+            for id in neighbours {
                 match self.dispatch_head(id, site, name).await {
                     Ok(Reply::DispatchHead(author, revision, hash))
                         if (ranks.contains(&author), revision) >= state.priority(&ranks) =>

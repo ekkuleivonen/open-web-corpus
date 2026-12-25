@@ -70,11 +70,9 @@ impl Replication {
 
     pub(in crate::replication) async fn split_segment(&self, site: &str) -> Result<()> {
         let own = self.endpoint.id();
-        let ranks = self.keep.archivers(site);
-        let Some(rank) = ranks.iter().position(|id| *id == own) else {
-            return Ok(());
-        };
-        if ranks.len() == 1 {
+        let board = self.keep.board();
+        let ranks = holders(&board, site);
+        if !ranks.contains(&own) || ranks.len() == 1 {
             return Ok(());
         }
         let (root, p) = split_segment_key(site).context("invalid segment")?;
@@ -97,7 +95,8 @@ impl Replication {
         if !large && count == 1 {
             return Ok(());
         }
-        for &id in &ranks[..rank] {
+        let [_, earlier] = board.repair_order(Job::Archive, site, own);
+        for id in earlier {
             if self.follow(site, id, false).await.is_ok() {
                 return Ok(());
             }

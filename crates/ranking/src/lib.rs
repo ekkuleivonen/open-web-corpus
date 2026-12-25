@@ -123,7 +123,7 @@ pub fn ranking_for<I: AsRef<[u8]> + Clone + PartialEq>(
         .collect()
 }
 
-pub fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
+fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
     board: &'a [Offer<I>],
     job: Job,
     key: &[u8],
@@ -140,6 +140,69 @@ pub fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
         second_from_another_fleet(&mut order, job);
     }
     order
+}
+
+const HOLDERS: usize = 3;
+
+pub fn job_order<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a [Offer<I>],
+    job: Job,
+    key: &[u8],
+) -> Vec<&'a Offer<I>> {
+    let mut ranked = ranked_offers(board, job, key);
+    if job != Job::Fetch {
+        ranked.truncate(HOLDERS);
+    }
+    ranked
+}
+
+pub fn root_archivers<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a [Offer<I>],
+    site: &[u8],
+) -> [TryNow<'a, I>; 2] {
+    let mut current = ranked_offers(board, Job::Archive, site);
+    current.truncate(2 * HOLDERS);
+    let displaced = current.split_off(current.len().min(HOLDERS));
+    [current, displaced].map(|group| try_now(group, Purpose::Read))
+}
+
+pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a [Offer<I>],
+    key: &[u8],
+    own: &I,
+) -> Vec<&'a Offer<I>> {
+    let indexes = job_order(board, Job::Index, key);
+    let Some(rank) = indexes.iter().position(|p| p.id == *own) else {
+        return Vec::new();
+    };
+    let earlier = &indexes[..rank];
+    let archives = job_order(board, Job::Archive, key);
+    let sources = earlier
+        .iter()
+        .rev()
+        .copied()
+        .chain(
+            archives
+                .into_iter()
+                .filter(|p| p.id != *own && !earlier.contains(p)),
+        )
+        .collect();
+    ask_first(sources)
+}
+
+pub fn repair_order<'a, I: PartialEq>(
+    holders: Vec<&'a Offer<I>>,
+    own: &I,
+) -> [Vec<&'a Offer<I>>; 2] {
+    let rank = holders
+        .iter()
+        .position(|p| p.id == *own)
+        .unwrap_or(holders.len());
+    let (earlier, rest) = holders.split_at(rank);
+    [
+        ask_first(rest.iter().skip(1).copied().collect()),
+        ask_first(earlier.to_vec()),
+    ]
 }
 
 pub fn dispatch_order<'a, I: PartialEq>(
@@ -385,8 +448,7 @@ mod tests {
                 offer.no_answer = offer.id == order[0];
             }
             assert_eq!(ranking_for(&board, job, key), order);
-            let mut holders = ranked_offers(&board, job, key);
-            holders.truncate(count);
+            let holders = job_order(&board, job, key);
             let ids = |peers: Vec<&Offer<&'static str>>| {
                 peers.into_iter().map(|p| p.id).collect::<Vec<_>>()
             };
@@ -407,6 +469,41 @@ mod tests {
         let handover = try_now(all.clone(), Purpose::Handover);
         assert!(handover.ask.is_empty());
         assert_eq!(handover.unanswered, all);
+    }
+
+    #[test]
+    fn notes_change_repair_and_catch_up_within_the_chosen_holders() {
+        let mut board = ["a", "b", "c", "d", "e", "f", "g"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let archives = ranking_for(&board, Job::Archive, key);
+        let indexes = ranking_for(&board, Job::Index, key);
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        for peer in &mut board {
+            peer.no_answer = peer.id == archives[0] || peer.id == archives[3];
+        }
+        let [current, displaced] = root_archivers(&board, key);
+        assert_eq!(ids(current.ask), archives[1..3]);
+        assert_eq!(ids(current.unanswered), archives[..1]);
+        assert_eq!(ids(displaced.ask), archives[4..6]);
+        assert_eq!(ids(displaced.unanswered), archives[3..4]);
+        for peer in &mut board {
+            peer.no_answer = peer.id == indexes[1];
+        }
+        let sources = ids(index_sources(&board, key, &indexes[2]));
+        let mut expected = vec![indexes[0]];
+        expected.extend(archives[..3].iter().filter(|id| !indexes[..3].contains(id)));
+        expected.push(indexes[1]);
+        assert_eq!(sources, expected);
+        assert!(index_sources(&board, key, &indexes[3]).is_empty());
+        let dispatchers = ranking_for(&board, Job::Dispatch, key);
+        for peer in &mut board {
+            peer.no_answer = peer.id == dispatchers[1];
+        }
+        let ranks = job_order(&board, Job::Dispatch, key);
+        let [later, earlier] = repair_order(ranks, &dispatchers[0]);
+        assert!(earlier.is_empty());
+        assert_eq!(ids(later), [dispatchers[2], dispatchers[1]]);
     }
 
     #[test]

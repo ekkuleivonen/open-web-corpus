@@ -431,10 +431,11 @@ impl Replication {
     async fn hand_over_segments(
         &self,
         site: &str,
+        board: &keep::View,
         ranks: &[EndpointId],
         record: SegmentRecord,
     ) -> Result<()> {
-        let (ask, unanswered) = self.keep.try_now(Job::Archive, site, Purpose::Handover);
+        let (ask, unanswered) = board.try_now(Job::Archive, site, Purpose::Handover);
         let mut confirmed = unanswered.is_empty() && ask == ranks;
         for id in ask {
             confirmed &= self
@@ -470,7 +471,8 @@ impl Replication {
     }
 
     pub(super) async fn repair_segments(&self, site: &str, only: Option<EndpointId>) {
-        let ranks = self.keep.archivers(site);
+        let board = self.keep.board();
+        let ranks = keep::holders(&board, site);
         let own = self.endpoint.id();
         if ranks.is_empty()
             || only.is_some_and(|id| !ranks.contains(&id))
@@ -480,7 +482,7 @@ impl Replication {
         }
         let local = match self.load_segments(site).await {
             Ok(Stored::Valid(record)) if !ranks.contains(&own) => {
-                if let Err(error) = self.hand_over_segments(site, &ranks, record).await {
+                if let Err(error) = self.hand_over_segments(site, &board, &ranks, record).await {
                     tracing::warn!(%site, error = format!("{error:#}"), "segment hand-over failed");
                 }
                 return;
@@ -488,7 +490,7 @@ impl Replication {
             Ok(Stored::Valid(record)) => record,
             Ok(Stored::Corrupt) if ranks.contains(&own) => {
                 let mut best = None;
-                for id in self.keep.try_now(Job::Archive, site, Purpose::Read).0 {
+                for id in board.try_now(Job::Archive, site, Purpose::Read).0 {
                     if id != own
                         && let Ok(record) = self.ask_segments(id, site, Action::Read).await
                         && record.signed_by(id)

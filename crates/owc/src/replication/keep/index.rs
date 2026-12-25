@@ -271,20 +271,11 @@ impl Keep {
     ) {
         let sources = {
             let view = self.view.borrow();
-            let indexes = order(&view.board, Job::Index, site.as_bytes());
-            let own = peer.endpoint.id().to_string();
-            let Some(rank) = indexes.iter().position(|p| p.id == own) else {
-                return;
-            };
-            let earlier = &indexes[..rank];
-            let archives = order(&view.board, Job::Archive, site.as_bytes());
-            let sources = earlier
-                .iter()
-                .rev()
-                .copied()
-                .chain(archives.into_iter().filter(|p| !earlier.contains(p)))
-                .collect();
-            ids(owc_ranking::ask_first(sources))
+            ids(owc_ranking::index_sources(
+                &view.board,
+                site.as_bytes(),
+                &peer.endpoint.id().to_string(),
+            ))
         };
         for id in sources {
             if Some(id) != failed

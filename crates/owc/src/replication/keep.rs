@@ -17,7 +17,7 @@ use iroh::{
 };
 use iroh_blobs::Hash;
 use owc_ranking::{
-    Job, Offer, Purpose, ranked_offers, segment_key, segment_of_address, split_segment_key,
+    Job, Offer, Purpose, job_order, segment_key, segment_of_address, split_segment_key,
 };
 use owc_store::{ArchiveChunk, SignedCapture};
 pub(super) use split::Delivery;
@@ -47,7 +47,7 @@ pub(super) struct View {
 
 impl View {
     pub(super) fn ask_first(&self, job: Job, key: &[u8]) -> Vec<EndpointId> {
-        let order = order(&self.board, job, key);
+        let order = job_order(&self.board, job, key);
         ids(owc_ranking::ask_first(order))
     }
 
@@ -57,19 +57,24 @@ impl View {
         site: &str,
         purpose: Purpose,
     ) -> (Vec<EndpointId>, Vec<EndpointId>) {
-        let order = order(&self.board, job, site.as_bytes());
+        let order = job_order(&self.board, job, site.as_bytes());
         let now = owc_ranking::try_now(order, purpose);
         (ids(now.ask), ids(now.unanswered))
     }
 
     pub(super) fn read_archivers(&self, site: &str) -> [(Vec<EndpointId>, Vec<EndpointId>); 2] {
-        let mut order = ranked_offers(&self.board, Job::Archive, site.as_bytes());
-        order.truncate(2 * HOLDERS);
-        let displaced = order.split_off(order.len().min(HOLDERS));
-        [order, displaced].map(|peers| {
-            let now = owc_ranking::try_now(peers, Purpose::Read);
-            (ids(now.ask), ids(now.unanswered))
-        })
+        owc_ranking::root_archivers(&self.board, site.as_bytes())
+            .map(|now| (ids(now.ask), ids(now.unanswered)))
+    }
+
+    pub(super) fn repair_order(
+        &self,
+        job: Job,
+        site: &str,
+        own: EndpointId,
+    ) -> [Vec<EndpointId>; 2] {
+        let ranks = job_order(&self.board, job, site.as_bytes());
+        owc_ranking::repair_order(ranks, &own.to_string()).map(ids)
     }
 
     pub(super) fn has_holders(&self) -> bool {
@@ -98,17 +103,7 @@ pub(super) fn holders(view: &View, site: &str) -> Vec<EndpointId> {
 }
 
 fn ranks(board: &[Offer<String>], job: Job, site: &str) -> Vec<EndpointId> {
-    ids(order(board, job, site.as_bytes()))
-}
-
-const HOLDERS: usize = 3;
-
-fn order<'a>(board: &'a [Offer<String>], job: Job, key: &[u8]) -> Vec<&'a Offer<String>> {
-    let mut ranked = ranked_offers(board, job, key);
-    if job != Job::Fetch {
-        ranked.truncate(HOLDERS);
-    }
-    ranked
+    ids(job_order(board, job, site.as_bytes()))
 }
 
 fn ids(order: Vec<&Offer<String>>) -> Vec<EndpointId> {
@@ -304,7 +299,7 @@ impl Keep {
         own: EndpointId,
     ) -> (Vec<EndpointId>, Vec<EndpointId>) {
         let view = self.view.borrow();
-        let ranks = order(&view.board, Job::Dispatch, site.as_bytes());
+        let ranks = job_order(&view.board, Job::Dispatch, site.as_bytes());
         (
             ids(ranks.clone()),
             ids(owc_ranking::dispatch_order(ranks, &own.to_string())),
@@ -313,7 +308,7 @@ impl Keep {
 
     pub(super) fn earlier_dispatchers(&self, site: &str, own: EndpointId) -> Vec<EndpointId> {
         let view = self.view.borrow();
-        let ranks = order(&view.board, Job::Dispatch, site.as_bytes());
+        let ranks = job_order(&view.board, Job::Dispatch, site.as_bytes());
         ids(owc_ranking::earlier_dispatchers(ranks, &own.to_string()).unanswered)
     }
 
@@ -323,7 +318,7 @@ impl Keep {
         site: &str,
     ) -> (Vec<EndpointId>, Vec<EndpointId>) {
         let view = self.view.borrow();
-        let holders = order(&view.board, job, site.as_bytes());
+        let holders = job_order(&view.board, job, site.as_bytes());
         (ids(holders.clone()), ids(owc_ranking::ask_first(holders)))
     }
 
@@ -940,11 +935,11 @@ impl Keep {
 
     pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
-        let ranks = self.ask_first(Job::Archive, site.as_bytes());
+        let (ranks, order) = self.holders_and_order(Job::Archive, site);
         if !ranks.contains(&own) {
             return;
         }
-        for other in ranks {
+        for other in order {
             if other == own {
                 continue;
             }
