@@ -16,6 +16,7 @@ import { useEffect, useRef, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
+import { CrawlRequestRow } from "@/features/agent/crawl-request";
 import { crawlCounts, crawlLabel } from "@/features/crawls/history";
 import { crawlStatusQueryKey, isCrawlActiveStatus, resumeTitle } from "@/features/agent/crawl-watch";
 import type { AgentOutputs, OutputCrawlEntry } from "@/features/agent/state";
@@ -190,7 +191,11 @@ function OutputsSections({
   onOpenCrawls: () => void;
   onToggleCrawlWatch: (itemId: string) => void;
 }) {
-  const orderedCrawls = [...outputs.crawls].reverse();
+  const crawlRequests = new Map<string, OutputCrawlEntry[]>();
+  for (const entry of outputs.crawls) {
+    crawlRequests.set(entry.toolCallId, [...(crawlRequests.get(entry.toolCallId) ?? []), entry]);
+  }
+  const orderedCrawls = [...crawlRequests.values()].reverse();
   const orderedSqls = [...outputs.sqls].reverse();
   const hiddenSqlCount = Math.max(0, orderedSqls.length - VISIBLE_SQL_LIMIT);
   const visibleSqls = sqlExpanded ? orderedSqls : orderedSqls.slice(0, VISIBLE_SQL_LIMIT);
@@ -201,16 +206,32 @@ function OutputsSections({
         <div className="p-2.5">
           <h3 className="type-label px-2.5 pb-1">Crawls</h3>
           <ul className="space-y-1">
-            {orderedCrawls.map((entry) => (
-              <CrawlOutputRow
-                key={entry.itemId}
-                entry={entry}
-                scope={scope}
-                onJumpTo={() => onJumpTo(entry.itemId)}
-                onOpenCrawls={onOpenCrawls}
-                onToggleWatch={() => onToggleCrawlWatch(entry.itemId)}
-              />
-            ))}
+            {orderedCrawls.map((entries) => {
+              const jump = () => onJumpTo(entries[0].itemId);
+              const rows = entries.map((entry) => (
+                <CrawlOutputRow
+                  key={entry.itemId}
+                  entry={entry}
+                  scope={scope}
+                  onJumpTo={jump}
+                  onOpenCrawls={onOpenCrawls}
+                  onToggleWatch={() => onToggleCrawlWatch(entry.itemId)}
+                />
+              ));
+              return entries.length === 1 ? (
+                rows
+              ) : (
+                <CrawlRequestRow
+                  key={entries[0].toolCallId}
+                  crawls={entries}
+                  scope={scope}
+                  onJumpTo={jump}
+                  onToggleWatch={(itemIds) => itemIds.forEach(onToggleCrawlWatch)}
+                >
+                  {rows}
+                </CrawlRequestRow>
+              );
+            })}
           </ul>
         </div>
       )}

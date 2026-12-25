@@ -43,6 +43,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { agentBridge, type HarnessInfo } from "@/features/agent/bridge";
 import { CrawlApprovalCard, CrawlStatusCard } from "@/features/agent/crawl-card";
+import { CrawlRequestCard } from "@/features/agent/crawl-request";
 import { HarnessIcon, HarnessPicker } from "@/features/agent/harness-picker";
 import { AssistantMarkdown } from "@/features/agent/markdown";
 import { OutputsIsland } from "@/features/agent/outputs-island";
@@ -852,6 +853,19 @@ export function AgentScreen({
                       expanded={expandedFolds.has(entry.id)}
                       onToggle={() => handleToggleFold(entry.id)}
                       onOpenSql={(sql) => openSql(sql)}
+                    />
+                  );
+                }
+
+                if (entry.kind === "crawl-request") {
+                  return (
+                    <CrawlRequestCard
+                      key={entry.crawls[0].id}
+                      crawls={entry.crawls}
+                      approved={entry.approved}
+                      scope={scope}
+                      onOpenCrawls={() => openOperational("crawls")}
+                      onToggleWatch={(itemIds) => itemIds.forEach((itemId) => toggleAgentCrawlWatch(currentId, itemId))}
                     />
                   );
                 }

@@ -4,6 +4,7 @@ import { LoadingTiles } from "@/components/loading-progress";
 import type { Tone } from "@/components/state-dot";
 import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
+import { RequestedCrawls, requestedPages } from "@/features/agent/crawl-request";
 import { crawlStatusQueryKey, isCrawlActiveStatus, resumeTitle } from "@/features/agent/crawl-watch";
 import type { AgentCrawlApprovalItem, AgentCrawlStatusItem } from "@/features/agent/state";
 import { crawlCounts, crawlLabel } from "@/features/crawls/history";
@@ -39,7 +40,10 @@ export function CrawlApprovalCard({
 }) {
   const isCrawl = item.toolName === "mcp__owc__crawl" || item.toolName === "crawl";
   const busy = item.decision === "approving" || item.decision === "declining";
-  const scopeSummary = isCrawl ? describeCrawlScope(item.pattern, item.limit) : null;
+  const many = item.crawls.length > 1;
+  const crawl = item.crawls.length === 1 ? item.crawls[0] : null;
+  const scopeSummary = many ? requestedPages(item.crawls) : isCrawl && crawl ? describeCrawlScope(crawl.pattern, crawl.limit) : null;
+  const unreadable = isCrawl && (item.crawls.length === 0 || item.crawls.some(({ pattern }) => !pattern));
 
   return (
     <section
@@ -51,7 +55,7 @@ export function CrawlApprovalCard({
         <div className="flex items-center gap-2">
           <ShieldAlert className="size-4 shrink-0 text-warning-foreground" aria-hidden="true" />
           <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
-            {isCrawl ? "Approve crawl request" : `Approve tool: ${item.toolName}`}
+            {many ? `Approve ${count(item.crawls.length, "crawl")}` : isCrawl ? "Approve crawl request" : `Approve tool: ${item.toolName}`}
           </h3>
         </div>
         {item.decision === "approved" && (
@@ -77,32 +81,36 @@ export function CrawlApprovalCard({
         <p className="mt-2 text-xs font-medium text-foreground">{scopeSummary}</p>
       )}
 
-      {(item.from || item.pattern || item.limit !== null) && (
+      {many && <RequestedCrawls crawls={item.crawls} />}
+
+      {crawl && (
         <dl className="mt-3 grid grid-cols-[max-content_1fr] items-baseline gap-x-4 gap-y-1.5 rounded-lg border border-border/60 bg-panel px-3.5 py-2.5">
-          {item.from && (
+          {crawl.from && (
             <div className="contents">
               <dt className="type-label">Start</dt>
-              <dd className="type-telemetry min-w-0 text-[11.5px] text-foreground wrap-anywhere select-text">{item.from}</dd>
+              <dd className="type-telemetry min-w-0 text-[11.5px] text-foreground wrap-anywhere select-text">{crawl.from}</dd>
             </div>
           )}
-          {item.pattern && (
+          {crawl.pattern && (
             <div className="contents">
               <dt className="type-label">Pattern</dt>
-              <dd className="type-telemetry min-w-0 text-[11.5px] text-foreground wrap-anywhere select-text">{item.pattern}</dd>
+              <dd className="type-telemetry min-w-0 text-[11.5px] text-foreground wrap-anywhere select-text">{crawl.pattern}</dd>
             </div>
           )}
-          {item.limit !== null && (
+          {crawl.limit !== null && (
             <div className="contents">
               <dt className="type-label">Limit</dt>
-              <dd className="type-telemetry text-[11.5px] text-foreground">{count(item.limit, "page")}</dd>
+              <dd className="type-telemetry text-[11.5px] text-foreground">{count(crawl.limit, "page")}</dd>
             </div>
           )}
         </dl>
       )}
 
-      <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
-        Only crawl public pages you have permission to collect. OWC does not check robots.txt.
-      </p>
+      {unreadable && (
+        <p role="alert" className="mt-2 text-destructive-foreground">
+          The AI harness did not say what to crawl.
+        </p>
+      )}
 
       {item.error && (
         <p role="alert" className="mt-2 text-destructive-foreground">
@@ -112,12 +120,12 @@ export function CrawlApprovalCard({
 
       {item.decision === "pending" && (
         <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-          {isCrawl && onQuickReply && (item.limit === null || item.limit > 25) && (
+          {isCrawl && crawl && onQuickReply && (crawl.limit === null || crawl.limit > 25) && (
             <Button
               type="button"
               size="xs"
               variant="outline"
-              onClick={() => onQuickReply(`Please crawl ${item.pattern ?? item.from ?? "that site"} with a limit of 25 pages instead.`)}
+              onClick={() => onQuickReply(`Please crawl ${crawl.pattern} with a limit of 25 pages instead.`)}
               className="mr-auto text-muted-foreground hover:text-foreground"
             >
               Ask for 25 pages instead
@@ -130,18 +138,20 @@ export function CrawlApprovalCard({
             onClick={() => onDecision(false)}
             className="text-muted-foreground hover:text-foreground"
           >
-            Decline
+            {many ? "Decline all" : "Decline"}
           </Button>
-          <Button type="button" size="xs" onClick={() => onDecision(true)}>
-            Approve &amp; start
-          </Button>
+          {!unreadable && (
+            <Button type="button" size="xs" onClick={() => onDecision(true)}>
+              {many ? `Approve & start ${count(item.crawls.length, "crawl")}` : "Approve & start"}
+            </Button>
+          )}
         </div>
       )}
 
       {busy && (
         <p role="status" className="mt-3 flex items-center gap-2 text-muted-foreground">
           <LoadingTiles />
-          <span>{item.decision === "approving" ? "Approving crawl…" : "Declining crawl…"}</span>
+          <span>{`${item.decision === "approving" ? "Approving" : "Declining"} ${many ? "crawls" : "crawl"}…`}</span>
         </p>
       )}
     </section>

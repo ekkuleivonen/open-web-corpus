@@ -2,6 +2,7 @@ import { AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronRight, SquareTe
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type {
+  AgentCrawlStatusItem,
   AgentCrawlWakeupItem,
   AgentSqlItem,
   AgentTimelineItem,
@@ -20,7 +21,54 @@ export type WorkLogFoldGroup = {
   durationMs: number | null;
 };
 
-export type TimelineRenderEntry = { kind: "item"; item: AgentTimelineItem } | WorkLogFoldGroup;
+export type CrawlRequestEntry = {
+  kind: "crawl-request";
+  crawls: AgentCrawlStatusItem[];
+  approved: boolean;
+};
+
+export type TimelineRenderEntry =
+  | { kind: "item"; item: AgentTimelineItem }
+  | WorkLogFoldGroup
+  | CrawlRequestEntry;
+
+function patternsKey(crawls: readonly { pattern: string }[]): string {
+  return JSON.stringify(crawls.map((crawl) => crawl.pattern));
+}
+
+function groupCrawlRequests(entries: readonly TimelineRenderEntry[]): TimelineRenderEntry[] {
+  const approvals = new Set<string>();
+  const started = new Set<string>();
+  const grouped: TimelineRenderEntry[] = [];
+  for (const entry of entries) {
+    if (entry.kind === "item" && entry.item.kind === "crawl-approval" && entry.item.decision === "approved") {
+      approvals.add(patternsKey(entry.item.crawls));
+    }
+    const item = entry.kind === "item" && entry.item.kind === "crawl-status" ? entry.item : null;
+    const previous = grouped[grouped.length - 1];
+    if (item && previous?.kind === "crawl-request" && previous.crawls[0].toolCallId === item.toolCallId) {
+      previous.crawls.push(item);
+    } else if (item) {
+      grouped.push({ kind: "crawl-request", crawls: [item], approved: false });
+    } else {
+      grouped.push(entry);
+    }
+  }
+  const requests = grouped.map((entry): TimelineRenderEntry => {
+    if (entry.kind !== "crawl-request") return entry;
+    if (entry.crawls.length === 1) return { kind: "item", item: entry.crawls[0] };
+    const key = patternsKey(entry.crawls);
+    started.add(key);
+    return { ...entry, approved: approvals.has(key) };
+  });
+  return requests.filter(
+    (entry) =>
+      entry.kind !== "item" ||
+      entry.item.kind !== "crawl-approval" ||
+      entry.item.decision !== "approved" ||
+      !started.has(patternsKey(entry.item.crawls)),
+  );
+}
 
 export function formatDurationCompact(ms: number): string {
   const totalSeconds = Math.max(1, Math.round(ms / 1000));
@@ -136,7 +184,7 @@ export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: 
     flushRoutineBuffer();
   }
 
-  return entries;
+  return groupCrawlRequests(entries);
 }
 
 export function findFoldGroupForItem(entries: readonly TimelineRenderEntry[], itemId: string): string | null {

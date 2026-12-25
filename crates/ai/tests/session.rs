@@ -93,7 +93,7 @@ while True:
         sid = msg["params"]["sessionId"]
         prompt_text = msg["params"]["prompt"][0]["text"]
         if prompt_text == "WAIT_FOR_CANCEL":
-            crawl_decision = ask_permission("mcp__owc__crawl", {"pattern": "slow.test/*"})
+            crawl_decision = ask_permission("mcp__owc__crawl", {"crawls": [{"pattern": "slow.test/*", "limit": 1}]})
             got_cancel = (crawl_decision == "cancelled_by_notification")
             if not got_cancel:
                 while True:
@@ -128,7 +128,7 @@ while True:
             "sql": ask_permission("mcp__owc__sql", {"query": "SELECT 1"}),
             "visualize": ask_permission("mcp__owc__visualize", {"kind": "bar"}),
             "bash": ask_permission("Bash", {"cmd": "ls"}),
-            "crawl": ask_permission("mcp__owc__crawl", {"pattern": "example.test/*", "limit": 5}),
+            "crawl": ask_permission("mcp__owc__crawl", {"crawls": [{"pattern": "example.test/*", "limit": 5}]}),
         }
         send({
             "jsonrpc": "2.0",
@@ -453,7 +453,7 @@ while True:
                     "rawInput": {
                         "server": "owc",
                         "tool": "crawl",
-                        "arguments": {"pattern": "example.test/*", "limit": 2},
+                        "arguments": {"crawls": [{"pattern": "example.test/*", "limit": 2}]},
                     },
                 },
             },
@@ -556,14 +556,14 @@ while True:
                 assert_eq!(
                     raw_input
                         .as_ref()
-                        .and_then(|v| v.get("pattern"))
+                        .and_then(|v| v.pointer("/crawls/0/pattern"))
                         .and_then(serde_json::Value::as_str),
                     Some("example.test/*")
                 );
                 assert_eq!(
                     raw_input
                         .as_ref()
-                        .and_then(|v| v.get("limit"))
+                        .and_then(|v| v.pointer("/crawls/0/limit"))
                         .and_then(serde_json::Value::as_u64),
                     Some(2)
                 );
@@ -636,7 +636,7 @@ async fn multi_turn_session_handles_interactive_crawl_permissions_and_cancel() {
                 assert_eq!(
                     raw_input
                         .as_ref()
-                        .and_then(|v| v.get("pattern"))
+                        .and_then(|v| v.pointer("/crawls/0/pattern"))
                         .and_then(serde_json::Value::as_str),
                     Some("example.test/*")
                 );

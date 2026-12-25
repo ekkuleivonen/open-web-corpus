@@ -607,7 +607,7 @@ while True:
         sid = msg["params"]["sessionId"]
         prompt_text = msg["params"]["prompt"][0]["text"]
         if prompt_text == "WAIT_FOR_CANCEL":
-            decision = ask_permission("mcp__owc__crawl", {"pattern": "slow.example/*"})
+            decision = ask_permission("mcp__owc__crawl", {"crawls": [{"pattern": "slow.example/*", "limit": 1}]})
             got_cancel = (decision == "cancelled")
             if not got_cancel:
                 while True:
@@ -636,7 +636,7 @@ while True:
 
         crawl_decision = ask_permission(
             "mcp__owc__crawl",
-            {"pattern": "example.org/*", "limit": 10},
+            {"crawls": [{"pattern": "example.org/*", "limit": 10}, {"pattern": "example.net/", "limit": 1}]},
         )
         send({
             "jsonrpc": "2.0",
@@ -988,7 +988,10 @@ while True:
         let perm_json = saw_perm_json.expect("expected permissionRequest event");
         assert_eq!(perm_json["event"]["type"], "permissionRequest");
         assert_eq!(perm_json["event"]["toolName"], "mcp__owc__crawl");
-        assert_eq!(perm_json["event"]["rawInput"]["pattern"], "example.org/*");
+        assert_eq!(
+            perm_json["event"]["rawInput"]["crawls"][1]["pattern"],
+            "example.net/"
+        );
         assert!(saw_tool_completed);
         let turn1_report: serde_json::Value = serde_json::from_str(&turn1_text).unwrap();
         assert_eq!(turn1_report["turn"], 1);
