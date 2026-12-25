@@ -456,13 +456,11 @@ impl Replication {
     }
 
     pub(super) async fn dispatch_status(&self, site: &str, name: &str) -> Result<Option<Crawl>> {
-        let ranks = self.keep.dispatchers(site);
+        let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let mut found: Option<Crawl> = None;
         let mut answered = 0;
-        let replies =
-            futures::future::join_all(ranks.iter().map(|&id| self.fetch_dispatch(id, site, name)))
-                .await;
-        for reply in replies {
+        for id in order {
+            let reply = self.fetch_dispatch(id, site, name).await;
             if let Err(error) = &reply
                 && error.is::<super::protocol::NoAnswer>()
             {
@@ -698,7 +696,7 @@ impl Replication {
                     }
                 }
             }
-            while active.len() < super::routes::MAX_ROOTS
+            while active.len() < super::routes::FANOUT
                 && let Some(key) = pending.pop_first()
             {
                 if !self.dispatch.active.lock().unwrap().contains_key(&key)

@@ -1455,3 +1455,33 @@ async fn a_silent_dispatcher_does_not_stop_takeover() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn a_restart_limits_how_many_checkpoints_are_read_together() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    service.keep.refresh(offers(&[peer.id()]));
+    let server = TestServer::start().await;
+    service.enable_crawling(Arc::new(server.fetcher()));
+    for i in 0..12 {
+        let mut request = crawl();
+        request.name = format!("waiting-{i}");
+        service
+            .save_dispatch(&service.new_dispatch(request))
+            .await?;
+    }
+    let _held = service.reply_gate.lock().await;
+    let active = || service.dispatch.active.lock().unwrap().len();
+    let check = async {
+        while active() < 4 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(active(), 4);
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = service.run_dispatch() => unreachable!(),
+        result = timeout(Duration::from_secs(5), check) => result?,
+    }
+}
