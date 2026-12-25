@@ -18,9 +18,7 @@ const ENOUGH: u64 = (1 << 30) / BLOCK as u64;
 const READS: usize = 64;
 const LONGEST: Duration = Duration::from_millis(400);
 const ROUNDS: usize = 5;
-const FAST: Duration = Duration::from_millis(2);
 const DAYS_BETWEEN: u64 = 30;
-const AGREEING_DAYS: u8 = 3;
 const SETTLING: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -46,7 +44,7 @@ impl DiskLevel {
         self.file_system != file_system || self.tested.is_none_or(|last| day.abs_diff(last) >= wait)
     }
 
-    fn add(&mut self, file_system: u64, day: u64, slow: Option<bool>) {
+    fn add(&mut self, file_system: u64, day: u64, mean: Option<Duration>) {
         if self.file_system != file_system {
             *self = Self {
                 file_system,
@@ -54,15 +52,11 @@ impl DiskLevel {
             };
         }
         self.tested = Some(day);
-        if slow.is_none() {
-            return;
+        if let Some(mean) = mean {
+            let level = (self.slow, self.disagreed);
+            let read = mean.as_micros() as u64;
+            (self.slow, self.disagreed) = owc_ranking::next_disk_level(level, read);
         }
-        if self.slow.is_some() && self.slow != slow && self.disagreed + 1 < AGREEING_DAYS {
-            self.disagreed += 1;
-            return;
-        }
-        self.slow = slow;
-        self.disagreed = 0;
     }
 }
 
@@ -184,10 +178,9 @@ impl Replication {
             return Ok(());
         }
         let mean = measure(files).await;
-        let slow = mean.as_ref().ok().map(|&mean| mean >= FAST);
         let level = {
             let mut level = self.disk_level.lock().unwrap();
-            level.add(file_system, day, slow);
+            level.add(file_system, day, mean.as_ref().ok().copied());
             *level
         };
         let path = self.dir.join(FILE);
@@ -201,11 +194,14 @@ impl Replication {
 mod tests {
     use super::*;
 
+    const FAST: Option<Duration> = Some(Duration::from_micros(200));
+    const SLOW: Option<Duration> = Some(Duration::from_millis(9));
+
     #[test]
     fn the_level_changes_only_after_three_days_that_agree() {
         let mut level = DiskLevel::default();
         assert!(level.due(7, 100));
-        level.add(7, 100, Some(false));
+        level.add(7, 100, FAST);
         assert_eq!(level.slow, Some(false));
         assert!(!level.due(7, 129));
         assert!(level.due(7, 130));
@@ -218,7 +214,7 @@ mod tests {
             (164, true, true),
         ] {
             assert!(level.due(7, day), "{day}");
-            level.add(7, day, Some(slow));
+            level.add(7, day, if slow { SLOW } else { FAST });
             assert!(!level.due(7, day), "{day}");
             assert_eq!(level.slow, Some(after), "{day}");
         }
@@ -228,9 +224,9 @@ mod tests {
     #[test]
     fn another_file_system_counts_at_once() {
         let mut level = DiskLevel::default();
-        level.add(7, 100, Some(true));
+        level.add(7, 100, SLOW);
         assert!(level.due(8, 100));
-        level.add(8, 100, Some(false));
+        level.add(8, 100, FAST);
         assert_eq!(level.slow, Some(false));
         level.add(9, 100, None);
         assert_eq!(level.slow, None);
@@ -243,7 +239,7 @@ mod tests {
         level.add(7, 100, None);
         assert_eq!(level.slow, None);
         assert!(!level.due(7, 101));
-        level.add(7, 130, Some(true));
+        level.add(7, 130, SLOW);
         level.add(7, 160, None);
         assert_eq!(level.slow, Some(true));
         assert!(!level.due(7, 161));
@@ -253,7 +249,7 @@ mod tests {
     fn the_level_survives_a_restart_and_a_damaged_file_means_a_new_test() {
         let dir = tempfile::tempdir().unwrap();
         let mut level = DiskLevel::open(dir.path());
-        level.add(7, 100, Some(true));
+        level.add(7, 100, SLOW);
         disk::save(&dir.path().join(FILE), &level).unwrap();
         let level = DiskLevel::open(dir.path());
         assert_eq!(level.slow, Some(true));

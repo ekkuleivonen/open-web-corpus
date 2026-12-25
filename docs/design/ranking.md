@@ -94,10 +94,11 @@ These are candidates for the peer report, not a proposal to collect everything.
 
 **Decided 25 December 2026.** On a hard disk, questions took 6 to 40 times as long as on a fast disk. SD cards and network drives were at most 4 times slower, too little for a level of their own. So there are two levels, fast and slow.
 
-- **The test.** The peer reads 64 random blocks of 4 KiB, spread over all its archive and table files, past the system’s cache, for at most 0.4 seconds. It takes the mean time of a read. It does this five times, a second apart, and keeps the lowest mean. Under 2 ms is fast. A computer that is busy for a moment then still counts as fast.
+- **The test.** The peer reads 64 random blocks of 4 KiB, spread over all its archive and table files, past the system’s cache, for at most 0.4 seconds. It takes the mean time of a read. It does this five times, a second apart, and keeps the lowest mean. A computer that is busy for a moment then still counts as fast.
 - **It writes nothing and reads only files that haven’t changed for a day.** A file written a moment ago is answered by a cache in the drive or in the computer that runs a virtual machine.
 - **It needs 1 GiB of such files.** Until then the level is unknown. Little data is answered quickly from any disk.
 - **One is due** if the peer has never tested, if the file system under the folder has changed, or after 30 days. The peer looks a minute after it starts, so it holds up nothing, and then every hour.
+- **There are two borders.** A disk is slow from 3 ms, and a slow one is fast again only under 1.5 ms. With a single border a disk close to it would change its level again and again.
 - **The level changes only when tests on three different days agree.** If one gives another level, the next follows on the next day. A test that agrees with the present level ends that. A level from another file system doesn’t count, so there the first test decides.
 - **A failed test changes nothing** and goes into the log. A peer without a level says nothing about its disk and counts as fast.
 
@@ -498,7 +499,7 @@ The quiet test runs the program’s own functions for the memory, the sketch, th
 |---|---:|---:|
 | A sketch of what a peer holds now or held at its last renewal | 0 of 14,000 | 23 of 13,000 |
 | A sketch of what it holds now or held in the last three days | 0 of 25,000 | 0 of 13,000 |
-| The same, with connections and disk levels that change three times for each peer in the first ten days | 0 of 6,000 | 0 of 6,000 |
+| The same, with connections and disk levels that change in the first ten days | 0 of 6,000 | 0 of 6,000 |
 
 In 3 of the 25,000 the named holders alternated for an hour or so each day, although no data moved. Their peers meet only in a chain, so a report can expire before a newer one arrives.
 

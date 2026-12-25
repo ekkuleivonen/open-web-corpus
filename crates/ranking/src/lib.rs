@@ -1,9 +1,11 @@
+mod disk_level;
 mod held;
 mod plan;
 mod sketch;
 
 use std::cmp::Ordering;
 
+pub use disk_level::next_disk_level;
 pub use held::{Held, Posted, renews, vote};
 use plan::{Plan, REST};
 pub use plan::{next_total_step, total_bytes};

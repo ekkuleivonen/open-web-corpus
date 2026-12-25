@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::*;
-use crate::{Held, Posted, Sketch, job_order, renews, vote};
+use crate::{Held, Posted, Sketch, job_order, next_disk_level, renews, vote};
 
 const HOUR: u64 = 3600;
 const PERIOD: u64 = 6 * HOUR;
@@ -11,7 +11,7 @@ const MIDNIGHT: u64 = 20_833 * 24 * HOUR;
 const DAYS: u64 = 60;
 const SETTLED: u64 = 20 * 24;
 const MIB: u64 = 1 << 20;
-const LAST_CHANGE: usize = 10 * 24;
+const LAST_CHANGE: u64 = 10;
 
 struct Random(u64);
 
@@ -64,7 +64,7 @@ struct Network {
     offers: Vec<Offer<String>>,
     segments: Vec<(String, [u64; 2])>,
     rhythms: Vec<Rhythm>,
-    changes: Vec<Vec<Change>>,
+    facts: Vec<Vec<Facts>>,
     longest_copy: u64,
     crawled_at: u64,
     splits_at: Option<u64>,
@@ -73,11 +73,6 @@ struct Network {
 
 type Facts = (Option<u8>, bool);
 type BoardFacts = Vec<Option<(Option<u16>, Facts)>>;
-
-struct Change {
-    hour: u64,
-    facts: Facts,
-}
 
 #[derive(Clone)]
 struct Rhythm {
@@ -292,25 +287,26 @@ impl Run<'_> {
 
 impl Network {
     fn facts(&self, peer: usize, hour: u64) -> Facts {
-        let changes = self.changes.get(peer).into_iter().flatten();
-        changes
-            .take_while(|change| change.hour <= hour)
-            .last()
-            .map_or((None, false), |change| change.facts)
+        let days = self.facts.get(peer);
+        days.map_or((None, false), |days| days[(hour / 24) as usize])
     }
 
-    fn random_changes(random: &mut Random, count: usize) -> Vec<Vec<Change>> {
-        let mut change = || Change {
-            hour: random.below(LAST_CHANGE) as u64,
-            facts: (Some(random.below(3) as u8), random.next() < 0.3),
+    fn random_facts(random: &mut Random, count: usize) -> Vec<Vec<Facts>> {
+        let mut days = || {
+            let (mut connection, mut disk) = (None, (None, 0));
+            let mut facts = |day| {
+                let changing = day < LAST_CHANGE;
+                if changing && random.next() < 0.3 {
+                    connection = Some(random.below(3) as u8);
+                }
+                let (low, high) = if changing { (1000, 4000) } else { (1500, 3000) };
+                let read = (low + random.below(high - low)) as u64;
+                disk = next_disk_level(disk, read);
+                (connection, disk.0 == Some(true))
+            };
+            (0..DAYS).map(&mut facts).collect()
         };
-        (0..count)
-            .map(|_| {
-                let mut changes: Vec<_> = (0..3).map(|_| change()).collect();
-                changes.sort_by_key(|change| change.hour);
-                changes
-            })
-            .collect()
+        (0..count).map(|_| days()).collect()
     }
 
     fn connected(&self) -> bool {
@@ -390,7 +386,7 @@ impl Network {
             longest_copy: [1, 3, 12][random.below(3)],
             crawled_at: random.below(48) as u64,
             splits_at: None,
-            changes: Self::random_changes(&mut random, count),
+            facts: Self::random_facts(&mut random, count),
             deleted_at: None,
         }
     }
@@ -508,7 +504,7 @@ impl Network {
             })
             .collect();
         network.crawled_at = random.below(48) as u64;
-        network.changes = Self::random_changes(&mut random, steady + others);
+        network.facts = Self::random_facts(&mut random, steady + others);
         network
     }
 
@@ -532,7 +528,7 @@ impl Network {
                     offset,
                 })
                 .collect(),
-            changes: Vec::new(),
+            facts: Vec::new(),
             longest_copy: 1,
             crawled_at: 14,
             splits_at: None,
