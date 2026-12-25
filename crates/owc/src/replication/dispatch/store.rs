@@ -140,7 +140,7 @@ impl Store {
         let mut keys = Vec::new();
         let dir = dir.join("dispatch");
         if dir.try_exists()? {
-            for entry in fs::read_dir(dir)? {
+            for entry in fs::read_dir(&dir).with_context(|| dir.display().to_string())? {
                 let entry = entry?;
                 let file = entry.path();
                 if entry.file_name().as_encoded_bytes().starts_with(b".tmp") {
@@ -288,10 +288,7 @@ impl Replication {
                 let board = view.borrow();
                 ensure!(board.dispatchers(&target) == ranks, super::RankingChanged);
                 if dispatch.damaged(&file) {
-                    let kept =
-                        file.with_extension(format!("{:032x}.damaged", rand::random::<u128>()));
-                    fs::rename(&file, &kept)?;
-                    File::open(file.parent().unwrap())?.sync_all()?;
+                    let kept = keep_damaged(&file)?;
                     tracing::warn!(path = %kept.display(), "kept a damaged crawl checkpoint");
                     old = 0;
                 }
@@ -333,4 +330,21 @@ impl Replication {
         })
         .await?
     }
+}
+
+fn keep_damaged(file: &Path) -> Result<PathBuf> {
+    let kept = file.with_extension(format!("{:032x}.damaged", rand::random::<u128>()));
+    fs::hard_link(file, &kept)?;
+    File::open(file.parent().unwrap())?.sync_all()?;
+    Ok(kept)
+}
+
+#[test]
+fn interrupted_checkpoint_replacement_leaves_the_old_checkpoint_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("crawl.json");
+    fs::write(&file, b"progress").unwrap();
+    let kept = keep_damaged(&file).unwrap();
+    assert_eq!(fs::read(&file).unwrap(), b"progress");
+    assert_eq!(fs::read(kept).unwrap(), b"progress");
 }
