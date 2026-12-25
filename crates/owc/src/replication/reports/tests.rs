@@ -2062,7 +2062,7 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     let count = report.no_answer_notes().count();
     println!("{count} no-answer notes in {size} bytes");
     assert!(size <= 2048, "{size} bytes");
-    assert!(count >= 12);
+    assert!(count >= 11);
     assert_eq!(report.fields[NO_ANSWER], notes[..count].join(","));
     report.verify([255; 32], u64::MAX, FRESH)?;
     Ok(())

@@ -699,6 +699,7 @@ mod tests {
     #[test]
     fn fetch_goes_by_notes_then_readiness_then_data_centres_then_the_draw() {
         type Facts = (&'static str, bool, bool, bool);
+        type Groups = &'static [&'static [&'static str]];
         let ids =
             |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
         let before = ["a", "b", "c", "d"].map(|id| offer(id, 64, 1, 2));
@@ -711,7 +712,7 @@ mod tests {
             })
         };
         let (yes, no) = (true, false);
-        let cases: [(&str, [Facts; 4], &[&[&str]]); 7] = [
+        let cases: [(&str, [Facts; 4], Groups); 7] = [
             (
                 "all on",
                 [
