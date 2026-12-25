@@ -406,9 +406,8 @@ impl Replication {
         Ok(())
     }
 
-    async fn catch_up(&self, key: &str) {
+    async fn catch_up(&self, key: &str, summary: Summary) {
         let (site, name) = key.split_once('/').unwrap();
-        let summary = self.crawls.entries.lock().unwrap()[key].summary.clone();
         let state = self
             .first_dispatch(site, name, |state| {
                 state.crawl == summary.crawl && (summary.ended.is_none() || state.end.is_some())
@@ -420,13 +419,9 @@ impl Replication {
                 if let Some(id) = id {
                     let Some(site) = address.parse().ok().as_ref().and_then(owc_fetcher::site)
                     else {
-                        self.crawls
-                            .entries
-                            .lock()
-                            .unwrap()
-                            .get_mut(key)
-                            .unwrap()
-                            .last_known = true;
+                        if let Some(entry) = self.crawls.entries.lock().unwrap().get_mut(key) {
+                            entry.last_known = true;
+                        }
                         return;
                     };
                     captures
@@ -437,7 +432,9 @@ impl Replication {
             }
         }
         let mut entries = self.crawls.entries.lock().unwrap();
-        let entry = entries.get_mut(key).unwrap();
+        let Some(entry) = entries.get_mut(key) else {
+            return;
+        };
         entry.last_known = entry.summary.ended.is_none();
         if let Some((state, activity)) = state {
             let tally = state.checkpoint.tally();
@@ -500,10 +497,14 @@ impl Replication {
         let catch_up = {
             let entries = self.crawls.entries.lock().unwrap();
             let Some(e) = entries.get(key) else { return };
-            !e.streaming && (e.summary.ended.is_none() || e.captures.is_empty())
+            if e.summary.complete() {
+                return;
+            }
+            (!e.streaming && (e.summary.ended.is_none() || e.captures.is_empty()))
+                .then(|| e.summary.clone())
         };
-        if catch_up {
-            self.catch_up(key).await;
+        if let Some(summary) = catch_up {
+            self.catch_up(key, summary).await;
         }
         let captures = {
             let entries = self.crawls.entries.lock().unwrap();
@@ -516,7 +517,9 @@ impl Replication {
         let checked = captures.values().map(|part| part.len() as u64).sum::<u64>();
         let ready = self.ready_to_query(captures).await;
         let mut entries = self.crawls.entries.lock().unwrap();
-        let entry = entries.get_mut(key).unwrap();
+        let Some(entry) = entries.get_mut(key) else {
+            return;
+        };
         let last_known = ready.is_err() || checked != entry.summary.tally.captured;
         if entry.summary.ready_last_known != last_known {
             entry.summary.ready_last_known = last_known;

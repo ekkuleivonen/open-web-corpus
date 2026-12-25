@@ -1175,3 +1175,41 @@ async fn a_full_list_only_replaces_the_oldest_finished_crawl_ready_to_query() ->
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_late_indexer_reply_can_arrive_after_a_finished_crawl_leaves_the_list() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let service = &a.service;
+    service.keep.refresh(offers(&[a.id()]));
+    let (store, _rows) = writer(service, None)?;
+    let capture = prepare_capture(&store, TERMS, 11);
+    store.with_store(|s| s.archive_group(std::slice::from_ref(&capture)))?;
+    ready(service, 1).await?;
+    let key = "example.com/terms";
+    service.start_following(key, &crawl()).await?;
+    service.crawls.page(key, &page(TERMS, capture.id()));
+    service.follow_crawl(key).await;
+    assert_eq!(service.crawls.saved_status(key)?.ready_captures, 1);
+    let late = service.follow_crawl(key);
+    tokio::pin!(late);
+    assert!(futures::poll!(&mut late).is_pending());
+    let mut report = owc_crawl::Report::from(owc_crawl::frontier::Tally {
+        captured: 1,
+        matched: 1,
+        ..Default::default()
+    });
+    report.ended = Some(5);
+    service.crawls.finish(key, &report);
+    let mut next = unfinished_crawl();
+    let size = fs::metadata(a.dir.path().join("crawls.json"))?.len() as usize;
+    next.pattern = format!(
+        "https://example.com/{}*",
+        "x".repeat(protocol::MAX_METADATA - size - 100)
+    );
+    service.start_following("example.com/news", &next).await?;
+    assert!(service.crawls.saved_status(key).is_err());
+    late.await;
+    assert!(service.crawls.saved_status("example.com/news").is_ok());
+    Ok(())
+}
