@@ -158,7 +158,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
             QueryStatus::Holders {
                 handing_over: 1,
                 unconfirmed_segments: false,
-        damaged: None,
+                damaged: None,
                 expected: 1,
                 answered: 1,
                 missing: Vec::new(),
@@ -174,7 +174,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
             QueryStatus::Holders {
                 handing_over: 0,
                 unconfirmed_segments: false,
-        damaged: None,
+                damaged: None,
                 expected: 1,
                 answered: 1,
                 missing: Vec::new(),
