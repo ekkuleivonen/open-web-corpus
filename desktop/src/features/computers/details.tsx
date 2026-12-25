@@ -15,7 +15,7 @@ import { LogEntries } from "@/features/peer/details";
 import { fleetKey, request } from "@/features/peer/fleet";
 import { RunPeerAction } from "@/features/peer/peer-action";
 import { control, type Member, type NetworkStatus, type Operation, type PeerDetails } from "@/lib/control";
-import { amount } from "@/lib/text";
+import { amount, fetchMemoryText } from "@/lib/text";
 
 type Props = { computer: Computer; only: boolean; status: NetworkStatus; member: Member; close: () => void };
 
@@ -79,6 +79,11 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
         </Row>
         {computer.ssh && <Row label="Address">{computer.ssh.replace("ssh://", "")}</Row>}
         {details && <Offer details={details} edit={computer.state === "running" ? () => open("edit") : undefined} />}
+        {here && (
+          <Row label="Fetching">
+            {status.peer?.fetchMemory ? fetchMemoryText(status.peer.fetchMemory) : "Memory unknown"}
+          </Row>
+        )}
         {details && <Row label="Stored">{details.storedBytes ? amount("disk_bytes", details.storedBytes) : "Nothing yet"}</Row>}
         {older.data?.map(({ folder, bytes }) => (
           <Row key={folder} label="Older data OWC can’t read">

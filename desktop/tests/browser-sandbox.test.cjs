@@ -124,7 +124,7 @@ test("BrowserSandboxBanner shows one-click enable in Workspace and Finish, updat
 });
 
 test("StatusBar reflects blocked sandbox, checking state, and running peer", () => {
-  function renderStatus(browser) {
+  function renderStatus(browser, fetchMemory) {
     const { StatusBar } = loader({
       "@tanstack/react-router": { Link: "a" },
       "@/app/research": { useOptionalResearch: () => null },
@@ -148,6 +148,7 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
               neighbours: { other: null },
               activeCrawls: 0,
               browser,
+              fetchMemory,
             },
           },
         }),
@@ -169,6 +170,16 @@ test("StatusBar reflects blocked sandbox, checking state, and running peer", () 
   const readyHtml = renderStatus(completeWithoutSandbox);
   assert.match(readyHtml, /bg-success/);
   assert.match(readyHtml, />Running</);
+
+  const short = { availableBytes: 512 << 20, neededBytes: 768 << 20, enough: false };
+  const waiting = renderStatus(completeWithSandbox, short);
+  assert.match(waiting, /bg-warning/);
+  assert.match(waiting, />Waiting for memory</);
+  assert.match(waiting, /768 MiB needed, 512 MiB offered/);
+  assert.match(renderStatus(blocked, short), /Browser sandbox blocked/);
+  const enough = renderStatus(completeWithSandbox, { ...short, enough: true, availableBytes: 768 << 20 });
+  assert.match(enough, />Running</);
+  assert.match(enough, /Enough memory .*768 MiB needed, 768 MiB offered/);
 });
 
 test("BrowserStatusSection shows status details and toggles sandbox requirement", async (t) => {

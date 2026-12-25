@@ -207,6 +207,21 @@ const computer = (changes = {}) => ({
   name: "studio", ssh: "studio", peerId: "studio-id", state: "running", mine: true, here: false, pending: null, ...changes,
 });
 
+test("only this computer shows the connected peer’s live memory for fetching", async (t) => {
+  const ui = await mount(t, added);
+  const { ComputerDialog } = ui.load("@/features/computers/details");
+  const fetchMemory = { availableBytes: (768 << 20) - 1, neededBytes: 768 << 20, enough: false };
+  const show = (here) => ui.render(createElement(ComputerDialog, {
+    computer: computer({ here }),
+    status: { peer: { fetchMemory } },
+    close() {},
+  }));
+  await show(true);
+  assert.match(ui.text(), /FetchingWaiting for memory \(768 MiB needed, 767 MiB offered\)/);
+  await show(false);
+  assert.doesNotMatch(ui.text(), /Waiting for memory/);
+});
+
 async function removing(t, changes, overrides = {}) {
   const ui = await mount(t, added, overrides);
   const { RemoveComputer } = ui.load("@/features/computers/details");

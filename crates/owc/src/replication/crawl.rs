@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use owc_control::Contribution;
+use owc_control::{Contribution, FetchMemory};
 use owc_crawl::{CrawlStore, archival::Pending, work::Job};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
 use tokio::sync::Notify;
@@ -100,6 +100,15 @@ pub(super) fn fetch_concurrency(contribution: &Contribution) -> usize {
 impl Replication {
     pub(crate) fn enable_crawling<L: Lookup, C: AddressCheck>(&self, fetcher: Arc<Fetcher<L, C>>) {
         assert!(self.helper.set(Box::new(Local { fetcher })).is_ok());
+    }
+
+    pub(crate) fn fetch_memory(&self) -> Option<FetchMemory> {
+        let available_bytes = self.capacity().ok()?.memory_bytes?;
+        Some(FetchMemory {
+            needed_bytes: FETCH_MEMORY,
+            available_bytes,
+            enough: available_bytes >= FETCH_MEMORY,
+        })
     }
 
     pub(super) fn capacity(&self) -> Result<Contribution> {

@@ -358,6 +358,10 @@ When a peer starts, it opens `https://www.wikipedia.org/` in the browser, or `ht
 
 `owc status` shows `Complete: yes` and the page that rendered, or `Complete: no` and what went wrong. In `owc status --json`, look at `peer.complete` and `peer.browser`. `owc logs` records each attempt.
 
+A complete peer can still be short of memory. Check **Fetching** in `owc status` or choose **This computer** in the desktop app. For example, **waiting for memory (768 MiB needed, 512 MiB offered)** means this computer can start a crawl but needs more memory to fetch a page itself. Another peer can fetch it. Free memory on this computer or raise its [memory limit](#limit-your-contribution) if the limit is too low.
+
+Each status check measures the memory the peer can offer now. Its last report on the board can show a different amount. In `owc status --json`, `peer.fetchMemory` gives `neededBytes`, `availableBytes` and `enough`. It is `null` when the reading is unavailable.
+
 ## Use the desktop app
 
 On first launch, the desktop app starts this computer’s peer in [solo mode](glossary.md) so you can browse, crawl, run SQL, save views and use agents straight away. After that it opens straight into your workspace. Quitting leaves the peer running. On macOS, closing the window leaves the app in the menu bar.

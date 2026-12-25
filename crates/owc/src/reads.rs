@@ -475,6 +475,21 @@ fn describe_status(
         ))
     };
 
+    let fetching = match info.fetch_memory {
+        Some(memory) => {
+            let state = if memory.enough {
+                theme.ok("enough memory")
+            } else {
+                theme.warn("waiting for memory")
+            };
+            format!(
+                "{state} ({} MiB needed, {} MiB offered)",
+                memory.needed_bytes >> 20,
+                memory.available_bytes >> 20
+            )
+        }
+        None => theme.muted("memory unknown"),
+    };
     let mut peer_lines = vec![
         theme.heading("Peer"),
         format!("  Status:        {}", theme.ok("running")),
@@ -497,6 +512,7 @@ fn describe_status(
             "  Complete:      {}",
             complete_line(info.browser.as_ref(), theme)
         ),
+        format!("  Fetching:      {}", fetching),
         format!("  Active crawls: {}", info.active_crawls),
     ]);
     let peer_section = peer_lines.join("\n");
@@ -860,6 +876,7 @@ pub async fn status(
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
+        "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
         "protection": protection,
         "sql": status.as_ref().and_then(|s| s.sql.as_ref()),
         "contribution": status.as_ref().map(|s| &s.contribution),
@@ -1199,6 +1216,7 @@ mod tests {
             removed: Vec::new(),
             board_peers: peer_count as u32,
             software_version: Some(env!("CARGO_PKG_VERSION").into()),
+            fetch_memory: None,
             browser: Some(BrowserCheck {
                 version: "145.0".into(),
                 page: Some("https://www.wikipedia.org/".into()),

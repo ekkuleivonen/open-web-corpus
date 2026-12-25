@@ -918,6 +918,46 @@ async fn the_network_age_seals_idle_tables_without_an_open_chunk() {
 }
 
 #[tokio::test]
+async fn a_complete_peer_reports_the_memory_it_can_offer_to_fetch_now() {
+    let peer = Computer(short_dir());
+    peer.run(&["network", "create", "--yes", "--memory-bytes", "536870912"])
+        .await;
+    let folder = peer_dir(peer.0.path());
+    wait::complete(&folder).await;
+    let status = peer.status().await;
+    assert_eq!(status["complete"], true);
+    assert_eq!(
+        status["fetchMemory"],
+        serde_json::json!({
+            "neededBytes": 768 << 20,
+            "availableBytes": 512 << 20,
+            "enough": false
+        })
+    );
+    let text = peer.run(&["status"]).await;
+    assert!(line_value(&text, "  Complete:").unwrap().starts_with("yes"));
+    assert_eq!(
+        line_value(&text, "  Fetching:"),
+        Some("waiting for memory (768 MiB needed, 512 MiB offered)")
+    );
+
+    let path = folder.join("contribution.json");
+    let mut limits: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    limits["memory_bytes"] = (768 << 20).into();
+    let next = folder.join("next.json");
+    fs::write(&next, limits.to_string()).unwrap();
+    fs::rename(next, path).unwrap();
+    let status = peer.status().await;
+    assert_eq!(status["fetchMemory"]["enough"], true);
+    assert_eq!(status["fetchMemory"]["availableBytes"], 768 << 20);
+    let text = peer.run(&["status"]).await;
+    assert_eq!(
+        line_value(&text, "  Fetching:"),
+        Some("enough memory (768 MiB needed, 768 MiB offered)")
+    );
+}
+
+#[tokio::test]
 async fn contribution_flags_must_be_positive() {
     for flag in ["--cpu-millicores", "--memory-bytes", "--disk-bytes"] {
         let dir = short_dir();

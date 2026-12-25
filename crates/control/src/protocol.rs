@@ -164,6 +164,20 @@ pub struct StatusInfo {
     #[n(19)]
     #[cbor(default)]
     pub connections: std::collections::BTreeMap<String, crate::reports::Connection>,
+    #[n(20)]
+    pub fetch_memory: Option<FetchMemory>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchMemory {
+    #[n(0)]
+    pub needed_bytes: u64,
+    #[n(1)]
+    pub available_bytes: u64,
+    #[n(2)]
+    pub enough: bool,
 }
 
 impl StatusInfo {
