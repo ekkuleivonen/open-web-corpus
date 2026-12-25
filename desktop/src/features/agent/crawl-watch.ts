@@ -1,6 +1,6 @@
 import type { CrawlWakeupPromptContext } from "@/features/agent/bridge";
 import type { CrawlStatus, Scope } from "@/lib/control";
-import { formatNumber } from "@/lib/text";
+import { count, formatNumber } from "@/lib/text";
 
 export const CRAWL_POLL_INTERVAL_MS = 2000;
 export const INDEXING_STALL_TIMEOUT_MS = 30_000;
@@ -53,4 +53,11 @@ export function formatCrawlWakeupSummary(
     return `Crawl ${crawlKey} ${outcome} · ${formatNumber(status.ready_captures)}/${formatNumber(status.captures)} indexed`;
   }
   return `Crawl ${crawlKey} ${outcome} · ${formatNumber(status.ready_captures)} indexed`;
+}
+
+export function formatCrawlWakeupsSummary(wakeups: readonly CrawlWakeupPromptContext[]): string {
+  const ready = wakeups.reduce((total, wakeup) => total + wakeup.readyCaptures, 0);
+  const awaiting = wakeups.reduce((total, wakeup) => total + wakeup.awaitingIndexing, 0);
+  const summary = `${count(wakeups.length, "crawl")} ended · ${formatNumber(ready)} indexed`;
+  return awaiting > 0 ? `${summary} · ${formatNumber(awaiting)} awaiting indexing` : summary;
 }

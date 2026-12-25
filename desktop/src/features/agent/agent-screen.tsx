@@ -941,7 +941,7 @@ export function AgentScreen({
                       key={item.id}
                       id={item.id}
                       role="status"
-                      data-crawl-wakeup={item.crawlKey}
+                      data-crawl-wakeup={item.crawlKeys.join(" ")}
                       className="my-1 flex items-center gap-2.5 text-[11px] text-muted-foreground"
                     >
                       <span aria-hidden="true" className="h-px flex-1 bg-border" />

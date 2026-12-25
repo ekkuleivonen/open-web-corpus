@@ -30,6 +30,7 @@ import {
   chooseHarness,
   isViewMutationTool,
   loadModel,
+  nextQueuedTurn,
   saveLastHarnessId,
   saveModel,
   toPromptContexts,
@@ -960,19 +961,26 @@ export function ResearchProvider({
   const dispatchNextQueuedPrompt = useEffectEvent((researchId: string) => {
     const found = stateRef.current.researches.find((item) => item.id === researchId);
     if (!found) return;
-    if (found.agent.sessionStatus !== "ready" || found.agent.lastTurnOutcome !== "completed") return;
-    const next = found.agent.queuedPrompts[0];
-    if (!next) return;
+    const entries = nextQueuedTurn(found.agent);
+    if (entries.length === 0) return;
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     const needsSession = existingSessionId === null;
     dispatch({
       type: "agent-start-queued-turn",
       id: researchId,
-      queueId: next.id,
+      queueIds: entries.map((entry) => entry.id),
       startingSession: needsSession,
     });
-    const nextContexts = next.crawlWakeup ? [next.crawlWakeup.context] : toPromptContexts(next.contexts);
-    void deliverAgentPrompt(researchId, next.text, nextContexts, existingSessionId, found.agent.harnessId ?? null);
+    const nextContexts = entries.flatMap((entry) =>
+      entry.crawlWakeup ? [entry.crawlWakeup.context] : toPromptContexts(entry.contexts),
+    );
+    void deliverAgentPrompt(
+      researchId,
+      entries[0].text,
+      nextContexts,
+      existingSessionId,
+      found.agent.harnessId ?? null,
+    );
   });
 
   const dispatchPendingAgentSend = useEffectEvent(
@@ -1032,13 +1040,7 @@ export function ResearchProvider({
       }
     }
     for (const item of state.researches) {
-      if (
-        item.agent.sessionStatus === "ready" &&
-        item.agent.lastTurnOutcome === "completed" &&
-        item.agent.queuedPrompts.length > 0
-      ) {
-        dispatchNextQueuedPrompt(item.id);
-      }
+      dispatchNextQueuedPrompt(item.id);
     }
   }, [state.researches]);
 
@@ -1149,28 +1151,13 @@ export function ResearchProvider({
     const existingSessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
     if (!existingSessionId) return;
 
-    const wakeupContext = buildCrawlWakeupContext(crawlKey, status, stalledIndexing);
-    const summary = formatCrawlWakeupSummary(crawlKey, status, stalledIndexing);
-
-    if (found.agent.sessionStatus === "starting" || found.agent.sessionStatus === "streaming") {
-      dispatch({
-        type: "agent-enqueue-crawl-wakeup",
-        id: researchId,
-        crawlKey,
-        summary,
-        context: wakeupContext,
-      });
-      return;
-    }
-
     dispatch({
-      type: "agent-start-crawl-wakeup",
+      type: "agent-enqueue-crawl-wakeup",
       id: researchId,
       crawlKey,
-      summary,
-      startingSession: false,
+      summary: formatCrawlWakeupSummary(crawlKey, status, stalledIndexing),
+      context: buildCrawlWakeupContext(crawlKey, status, stalledIndexing),
     });
-    void deliverAgentPrompt(researchId, "", [wakeupContext], existingSessionId, found.agent.harnessId ?? null);
   }
 
   function focusOmnibox() {
