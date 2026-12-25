@@ -13,10 +13,10 @@ class BoardWorld(World):
         self.clock.mkdir()
         self.offset = 0
         self.advance(0)
-        for peer in self.peers:
+        for peer in [*self.peers, "server"]:
             service = settings["services"][peer]
             service["volumes"].append(f"{self.clock}:/clock:ro")
-            service["environment"].update({
+            service.setdefault("environment", {}).update({
                 "LD_PRELOAD": "/opt/clock.so",
                 "FAKETIME_TIMESTAMP_FILE": "/clock/offset",
                 "FAKETIME_DONT_FAKE_MONOTONIC": "1",
@@ -110,6 +110,7 @@ class PeerBoard(WorldTest):
 class OneWrongClock(BoardWorld):
     def compose(self, target):
         settings = super().compose(target)
+        del settings["services"]["server"]["environment"]["LD_PRELOAD"]
         for peer in self.peers:
             env = settings["services"][peer]["environment"]
             if peer != self.peers[0]:
