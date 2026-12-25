@@ -29,6 +29,7 @@ export type NetworkView = {
 };
 
 export type BrowserCheck = {
+  clockProblem?: string | null;
   version: string;
   page: string | null;
   browser: string | null;

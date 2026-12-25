@@ -97,6 +97,11 @@ function Workspace({
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
           <ResearchSidebar />
           <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {browser?.clockProblem && (
+              <div role="alert" className="shrink-0 border-b bg-warning/10 px-4 py-2 text-xs text-warning-foreground">
+                {browser.clockProblem}
+              </div>
+            )}
             <BrowserSandboxBanner browser={browser} generation={scope.generation} />
             <CrawlView>
               <ResearchPanels />

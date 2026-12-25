@@ -119,12 +119,14 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
 
 pub fn board(
     view: NetworkView,
+    check: Option<&BrowserCheck>,
     json: bool,
     full: bool,
     all: bool,
     is_tty: bool,
     theme: &Theme,
 ) -> String {
+    let clock = check.and_then(|check| check.clock_problem.as_deref());
     let caught_up = view.neighbours && !view.catching_up;
     if json {
         let board: Vec<_> = view
@@ -147,13 +149,14 @@ pub fn board(
             .collect();
         return json!({
             "version": 1,
+            "clockProblem": clock,
             "caughtUpWithNeighbour": caught_up,
             "lastMatchedNeighbourAtSeconds": view.last_board_match,
             "board": board,
         })
         .to_string();
     }
-    render_board(
+    let board = render_board(
         &view,
         full,
         all,
@@ -161,7 +164,11 @@ pub fn board(
         terminal_prose_width(is_tty),
         now_secs(),
         theme,
-    )
+    );
+    match clock {
+        Some(problem) => format!("{board}\n\n{}", theme.warn(problem)),
+        None => board,
+    }
 }
 
 fn render_board(
@@ -418,17 +425,23 @@ fn render_board(
 
 fn complete_line(check: Option<&BrowserCheck>, theme: &Theme) -> String {
     match check {
+        Some(check) if let Some(problem) = &check.clock_problem => {
+            format!("{} · {problem}", theme.warn("no"))
+        }
         Some(check) => match (&check.page, &check.browser, &check.problem) {
-            (Some(page), browser, _) => {
+            (Some(page), browser, warning) => {
                 let sandbox = if check.allow_no_sandbox {
                     "; without-sandbox fallback allowed"
                 } else {
                     ""
                 };
                 format!(
-                    "{} ({} rendered {page}{sandbox})",
+                    "{} ({} rendered {page}{sandbox}){}",
                     theme.ok("yes"),
-                    browser.as_deref().unwrap_or("the browser")
+                    browser.as_deref().unwrap_or("the browser"),
+                    warning
+                        .as_ref()
+                        .map_or_else(String::new, |warning| format!(" · {warning}"))
                 )
             }
             (_, _, Some(problem)) => format!(

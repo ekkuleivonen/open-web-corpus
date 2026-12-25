@@ -14,7 +14,9 @@ export function BrowserStatusSection({
 }) {
   const { pending, error, setAllowed } = useBrowserSandbox(generation);
 
-  const statusLabel = browser.page ? (
+  const statusLabel = browser.clockProblem ? (
+    <StateLabel tone="warning">{browser.clockProblem}</StateLabel>
+  ) : browser.page ? (
     <StateLabel tone="success">{browser.allowNoSandbox ? "Complete (without sandbox)" : "Complete"}</StateLabel>
   ) : browser.sandboxBlocked && browser.allowNoSandbox ? (
     <StateLabel tone="info">Checking without sandbox…</StateLabel>
@@ -29,6 +31,7 @@ export function BrowserStatusSection({
   const rows: [string, ReactNode][] = [["Status", <span className="font-sans">{statusLabel}</span>]];
   const label = browser.browser ?? browser.version;
   if (label) rows.push(["Browser", label]);
+  if (browser.page && browser.problem) rows.push(["Clock", browser.problem]);
   if (!browser.page && browser.sandboxBlocked && browser.problem) {
     rows.push(["Problem", <span className="font-sans">{browser.problem}</span>]);
   }
