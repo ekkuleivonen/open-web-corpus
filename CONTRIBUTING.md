@@ -64,7 +64,7 @@ This keeps the same dependency features as `make test`. Selecting just `-p owc-q
 | Time, recovery or scale | Supply times and events where possible. Wait for an observable result under a deadline, not a fixed sleep. `make slow-test` for slow cases. |
 | Shipped program behind a home router | `make world-test` in the [test world](testworld/README.md). `make test` does not run Docker. |
 | Desktop | `make desktop-dev` to run, `make desktop-lint` to check, `make desktop-build` for an installer. For intentional Browse SQL changes, run `OWC_WRITE_ANSWERS=1 node --test desktop/tests/browse-sql.test.cjs`, review the [split-holder queries](crates/owc/src/replication/tests/sealed/distributed/browse.sql) and run `make test`. |
-| Website or installer | `python3 -m unittest scripts.tests.test_install` |
+| Website or installer | `python3 scripts/check_site.py` and `python3 -m unittest scripts.tests.test_install` |
 
 The [homepage](site/public/index.html) runs directly from `site/public`. Edit the example in `site/public/preview/preview.js` and `preview.css`. `make desktop-lint` checks the example’s tiles against the desktop’s and runs its SQL on a temporary peer.
 

@@ -2,7 +2,7 @@ PYTHON ?= python3
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 
-.PHONY: world-compare run-test-server browser test lint version-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: world-compare run-test-server browser test lint version-check site-check menu-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 HOST_TRIPLE := $(shell rustc -vV | sed -n 's/^host: //p')
@@ -30,7 +30,13 @@ test:
 version-check:
 	$(PYTHON) scripts/check_version.py > /dev/null
 
-lint: version-check
+site-check:
+	$(PYTHON) scripts/check_site.py
+
+menu-check:
+	$(PYTHON) scripts/check_menu.py
+
+lint: version-check site-check
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 
@@ -80,7 +86,7 @@ desktop-build: desktop/node_modules desktop-sidecar-release
 	cd desktop && npm run tauri build
 
 desktop-lint: SIDECAR_BUILD_FLAGS = $(if $(CI),--config 'profile.dev.package."*".opt-level=0')
-desktop-lint: desktop/node_modules version-check desktop-sidecar-dev browser
+desktop-lint: desktop/node_modules version-check menu-check desktop-sidecar-dev browser
 	cd desktop && npm run build
 	cd desktop && OWC_TEST_PEER="../$(SIDECAR_DEST)" npm test
 	cargo fmt $(DESKTOP_CARGO) --check

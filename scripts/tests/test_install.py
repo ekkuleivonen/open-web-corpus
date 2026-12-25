@@ -127,10 +127,6 @@ class StaticServer:
 
 
 class VersionCheckTest(unittest.TestCase):
-    def test_repo_manifests_agree(self):
-        version = check_versions(ROOT)
-        self.assertTrue(version)
-
     def test_detects_mismatched_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_root = Path(tmp)
@@ -164,30 +160,6 @@ class InstallScriptTest(unittest.TestCase):
             capture_output=True,
             text=True,
         )
-
-    def test_installs_verified_binary_for_latest(self):
-        archive = make_archive(b"#!/bin/sh\necho 'owc 0.1.0'\n")
-        digest = hashlib.sha256(archive).hexdigest()
-        sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
-        files = {
-            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
-            "/latest/download/SHA256SUMS.txt": sums,
-        }
-        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
-            install_dir = Path(tmp) / "bin"
-            result = self.run_installer(
-                {
-                    "OWC_BASE_URL": server.url,
-                    "OWC_INSTALL_DIR": str(install_dir),
-                    "OWC_OS": "Linux",
-                    "OWC_ARCH": "x86_64",
-                }
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            binary = install_dir / "owc"
-            self.assertTrue(binary.is_file())
-            out = subprocess.run([str(binary), "--version"], capture_output=True, text=True, check=True)
-            self.assertEqual(out.stdout.strip(), "owc 0.1.0")
 
     def upgrade(self, new_owc: bytes, old_owc: bytes | None = None, bad_checksum: bool = False, env_extra: dict[str, str] | None = None):
         install_dir = self.home / ".local" / "bin"
@@ -326,54 +298,6 @@ class InstallScriptTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("/download/v0.2.0/owc-aarch64-apple-darwin.tar.gz", server.requests)
 
-    def test_rejects_corrupted_archive_without_installing(self):
-        archive = make_archive(b"#!/bin/sh\necho 'owc 0.1.0'\n")
-        bad_sums = b"0" * 64 + b"  owc-x86_64-unknown-linux-gnu.tar.gz\n"
-        files = {
-            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
-            "/latest/download/SHA256SUMS.txt": bad_sums,
-        }
-        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
-            install_dir = Path(tmp) / "bin"
-            result = self.run_installer(
-                {
-                    "OWC_BASE_URL": server.url,
-                    "OWC_INSTALL_DIR": str(install_dir),
-                    "OWC_OS": "Linux",
-                    "OWC_ARCH": "x86_64",
-                }
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("checksum mismatch", result.stderr)
-            self.assertFalse((install_dir / "owc").exists())
-
-    def test_rejects_unrunnable_binary_without_replacing_existing(self):
-        archive = make_archive(b"#!/bin/sh\nexit 23\n")
-        digest = hashlib.sha256(archive).hexdigest()
-        sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
-        files = {
-            "/latest/download/owc-x86_64-unknown-linux-gnu.tar.gz": archive,
-            "/latest/download/SHA256SUMS.txt": sums,
-        }
-        with StaticServer(files) as server, tempfile.TemporaryDirectory() as tmp:
-            install_dir = Path(tmp) / "bin"
-            install_dir.mkdir(parents=True)
-            existing = install_dir / "owc"
-            existing.write_bytes(b"#!/bin/sh\necho 'owc 0.0.9'\n")
-            existing.chmod(0o755)
-            result = self.run_installer(
-                {
-                    "OWC_BASE_URL": server.url,
-                    "OWC_INSTALL_DIR": str(install_dir),
-                    "OWC_OS": "Linux",
-                    "OWC_ARCH": "x86_64",
-                }
-            )
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("could not run", result.stderr)
-            out = subprocess.run([str(existing), "--version"], capture_output=True, text=True, check=True)
-            self.assertEqual(out.stdout.strip(), "owc 0.0.9")
-
     def test_rejects_unsupported_platform(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = self.run_installer(
@@ -455,22 +379,6 @@ class InstallScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([p.name for p in self.home.iterdir()], ["bin"])
         self.assertNotIn("PATH", result.stdout)
-
-    def test_site_install_commands_match_scripts_and_release_workflow(self):
-        import re
-
-        index_html = (ROOT / "site" / "public" / "index.html").read_text(encoding="utf-8")
-        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        self.assertIn("https://openwebcorpus.org/desktop-install.sh", index_html)
-        self.assertIn("https://openwebcorpus.org/headless-install.sh", index_html)
-        self.assertNotIn("https://openwebcorpus.org/install.sh", index_html)
-        self.assertFalse(re.findall(r"\.(?:dmg|AppImage|deb)\b", index_html))
-        self.assertFalse(re.findall(r"\.(?:dmg|AppImage|deb)\b", workflow))
-        self.assertTrue(DESKTOP_INSTALL_SH.is_file())
-        self.assertTrue(HEADLESS_INSTALL_SH.is_file())
-        self.assertFalse((ROOT / "site" / "public" / "install.sh").exists())
-        self.assertIn("owc-${{ matrix.target }}.tar.gz", workflow)
-        self.assertIn("open-web-corpus-desktop-${{ matrix.target }}.tar.gz", workflow)
 
 
 class DesktopInstallScriptTest(unittest.TestCase):
