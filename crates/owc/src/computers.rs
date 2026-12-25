@@ -314,9 +314,13 @@ pub(super) struct HandedOver {
 }
 
 impl HandedOver {
-    pub(super) fn finish(self) {
-        if let Some(warning) = self.warning {
-            write_stderr(&warning);
+    pub(super) fn finish(self, steps: bool) {
+        if let Some(message) = self.warning {
+            if steps {
+                write_stdout(&json!({ "step": "copied", "message": message }).to_string());
+            } else {
+                write_stderr(&message);
+            }
         }
     }
 }
@@ -340,16 +344,40 @@ fn warning(progress: &Handover) -> Option<String> {
 }
 
 impl Remove {
+    pub(super) async fn tell_fleet(folder: &Path, peer: &str) -> Result<(), String> {
+        let Ok(mine) = super::probe_status(folder, super::PROBE_TIMEOUT).await else {
+            return Ok(());
+        };
+        if mine.peer_id != peer {
+            return Err("This computer’s peer changed. Nothing was deleted.".into());
+        }
+        if !mine.removed.contains(&mine.peer_id)
+            && mine.fleet_ids.iter().any(|(id, fleet)| {
+                id != peer && *fleet == mine.fleet_id && !mine.removed.contains(id)
+            })
+        {
+            Client::connect(folder)
+                .await
+                .map_err(|e| e.to_string())?
+                .remove(mine.peer_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            sleep(TELL).await;
+        }
+        Ok(())
+    }
+
     pub(super) async fn local(
         folder: &Path,
         peer: &str,
         files: &Path,
+        steps: bool,
     ) -> Result<HandedOver, String> {
         Self {
             peer_id: peer.into(),
             over: None,
             discard: false,
-            steps: false,
+            steps,
         }
         .hand_over(folder, &files.display().to_string())
         .await
@@ -358,8 +386,7 @@ impl Remove {
     pub async fn run(self, data: &Path) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
         let (_, mine) = here(&folder).await?;
-        let own = self.peer_id == mine.peer_id;
-        if own && !self.steps {
+        if self.peer_id == mine.peer_id {
             return Err("That is this computer. Run this on another of your computers, or use `owc peer delete` here.".into());
         }
         if let Some(ssh) = &self.over
@@ -373,14 +400,13 @@ impl Remove {
             return Err("cancelled".into());
         }
         let client = async || Client::connect(&folder).await.map_err(|e| e.to_string());
-        let mut files = folder.display().to_string();
-        if let Some(ssh) = &self.over {
+        let handover = if let Some(ssh) = &self.over {
             let review = self.review(ssh).await?;
             if !self.discard {
                 if review["olderFolder"].is_string() || review["moving"] == true {
                     return Err("OWC cannot hand over older data or pages still moving between networks. Nothing was deleted. Add --discard only if you want to delete them anyway.".into());
                 }
-                files = review["archiveFolder"]
+                let files = review["archiveFolder"]
                     .as_str()
                     .or_else(|| review["peerFolder"].as_str())
                     .ok_or(OLDER)?
@@ -392,26 +418,22 @@ impl Remove {
                         "OWC could not start the peer on {ssh}. {e} The files are in {files}. Nothing was deleted. Add --discard only if you want to delete them anyway."
                     ))?;
                 }
+                Some(self.hand_over(&folder, &files).await?)
+            } else {
+                None
             }
-        }
-        let handover = if (self.over.is_some() || own) && !self.discard {
-            Some(self.hand_over(&folder, &files).await?)
         } else {
             None
         };
+        if self.over.is_some() {
+            self.step(json!({ "step": "resetting" }));
+        }
         client()
             .await?
             .remove(self.peer_id.clone())
             .await
             .map_err(|e| e.to_string())?;
-        if own {
-            self.step(json!({ "step": "resetting" }));
-            sleep(TELL).await;
-            let found = replace::found(data)?.ok_or(remote::INVALID)?;
-            replace::install(data, Some(&found), None, false).await?;
-        }
         if let Some(ssh) = &self.over {
-            self.step(json!({ "step": "resetting" }));
             let review = self.review(ssh).await?;
             let fingerprint = review["fingerprint"].as_str().ok_or(remote::INVALID)?;
             owc_there(
@@ -421,13 +443,7 @@ impl Remove {
             .await?;
         }
         if let Some(done) = handover {
-            if self.steps {
-                if let Some(message) = done.warning {
-                    self.step(json!({ "step": "copied", "message": message }));
-                }
-            } else {
-                done.finish();
-            }
+            done.finish(self.steps);
         }
         Ok(Some(if self.steps {
             json!({ "removed": self.peer_id }).to_string()

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogFooter } from "@/components/ui/dialog";
 import { Problem, Row, Shell, Working } from "@/features/computers/parts";
 import { type Computer, openDialog, summary, tone } from "@/features/computers/list";
-import { useStep } from "@/features/computers/steps";
+import { handoverProblem, handoverProgress, useStep } from "@/features/computers/steps";
 import { changes, Editor } from "@/features/network/contribution";
 import { replacingPeer, useChangeConnection } from "@/features/network/queries";
 import { DeletePeer } from "@/features/network/setup";
@@ -178,28 +178,31 @@ export function RemoveComputer({ computer, close }: { computer: Computer; close:
     onSuccess: close,
   });
   const step = useStep(ssh, remove.isPending);
-  const stalled = !!remove.error && String(remove.error).includes("--discard");
-  if (remove.isPending)
+  const stalled = handoverProblem(remove.error);
+  if (remove.isPending) {
+    const cancel = () => {
+      if (reachable && step?.step !== "resetting") void control.cancelRemoval(peerId);
+    };
     return (
-      <Shell title={`Removing ${name}`} close={close}>
-        <Working>
-          {step?.step === "resetting"
-            ? "Resetting it…"
-            : step?.sites
-              ? `Copying pages from ${step.sites} ${step.sites === 1 ? "site" : "sites"} to your other computers…`
-              : "Checking that your other computers have every page…"}
-        </Working>
+      <Shell title={`Removing ${name}`} close={cancel}>
+        <Working>{reachable ? handoverProgress(step) : "Removing…"}</Working>
+        {reachable && step?.step !== "resetting" && (
+          <DialogFooter>
+            <Button variant="outline" onClick={cancel}>Cancel</Button>
+          </DialogFooter>
+        )}
       </Shell>
     );
+  }
   return (
     <Shell title={`Remove ${name}?`} close={close}>
-      <p className="text-[13px]">
+      <p className="text-[13px] wrap-anywhere select-text">
         {!mine
           ? "It leaves your list. Nothing changes on it."
           : stalled
-            ? "Your other computers couldn’t copy every page, so nothing was removed. If you remove it anyway, the pages only it has are deleted."
+            ? stalled
             : reachable
-              ? "OWC is reset there, as if it was just installed. Your other computers keep all the pages."
+              ? "OWC hands the pages to other computers in the network before resetting this computer. It starts the peer if it’s stopped."
               : ssh
                 ? "It’s off, so it leaves your computers now and is reset when it’s back. Pages only it has are copied first."
                 : "It’s no longer one of your computers. OWC can’t reset it from here, so its pages stay on it."}
@@ -209,8 +212,9 @@ export function RemoveComputer({ computer, close }: { computer: Computer; close:
         <Button variant="outline" onClick={close}>
           Cancel
         </Button>
-        <Button variant="destructive" onClick={() => remove.mutate(stalled)}>
-          {stalled ? "Remove anyway" : "Remove"}
+        {stalled && <Button variant="outline" onClick={() => remove.mutate(false)}>Wait</Button>}
+        <Button variant="destructive" onClick={() => remove.mutate(!!stalled)}>
+          {stalled ? "Delete anyway" : "Remove"}
         </Button>
       </DialogFooter>
     </Shell>

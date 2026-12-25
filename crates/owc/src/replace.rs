@@ -250,7 +250,7 @@ impl Found {
         format!("{what}\n{archive}")
     }
 
-    pub(super) async fn hand_over(&self, data: &Path) -> Result<HandedOver, String> {
+    pub(super) async fn hand_over(&self, data: &Path, steps: bool) -> Result<HandedOver, String> {
         check_unchanged(data, self)?;
         let folder = peer_dir(data);
         let files = self.folder.as_deref().unwrap_or(&folder);
@@ -282,7 +282,7 @@ impl Found {
                 .map_err(|e| kept(format!("OWC could not start this peer. {e}")))?;
         }
         check_unchanged(data, self)?;
-        Remove::local(&folder, peer, files).await
+        Remove::local(&folder, peer, files, steps).await
     }
 
     pub fn json(&self) -> Value {
@@ -488,6 +488,7 @@ pub async fn delete(
         return Ok(Some(json!(result).to_string()));
     }
     let existing = existing.ok_or("there is no peer in this data folder")?;
+    let steps = reviewed.is_some();
     if let Some(fingerprint) = reviewed {
         if fingerprint != blake3::hash(existing.key().as_bytes()).to_string() {
             return Err(CHANGED.into());
@@ -505,14 +506,28 @@ pub async fn delete(
     let handover = if discard {
         None
     } else {
-        Some(existing.hand_over(data).await?)
+        Some(existing.hand_over(data, steps).await?)
     };
     let _setup_lock = lock_setup(data)?;
+    if steps {
+        owc::display::write_stdout(&json!({ "step": "resetting" }).to_string());
+    }
+    if let Existing::Peer {
+        peer, solo: false, ..
+    } = &existing.existing
+    {
+        check_unchanged(data, &existing)?;
+        Remove::tell_fleet(&peer_dir(data), peer).await?;
+    }
     install(data, Some(&existing), None, false).await?;
     if let Some(done) = handover {
-        done.finish();
+        done.finish(steps);
     }
-    Ok(Some("peer deleted".to_owned()))
+    Ok(Some(if steps {
+        json!({"deleted": true}).to_string()
+    } else {
+        "peer deleted".to_owned()
+    }))
 }
 
 async fn lock_stopped(peer: &Path) -> Result<File, String> {

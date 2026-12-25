@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { formatDataType, quoteIdentifier } from "@/lib/sql";
 import type {
   AppUpdateStatus,
@@ -181,7 +182,8 @@ export const control = {
     choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace } }),
   quickStart: (generation: number) => choices("quick_start", { generation }),
   reviewDelete: () => workspace<DeleteReview | null>("review_delete"),
-  deletePeer: (fingerprint: string) => choices("delete_peer", { fingerprint, generation }),
+  deletePeer: (fingerprint: string, discard: boolean) => choices("delete_peer", { fingerprint, discard, generation }),
+  cancelRemoval: (id: string) => emit(`cancel-removal-${id}`),
   networkInvitation: () => workspace<string>("network_invitation"),
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target) => choices("select_connection", { target, generation }),

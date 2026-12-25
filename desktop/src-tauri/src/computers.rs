@@ -3,7 +3,8 @@ use std::{path::Path, process::Stdio, time::Duration};
 use owc_control::remote::{LOST, Peer};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Listener, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
@@ -137,6 +138,41 @@ pub async fn add_computer(
     )
 }
 
+pub(crate) async fn remove(
+    app: Option<&AppHandle>,
+    data: &Path,
+    args: &[&str],
+    id: &str,
+    ssh: &str,
+) -> Result<(), String> {
+    if !id.bytes().all(|b| b.is_ascii_hexdigit()) || id.len() != 64 {
+        return Err("Check which peer to remove and try again.".into());
+    }
+    let Some(app) = app else {
+        return run(data, args, |_| {}).await.map(|_| ());
+    };
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let listener = app.once(format!("cancel-removal-{id}"), move |_| {
+        let _ = cancel.send(());
+    });
+    let tell = |step: &Value| {
+        if let Some(message) = step["message"].as_str() {
+            app.dialog()
+                .message(message)
+                .title("Pages handed over")
+                .kind(MessageDialogKind::Warning)
+                .show(|_| {});
+        }
+        let _ = app.emit(STEP, Step { ssh, step });
+    };
+    let result = tokio::select! {
+        result = run(data, args, tell) => result.map(|_| ()),
+        _ = cancelled => Err("Removal cancelled.".into()),
+    };
+    app.unlisten(listener);
+    result
+}
+
 #[tauri::command]
 pub async fn remove_computer(
     app: AppHandle,
@@ -148,11 +184,6 @@ pub async fn remove_computer(
 ) -> Result<Choices, String> {
     state.check_generation(generation)?;
     let data = state.local_data_dir();
-    let here = state
-        .snapshot()
-        .saved
-        .iter()
-        .any(|c| c.target.ssh.is_none() && c.peer_id == peer_id);
     let mut args = vec!["fleet", "remove", &peer_id, "--steps"];
     if let Some(ssh) = &ssh {
         args.extend(["--over", ssh]);
@@ -160,19 +191,14 @@ pub async fn remove_computer(
     if discard {
         args.push("--discard");
     }
-    let tell = |step: &Value| {
-        let _ = app.emit(
-            STEP,
-            Step {
-                ssh: ssh.as_deref().unwrap_or_default(),
-                step,
-            },
-        );
-    };
-    run(&data, &args, tell).await?;
-    if here {
-        return state.forget_local(generation);
-    }
+    remove(
+        Some(&app),
+        &data,
+        &args,
+        &peer_id,
+        ssh.as_deref().unwrap_or_default(),
+    )
+    .await?;
     state.change_saved(generation, |saved| {
         saved.retain(|c| {
             c.target.ssh.is_none()

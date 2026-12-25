@@ -609,13 +609,21 @@ async fn first_launch_updates_an_older_peer_and_deleting_it_leaves_nothing_saved
     let fingerprint = review["fingerprint"].as_str().unwrap();
     assert!(
         state
-            .delete_peer(generation - 1, fingerprint)
+            .delete_peer(generation - 1, fingerprint, false, None)
             .await
             .is_err()
     );
-    assert!(state.delete_peer(generation, "another").await.is_err());
+    assert!(
+        state
+            .delete_peer(generation, "another", true, None)
+            .await
+            .is_err()
+    );
     assert!(peer_dir(data).exists());
-    let left = state.delete_peer(generation, fingerprint).await.unwrap();
+    let left = state
+        .delete_peer(generation, fingerprint, false, None)
+        .await
+        .unwrap();
     assert!(!peer_dir(data).exists());
     assert!(left.saved.is_empty());
     assert_eq!(left.selected, None);

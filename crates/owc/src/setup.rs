@@ -847,7 +847,7 @@ impl Start {
                     if self.discard {
                         None
                     } else {
-                        Some(found.hand_over(data).await?)
+                        Some(found.hand_over(data, false).await?)
                     }
                 }
                 _ => None,
@@ -867,7 +867,7 @@ impl Start {
             .map_err(|e| e.to_string())?;
             replace::install(data, existing.as_ref(), Some(stage), set_aside).await?;
             if let Some(done) = handover {
-                done.finish();
+                done.finish(false);
             }
             drop(setup_lock);
             saved

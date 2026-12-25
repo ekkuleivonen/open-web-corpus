@@ -13,7 +13,7 @@ import { useComputers } from "@/features/computers/list";
 import { confirmedLimits } from "@/features/network/contribution";
 import { replacingPeer, useChangeConnection } from "@/features/network/queries";
 import { control, type SetupInput, type SetupReview } from "@/lib/control";
-import { amount } from "@/lib/text";
+import { handoverProblem, handoverProgress, useStep } from "@/features/computers/steps";
 
 function Page({ className, children }: { className: string; children: ReactNode }) {
   return (
@@ -270,7 +270,6 @@ function InvitationInput({
 export function DeletePeer({ close }: { close: () => void }) {
   const change = useChangeConnection(replacingPeer);
   const { computers } = useComputers();
-  const here = computers.find((computer) => computer.here);
   const others = computers.some((computer) => computer.mine && !computer.here);
   const review = useQuery({
     queryKey: ["review-delete"],
@@ -280,37 +279,40 @@ export function DeletePeer({ close }: { close: () => void }) {
     gcTime: 0,
   });
   const found = review.data;
-  const stalled = !!change.error && String(change.error).includes("--discard");
+  const stalled = handoverProblem(change.error);
   const error = stalled ? null : (change.error ?? review.error);
-  const remove = () =>
+  const step = useStep("", change.isPending);
+  const remove = (discard: boolean) =>
     change.mutate(async () => {
-      const choices =
-        here && others
-          ? await control.removeComputer(here.peerId, null, stalled)
-          : await control.deletePeer(found!.fingerprint);
+      const choices = await control.deletePeer(found!.fingerprint, discard);
       autoOpen.set(false);
       return choices;
     });
+  if (change.isPending) {
+    return (
+      <>
+        <p role="status">{handoverProgress(step)}</p>
+        {step?.step !== "resetting" && (
+          <Button variant="outline" onClick={() => void control.cancelRemoval(found!.fingerprint)}>
+            Cancel
+          </Button>
+        )}
+      </>
+    );
+  }
   return (
     <>
       {review.isFetching ? (
         <p role="status">Looking…</p>
       ) : !found ? (
         !error && <p>There’s nothing to delete.</p>
-      ) : stalled ? (
-        <p>
-          Your other computers couldn’t copy every page, so nothing was removed. If you remove it anyway, the pages only
-          this computer has are deleted.
-        </p>
-      ) : others ? (
-        <p>OWC is reset here, as if it was just installed. Your other computers keep all the pages.</p>
       ) : (
-        <p>
-          {found.archiveBytes > 0
-            ? `All your pages (${amount("disk_bytes", found.archiveBytes)}), crawls and views are deleted.`
-            : "Your crawls and views are deleted. There are no saved pages."}{" "}
-          You can’t undo this.
-        </p>
+        <>
+          <p className="wrap-anywhere select-text">
+            {stalled ?? "OWC hands the pages to other computers in the network before deleting this peer. It starts the peer if it’s stopped."}
+          </p>
+          {!others && <p>If this is the only computer in your fleet, you also lose your crawls and saved views.</p>}
+        </>
       )}
       {error && (
         <p role="alert" className="text-destructive-foreground select-text">
@@ -318,13 +320,14 @@ export function DeletePeer({ close }: { close: () => void }) {
         </p>
       )}
       <div className="flex justify-end gap-2">
-        <Button variant="outline" disabled={change.isPending} onClick={close}>
-          Cancel
-        </Button>
+        <Button variant="outline" onClick={close}>Cancel</Button>
         {found && !review.isFetching && (
-          <Button variant="destructive" disabled={change.isPending} onClick={remove}>
-            {change.isPending ? "Removing…" : stalled ? "Remove anyway" : others ? "Remove" : "Delete everything"}
-          </Button>
+          <>
+            {stalled && <Button variant="outline" onClick={() => remove(false)}>Wait</Button>}
+            <Button variant="destructive" onClick={() => remove(!!stalled)}>
+              {stalled ? "Delete anyway" : others ? "Remove" : "Delete peer"}
+            </Button>
+          </>
         )}
       </div>
     </>
