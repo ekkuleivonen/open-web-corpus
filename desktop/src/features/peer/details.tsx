@@ -1,15 +1,6 @@
 import type { ReactNode } from "react";
-import { InspectorSection } from "@/components/layout/screen";
 import { Timestamp } from "@/components/timestamp";
 import type { PeerDetails } from "@/lib/control";
-
-export function RecentLogs({ logs }: { logs: PeerDetails["logs"] }) {
-  return (
-    <InspectorSection title="Recent logs · newest first">
-      <LogEntries logs={logs} />
-    </InspectorSection>
-  );
-}
 
 export function LogEntries({ logs }: { logs: PeerDetails["logs"] }) {
   if (logs == null) return <p>Could not read logs.</p>;

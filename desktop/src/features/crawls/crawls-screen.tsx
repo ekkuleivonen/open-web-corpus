@@ -105,7 +105,7 @@ function Crawls({ peer, scope }: { peer: PeerStatus; scope: Scope }) {
       }
       inspector={crawl &&
         <Inspector open={open}>
-          <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} stale={list.isError} />
+          <CrawlDetails key={crawl.id} crawl={crawl} scope={scope} peer={peer} now={now} />
         </Inspector>
       }
     >
