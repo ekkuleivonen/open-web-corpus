@@ -9,6 +9,15 @@ use iroh::{Endpoint, endpoint::presets};
 use owc_keys::FleetSecret;
 use tokio::time::timeout;
 
+impl From<u64> for ReportTime {
+    fn from(seconds: u64) -> Self {
+        Self {
+            seconds,
+            confirmed: true,
+        }
+    }
+}
+
 impl Replication {
     pub(in crate::replication) fn note_other_version(&self, peer: &Replication) {
         let id = peer.endpoint.id();
@@ -33,7 +42,7 @@ impl Replication {
 
     pub(in crate::replication) fn post_with_storage(&self, disk_bytes: Option<u64>) {
         self.publish(
-            now(),
+            self.report_time(),
             Contribution {
                 cpu_millicores: Some(1000),
                 memory_bytes: Some(2 << 30),
@@ -1190,7 +1199,30 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
 }
 
 #[tokio::test]
-async fn an_unchecked_clock_cannot_expire_or_overwrite_the_saved_board() -> Result<()> {
+async fn confirming_the_clock_does_not_make_an_earlier_reading_safe_for_expiry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let peer = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &peer.replication;
+    let key = SecretKey::generate();
+    let fleet = FleetSecret::load(dir.path())?;
+    let report = make(&key, &fleet, now(), Contribution::default());
+    service.fleets.admit(key.public(), report.author)?;
+    service.peer_reports.lock().unwrap().accept(report);
+    service.peer_reports.lock().unwrap().time = Some(now() + FRESH);
+    let early = service.report_time();
+    service.peer_reports.lock().unwrap().time = None;
+    service.clock.lock().unwrap().checked(0);
+    assert!(
+        service
+            .current_reports(early)
+            .latest
+            .contains_key(&key.public())
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_clock_keeps_others_on_the_saved_board_while_posting() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let first = peer(dir.path(), Network::new(None).unwrap()).await;
     let invite = first.invite();
@@ -1201,12 +1233,13 @@ async fn an_unchecked_clock_cannot_expire_or_overwrite_the_saved_board() -> Resu
     first.shutdown().await;
     let path = dir.path().join(BOARD);
     disk::save(&path, &[saved])?;
-    let bytes = std::fs::read(&path)?;
     let second = unchecked_peer(dir.path(), Network::join(&invite).unwrap().network).await;
     assert_eq!(second.replication.board_peers(), 1);
     second.replication.post_for_test();
     second.replication.save_board(true);
-    assert_eq!(std::fs::read(&path)?, bytes);
+    let reports: Vec<Signed> = disk::read(&path)?;
+    assert_eq!(reports.len(), 2);
+    assert!(reports.iter().any(|r| r.author.peer == key.public()));
     second.replication.clock.lock().unwrap().checked(0);
     second.replication.expire_reports();
     assert_eq!(second.replication.board_peers(), 1);
@@ -1260,6 +1293,20 @@ async fn a_saved_board_is_checked_again_and_a_damaged_file_is_set_aside() -> Res
             .starts_with(b"board.damaged-")
             && std::fs::read(entry.path()).unwrap() == b"[{"
     }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unchecked_clock_cannot_push_the_saved_counter_into_the_future() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let peer = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let path = dir.path().join(COUNTER);
+    disk::save(&path, &123_u64)?;
+    peer.replication.post_for_test();
+    assert_eq!(disk::read::<u64>(&path)?, 124);
+    peer.replication.clock.lock().unwrap().checked(0);
+    peer.replication.post_for_test();
+    assert!(disk::read::<u64>(&path)? >= now().saturating_sub(1) * 1_000_000);
     Ok(())
 }
 
@@ -1687,7 +1734,7 @@ async fn newer_fleet_version_only_follows_active_peers_in_own_fleet() -> Result<
     let service = &local.replication;
     let own_fleet = FleetSecret::load(dir.path())?;
     let other_fleet = FleetSecret::generate(own_fleet.network_id);
-    let now = service.report_time();
+    let now = service.report_time().seconds;
 
     let post = |key: &SecretKey, fleet: &FleetSecret, version: &str, counter: u64| -> Result<()> {
         let id = key.public();

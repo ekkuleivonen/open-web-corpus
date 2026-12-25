@@ -123,24 +123,12 @@ impl fmt::Debug for Replication {
 
 impl Replication {
     pub(crate) fn archive_now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH + self.report_now()
+        std::time::SystemTime::UNIX_EPOCH + self.report_now().0
     }
 
     pub(crate) fn browser_check(&self) -> owc_control::BrowserCheck {
         drop(self.read_clock());
         self.browser.borrow().clone()
-    }
-
-    pub(crate) async fn first_report_time(&self) {
-        let resuming = self.own_report_renders_pages().is_some();
-        let _ = self
-            .browser
-            .subscribe()
-            .wait_for(|check| {
-                check.page.is_some()
-                    || (!resuming && check.checked_at.is_some() && check.clock_problem.is_none())
-            })
-            .await;
     }
 
     pub(crate) async fn first_browser_check(&self) {
@@ -149,13 +137,10 @@ impl Replication {
             .subscribe()
             .wait_for(|check| check.checked_at.is_some())
             .await;
-        while !self.fleets.removed(self.endpoint.id()) {
-            let check = self.browser_check();
-            match self.own_report_renders_pages() {
-                Some(renders) if renders == check.complete() || check.page.is_none() => break,
-                None if check.page.is_none() && check.clock_problem.is_some() => break,
-                _ => {}
-            }
+        while self.renders_pages()
+            && !self.own_report_renders_pages()
+            && !self.fleets.removed(self.endpoint.id())
+        {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }

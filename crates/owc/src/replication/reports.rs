@@ -273,6 +273,12 @@ pub(super) struct Reports {
     time: Option<u64>,
 }
 
+#[derive(Clone, Copy)]
+struct ReportTime {
+    seconds: u64,
+    confirmed: bool,
+}
+
 struct Clearing {
     counter: u64,
     at: u64,
@@ -344,12 +350,12 @@ impl Replication {
         u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
     }
 
-    fn report_time(&self) -> u64 {
+    fn report_time(&self) -> ReportTime {
+        let (time, confirmed) = self.report_now();
+        let seconds = time.as_secs();
         #[cfg(test)]
-        if let Some(at) = self.peer_reports.lock().unwrap().time {
-            return at;
-        }
-        self.report_now().as_secs()
+        let seconds = self.peer_reports.lock().unwrap().time.unwrap_or(seconds);
+        ReportTime { seconds, confirmed }
     }
 
     pub(super) fn load_board(&self) {
@@ -392,9 +398,6 @@ impl Replication {
     }
 
     pub(crate) fn save_board(&self, stopping: bool) {
-        if !self.time_confirmed() {
-            return;
-        }
         let board = {
             let mut reports = self.current_reports(self.report_time());
             if !std::mem::take(&mut reports.save_due) && !stopping {
@@ -408,18 +411,17 @@ impl Replication {
         }
     }
 
-    fn retain_reports(&self, reports: &mut Reports, at: u64) {
-        let confirmed = self.time_confirmed();
+    fn retain_reports(&self, reports: &mut Reports, time: ReportTime) {
         reports.latest.retain(|_, report| {
-            (!confirmed || report.fresh(at, self.stay_up()))
+            (!time.confirmed || report.fresh(time.seconds, self.stay_up()))
                 && self.fleets.accepts_report(&report.author)
         });
     }
 
-    fn current_reports(&self, at: u64) -> MutexGuard<'_, Reports> {
+    fn current_reports(&self, time: impl Into<ReportTime>) -> MutexGuard<'_, Reports> {
         let mut reports = self.peer_reports.lock().unwrap();
         let count = reports.latest.len();
-        self.retain_reports(&mut reports, at);
+        self.retain_reports(&mut reports, time.into());
         if count != reports.latest.len() {
             reports.save_due = true;
             self.refresh_holders(&reports);
@@ -522,13 +524,13 @@ impl Replication {
         }
     }
 
-    pub(crate) fn own_report_renders_pages(&self) -> Option<bool> {
+    pub(crate) fn own_report_renders_pages(&self) -> bool {
         self.peer_reports
             .lock()
             .unwrap()
             .latest
             .get(&self.endpoint.id())
-            .map(Signed::renders_pages)
+            .is_some_and(Signed::renders_pages)
     }
 
     pub(crate) fn newer_fleet_version(&self, current: &str) -> Option<String> {
@@ -575,7 +577,12 @@ impl Replication {
         let path = self.dir.join(COUNTER);
         let saved: u64 = disk::read(&path)?;
         let previous = reports.counter.max(saved);
-        let floor = self.report_now().as_micros().try_into()?;
+        let (time, confirmed) = self.report_now();
+        let floor = if confirmed {
+            time.as_micros().try_into()?
+        } else {
+            0
+        };
         let counter = previous
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("peer report counter exhausted"))?
@@ -584,18 +591,24 @@ impl Replication {
         Ok(counter)
     }
 
-    fn publish(&self, at: u64, contribution: Contribution, usage: Usage) {
-        self.publish_report(at, contribution, usage, Post::Renewal);
+    fn publish(&self, at: impl Into<ReportTime>, contribution: Contribution, usage: Usage) {
+        self.publish_report(at.into(), contribution, usage, Post::Renewal);
     }
 
-    fn publish_report(&self, at: u64, mut contribution: Contribution, usage: Usage, post: Post) {
+    fn publish_report(
+        &self,
+        at: ReportTime,
+        mut contribution: Contribution,
+        usage: Usage,
+        post: Post,
+    ) {
         if self.settings.read().is_err() {
             return;
         }
         contribution.inbound_bytes_per_second = None;
         contribution.outbound_bytes_per_second = None;
         let mut reports = self.current_reports(at);
-        self.post(&mut reports, at, contribution, usage, post);
+        self.post(&mut reports, at.seconds, contribution, usage, post);
     }
 
     pub(super) fn renewal_number(&self, id: EndpointId) -> Option<u64> {
@@ -609,9 +622,6 @@ impl Replication {
 
     pub(super) fn no_answer(&self, id: EndpointId, counter: Option<u64>) {
         let Some(counter) = counter else { return };
-        if !self.time_confirmed() && self.browser.borrow().page.is_none() {
-            return;
-        }
         let at = self.report_time();
         let mut reports = self.current_reports(at);
         let own = self.endpoint.id();
@@ -634,7 +644,7 @@ impl Replication {
         };
         self.post(
             &mut reports,
-            at,
+            at.seconds,
             contribution,
             usage,
             Post::NoAnswer(no_answer_note(id, counter)),
@@ -744,7 +754,7 @@ impl Replication {
                     && reports
                         .latest
                         .get(&id)
-                        .is_none_or(|r| !r.fresh(at, 2 * self.report_period() + 1))
+                        .is_none_or(|r| !r.fresh(at.seconds, 2 * self.report_period() + 1))
             })
             .map(|(id, ..)| id)
             .sample(&mut rand::rng(), OVERDUE_ASKED)
@@ -801,8 +811,10 @@ impl Replication {
         peer: EndpointId,
         batch: Vec<Signed>,
         more: bool,
-        at: u64,
+        time: impl Into<ReportTime>,
     ) -> Result<Pull> {
+        let time = time.into();
+        let at = time.seconds;
         ensure!(batch.len() <= BATCH && self.report_neighbour(peer));
         let network = self.fleets.own.binding.network_id;
         let mut verified = Vec::new();
@@ -827,7 +839,7 @@ impl Replication {
             }
         }
         ensure!(self.report_neighbour(peer));
-        let mut reports = self.current_reports(at);
+        let mut reports = self.current_reports(time);
         let (progress, upgraded) = self.merge_reports(&mut reports, verified);
         if progress {
             self.refresh_holders(&reports);
@@ -934,7 +946,7 @@ impl Replication {
         if let Some(remote) = remote {
             reports.board_digest_only.remove(&peer);
             if remote == digest {
-                reports.last_match = Some((peer, at, digest));
+                reports.last_match = Some((peer, at.seconds, digest));
                 self.board_matched.notify_one();
             } else {
                 reports.repair_from.insert(peer, remote);
@@ -958,7 +970,7 @@ impl Replication {
             {
                 let mut reports = self.current_reports(at);
                 if reports.digest() == remote {
-                    reports.last_match = Some((peer, at, remote));
+                    reports.last_match = Some((peer, at.seconds, remote));
                     self.board_matched.notify_one();
                     return Ok(Pull {
                         more: false,
@@ -1179,9 +1191,9 @@ impl Discovery {
         let period = replication.report_period();
         let mut totals = usage::Totals::default();
         let mut sample = 0;
-        let mut clock = (replication.report_time(), Instant::now());
+        let mut clock = (replication.report_time().seconds, Instant::now());
         loop {
-            let at = replication.report_time();
+            let at = replication.report_time().seconds;
             let wake = at.abs_diff(clock.0 + clock.1.elapsed().as_secs()) > 5
                 || at.saturating_sub(clock.0) > 120;
             clock = (at, Instant::now());

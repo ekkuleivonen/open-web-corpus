@@ -139,12 +139,9 @@ impl Replication {
         Ok(clock.wall.as_nanos().try_into()?)
     }
 
-    pub(crate) fn report_now(&self) -> Duration {
-        self.read_clock().reports
-    }
-
-    pub(crate) fn time_confirmed(&self) -> bool {
-        self.clock.lock().unwrap().confirmed.is_some()
+    pub(crate) fn report_now(&self) -> (Duration, bool) {
+        let clock = self.read_clock();
+        (clock.reports, clock.confirmed.is_some())
     }
 
     fn finish_check(&self, generation: u64, mut check: BrowserCheck, retry: bool) {
@@ -179,7 +176,7 @@ impl Replication {
         if confirmed {
             self.expire_reports();
         }
-        if old.complete() != complete || old.clock_problem.is_some() {
+        if confirmed || old.complete() != complete || old.clock_problem.is_some() {
             self.revise_report();
         }
     }
@@ -353,10 +350,10 @@ mod tests {
             },
             false,
         );
-        let before = peer.report_now();
+        let before = peer.report_now().0;
         peer.finish_check(0, rendered.clone(), true);
         assert!(!peer.renders_pages());
-        assert!(peer.report_now().abs_diff(before) < Duration::from_secs(5));
+        assert!(peer.report_now().0.abs_diff(before) < Duration::from_secs(5));
         peer.clock.lock().unwrap().wall += Duration::from_secs(93600);
         let generation = peer.read_clock().generation;
         peer.finish_check(generation, rendered.clone(), false);

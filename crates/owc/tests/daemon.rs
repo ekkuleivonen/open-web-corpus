@@ -1038,6 +1038,35 @@ async fn cli_lists_local_crawls_after_restart() {
 }
 
 #[tokio::test]
+async fn a_peer_posts_and_answers_board_requests_while_the_check_page_is_silent() {
+    let server = TestServer::start().await;
+    let dir = short_dir();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut options = checked();
+    options.browsers.as_mut().unwrap().pages =
+        vec![format!("http://{}/", listener.local_addr().unwrap())];
+    let daemon = tokio::spawn(serve_with_options(
+        dir.path().to_path_buf(),
+        server.fetcher(),
+        options,
+        std::future::pending(),
+    ));
+    wait::peer_answers(dir.path(), &daemon).await;
+    let client = Client::connect(dir.path()).await.unwrap();
+    let (view, browser) = client.reports_with_browser().await.unwrap();
+    assert!(browser.unwrap().checked_at.is_none());
+    assert_eq!(view.reports.len(), 1);
+    assert!(!view.reports[0].renders_pages);
+    Client::connect(dir.path())
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_until_it_does() {
     let server = TestServer::start().await;
     let dir = short_dir();

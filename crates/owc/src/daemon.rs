@@ -300,10 +300,7 @@ where
 
     let exchange = discovery.exchange(&data);
     let mut replicate = Box::pin(discovery.replicate());
-    let mut reporting = Box::pin(async {
-        discovery.replication.first_report_time().await;
-        discovery.reporting().await
-    });
+    let mut reporting = Box::pin(discovery.reporting());
     let mut sealing = Box::pin(seal_when_due(
         Arc::clone(&crawl_store),
         due.clone(),
@@ -558,7 +555,6 @@ async fn seal_when_due(
     mut due: watch::Receiver<Option<SystemTime>>,
     peer: &crate::replication::Replication,
 ) -> std::io::Error {
-    peer.first_report_time().await;
     let mut checked = None;
     loop {
         let next = *due.borrow_and_update();
@@ -787,14 +783,13 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         checked = true;
     };
-    let reports = request.command == owc_control::protocol::COMMAND_REPORTS;
-    if reports || matches!(request.command, COMMAND_SQL | COMMAND_CRAWL | COMMAND_QUERY) {
+    if matches!(request.command, COMMAND_SQL | COMMAND_CRAWL | COMMAND_QUERY) {
         let _ = timeout(
             FIRST_BROWSER_CHECK,
             discovery.replication.first_browser_check(),
         )
         .await;
-        if !reports && !discovery.replication.renders_pages() {
+        if !discovery.replication.renders_pages() {
             let refusal = discovery.replication.browser_check().refusal();
             let _ = write_bounded(
                 &mut stream,
