@@ -37,6 +37,13 @@ pub(crate) async fn examine(
                 next: crate::replication::health::KEEP.into(),
             });
         }
+        for detail in files.damaged_lists() {
+            problems.push(Problem {
+                what: "damaged list".into(),
+                detail,
+                next: crate::replication::health::KEEP.into(),
+            });
+        }
         if let Err(error) = checkpoints {
             problems.push(damaged(&dir.join("dispatch"), error));
         }

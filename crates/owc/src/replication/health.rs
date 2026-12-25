@@ -20,6 +20,13 @@ impl Replication {
         &self.dir
     }
 
+    pub(crate) fn damaged_lists(&self) -> impl Iterator<Item = String> {
+        disk::damaged_lists(&self.dir)
+            .into_iter()
+            .flatten()
+            .map(|(file, detail)| format!("{detail} {}", file.display()))
+    }
+
     pub(crate) fn check_segment_files(&self, problems: &mut Vec<Problem>) {
         let _writes = self.segment_writes.lock().unwrap();
         let dir = self.dir.join("pieces");

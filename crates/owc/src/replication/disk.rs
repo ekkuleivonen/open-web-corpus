@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
 use tempfile::NamedTempFile;
 
@@ -75,6 +75,48 @@ pub(super) fn read<T: Default + DeserializeOwned>(path: &Path) -> Result<T> {
     }
 }
 
+pub(super) fn read_list<T: Default>(
+    path: &Path,
+    decode: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<(T, u64)> {
+    let Some(meta) = existing(path.symlink_metadata())? else {
+        return Ok((T::default(), 0));
+    };
+    ensure!(meta.is_file(), "{} is not a regular file", path.display());
+    let list = if meta.len() <= super::protocol::MAX_METADATA as u64 {
+        decode(&fs::read(path)?)
+    } else {
+        Err(anyhow::anyhow!("the list is too large"))
+    };
+    match list {
+        Ok(entries) => Ok((entries, meta.len())),
+        Err(error) => {
+            let kept = path.with_extension(format!("damaged-{}", rand::random::<u128>()));
+            fs::rename(path, &kept)
+                .with_context(|| format!("cannot set aside {}", path.display()))?;
+            File::open(path.parent().unwrap())?.sync_all()?;
+            tracing::warn!(%error, file = %kept.display(), "set aside a damaged list");
+            Ok((T::default(), 0))
+        }
+    }
+}
+
+pub(super) fn damaged_lists(
+    dir: &Path,
+) -> io::Result<impl Iterator<Item = (PathBuf, &'static str)>> {
+    Ok(fs::read_dir(dir)?.flatten().filter_map(|entry| {
+        let name = entry.file_name();
+        let (list, suffix) = name.to_str()?.split_once(".damaged-")?;
+        suffix.parse::<u128>().ok()?;
+        let detail = match list {
+            "fleet-views" => "The saved views are in the file set aside at",
+            "crawls" => "The crawl list was set aside at",
+            _ => return None,
+        };
+        Some((entry.path(), detail))
+    }))
+}
+
 pub(super) fn make_dir(dir: &Path) -> io::Result<()> {
     if !dir.is_dir() {
         let parent = dir
@@ -141,6 +183,9 @@ pub(super) fn inventory(dir: &Path) -> Result<BTreeSet<SealedChunk>> {
 
 pub(super) fn stored(dir: &Path) -> Result<u64> {
     let mut total = 0;
+    for (file, _) in damaged_lists(dir)? {
+        total += file.symlink_metadata()?.len();
+    }
     let archive = dir.join("archive");
     if archive.try_exists()? {
         for file in fs::read_dir(archive)? {

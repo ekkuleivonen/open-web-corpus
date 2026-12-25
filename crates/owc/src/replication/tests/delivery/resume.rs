@@ -56,6 +56,15 @@ async fn once(server: &TestServer) {
 
 #[tokio::test]
 async fn alone_after_restart() -> Result<()> {
+    resume_alone(false).await
+}
+
+#[tokio::test]
+async fn a_damaged_crawl_list_does_not_stop_or_repeat_a_saved_crawl() -> Result<()> {
+    resume_alone(true).await
+}
+
+async fn resume_alone(damaged: bool) -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.protection.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
@@ -83,10 +92,34 @@ async fn alone_after_restart() -> Result<()> {
         }
         name
     };
+    if damaged {
+        fs::write(a.dir.path().join("crawls.json"), b"[")?;
+    }
     let a = with_board(a, &board, &net, &lookup).await?;
     let (_store, _rows) = enable(&a, &server)?;
     let check = async {
         wait(&a, SITE, &name, 2, true).await?;
+        if damaged {
+            assert!(a.service.list_crawls().await?.is_empty());
+            let kept = fs::read_dir(a.dir.path())?
+                .flatten()
+                .find(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("crawls.damaged-")
+                })
+                .unwrap()
+                .path();
+            assert_eq!(fs::read(&kept)?, b"[");
+            assert!(
+                a.doctor()
+                    .await?
+                    .problems
+                    .iter()
+                    .any(|p| p.detail.contains(kept.to_str().unwrap()))
+            );
+            return Ok(());
+        }
         let key = format!("{SITE}/{name}");
         while a.service.crawl_status(&key).await?.ready_captures != 2 {
             tokio::task::yield_now().await;

@@ -20,7 +20,6 @@ use owc_store::SavedCrawl;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    fs,
     path::Path,
     sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
@@ -185,31 +184,27 @@ pub(super) struct Crawls {
 
 impl Crawls {
     pub(super) fn open(dir: &Path) -> Result<(Arc<Self>, u64)> {
-        let file = dir.join(FILE);
-        let size = if file.try_exists()? {
-            fs::metadata(&file)?.len()
-        } else {
-            0
-        };
-        ensure!(size <= MAX_METADATA as u64, "crawl list is too large");
-        let saved: Vec<Summary> = disk::read(&file)?;
-        let mut entries = BTreeMap::new();
-        for mut summary in saved {
-            summary.ready_last_known |= summary.ready != summary.tally.captured;
-            let key = format!("{}/{}", summary.crawl.site()?, summary.crawl.name);
-            entries.insert(
-                key,
-                Entry {
-                    checking: None,
-                    checked: None,
-                    waiting: None,
-                    streaming: false,
-                    captures: Captures::new(),
-                    last_known: summary.ended.is_none(),
-                    summary,
-                },
-            );
-        }
+        let (entries, size) = disk::read_list(&dir.join(FILE), |bytes| {
+            let saved: Vec<Summary> = serde_json::from_slice(bytes)?;
+            let mut entries = BTreeMap::new();
+            for mut summary in saved {
+                summary.ready_last_known |= summary.ready != summary.tally.captured;
+                let key = format!("{}/{}", summary.crawl.site()?, summary.crawl.name);
+                entries.insert(
+                    key,
+                    Entry {
+                        checking: None,
+                        checked: None,
+                        waiting: None,
+                        streaming: false,
+                        captures: Captures::new(),
+                        last_known: summary.ended.is_none(),
+                        summary,
+                    },
+                );
+            }
+            Ok(entries)
+        })?;
         Ok((
             Arc::new(Self {
                 entries: Mutex::new(entries),
