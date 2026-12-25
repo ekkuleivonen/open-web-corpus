@@ -347,6 +347,11 @@ pub async fn finish_setup(
 }
 
 #[tauri::command]
+pub fn suggested_network_name() -> Option<String> {
+    owc_control::suggested_network_name()
+}
+
+#[tauri::command]
 pub async fn network_invitation(
     state: State<'_, Connections>,
     generation: u64,

@@ -183,6 +183,7 @@ export const control = {
   reviewDelete: () => workspace<DeleteReview | null>("review_delete"),
   deletePeer: (fingerprint: string, discard: boolean) => choices("delete_peer", { fingerprint, discard, generation }),
   cancelRemoval: (id: string) => emit(`cancel-removal-${id}`),
+  suggestedNetworkName: () => invoke<string | null>("suggested_network_name"),
   networkInvitation: () => workspace<string>("network_invitation"),
   savedConnections: () => choices("saved_connections"),
   selectConnection: (target: Target) => choices("select_connection", { target, generation }),

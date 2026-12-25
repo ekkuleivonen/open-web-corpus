@@ -691,6 +691,7 @@ pub fn run() {
             connection::local::quick_start,
             connection::local::review_delete,
             connection::local::delete_peer,
+            connection::local::suggested_network_name,
             connection::local::network_invitation,
             sql,
             cancel_sql,
