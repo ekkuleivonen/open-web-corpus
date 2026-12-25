@@ -74,6 +74,11 @@ impl Keep {
     }
 }
 
+pub(in crate::replication) fn tables_built(dir: &Path, site: &str) -> bool {
+    ReadView::open(dir, Segment::from_key(site), None)
+        .is_ok_and(|(view, _)| view.ready == view.committed)
+}
+
 fn read_chunks(s: &owc_store::Store, site: &str) -> io::Result<(u32, Vec<ArchiveChunk>)> {
     Ok((s.compacted_count(site)?, s.known_inputs(site)?))
 }
@@ -200,8 +205,7 @@ impl Replication {
                                     || hashes.iter().all(|hash| known.contains(hash.as_bytes()))
                             })
                     })
-                    && ReadView::open(&dir, Segment::from_key(site), None)
-                        .is_ok_and(|(view, _)| view.ready == view.committed)
+                    && tables_built(&dir, site)
             });
             sites.into_iter().map(|(site, ..)| site).collect()
         })

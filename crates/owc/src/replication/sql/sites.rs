@@ -1,7 +1,7 @@
 use super::*;
 use crate::replication::{
     Request,
-    keep::{LISTED, View},
+    keep::{LISTED, View, tables_built},
     protocol::blocking,
     reports,
 };
@@ -198,7 +198,7 @@ impl Replication {
         let mut partial = Vec::new();
         sites.retain(|site| {
             let sure = if self.keep.indexers(site).contains(&own) {
-                Some(!moving || !self.keep.received(site))
+                Some(!moving || !self.keep.received(site) && tables_built(&self.dir, site))
             } else {
                 self.keeps_tables(site)
             };

@@ -12,7 +12,7 @@ use super::{
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
-pub(super) use displaced::{LISTED, Listed};
+pub(super) use displaced::{LISTED, Listed, tables_built};
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use iroh::{
     EndpointId,

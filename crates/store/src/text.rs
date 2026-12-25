@@ -369,12 +369,17 @@ impl Builder {
             }
             let start = batch.rows.len();
             let bytes = batch.bytes;
-            let resumed = cursor.is_some();
             let mut read = || -> io::Result<Option<Cursor>> {
                 let mut records = Records::open(segment, chunk, Bodies::All)?;
                 if let Some(done) = done {
                     let reached = match cursor.take() {
-                        Some((id, cursor)) if id == first && cursor.next == through + 1 => cursor,
+                        Some((id, cursor))
+                            if id == first
+                                && cursor.next == through + 1
+                                && cursor.file == records.cursor.file =>
+                        {
+                            cursor
+                        }
                         _ => skip(segment, chunk, through, stop)?,
                     };
                     if reached.hash.clone().finalize().as_slice() != done.id {
@@ -394,11 +399,7 @@ impl Builder {
                 }
                 Ok(Some(records.cursor))
             };
-            let read = match read() {
-                Err(_) if resumed && !stop.load(Ordering::Relaxed) => Ok(None),
-                read => read,
-            };
-            let reached = match read {
+            let reached = match read() {
                 Ok(Some(reached)) => reached,
                 Ok(None) => {
                     batch.rows.truncate(first_row);

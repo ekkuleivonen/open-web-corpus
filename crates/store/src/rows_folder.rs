@@ -905,6 +905,7 @@ impl Builder {
         if let Some((start, cursor)) = self.cursors.remove(segment)
             && start == first
             && cursor.next == through + 1
+            && cursor.file == records.cursor.file
         {
             records.resume(&cursor)?;
         }
