@@ -159,10 +159,14 @@ impl Replication {
         }
         tokio::time::sleep(SETTLING).await;
         loop {
-            if let Err(error) = self.test_disk().await {
-                tracing::warn!(error = format!("{error:#}"), "cannot test the disk");
-            }
-            tokio::time::sleep(HOUR).await;
+            let wait = match self.test_disk().await {
+                Ok(()) => HOUR,
+                Err(error) => {
+                    tracing::warn!(error = format!("{error:#}"), "cannot test the disk");
+                    DAY
+                }
+            };
+            tokio::time::sleep(wait).await;
         }
     }
 
@@ -178,13 +182,11 @@ impl Replication {
             return Ok(());
         }
         let mean = measure(files).await;
-        let level = {
-            let mut level = self.disk_level.lock().unwrap();
-            level.add(file_system, day, mean.as_ref().ok().copied());
-            *level
-        };
+        let mut level = *self.disk_level.lock().unwrap();
+        level.add(file_system, day, mean.as_ref().ok().copied());
         let path = self.dir.join(FILE);
         spawn_blocking(move || disk::save(&path, &level)).await??;
+        *self.disk_level.lock().unwrap() = level;
         tracing::info!(mean = ?mean?, slow = level.slow, "tested the disk");
         Ok(())
     }
@@ -290,5 +292,32 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         }
         assert!(files.mean_read().is_err());
+    }
+
+    fn aged(path: &Path, bytes: u64, days: u32) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = File::create(path).unwrap();
+        file.set_len(bytes).unwrap();
+        file.set_modified(SystemTime::now() - days * DAY).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_level_that_cannot_be_saved_is_not_used_and_the_test_stays_due() {
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let network = crate::network::Network::new(None).unwrap();
+        let builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal);
+        let peer = crate::discovery::Discovery::with_builder(dir.path(), network, builder)
+            .await
+            .unwrap();
+        let peer = &peer.replication;
+        aged(&dir.path().join("parts/-a.test/a"), 1 << 30, 2);
+        let saved = dir.path().join(FILE);
+        std::fs::create_dir_all(saved.join("in the way")).unwrap();
+        assert!(peer.test_disk().await.is_err());
+        assert_eq!(peer.disk_level.lock().unwrap().tested, None);
+        std::fs::remove_dir_all(&saved).unwrap();
+        peer.test_disk().await.unwrap();
+        assert_eq!(peer.disk_level.lock().unwrap().slow, Some(false));
+        assert_eq!(DiskLevel::open(dir.path()).slow, Some(false));
     }
 }

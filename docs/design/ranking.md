@@ -100,7 +100,7 @@ These are candidates for the peer report, not a proposal to collect everything.
 - **One is due** if the peer has never tested, if the file system under the folder has changed, or after 30 days. The peer looks a minute after it starts, so it holds up nothing, and then every hour.
 - **There are two borders.** A disk is slow from 3 ms, and a slow one is fast again only under 1.5 ms. With a single border a disk close to it would change its level again and again.
 - **The level changes only when tests on three different days agree.** If one gives another level, the next follows on the next day. A test that agrees with the present level ends that. A level from another file system doesn’t count, so there the first test decides.
-- **A failed test changes nothing** and goes into the log. A peer without a level says nothing about its disk and counts as fast.
+- **A failed test changes nothing** and goes into the log. A result counts only once it is saved. If it can’t be saved, the peer tests again the next day. A peer without a level says nothing about its disk and counts as fast.
 
 `disk-level.json` holds the level, the day of the last test, how many tests in a row gave the other level, and the number the system gives the file system.
 
