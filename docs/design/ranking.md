@@ -416,9 +416,11 @@ Section 12 considers adding indexers for a busy site.
 
 **Revised 25 December 2026.** Only the peer that started a crawl lists it. That peer counts the captures the dispatcher reports over the existing stream, including redirects and failed attempts on every site reached. The dispatcher also reports why collection is waiting. It keeps collecting if the reader falls behind or disconnects.
 
-The starting peer saves the counts with the request. After a restart or a lost stream it asks for the checkpoint and end note from the first dispatcher in the ranking, then the next if necessary. If none can confirm the progress, it marks both counts **last known**.
+The starting peer saves the counts with the request. After a restart or a lost stream, the next request for status or the list asks the site’s dispatchers in ranking order. An end note settles the count even if takeover from an earlier checkpoint reduced it. Only a dispatcher collecting now can confirm unfinished progress. If none can, the starting peer uses the newest available checkpoint, keeps any later count it saw on the stream and marks both counts **last known**. Reading the checkpoint verifies its signature in memory without reserving storage.
 
-For each segment the starting peer asks the first indexer in the ranking how many of those capture IDs are ready to query. If it cannot answer, the peer tries the next. If any segment has no answer, the peer keeps the previous total and marks it **last known**. Checks continue until collection has ended and all the captures are ready.
+For each segment the starting peer asks the first indexer in the ranking how many of those capture IDs are ready to query. If it cannot answer, the peer tries the next. If any segment has no answer, the peer keeps the previous total and marks it **last known**. The indexer reads the capture ID column of the published tables.
+
+Only a request for status or the list starts a check. Concurrent readers share it, and the answer is reused for two seconds. A reader still waiting after half a second sees unconfirmed counts marked **last known** while the check continues. An open Crawls screen, an Agent screen showing the crawl and an Agent waiting to resume ask every few seconds. Once collection has ended and every capture is ready, the saved answer is final.
 
 ### Still to decide
 
