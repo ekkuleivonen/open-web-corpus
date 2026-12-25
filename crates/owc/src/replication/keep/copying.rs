@@ -12,6 +12,7 @@ pub(super) struct Copying {
     index: Option<Instant>,
     transfers: Arc<()>,
     tables: BTreeSet<String>,
+    received: BTreeSet<String>,
     restarted: bool,
 }
 
@@ -32,16 +33,22 @@ impl Copying {
 impl Keep {
     pub(in crate::replication) fn resume_copying(&self, dir: &Path) {
         let [archive, index] = disk::read(&dir.join(FILE)).unwrap_or([true, true]);
-        let mut copying = self.copying.lock().unwrap();
-        copying.archive = archive.then(Instant::now);
-        copying.index = index.then(Instant::now);
-        copying.restarted = index;
-        drop(copying);
+        *self.copying.lock().unwrap() = Copying {
+            archive: archive.then(Instant::now),
+            index: index.then(Instant::now),
+            restarted: index,
+            ..Default::default()
+        };
         self.resume_displaced(dir);
     }
 
-    pub(in crate::replication) fn still_copying(&self, site: &str) -> bool {
-        self.copying.lock().unwrap().tables.contains(site)
+    #[cfg(test)]
+    pub(in crate::replication) fn transferring(&self) -> bool {
+        Arc::strong_count(&self.copying.lock().unwrap().transfers) > 1
+    }
+
+    pub(in crate::replication) fn received(&self, site: &str) -> bool {
+        self.copying.lock().unwrap().received.contains(site)
     }
 
     pub(in crate::replication) fn copying(&self) -> [bool; 2] {
@@ -81,6 +88,7 @@ impl Replication {
         if index {
             copying.index = Some(Instant::now());
             copying.tables.insert(site.into());
+            copying.received.insert(site.into());
         }
         copying.save(&self.dir, previous);
         Some(copying.transfers.clone())
@@ -91,6 +99,12 @@ impl Replication {
             let mut copying = self.keep.copying.lock().unwrap();
             if copying.jobs() == [false, false] {
                 return;
+            }
+            if copying.restarted {
+                let segments = writer.with_store(|s| s.segments());
+                copying
+                    .received
+                    .extend(segments.into_iter().map(|s| s.site));
             }
             if Arc::strong_count(&copying.transfers) > 1 {
                 copying.archive = copying.archive.map(|_| Instant::now());
@@ -129,6 +143,7 @@ impl Replication {
         }
         if copying.tables.is_empty() && copying.index.is_some_and(|at| at.elapsed() >= QUIET) {
             copying.index = None;
+            copying.received.clear();
         }
         copying.save(&self.dir, previous);
     }

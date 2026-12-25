@@ -170,10 +170,8 @@ impl Change {
         }
         change.wait(3..6, true).await?;
         until(|| {
-            change.nodes[3..6].iter().all(|node| {
-                let keep = &node.peer.service.keep;
-                !change.sites.iter().any(|site| keep.still_copying(site))
-            })
+            let mut nodes = change.nodes[3..6].iter();
+            nodes.all(|node| !node.peer.service.keep.transferring())
         })
         .await?;
         for node in &change.nodes {
@@ -558,30 +556,43 @@ async fn full_peers_drop_spare_tables_first_and_still_warn_after_a_restart() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_indexer_between_two_transfers_never_passes_for_whole() -> Result<()> {
+    let change = Change::prepare().await?;
+    change.apply().await?;
+    change.build(6..9, &change.sites[..1]);
+    until(|| (6..9).all(|n| change.held(n, &change.sites[..1]) == 1)).await?;
+    for node in &change.nodes[6..] {
+        node.peer.service.check_copies(&node.store);
+    }
+    *change.deaf.lock().unwrap() = 0..9;
+    change.stop(3..6).await?;
+    let run = start(&change.nodes[0].peer, &change.named()).await?;
+    assert!(!run.status.is_complete(), "{}", run.status);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unsure_displaced_indexer_answers_last_and_never_completely() -> Result<()> {
     let change = Change::prepare().await?;
-    let copying = change.nodes[3]
-        .peer
-        .service
-        .start_copying("other.test", false, true);
+    let service = &change.nodes[3].peer.service;
+    let half = &change.sites[0];
+    let copying = ["other.test", half].map(|site| service.start_copying(site, false, true));
     change.apply().await?;
     drop(copying);
-    let unsure = |n: usize| {
-        let mut listed = change.listed(n).into_iter();
-        listed.all(|(_, _, tables, _)| tables.is_some_and(|(_, sure)| !sure))
-    };
-    assert!(unsure(3) && !unsure(4));
+    for (site, _, tables, _) in change.listed(3) {
+        assert_eq!(tables, Some((1, site != *half)), "{site}");
+    }
+    change.ask().await?;
     let saved = std::fs::read(change.nodes[3].peer.dir.path().join("displaced.json"))?;
-    assert!(
-        change
-            .sites
-            .iter()
-            .all(|site| String::from_utf8_lossy(&saved).contains(site))
-    );
+    assert!(String::from_utf8_lossy(&saved).contains(half));
     change.stop(4..6).await?;
     let (rows, status) = change.rows(0).await?;
     assert_eq!(rows, change.expected(), "{status}");
-    assert_eq!(Change::missing(&status), change.sites, "{status}");
+    assert_eq!(
+        Change::missing(&status),
+        std::slice::from_ref(half),
+        "{status}"
+    );
     Ok(())
 }
 

@@ -193,12 +193,12 @@ impl Replication {
         if sites.is_empty() {
             return self.displaced_tables().unwrap_or(Reply::Busy);
         }
-        self.check_copies(&writer);
         let own = self.endpoint.id();
+        let moving = self.keep.board().has_displaced();
         let mut partial = Vec::new();
         sites.retain(|site| {
             let sure = if self.keep.indexers(site).contains(&own) {
-                Some(!self.keep.still_copying(site))
+                Some(!moving || !self.keep.received(site))
             } else {
                 self.keeps_tables(site)
             };

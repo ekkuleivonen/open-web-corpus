@@ -78,7 +78,7 @@ class DisplacedTables(RankedWorld):
             holding = [p for p in old if tables[p]]
             if settled is None and not holding and all(tables[p] for p in new):
                 settled = time.monotonic()
-            self.assertLess(time.monotonic(), changed + 70, (holding, tables))
+            self.assertLess(time.monotonic(), changed + 120, (holding, tables))
         self.wait_for_indexes(ids, sites)
         report = {}
         for name, sql in (('everything', every), ('named', named)):

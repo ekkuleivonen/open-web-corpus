@@ -216,7 +216,7 @@ fn text_carries_on_after_the_inputs_are_rewritten_without_the_archive() {
     assert!(store.transient(SITE));
     pass();
     assert!(!store.damaged(SITE));
-    assert_eq!(pages(dir.path(), "words"), urls(&["a", "b", "c"]));
+    assert_eq!(found(&builder.text, "words"), urls(&["a", "b", "c"]));
 }
 
 #[test]

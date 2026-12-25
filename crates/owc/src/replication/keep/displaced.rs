@@ -87,7 +87,7 @@ impl Replication {
             let peers = view.question(&BTreeSet::new()).peers;
             let own = self.endpoint.id();
             if !peers.is_empty() {
-                let unsure = self.keep.copying()[1];
+                self.check_copies(&writer);
                 displaced.sites.retain(|site, tables| {
                     let current = view.indexes(site);
                     tables.ready.retain(|id, _| current.contains(id));
@@ -100,7 +100,7 @@ impl Replication {
                         && writer.with_store(|s| s.indexed(&site))
                     {
                         let read = writer.with_store(|s| read_chunks(s, &site));
-                        let unsure = unsure || read.is_err();
+                        let unsure = self.keep.received(&site) || read.is_err();
                         let (count, chunks) = read.unwrap_or_default();
                         let tables = Tables {
                             count,
