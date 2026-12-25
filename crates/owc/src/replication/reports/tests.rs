@@ -40,6 +40,28 @@ impl Replication {
         self.post_with_storage(self.settings.storage_baseline());
     }
 
+    pub(in crate::replication) fn post_facts(&self, contribution: Contribution) -> bool {
+        let holds = self.holds_data().map(|holds| holds.map(Some));
+        let copying = self.keep.copying();
+        let own = self.endpoint.id();
+        let same = self
+            .peer_reports
+            .lock()
+            .unwrap()
+            .latest
+            .get(&own)
+            .is_some_and(|report| {
+                let jobs = report.not_ready();
+                report.contribution.disk_bytes == contribution.disk_bytes
+                    && Some(HOLDS.map(|held| report.holds(held))) == holds
+                    && [jobs.contains(&Job::Archive), jobs.contains(&Job::Index)] == copying
+            });
+        if !same {
+            self.publish(self.report_time(), contribution, Usage::default());
+        }
+        !same
+    }
+
     pub(in crate::replication) fn post_with_storage(&self, disk_bytes: Option<u64>) {
         self.publish(
             self.report_time(),
@@ -1757,6 +1779,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
             total_step: None,
             no_answer: false,
             data_centre: false,
+            displaced: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -2510,6 +2533,7 @@ async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
                 not_ready: Vec::new(),
                 no_answer: false,
                 data_centre: false,
+                displaced: false,
             }
         });
         keep.refresh(offers.collect());

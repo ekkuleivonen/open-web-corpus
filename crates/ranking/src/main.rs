@@ -76,11 +76,13 @@ fn offer(line: &str) -> io::Result<Offer<String>> {
         not_ready: Vec::new(),
         no_answer: false,
         data_centre: false,
+        displaced: false,
     };
     for fact in facts {
         match fact.split_once('=') {
             None if *fact == "renders" => offer.renders_pages = true,
             None if *fact == "data-centre" => offer.data_centre = true,
+            None if *fact == "displaced" => offer.displaced = true,
             Some(("step", step)) => offer.reliability_step = Some(step.parse().map_err(invalid)?),
             Some(("total", total)) => offer.total_step = Some(total.parse().map_err(invalid)?),
             _ => return Err(invalid(format!("unknown fact: {fact}"))),

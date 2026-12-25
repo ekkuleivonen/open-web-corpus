@@ -85,6 +85,8 @@ const JOBS: [(Job, &str); 4] = [
     (Job::Fetch, "Fetch"),
 ];
 const HOLDS_INDEX: &str = "holds_index";
+const DISPLACED: &str = "displaced";
+const HOLDS: [&str; 3] = [HOLDS_ARCHIVE, HOLDS_INDEX, DISPLACED];
 const RELIABILITY_STEP: &str = "reliability_step";
 const TOTAL_STEP: &str = "total_step";
 const SKETCH: &str = "sketch";
@@ -353,8 +355,7 @@ impl Reports {
             old.leaving() != report.leaving()
                 || old.handed_over() != report.handed_over()
                 || old.not_ready() != report.not_ready()
-                || old.holds(HOLDS_INDEX) != report.holds(HOLDS_INDEX)
-                || old.holds(HOLDS_ARCHIVE) != report.holds(HOLDS_ARCHIVE)
+                || HOLDS.map(|held| old.holds(held)) != HOLDS.map(|held| report.holds(held))
         });
         self.latest.insert(id, report);
     }
@@ -504,6 +505,7 @@ impl Replication {
                         holds_index: report.holds(HOLDS_INDEX),
                         not_ready: report.not_ready(),
                         data_centre: report.data_centre(),
+                        displaced: report.holds(DISPLACED) == Some(true),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
                     }
                 })
@@ -671,10 +673,11 @@ impl Replication {
         Ok(counter)
     }
 
-    fn holds_data(&self) -> Option<(bool, bool)> {
+    fn holds_data(&self) -> Option<[bool; 3]> {
         let writer = self.archive_writer().ok()?;
         self.check_copies(&writer);
-        Some(writer.with_store(|s| (s.holds_archive(), s.holds_index())))
+        let displaced = self.has_displaced();
+        Some(writer.with_store(|s| [s.holds_archive(), s.holds_index(), displaced]))
     }
 
     fn archive_sketch(&self) -> Option<Box<Sketch>> {
@@ -733,7 +736,7 @@ impl Replication {
         mut contribution: Contribution,
         usage: Usage,
         post: Post,
-        holds: Option<(bool, bool)>,
+        holds: Option<[bool; 3]>,
     ) {
         if self.settings.read().is_err() {
             return;
@@ -775,7 +778,10 @@ impl Replication {
             stored_bytes: self.used(),
             ..Default::default()
         };
-        let holds = report.holds(HOLDS_ARCHIVE).zip(report.holds(HOLDS_INDEX));
+        let [archive, index, displaced] = HOLDS.map(|held| report.holds(held));
+        let holds = archive
+            .zip(index)
+            .map(|(archive, index)| [archive, index, displaced == Some(true)]);
         self.post(
             &mut reports,
             at.seconds,
@@ -793,7 +799,7 @@ impl Replication {
         mut contribution: Contribution,
         usage: Usage,
         post: Post,
-        holds: Option<(bool, bool)>,
+        holds: Option<[bool; 3]>,
     ) {
         if self.leaving.load(super::Ordering::Acquire) {
             contribution.disk_bytes = Some(0);
@@ -826,8 +832,8 @@ impl Replication {
         if self.data_centre() {
             fields.insert(DATA_CENTRE.into(), "yes".into());
         }
-        if let Some((archive, index)) = holds {
-            for (field, held) in [(HOLDS_ARCHIVE, archive), (HOLDS_INDEX, index)] {
+        if let Some(holds) = holds {
+            for (field, held) in HOLDS.into_iter().zip(holds) {
                 fields.insert(field.into(), if held { "yes" } else { "no" }.into());
             }
         }
@@ -1439,10 +1445,8 @@ impl Discovery {
                     })
                     || clear
                     || own.is_some_and(|r| {
-                        holds.is_some_and(|(archive, index)| {
-                            r.holds(HOLDS_ARCHIVE) != Some(archive)
-                                || r.holds(HOLDS_INDEX) != Some(index)
-                        })
+                        holds
+                            .is_some_and(|holds| HOLDS.map(|held| r.holds(held)) != holds.map(Some))
                     })
                     || handover_changed
                     || reports.connection_known)

@@ -49,6 +49,8 @@ pub(super) struct Indexers {
     pub peers: BTreeMap<EndpointId, Indexer>,
 }
 
+pub(super) type Displaced = BTreeMap<EndpointId, BTreeMap<String, u32>>;
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Work {
@@ -60,9 +62,7 @@ pub(super) enum Work {
         #[serde(default)]
         retry_read: bool,
         #[serde(default)]
-        read: BTreeSet<String>,
-        #[serde(default)]
-        skip: BTreeSet<String>,
+        displaced: Arc<Displaced>,
     },
 }
 

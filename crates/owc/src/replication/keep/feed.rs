@@ -315,11 +315,8 @@ impl Replication {
                             let _ = done.send(());
                             return Ok(());
                         }
-                        if !matches!(result, Ok(Reply::More))
-                            && copies.remove(&site).is_some()
-                            && result.is_ok()
-                        {
-                            self.copied(&site);
+                        if !matches!(result, Ok(Reply::More)) {
+                            copies.remove(&site);
                         }
                         if result.is_err() {
                             partial.remove(&site);

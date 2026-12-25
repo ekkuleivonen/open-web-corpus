@@ -12,6 +12,7 @@ use super::{
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
+pub(super) use displaced::{LISTED, Listed};
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use iroh::{
     EndpointId,
@@ -83,6 +84,10 @@ impl View {
 
     pub(super) fn read_indexers(&self, key: &[u8]) -> Vec<EndpointId> {
         ids(owc_ranking::read_order(&self.board, Job::Index, key))
+    }
+
+    pub(super) fn has_displaced(&self) -> bool {
+        self.board.iter().any(|offer| offer.displaced)
     }
 
     pub(super) fn has_holders(&self) -> bool {
@@ -163,6 +168,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            displaced: false,
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
             fleet: "fleet".into(),
             storage: u64::from(i),
@@ -1003,7 +1009,6 @@ impl Keep {
                 };
                 if build {
                     peer.start_copying(&site, false, true);
-                    peer.copied(&site);
                 }
                 self.announcements.split.push(&site);
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
@@ -1291,10 +1296,7 @@ impl Keep {
             }
             let staying = futures::future::join_all(relied_on.into_iter().map(
                 |(holder, sites)| async move {
-                    let held = peer
-                        .check_held(holder, sites, Request::Staying)
-                        .await
-                        .unwrap_or_default();
+                    let held = peer.check_staying(holder, sites).await.unwrap_or_default();
                     (holder, held)
                 },
             ));
@@ -1472,7 +1474,7 @@ impl Keep {
         let site = site.to_owned();
         let used = peer.used.clone();
         let view = self.view.subscribe();
-        let keeps_tables = peer.keeps_tables(&site);
+        let keeps_tables = peer.keeps_tables(&site).is_some();
         let announcements = self.announcements.clone();
         blocking(move || {
             free_space(&writer, &used, || {
@@ -1827,7 +1829,6 @@ impl Replication {
         if remote > count {
             let _copying = self.copying_segment(site);
             self.pull_replacement(conn, rx, site, remote, count).await?;
-            self.copied(site);
             return Ok(true);
         }
         let mut ready = [0];
@@ -1852,7 +1853,6 @@ impl Replication {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
-                self.copied(site);
                 if indexing || keep.archivers(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
@@ -2037,16 +2037,17 @@ fn failed_handovers_wait_for_later_sites_before_the_next_round() {
 }
 
 impl Replication {
-    async fn check_held(
+    async fn check_staying(
         &self,
         holder: EndpointId,
         sites: Vec<(String, Vec<Hash>)>,
-        request: fn(Vec<(String, Vec<Hash>)>) -> Request,
     ) -> Result<BTreeMap<String, BTreeSet<Hash>>> {
         let addr = self.address(holder).await;
         let mut held = BTreeMap::<String, BTreeSet<Hash>>::new();
         let mut ask = async |batch| {
-            if let Reply::Staying(confirmed) = self.ask(addr.clone(), request(batch)).await? {
+            if let Reply::Staying(confirmed) =
+                self.ask(addr.clone(), Request::Staying(batch)).await?
+            {
                 for (site, hashes) in confirmed {
                     held.entry(site).or_default().extend(hashes);
                 }
@@ -2054,12 +2055,10 @@ impl Replication {
             Ok::<_, anyhow::Error>(())
         };
         let mut batch = Vec::new();
-        let overhead = serde_json::to_vec(&request(Vec::new()))?.len();
+        let overhead = serde_json::to_vec(&Request::Staying(Vec::new()))?.len();
         let mut bytes = overhead;
         for (site, hashes) in sites {
-            let none = hashes.is_empty().then_some(&[][..]);
-            let some = hashes.chunks(super::protocol::MAX_METADATA / 128);
-            for files in none.into_iter().chain(some) {
+            for files in hashes.chunks(super::protocol::MAX_METADATA / 128) {
                 let size = serde_json::to_vec(&(&site, files))?.len() + 1;
                 if bytes + size > super::protocol::MAX_METADATA {
                     ask(std::mem::take(&mut batch)).await?;

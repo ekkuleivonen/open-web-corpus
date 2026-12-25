@@ -61,6 +61,7 @@ fn offers(board: &[EndpointId]) -> Vec<owc_ranking::Offer<String>> {
             total_step: None,
             no_answer: false,
             data_centre: false,
+            displaced: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,

@@ -97,6 +97,7 @@ pub struct Offer<I> {
     pub total_step: Option<u16>,
     pub holds_index: Option<bool>,
     pub holds_archive: Option<bool>,
+    pub displaced: bool,
     pub not_ready: Vec<Job>,
     pub no_answer: bool,
     pub data_centre: bool,
@@ -387,7 +388,7 @@ fn for_question<I>(board: &Board<I>, job: Job, peers: &mut Vec<&Offer<I>>) {
         .iter()
         .any(|p| p.holds(job) == Some(true) && p.takes(job) && p.weight(job) > 0)
     {
-        peers.retain(|p| p.holds(job) != Some(false));
+        peers.retain(|p| p.holds(job) != Some(false) || job == Job::Index && p.displaced);
     }
 }
 
@@ -396,9 +397,15 @@ pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
     job: Job,
     key: &[u8],
 ) -> Vec<&'a Offer<I>> {
-    let mut holders = job_order(board, job, key);
+    let mut holders = ranked_offers(board, job, key);
+    let others = holders.split_off(holders.len().min(board.plan.copies));
     for_question(board, job, &mut holders);
-    for_work(holders, job)
+    let displaced = others
+        .into_iter()
+        .filter(|p| job == Job::Index && p.displaced);
+    let mut order = for_work(holders, job);
+    order.extend(ask_first(displaced.collect()));
+    order
 }
 
 pub fn candidates<I>(board: &Board<I>, job: Job) -> impl Iterator<Item = (&Offer<I>, Weight)> {
@@ -443,12 +450,13 @@ pub fn answering_indexer<'a>(
 pub fn first_with_tables<'a>(
     indexers: &'a [Indexer],
     key: &[u8],
-    has_tables: impl Fn(&str) -> bool,
-) -> Option<&'a str> {
+    sure: impl Fn(&str) -> Option<bool>,
+) -> Option<(&'a str, bool)> {
     ranked_indexers(indexers, key)
         .into_iter()
-        .find(|p| p.taking_part && has_tables(&p.id))
-        .map(|p| p.id.as_str())
+        .filter(|p| p.taking_part)
+        .filter_map(|p| Some((p.id.as_str(), sure(&p.id)?)))
+        .min_by_key(|&(_, sure)| !sure)
 }
 
 fn rank<'a, T>(peers: impl Iterator<Item = (T, &'a [u8], Weight)>, key: &[u8]) -> Vec<T> {
@@ -626,6 +634,7 @@ mod tests {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            displaced: false,
         }
     }
 
@@ -691,15 +700,39 @@ mod tests {
             taking_part: true,
             not_ready: p.id != order[0],
         });
-        let first = |indexers: &[Indexer], holders: &[usize]| {
-            first_with_tables(indexers, key, |id| holders.iter().any(|&n| order[n] == id))
-                .map(str::to_owned)
+        let first = |indexers: &[Indexer], sure: &[usize], unsure: &[usize]| {
+            let has = |peers: &[usize], id: &str| peers.iter().any(|&n| order[n] == id);
+            first_with_tables(indexers, key, |id| {
+                has(sure, id)
+                    .then_some(true)
+                    .or(has(unsure, id).then_some(false))
+            })
+            .map(|(id, sure)| (order.iter().position(|p| *p == id).unwrap(), sure))
         };
-        assert_eq!(first(&indexers, &[4, 3, 1]).as_deref(), Some(order[1]));
-        assert_eq!(first(&indexers, &[4, 3]).as_deref(), Some(order[3]));
+        assert_eq!(first(&indexers, &[4, 3, 1], &[0]), Some((1, true)));
+        assert_eq!(first(&indexers, &[4, 3], &[]), Some((3, true)));
+        assert_eq!(first(&indexers, &[], &[2, 1]), Some((1, false)));
         indexers[3].taking_part = false;
-        assert_eq!(first(&indexers, &[4, 3]).as_deref(), Some(order[4]));
-        assert_eq!(first(&indexers, &[]), None);
+        assert_eq!(first(&indexers, &[4, 3], &[]), Some((4, true)));
+        assert_eq!(first(&indexers, &[3], &[]), None);
+    }
+
+    #[test]
+    fn a_peer_with_displaced_segments_is_asked_even_without_tables_but_keeps_nothing_more() {
+        let mut board = ["a", "b", "c", "d", "e"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let order = ranking_for(on(&board), Job::Index, key);
+        for peer in &mut board {
+            peer.holds_index = Some(peer.id == order[0]);
+            peer.displaced = peer.id == order[4];
+        }
+        let ids = |peers: Vec<&Offer<&'static str>>| peers.iter().map(|p| p.id).collect::<Vec<_>>();
+        let mut asked = vec![order[0], order[4]];
+        assert_eq!(ids(read_order(on(&board), Job::Index, key)), asked);
+        asked.sort_unstable();
+        assert_eq!(ids(peers_for_everything(on(&board), Job::Index)), asked);
+        assert_eq!(ids(job_order(on(&board), Job::Index, key)), order[..3]);
+        assert_eq!(read_order(on(&board), Job::Archive, key).len(), 3);
     }
 
     #[test]
@@ -1118,6 +1151,7 @@ mod tests {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            displaced: false,
         }];
         let empty = offer("empty", 0, 0, 0);
         for job in JOBS {
