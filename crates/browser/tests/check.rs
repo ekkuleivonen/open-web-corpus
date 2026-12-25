@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
 
-use owc_browser::{Browsers, pin};
+use owc_browser::{AddressPolicy, Browsers, pin};
 
 fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -99,11 +99,15 @@ async fn a_lone_date_counts_unless_another_page_shows_the_clock_is_right() {
         format!("{localhost}/redirect"),
         format!("{localhost}/cached"),
     ])
-    .check()
+    .check_with_policy(AddressPolicy::AllowLoopback)
     .await
     .unwrap();
     assert!(proof.clock_difference.unwrap().abs() < 5);
-    let proof = check_hosts("also-odd").check().await.unwrap();
+    let proof = check_hosts("also-odd")
+        .check_with_policy(AddressPolicy::AllowLoopback)
+        .await
+        .unwrap();
+    assert_eq!(proof.page, format!("{localhost}/also-odd"));
     assert!(proof.clock_difference.unwrap() > 300);
 }
 
