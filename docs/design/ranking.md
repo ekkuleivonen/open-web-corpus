@@ -637,8 +637,8 @@ An empty newcomer takes no part while another peer reports tables. Once it has t
 - **Only the asker decides.** It sends everyone the same list of who reads which displaced segment, so each segment counts once even when boards differ or a new indexer becomes ready in the meantime. If a reader no longer has the tables, the question starts again without that peer.
 - **After a split, a displaced segment from before it still holds the half that moved.** While it is read, the indexers of the new segment leave that half out, and the answer says that pages may be missing.
 - **If no copy is known to be whole,** the answer names the site as missing, even if it could read some of it.
-- **For a named site,** the asker first tries the current indexers. If none has the whole segment, it tries the peers with displaced segments, in ranking order. It uses their tables only if they belong to the present number of segments. If only an incomplete copy is left while a peer has displaced segments, the answer is incomplete.
-- **A displaced indexer may be unsure that it has everything.** That is so if it wasn’t ready for Index when it was displaced. It remembers this across restarts, says so and passes on no confirmations.
+- **For a named site,** the asker first tries the current indexers. If none has finished tables for the whole segment, it tries the peers with displaced segments, in ranking order. It uses their tables only if they belong to the present number of segments. If only an incomplete copy is left while a peer has displaced segments, the answer is incomplete.
+- **A displaced indexer may be unsure that it has everything.** That is so if it received any of the segment since its last quiet time, the same thirty seconds that end “not ready”. It remembers this across restarts, says so and passes on no confirmations.
 - **A reply has an upper limit.** Above it, the peer says that there are more and the answer is incomplete.
 
 ### How it is answered
