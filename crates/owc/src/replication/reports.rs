@@ -17,7 +17,7 @@ use owc_control::{
     Contribution,
     reports::{Connection, NetworkView, PeerReport, Usage},
 };
-use owc_ranking::Job;
+use owc_ranking::{Job, Sketch};
 use rand::seq::{IteratorRandom, SliceRandom};
 use serde::{Deserialize, Serialize};
 
@@ -45,7 +45,7 @@ pub(super) const LIMIT: usize = 1024;
 const BATCH: usize = 32;
 const MAX_BATCHES: usize = 4;
 const OVERDUE_ASKED: usize = 4;
-pub(crate) const MAX_REPORT: usize = 2048;
+pub(crate) const MAX_REPORT: usize = 2560;
 const NO_ANSWER: &str = "no_answer";
 const RENEWAL: &str = "renewal";
 
@@ -59,7 +59,7 @@ fn no_answer_note(id: EndpointId, renewal: u64) -> NoAnswer {
 }
 
 enum Post {
-    Renewal { named_first: Option<u64> },
+    Renewal { sketch: Option<Box<Sketch>> },
     Update,
     NoAnswer(NoAnswer),
 }
@@ -87,7 +87,7 @@ const JOBS: [(Job, &str); 4] = [
 const HOLDS_INDEX: &str = "holds_index";
 const RELIABILITY_STEP: &str = "reliability_step";
 const TOTAL_STEP: &str = "total_step";
-const NAMED_FIRST: &str = "named_first_bytes";
+const SKETCH: &str = "sketch";
 const HANDED_OVER: &str = "handed_over";
 const CONNECTION: &str = "connection";
 const DATA_CENTRE: &str = "data_centre";
@@ -186,6 +186,12 @@ impl Signed {
 
     fn number<T: std::str::FromStr>(&self, field: &str) -> Option<T> {
         self.fields.get(field)?.parse().ok()
+    }
+
+    fn sketch(&self) -> Option<Sketch> {
+        let mut sketch = [0; owc_ranking::PLACES];
+        let read = STANDARD_NO_PAD.decode_slice(self.fields.get(SKETCH)?, &mut sketch);
+        (read.ok()? == sketch.len()).then_some(sketch)
     }
 
     fn renewal_number(&self) -> u64 {
@@ -303,6 +309,7 @@ pub(super) struct Reports {
     counter: u64,
     checks: connection::Checks,
     clearing: Option<Clearing>,
+    last_sketch: Option<Sketch>,
     #[cfg(test)]
     time: Option<u64>,
     #[cfg(test)]
@@ -579,7 +586,6 @@ impl Replication {
                     holds_archive: report.holds(HOLDS_ARCHIVE),
                     reliability_step: report.number(RELIABILITY_STEP),
                     total_step: report.number(TOTAL_STEP),
-                    named_first_bytes: report.number(NAMED_FIRST),
                 })
                 .collect(),
         }
@@ -672,18 +678,14 @@ impl Replication {
         Some(writer.with_store(|s| (s.holds_archive(), s.holds_index())))
     }
 
-    fn named_first_bytes(&self) -> Option<u64> {
+    fn archive_sketch(&self) -> Option<Box<Sketch>> {
         let writer = self.archive_writer().ok()?;
-        let board = self.keep.board();
-        let own = self.endpoint.id();
-        let mut bytes = 0;
+        let mut sketch = Box::new([0; owc_ranking::PLACES]);
         for segment in writer.with_store(|s| s.segments()) {
-            let site = segment.site;
-            if super::keep::holders(&board, &site).first() == Some(&own) {
-                bytes += writer.with_store(|s| s.archive_bytes(&site)).ok()?;
-            }
+            let bytes = writer.with_store(|s| s.archive_bytes(&segment.site)).ok()?;
+            owc_ranking::add_segment(&mut sketch, &segment.site, bytes);
         }
-        Some(bytes)
+        Some(sketch)
     }
 
     fn publish(&self, at: impl Into<ReportTime>, contribution: Contribution, usage: Usage) {
@@ -691,7 +693,7 @@ impl Replication {
             at.into(),
             contribution,
             usage,
-            Post::Renewal { named_first: None },
+            Post::Renewal { sketch: None },
             self.holds_data(),
         );
     }
@@ -814,28 +816,33 @@ impl Replication {
             step = self.uptime.lock().unwrap().step().or(step);
         }
         let mut total = previous.and_then(|r| r.number(TOTAL_STEP));
-        let mut named_first = previous.and_then(|r| r.number(NAMED_FIRST));
-        if let Post::Renewal { named_first: bytes } = post {
-            named_first = bytes.or(named_first);
+        let mut sketch = previous.and_then(Signed::sketch);
+        let mut held = reports.last_sketch;
+        if let Post::Renewal { sketch: now } = &post {
+            if let Some(mut both) = now.as_deref().copied() {
+                if let Some(last) = held.replace(both).or(sketch) {
+                    owc_ranking::merge(&mut both, &last);
+                }
+                sketch = Some(both);
+            }
             if reports.last_match.is_some() {
-                let others = reports
-                    .latest
-                    .iter()
-                    .filter(|&(&id, report)| id != own && !report.leaving())
-                    .map(|(_, report)| (report.usage.stored_bytes, report.number(NAMED_FIRST)));
-                let copy = owc_ranking::one_copy(others.chain([(usage.stored_bytes, named_first)]));
+                let others = reports.latest.iter().filter(|&(&id, _)| id != own);
+                let others = others.map(|(_, r)| (r.contribution.disk_bytes, r.sketch()));
+                let copy = owc_ranking::one_copy(
+                    others
+                        .chain([(contribution.disk_bytes, sketch)])
+                        .map(|(disk, sketch)| (disk.unwrap_or_default(), sketch)),
+                );
                 total = Some(owc_ranking::next_total_step(total, copy));
             }
         }
-        let numbers = [
-            (RELIABILITY_STEP, step.map(u64::from)),
-            (TOTAL_STEP, total.map(u64::from)),
-            (NAMED_FIRST, named_first),
-        ];
-        for (field, number) in numbers {
+        for (field, number) in [(RELIABILITY_STEP, step.map(u16::from)), (TOTAL_STEP, total)] {
             if let Some(number) = number {
                 fields.insert(field.into(), number.to_string());
             }
+        }
+        if let Some(sketch) = sketch {
+            fields.insert(SKETCH.into(), STANDARD_NO_PAD.encode(sketch));
         }
         let note = match post {
             Post::NoAnswer(note) => Some(note),
@@ -869,6 +876,7 @@ impl Replication {
             && self.fleets.accepts_report(&signed.author)
         {
             reports.counter = counter;
+            reports.last_sketch = held;
             reports.save_due |= renewal;
             reports.accept(signed);
             #[cfg(test)]
@@ -1374,7 +1382,13 @@ impl Discovery {
                 let own = reports.latest.get(&replication.endpoint.id());
                 let published = own.map(|r| r.published);
                 let first_total = reports.last_match.is_some()
-                    && own.is_some_and(|r| r.number::<u16>(TOTAL_STEP).is_none());
+                    && own.is_some_and(|r| r.number::<u16>(TOTAL_STEP).is_none())
+                    && reports.latest.iter().all(|(&id, r)| {
+                        id == replication.endpoint.id()
+                            || r.holds(HOLDS_ARCHIVE) != Some(true)
+                            || r.leaving()
+                            || r.sketch().is_some()
+                    });
                 let renew = first_total
                     || published.is_none_or(|time| at < time || at >= next(time, offset, period));
                 let clear = own.is_some_and(|report| {
@@ -1436,10 +1450,9 @@ impl Discovery {
                     let mut post = Post::Update;
                     if renewal {
                         let peer = replication.clone();
-                        let named_first =
-                            tokio::task::spawn_blocking(move || peer.named_first_bytes());
+                        let sketch = tokio::task::spawn_blocking(move || peer.archive_sketch());
                         post = Post::Renewal {
-                            named_first: named_first.await.ok().flatten(),
+                            sketch: sketch.await.ok().flatten(),
                         };
                     }
                     let usage = totals.take(replication.used());

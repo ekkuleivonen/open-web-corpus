@@ -85,8 +85,6 @@ pub struct PeerReport {
     #[n(12)]
     pub total_step: Option<u16>,
     #[n(13)]
-    pub named_first_bytes: Option<u64>,
-    #[n(14)]
     pub data_centre: Option<bool>,
 }
 

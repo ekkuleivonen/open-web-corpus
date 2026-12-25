@@ -68,7 +68,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Reliability step** — A number from 0 to 3 that a peer works out once a day from its **uptime record** and puts in its **peer report**. Step 3 is for a peer that is nearly always on. A newcomer starts at step 1. The ranking counts a missing step as step 1.
 
-**Named first** — A peer is named first for a segment when it comes first in that segment’s Archive ranking. Its report gives the archive bytes it holds for the segments it is named first for.
+**Sketch** — 256 bytes in a peer’s report from which others can read roughly how large the archive segments it holds are, without a list of them. Sketches can be merged, and a segment in several of them counts once.
 
 **Total step** — A peer’s estimate of the size of one copy of everything in the network, archive and tables together. It goes up and down in steps of 10% and is part of the **peer report**. The estimate says nothing about one peer.
 
@@ -76,7 +76,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
-**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It says whether the peer holds any archive data and whether it holds any index data. It gives the peer’s **reliability step**, its **total step** and the archive bytes it holds where it is **named first**. It lists any jobs the peer is **not ready** for. It says when the peer is known to be in a **data centre**. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It says whether the peer holds any archive data and whether it holds any index data. It gives the peer’s **reliability step**, its **total step** and a **sketch** of the archive it holds. It lists any jobs the peer is **not ready** for. It says when the peer is known to be in a **data centre**. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, saved on disk, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports, for three days in this release.
 

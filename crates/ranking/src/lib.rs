@@ -1,9 +1,11 @@
 mod plan;
+mod sketch;
 
 use std::cmp::Ordering;
 
 use plan::{Plan, REST};
-pub use plan::{next_total_step, one_copy, total_bytes};
+pub use plan::{next_total_step, total_bytes};
+pub use sketch::{PLACES, Sketch, add_segment, merge, one_copy};
 
 pub fn is_valid_segment_count(count: u32) -> bool {
     count.is_power_of_two()

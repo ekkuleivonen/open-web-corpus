@@ -134,16 +134,5 @@ pub fn next_total_step(previous: Option<u16>, bytes: u64) -> u16 {
     step as u16
 }
 
-pub fn one_copy(reports: impl Iterator<Item = (u64, Option<u64>)>) -> u64 {
-    let (mut peers, mut stored, mut first) = (0, 0u64, 0u64);
-    for (bytes, named_first) in reports {
-        peers += 1;
-        stored = stored.saturating_add(bytes);
-        first = first.saturating_add(named_first.unwrap_or_default());
-    }
-    let copies = COPIES.min(peers).max(1) as u64;
-    first.saturating_mul(ARCHIVE_SHARE).max(stored / copies)
-}
-
 #[cfg(test)]
 mod tests;

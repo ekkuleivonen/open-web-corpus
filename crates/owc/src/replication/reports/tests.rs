@@ -2025,6 +2025,10 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
     fields.insert(DATA_CENTRE.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());
+    fields.insert(RELIABILITY_STEP.into(), "3".into());
+    fields.insert(TOTAL_STEP.into(), "447".into());
+    let sketch = STANDARD_NO_PAD.encode([u8::MAX; owc_ranking::PLACES]);
+    fields.insert(SKETCH.into(), sketch);
     let notes = (1..=40)
         .map(|n| {
             let peer = SecretKey::from_bytes(&[n; 32]).public();
@@ -2061,6 +2065,7 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
         fields,
     );
     let count = report.no_answer_notes().count();
+    assert!(count >= 11);
     assert!(serde_json::to_vec(&report)?.len() <= MAX_REPORT);
     assert_eq!(report.fields[NO_ANSWER], notes[..count].join(","));
     report.verify(network, u64::MAX, FRESH)?;
@@ -2371,7 +2376,7 @@ async fn the_first_and_last_archive_and_tables_change_the_report() -> Result<()>
 }
 
 #[tokio::test]
-async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -> Result<()> {
+async fn only_a_renewal_changes_the_step_the_total_and_the_sketch() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
@@ -2384,7 +2389,7 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
             report
                 .number::<u16>(TOTAL_STEP)
                 .map(owc_ranking::total_bytes),
-            report.number::<u64>(NAMED_FIRST),
+            report.sketch(),
         )
     };
     let post = |post, stored_bytes| {
@@ -2400,13 +2405,35 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
         };
         service.publish_report(service.report_time(), contribution, usage, post, None);
     };
-    let renewal = |bytes| Post::Renewal {
-        named_first: Some(bytes),
+    let sketch = |sizes: &[(&str, u64)]| {
+        let mut sketch = [0; owc_ranking::PLACES];
+        for (key, bytes) in sizes {
+            owc_ranking::add_segment(&mut sketch, key, *bytes);
+        }
+        sketch
+    };
+    let renewal = |sizes: &[(&str, u64)]| Post::Renewal {
+        sketch: Some(Box::new(sketch(sizes))),
+    };
+    let (a, b, c) = (
+        ("a.com", 1_000_000),
+        ("b.com", 3_000_000),
+        ("c.com", 9_000_000),
+    );
+    let near = |total: Option<u64>, bytes: u64| {
+        assert!(
+            (bytes * 3 / 4..=bytes * 5 / 4).contains(&total.unwrap()),
+            "{total:?}"
+        );
     };
     service.post_for_test();
     assert_eq!(numbers(), (Some(1), None, None));
-    post(renewal(100), 500);
-    assert_eq!(numbers(), (Some(1), None, Some(100)), "nothing to compare");
+    post(renewal(&[a]), 500);
+    assert_eq!(
+        numbers(),
+        (Some(1), None, Some(sketch(&[a]))),
+        "nothing to compare"
+    );
 
     let key = SecretKey::generate();
     let fleet = FleetSecret::load(dir.path())?;
@@ -2415,7 +2442,8 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
     let mut other = make(&key, &fleet, now(), Contribution::default());
     other.contribution.disk_bytes = Some(1 << 30);
     other.usage.stored_bytes = 100_000;
-    other.fields.insert(NAMED_FIRST.into(), "30000".into());
+    let held = STANDARD_NO_PAD.encode(sketch(&[a, b]));
+    other.fields.insert(SKETCH.into(), held);
     {
         let mut reports = service.peer_reports.lock().unwrap();
         reports.last_match = Some((key.public(), now(), blake3::hash(b"board")));
@@ -2429,11 +2457,13 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
         Post::NoAnswer(no_answer_note(key.public(), other.counter)),
         1,
     );
-    assert_eq!(numbers(), (Some(1), None, Some(100)));
-    post(renewal(10_000), 1);
-    let (step, total, first) = numbers();
-    assert_eq!((step, first), (Some(3), Some(10_000)));
-    assert!((190_000..=210_000).contains(&total.unwrap()), "{total:?}");
+    assert_eq!(numbers(), (Some(1), None, Some(sketch(&[a]))));
+    post(renewal(&[c]), 1);
+    let (step, total, held) = numbers();
+    assert_eq!((step, held), (Some(3), Some(sketch(&[a, c]))));
+    near(total, 5 * 13_000_000);
+    post(renewal(&[c]), 1);
+    assert_eq!(numbers().2, Some(sketch(&[c])));
 
     other.contribution.disk_bytes = Some(0);
     let leaving = other.clone();
@@ -2443,15 +2473,17 @@ async fn only_a_renewal_changes_the_step_the_total_and_the_bytes_named_first() -
         .unwrap()
         .latest
         .insert(key.public(), leaving);
-    post(renewal(10_000), 1);
-    let left = numbers().1.unwrap();
-    assert!((47_000..=53_000).contains(&left), "{left}");
+    post(renewal(&[c]), 1);
+    let left = numbers().1;
+    near(left, 5 * 9_000_000);
 
     service.save_board(true);
     *service.peer_reports.lock().unwrap() = Reports::default();
     service.load_board();
     service.post_for_test();
-    assert_eq!(numbers(), (Some(3), Some(left), Some(10_000)));
+    assert_eq!(numbers(), (Some(3), left, Some(sketch(&[c]))));
+    post(renewal(&[a]), 1);
+    assert_eq!(numbers().2, Some(sketch(&[a, c])));
     Ok(())
 }
 
@@ -2496,7 +2528,7 @@ async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_peer_counts_the_archive_it_holds_where_it_is_named_first() -> Result<()> {
+async fn a_sketch_covers_every_archive_segment_a_peer_holds() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
@@ -2515,29 +2547,18 @@ async fn a_peer_counts_the_archive_it_holds_where_it_is_named_first() -> Result<
             s.archive_group(&[capture])
         })?;
     }
-    let bytes = |site: &String| store.with_store(|s| s.archive_bytes(site)).unwrap();
-    let all = sites.iter().map(bytes).sum::<u64>();
-    assert!(all > 0);
-    assert_eq!(service.named_first_bytes(), Some(all));
+    let expected = || {
+        let mut sketch = Box::new([0; owc_ranking::PLACES]);
+        for site in &sites {
+            let bytes = store.with_store(|s| s.archive_bytes(site)).unwrap();
+            assert!(bytes > 0);
+            owc_ranking::add_segment(&mut sketch, site, bytes);
+        }
+        Some(sketch)
+    };
+    assert_eq!(service.archive_sketch(), expected());
     store.with_store(|s| s.seal())?;
-    let sealed = sites.iter().map(bytes).sum::<u64>();
-    assert_eq!(service.named_first_bytes(), Some(sealed));
-
-    let key = SecretKey::generate();
-    let fleet = FleetSecret::load(dir.path())?;
-    let own = service.endpoint.id();
-    let contribution = service.peer_reports.lock().unwrap().latest[&own]
-        .contribution
-        .clone();
-    let binding = SignedFleetBinding::new(&key, &fleet);
-    service.fleets.admit(key.public(), binding)?;
-    service.neighbours.lock().unwrap().connected(key.public());
-    let other = make(&key, &fleet, now(), contribution);
-    service.receive_reports(key.public(), vec![other], false, now())?;
-    let first = |site: &&String| service.keep.archivers(site)[0] == own;
-    let expected = sites.iter().filter(first).map(bytes).sum::<u64>();
-    assert!(expected > 0 && expected < sealed);
-    assert_eq!(service.named_first_bytes(), Some(expected));
+    assert_eq!(service.archive_sketch(), expected());
     Ok(())
 }
 
@@ -2557,14 +2578,31 @@ async fn a_peer_posts_its_first_total_once_as_soon_as_its_board_matches() -> Res
         tokio::time::sleep(Duration::from_millis(2500)).await;
         let (posts, total) = state();
         assert_eq!(total, None);
-        let neighbour = SecretKey::generate().public();
-        service.peer_reports.lock().unwrap().last_match =
-            Some((neighbour, now(), blake3::hash(b"board")));
+        let key = SecretKey::generate();
+        let fleet = FleetSecret::load(dir.path())?;
+        let binding = SignedFleetBinding::new(&key, &fleet);
+        service.fleets.admit(key.public(), binding)?;
+        let mut holder = make(&key, &fleet, now(), Contribution::default());
+        holder.contribution.disk_bytes = Some(1 << 30);
+        holder.fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
+        let put = |holder: &Signed| {
+            let mut reports = service.peer_reports.lock().unwrap();
+            reports.last_match = Some((key.public(), now(), blake3::hash(b"board")));
+            reports.latest.insert(key.public(), holder.clone());
+        };
+        put(&holder);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state(), (posts, None), "the holder has no sketch yet");
+        let mut sketch = [0; owc_ranking::PLACES];
+        owc_ranking::add_segment(&mut sketch, "example.com", 1 << 20);
+        let sketch = STANDARD_NO_PAD.encode(sketch);
+        holder.fields.insert(SKETCH.into(), sketch);
+        put(&holder);
         wait(|| state().1.is_some()).await;
         assert_eq!(state().0, posts + 1);
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert_eq!(state().0, posts + 1);
-        Ok(())
+        Ok::<_, anyhow::Error>(())
     };
     tokio::select! {
         _ = reporting => unreachable!(),

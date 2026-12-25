@@ -75,7 +75,8 @@ These are candidates for the peer report, not a proposal to collect everything.
 | ID | Fact | What it could tell an algorithm | Changes | Others can check |
 |---|---|---|---|---|
 | C1 | Storage offered | How much storage counts towards Archive and Index | Rarely | Partly: a full peer refuses |
-| C2 | Bytes stored, and archive bytes of the segments it is **named first** for | How much data the network holds | Hourly | No |
+| C2 | Bytes stored | How much it already carries | Hourly | No |
+| C15 | A **sketch** of the archive segments it holds | How much data the network holds, however many copies there are | Hourly | No |
 | C3 | Bytes stored by kind: originals, copies of sealed chunks, parsed parts, crawl records | What is filling it | Hourly | No |
 | C4 | CPU contributed | How much fetching, parsing and SQL it can run | Rarely | No |
 | C5 | Memory contributed | The largest capture or query it can take | Rarely | No |
@@ -199,7 +200,7 @@ Use `owc status` to check the local peer. Not everything it shows is posted on t
 
 Later changes in its connection, and figures that drift, such as bytes stored, do not cause a report. They are refreshed whenever one goes out.
 
-The reliability step, the total step and the bytes named first change at a renewal and at no other time. A peer without a total renews once, early, when its board first matches a neighbour’s. Any other report repeats the last ones, because they can move data.
+The reliability step, the total step and the sketch change at a renewal and at no other time. A peer without a total renews once, early, when its board first matches a neighbour’s. Any other report repeats the last ones, because they can move data.
 
 A peer report stays up for a set time after it was posted. After that it is off the board, unless the peer has renewed it. This release keeps reports for three days and renews them every six hours, as section 10 sets out.
 
@@ -306,7 +307,7 @@ In the test world, with real admission and five runs at each size, measured on a
 - **Looking for lost peers costs at most four requests each time a peer renews its report.** With a renewal every six hours that is 16 a day for each peer, however large the network, and none while every known peer is heard from. Renewals are staggered by peer ID, so peers do not all ask at once, and the first link that forms stops the rest. Groups can stay apart for up to about 18 hours before they look, well before any report goes off the board. Asking for addresses adds one request for each new neighbour.
 - **A peer holds at most 1,024 reports.** A larger network needs that raised.
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
-- **One signed report is about 1.4 KB without notes.** A report holds as many no-answer notes as fit within 2,048 bytes. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
+- **One signed report is about 1.8 KB without notes,** 350 bytes of it for the sketch. The largest possible one takes 2,147 bytes. A report holds as many no-answer notes as fit within 2,560 bytes, at least 17. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
 
 ### Tried and set aside
 
@@ -332,8 +333,8 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Not ready | The jobs the peer needs time to take on. An empty or missing field means ready for all four | Try ready peers first while keeping the same holders |
 | Reliability step | A number from 0 to 3, worked out by the peer from its [uptime record](#the-reliability-step). Added 25 December 2026 | The Archive and Index rankings fill the highest step first. Dispatch counts step 3 twice. A missing step counts as step 1 |
 | Total step | The peer’s estimate of the size of one copy of everything. Step 0 is one byte and each step is 10% larger. Added 25 December 2026 | [The plan](#the-plan) needs to know how much there is to place. A missing one is left out of the middle value |
-| Named first | The archive bytes the peer holds for the segments it is named first for in the Archive ranking. Added 25 December 2026 | It counts one copy of everything, however many copies there are. The total comes from it |
-| Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly. The total uses it while a newcomer is still copying |
+| Sketch | 256 bytes worked out from the archive segments the peer holds, or held at its renewal before. Added 25 December 2026 | Together the sketches on the board show how much data there is, counting each segment once. See [the plan](#the-plan) |
+| Bytes stored | How much OWC has stored on the peer | With storage offered, it shows how full a peer is and whether files are spread fairly. |
 | CPU and memory usage | CPU time and resident memory over measured periods | How much of its contribution the peer uses |
 | Fleet ID | The peer’s fleet | Peers in one fleet tend to fail together |
 | IP country | As in the glossary | Where a fetch comes from, and where copies sit |
@@ -432,14 +433,23 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
 
 **What a missing or zero value means.** A peer without a step counts as a newcomer. One without a total has no say in the middle value. If nobody has posted a total, there is no plan and the weights in section 15 decide alone. A network with less than 1 MiB is planned as if it had 1 MiB. A leaving peer has no room and no say.
 
-**How a peer estimates the total.** At a renewal it adds up two numbers over the board and takes the larger as the size of one copy:
+**How a peer estimates the total.** The count must not depend on who holds what, or it can chase its own tail: data moves, so the count changes, so the plan changes, so data moves again. Each peer therefore reports a **sketch** of the archive segments it holds. For each segment, 256 numbers are drawn from its key and its size, and in each of the 256 places the highest number wins. Merging two sketches keeps the higher number in each place. A segment then counts once, whoever holds it and however many copies there are.
 
-- five times the bytes named first, because the archive is one fifth of a copy
-- the bytes stored, divided by the number of copies
+At a renewal the peer merges the sketches on its board with its own present one and reads the size of one copy of the archive from the result. Five times that is one copy of everything, because the archive is one fifth and the tables are built from it. The estimate is within a quarter of the true size at least 19 times in 20. The error stays the same while the data does, so it moves nothing. A sketch covers what the peer holds now and what it held at its last renewal, so nothing disappears while it is handed over.
 
-Each can be too low for a while, but at different times. A newcomer that is named first counts only what it has saved, because it doesn’t know the size of a segment before a holder offers it. Meanwhile the displaced holders keep their copies, so the bytes stored don’t fall. If the number of copies rises, the bytes stored are too low until the new copies are made, and the bytes named first are not. The estimate can be too high for a while: displaced holders keep their copies until the new ones confirm, and those bytes count too. With three copies, the simulations placed data practically the same way as with stored bytes alone. One count is enough for both jobs, because the tables are built from the archive.
+- **One absurd sketch decides nothing.** A sketch that reads more than twice the storage its peer offers is left out. One full of the highest number reads 54 PiB, more than any report can offer. The total never exceeds what all the peers on the board offer together.
+- **It is worked out at renewals only,** away from other work. It takes about 11 ms for 5,000 segments.
+- **It feeds only the peer’s own estimate, never the plan.** This is the one place with floating point. Two kinds of computer could draw slightly different numbers for the same segment, which changes a vote by a hair and no plan.
 
-The peer moves its total step only when the size is a quarter of a step past the edge between two steps. It posts no total until its board has matched a neighbour’s once, so a newcomer with an empty board doesn’t report an empty network. As soon as it has matched, it renews its report once to post its first total. The offers alone therefore decide for seconds, not for hours. A peer alone posts none and needs none, because it holds everything.
+| Count | Small random networks still moving after 20 days |
+|---|---:|
+| Bytes stored, divided by the number of copies | 6 of 3,000 |
+| The larger of that and the archive bytes held by the first peer in each ranking | 15 of 3,000 |
+| Sketch | 0 of 16,000 |
+
+The networks had 2 to 8 very different peers, one very large segment, some peers asleep for part of the day and most totals near the edge of a step.
+
+The peer moves its total step only when the size is a quarter of a step past the edge between two steps. It posts no total until its board has matched a neighbour’s once, so a newcomer with an empty board doesn’t report an empty network. As soon as it has matched, and every peer that holds archive data has posted a sketch, it renews its report once to post its first total. The offers alone therefore decide for seconds, not for hours. A peer alone posts none and needs none, because it holds everything.
 
 **What it costs.** With 1,000 peers a plan takes 0.13 ms and one ranking 0.29 ms, measured on a twelve-core computer. About half of the peers would have to be wrong before the middle value moves the plan.
 

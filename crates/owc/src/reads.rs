@@ -151,7 +151,6 @@ pub fn board(
                     "reliabilityStep": report.reliability_step,
                     "totalStep": report.total_step,
                     "totalBytes": report.total_step.map(owc_ranking::total_bytes),
-                    "namedFirstBytes": report.named_first_bytes,
                     "connection": report.connection,
                     "dataCentre": report.data_centre,
                 })
@@ -1394,7 +1393,6 @@ mod tests {
                 connection: Connection::ALL.get(i % 4).copied(),
                 reliability_step: [Some(3), Some(0), Some(1), None][i % 4],
                 total_step: [Some(262), None][i % 2],
-                named_first_bytes: [Some(5 << 30), None][i % 2],
                 data_centre: (i == 3).then_some(true),
             });
         }
@@ -1584,13 +1582,7 @@ mod tests {
         assert_eq!(json["board"][0]["reliabilityStep"], 3);
         assert_eq!(json["board"][0]["totalStep"], 262);
         assert_eq!(json["board"][0]["totalBytes"], 433_243_677_190u64);
-        assert_eq!(json["board"][0]["namedFirstBytes"], 5u64 << 30);
-        for field in [
-            "reliabilityStep",
-            "totalStep",
-            "totalBytes",
-            "namedFirstBytes",
-        ] {
+        for field in ["reliabilityStep", "totalStep", "totalBytes"] {
             assert!(json["board"][3][field].is_null());
         }
         assert!(four.contains("Holds On"), "{four}");
