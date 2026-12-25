@@ -548,3 +548,29 @@ async fn two_checkpoint_streams_share_the_wait_for_a_silent_dispatcher() -> Resu
     timeout(protocol::HANDSHAKE + Duration::from_secs(2), both).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_progress_check_expires_in_the_local_queue_without_reporting_silence() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    a.service.post_for_test();
+    post_to(&b, &a)?;
+    let before = a.service.own_peer_report();
+    let _held = a
+        .service
+        .requests
+        .openings
+        .acquire_many(routes::FANOUT as u32)
+        .await?;
+    let check = a.service.index_progress(b.id(), "example.com", &[[1; 32]]);
+    tokio::pin!(check);
+    assert!(futures::poll!(&mut check).is_pending());
+    tokio::time::pause();
+    let result = timeout(protocol::HANDSHAKE * 2, check).await;
+    tokio::time::resume();
+    assert!(result?.is_err());
+    assert_eq!(a.service.own_peer_report(), before);
+    Ok(())
+}

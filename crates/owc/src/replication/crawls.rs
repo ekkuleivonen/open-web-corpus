@@ -117,12 +117,17 @@ fn make_room(list: &mut Vec<Summary>) -> Result<Vec<String>> {
 }
 
 impl Entry {
+    fn needs_check(&self) -> bool {
+        !self.summary.complete() && self.checked.is_none_or(|at| at.elapsed() >= FRESH)
+    }
+
     fn status(&self, key: &str) -> CrawlStatus {
         let summary = &self.summary;
         let crawl = &summary.crawl;
         let tally = &summary.tally;
-        let last_known = self.last_known
-            || (self.checking.is_some() && !self.streaming && summary.ended.is_none());
+        let unchecked = self.checking.is_some() || (self.checked.is_some() && self.needs_check());
+        let last_known =
+            self.last_known || (unchecked && !self.streaming && summary.ended.is_none());
         let reason = self.waiting.map(|reason| reason.to_string()).or_else(|| {
             (last_known && summary.ended.is_none()).then(|| "waiting for a dispatcher".to_owned())
         });
@@ -133,8 +138,7 @@ impl Entry {
             None => CrawlState::Collecting,
         };
         let label = reason.clone().unwrap_or_else(|| state.to_string());
-        let ready_last_known =
-            last_known || self.summary.ready_last_known || self.checking.is_some();
+        let ready_last_known = last_known || self.summary.ready_last_known || unchecked;
         let mark = |last| if last { " (last known)" } else { "" };
         let text = format!(
             "{} · {label}\n{} collected{} · {} ready to query{}{}",
@@ -308,43 +312,46 @@ impl Crawls {
 }
 
 impl Replication {
-    async fn check_crawls(self: &Arc<Self>, key: Option<&str>) {
-        let mut checks = Vec::new();
-        let mut started = false;
-        {
+    async fn check_crawl(self: &Arc<Self>, key: String) {
+        let check = {
             let mut entries = self.crawls.entries.lock().unwrap();
-            for (name, entry) in entries.iter_mut() {
-                if key.is_some_and(|key| key != name)
-                    || entry.summary.complete()
-                    || entry.checked.is_some_and(|at| at.elapsed() < FRESH)
-                {
-                    continue;
-                }
-                let check = entry.checking.get_or_insert_with(|| {
-                    started = true;
-                    let peer = Arc::downgrade(self);
-                    let name = name.clone();
-                    async move {
-                        let Some(peer) = peer.upgrade() else { return };
-                        peer.follow_crawl(&name).await;
-                        if let Some(entry) = peer.crawls.entries.lock().unwrap().get_mut(&name) {
+            let Some(entry) = entries.get_mut(&key).filter(|e| e.needs_check()) else {
+                return;
+            };
+            entry
+                .checking
+                .get_or_insert_with(|| {
+                    let peer = self.clone();
+                    tokio::spawn(async move {
+                        peer.follow_crawl(&key).await;
+                        if let Some(entry) = peer.crawls.entries.lock().unwrap().get_mut(&key) {
                             entry.checked = Some(Instant::now());
                             entry.checking = None;
                         }
-                    }
+                    })
+                    .map(drop)
                     .boxed()
                     .shared()
-                });
-                checks.push(check.clone());
-            }
-        }
-        let run =
-            stream::iter(checks).for_each_concurrent(super::routes::FANOUT, std::convert::identity);
-        if started {
-            let _ = timeout(RESPONSE, tokio::spawn(run)).await;
-        } else {
-            let _ = timeout(RESPONSE, run).await;
-        }
+                })
+                .clone()
+        };
+        check.await;
+    }
+
+    async fn check_list(self: &Arc<Self>) {
+        let mut keys: Vec<_> = self
+            .crawls
+            .entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, entry)| entry.needs_check())
+            .map(|(key, entry)| (entry.checked, key.clone()))
+            .collect();
+        keys.sort_by_key(|(checked, _)| *checked);
+        stream::iter(keys)
+            .for_each_concurrent(super::routes::FANOUT, |(_, key)| self.check_crawl(key))
+            .await;
     }
 
     pub(crate) async fn list_crawls(self: &Arc<Self>) -> Result<Vec<CrawlStatus>> {
@@ -352,7 +359,7 @@ impl Replication {
             self.fleets.in_my_fleet(self.endpoint.id()),
             "Not in this fleet."
         );
-        self.check_crawls(None).await;
+        let _ = timeout(RESPONSE, self.check_list()).await;
         let mut entries: Vec<_> = self
             .crawls
             .entries
@@ -370,7 +377,7 @@ impl Replication {
             self.fleets.in_my_fleet(self.endpoint.id()),
             "Not in this fleet."
         );
-        self.check_crawls(Some(key)).await;
+        let _ = timeout(RESPONSE, self.check_crawl(key.into())).await;
         self.crawls.saved_status(key)
     }
 }

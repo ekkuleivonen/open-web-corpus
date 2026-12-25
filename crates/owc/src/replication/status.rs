@@ -84,7 +84,8 @@ impl Replication {
         if id == self.endpoint.id() {
             return self.progress(key, ids.to_vec(), self.inspection()?).await;
         }
-        let (conn, mut tx, mut rx) = self.frontier_stream(self.address(id).await).await?;
+        let (conn, mut tx, mut rx) =
+            timeout(HANDSHAKE, self.frontier_stream(self.address(id).await)).await??;
         timeout(RECEIVE, async {
             tx.write_all(&[PROGRESS]).await?;
             tx.write_all(self.requests.version()).await?;

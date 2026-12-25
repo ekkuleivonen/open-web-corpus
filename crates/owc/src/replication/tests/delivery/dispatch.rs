@@ -1540,3 +1540,49 @@ async fn a_quicker_dispatcher_cannot_take_the_first_dispatchers_turn() -> Result
     assert_eq!(check.await, Some(first.id()));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_list_starts_no_more_checks_after_the_reader_leaves() -> Result<()> {
+    let (_, _, [first, _, third]) = ranked().await?;
+    let starter = &third.service;
+    let count = routes::FANOUT;
+    for i in 0..count + 2 {
+        let name = format!("crawl-{i}");
+        let key = format!("{SITE}/{name}");
+        let request = SavedCrawl {
+            name: name.clone(),
+            ..crawl()
+        };
+        let mut state = first.service.new_dispatch(request.clone());
+        state.end = Some(EndNote { name, ..end() });
+        first.service.save_dispatch(&state).await?;
+        starter.start_following(&key, &request).await?;
+        starter.crawls.disconnected(&key);
+    }
+    let gate = first.service.reply_gate.lock().await;
+    let checks = || starter.crawls.checks.load(Ordering::Relaxed);
+    let list = starter.list_crawls().await?;
+    assert!(list.iter().all(|s| s.last_known && s.ready_last_known));
+    assert_eq!(checks(), count);
+    drop(gate);
+    timeout(Duration::from_secs(2), async {
+        while starter
+            .crawls
+            .saved_status("example.com/crawl-3")?
+            .ended
+            .is_none()
+        {
+            tokio::task::yield_now().await;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(checks(), count);
+    assert_eq!(
+        starter.crawl_status("example.com/crawl-4").await?.ended,
+        Some(5)
+    );
+    assert_eq!(checks(), count + 1);
+    Ok(())
+}
