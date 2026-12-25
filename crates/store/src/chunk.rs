@@ -61,10 +61,13 @@ pub(crate) fn chunks_in(dir: &Path) -> io::Result<Vec<(ChunkName, PathBuf)>> {
         let file = entry.file_name();
         let file = file.to_string_lossy();
         if file.ends_with(".warc.gz") || file.ends_with(".arrows") || file.ends_with(".parquet") {
-            return Err(corrupt(format!(
-                "unsupported archive {} from an older build; create or join a network to replace it",
-                entry.path().display()
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "unsupported archive {} from an older build; create or join a network to replace it",
+                    entry.path().display()
+                ),
+            ));
         }
         if file.starts_with("segment-") && !file.ends_with(".tmp") {
             found.push((chunk_name(&entry.path())?, entry.path()));

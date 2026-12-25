@@ -356,7 +356,12 @@ fn a_lost_site_index_must_not_truncate_its_archive() {
         dir.path().join("missing"),
     )
     .unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("another.test")
+            .is_some()
+    );
     assert_eq!(fs::read(&file).unwrap(), bytes);
 }
 
@@ -436,32 +441,18 @@ fn damage_to_any_byte_before_the_last_capture_loses_nothing_silently() {
     let open = open_warc(dir.path()).unwrap();
     let last_starts = fs::metadata(&open).unwrap().len() as usize;
     record_pages(&mut store, &[("/c", 1)]);
-    let recorded = urls(&store);
     drop(store);
     let original = fs::read(&open).unwrap();
     let copy = tempfile::tempdir().unwrap();
     let damaged_path = copy_index(dir.path(), copy.path());
-    let mut refused = 0;
     for at in 0..last_starts {
         let mut damaged = original.clone();
         damaged[at] ^= 0x41;
         fs::write(&damaged_path, &damaged).unwrap();
-        match Store::open(copy.path()) {
-            Err(_) => {
-                refused += 1;
-                assert_eq!(
-                    fs::read(&damaged_path).unwrap(),
-                    damaged,
-                    "byte {at}: a refused file was changed"
-                );
-            }
-            Ok(store) => {
-                assert_eq!(urls(&store), recorded, "byte {at}: captures were lost");
-                store.verify().unwrap();
-            }
-        }
+        let store = Store::open(copy.path()).unwrap();
+        assert!(store.paused("example.com").is_some(), "byte {at}");
+        assert_eq!(fs::read(&damaged_path).unwrap(), damaged, "byte {at}");
     }
-    assert!(refused > 0);
 }
 
 #[test]
@@ -502,7 +493,7 @@ fn verify_finds_captures_missing_from_the_end() {
 }
 
 #[test]
-fn two_different_captures_with_one_number_stop_the_store_from_opening() {
+fn two_different_captures_with_one_number_pause_the_site() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
@@ -521,7 +512,12 @@ fn two_different_captures_with_one_number_stop_the_store_from_opening() {
         segment_dir(dir.path()).join(rival_file.file_name().unwrap()),
     )
     .unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
 }
 
 #[test]
@@ -549,14 +545,19 @@ fn truncating_a_confirmed_capture_or_corrupting_the_checkpoint_does_not_look_lik
     ] {
         let bytes = fs::read(&file).unwrap();
         fs::write(&file, &bytes[..bytes.len() - 1]).unwrap();
-        assert!(Store::open(dir.path()).is_err());
+        assert!(
+            Store::open(dir.path())
+                .unwrap()
+                .paused("example.com")
+                .is_some()
+        );
         assert_eq!(fs::read(&file).unwrap(), &bytes[..bytes.len() - 1]);
         fs::write(&file, bytes).unwrap();
     }
 }
 
 #[test]
-fn a_missing_chunk_before_an_open_file_stops_the_store_from_opening() {
+fn a_missing_chunk_before_an_open_file_pauses_the_site() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     record_pages(&mut store, &[("/a", 2)]);
@@ -566,7 +567,12 @@ fn a_missing_chunk_before_an_open_file_stops_the_store_from_opening() {
     record_pages(&mut store, &[("/c", 2)]);
     drop(store);
     fs::remove_file(files(dir.path(), "segment-").pop().unwrap()).unwrap();
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
     assert_eq!(files(dir.path(), "open-").len(), 1);
 }
 
@@ -640,7 +646,12 @@ fn an_open_file_whose_captures_do_not_start_where_its_name_says_is_refused() {
     record_pages(&mut store, &[("/a", 1), ("/b", 1), ("/c", 1)]);
     drop(store);
     renumbered(dir.path(), "open-00000000000000000002");
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
 }
 
 #[test]
@@ -650,7 +661,12 @@ fn an_open_file_numbered_from_zero_is_refused_not_crashed_on() {
     record_pages(&mut store, &[("/a", 1)]);
     drop(store);
     renumbered(dir.path(), "open-00000000000000000000");
-    assert!(Store::open(dir.path()).is_err());
+    assert!(
+        Store::open(dir.path())
+            .unwrap()
+            .paused("example.com")
+            .is_some()
+    );
 }
 
 #[test]
@@ -1265,4 +1281,45 @@ fn a_damaged_sealed_warc_does_not_block_startup_or_the_next_capture() {
         record_pages(&mut store, &[("/b", 12)]);
         assert_eq!(fs::read(&file).unwrap(), damaged);
     }
+}
+
+#[test]
+fn a_damaged_open_warc_with_a_torn_tail_pauses_only_its_own_site() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    drop(store);
+    let file = open_warc(dir.path()).unwrap();
+    let damaged = damage_file(&file, b"torn");
+    let mut store = Store::open(dir.path()).unwrap();
+    assert!(
+        store
+            .record_response(
+                &segment(),
+                CaptureRecord::new("https://example.com/b", 2, "r1"),
+                None,
+                None
+            )
+            .is_err()
+    );
+    let other = Segment::from_key("other.test");
+    store
+        .record_response(
+            &other,
+            CaptureRecord::new("https://other.test/", 2, "r1"),
+            None,
+            None,
+        )
+        .unwrap();
+    store.seal_site("other.test").unwrap();
+    drop(store);
+    assert_eq!(
+        Store::open(dir.path())
+            .unwrap()
+            .records(&other)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(&file).unwrap(), damaged);
 }

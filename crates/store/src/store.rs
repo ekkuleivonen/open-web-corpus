@@ -247,7 +247,7 @@ pub struct Store {
     segments: BTreeMap<Segment, SegmentState>,
     replay_filter: Option<(Segment, Sbbf)>,
     broken: bool,
-    broken_rows: BTreeSet<Segment>,
+    broken_rows: BTreeMap<Segment, String>,
     unconfirmed: bool,
 }
 
@@ -472,7 +472,7 @@ impl Store {
             segments: BTreeMap::new(),
             replay_filter: None,
             broken: false,
-            broken_rows: BTreeSet::new(),
+            broken_rows: BTreeMap::new(),
             unconfirmed: false,
         };
         let mut latest = BTreeMap::new();
@@ -484,7 +484,14 @@ impl Store {
             {
                 store.archive_sites.insert(segment.site.clone());
             }
-            let state = store.recover(&segment)?;
+            let state = match store.recover(&segment) {
+                Ok(state) => state,
+                Err(error) if error.kind() == io::ErrorKind::Unsupported => return Err(error),
+                Err(error) => {
+                    store.broken_rows.insert(segment, error.to_string());
+                    continue;
+                }
+            };
             if let Some(commit) = state.latest {
                 let last = latest.entry(commit.id).or_insert(commit);
                 if last.end < commit.end {
@@ -493,7 +500,7 @@ impl Store {
             }
             store.segments.insert(segment, state);
         }
-        store.writers = Writer::recover(dir, &store.policy, &latest)?;
+        store.writers = Writer::recover(dir, &store.policy, &latest, &mut store.broken_rows)?;
         for (&id, writer) in &store.writers {
             if store
                 .open_writers
@@ -577,8 +584,15 @@ impl Store {
         Ok(())
     }
 
+    pub fn paused(&self, site: &str) -> Option<&str> {
+        self.broken_rows
+            .iter()
+            .find(|(s, _)| s.site == site)
+            .map(|(_, reason)| reason.as_str())
+    }
+
     pub fn has_site(&self, site: &str) -> bool {
-        self.segments.contains_key(&Segment::from_key(site))
+        self.segments.contains_key(&Segment::from_key(site)) || self.paused(site).is_some()
     }
 
     pub fn segments(&self) -> Vec<Segment> {
@@ -872,10 +886,8 @@ impl Store {
             return Err(corrupt("capture belongs to a different segment".into()));
         }
         self.unconfirmed = false;
-        if self.broken_rows.contains(segment) {
-            return Err(io::Error::other(
-                "reopen the store before indexing more captures here",
-            ));
+        if let Some(reason) = self.paused(&segment.site) {
+            return Err(corrupt(reason.into()));
         }
         if let Some(state) = self.segments.get(segment) {
             if parsed(segment) && state.next > 1 && state.inputs.is_none() {
@@ -893,7 +905,10 @@ impl Store {
         let kept = self.append(segment, signed, write, group, last);
         if kept.is_err() {
             if matches!(write, Write::Rows(_)) && parsed(segment) {
-                self.broken_rows.insert(segment.clone());
+                self.broken_rows.insert(
+                    segment.clone(),
+                    "reopen the store before indexing more captures here".into(),
+                );
             } else {
                 self.broken = true;
             }
@@ -1151,6 +1166,9 @@ impl Store {
     }
 
     fn check_writer(&self, site: &str, followed: Option<u64>) -> io::Result<()> {
+        if let Some(reason) = self.paused(site) {
+            return Err(corrupt(reason.into()));
+        }
         if let Some(id) = self.open_writers.get(site) {
             let writer = &self.writers[id];
             if writer.following().then_some(*id) != followed {
@@ -1433,7 +1451,8 @@ impl Store {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        if (confirmed.is_empty() && !self.transient(site))
+        if self.paused(site).is_some()
+            || (confirmed.is_empty() && !self.transient(site))
             || self.open_chunk(site).is_some()
             || self.sealed_chunks(site)? != confirmed
             || self.historical_metadata(site)?
@@ -1503,7 +1522,7 @@ impl Store {
     }
 
     pub fn finish_index(&mut self, segment: &Segment) -> io::Result<Option<String>> {
-        if self.broken_rows.contains(segment) {
+        if self.paused(&segment.site).is_some() {
             return Ok(None);
         }
         if self.broken {
@@ -1634,6 +1653,9 @@ impl Store {
     }
 
     pub fn verify(&self) -> io::Result<u64> {
+        if let Some(reason) = self.broken_rows.values().next() {
+            return Err(corrupt(reason.clone()));
+        }
         let mut count = 0;
         for check in self.segment_checks()? {
             count += check.run()?;

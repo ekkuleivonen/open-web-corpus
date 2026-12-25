@@ -240,13 +240,7 @@ impl Active {
             && let Ok(active) = minicbor::decode::<Self>(bytes)
             && active.id == id
         {
-            let segment = Segment {
-                site: active.site.clone(),
-                prefix: active.prefix.clone(),
-            };
-            if Checkpoint::read(&root.join("parts").join(segment.dir()))?.is_some() {
-                return Ok(active);
-            }
+            return Ok(active);
         }
         Err(corrupt(
             "open WARC does not match its writer or site checkpoint".into(),
@@ -347,6 +341,7 @@ impl Writer {
         root: &Path,
         policy: &ArchivePolicy,
         commits: &BTreeMap<u64, Commit>,
+        paused: &mut BTreeMap<Segment, String>,
     ) -> io::Result<BTreeMap<u64, Self>> {
         let dir = root.join("archive");
         let mut writers = BTreeMap::new();
@@ -368,13 +363,28 @@ impl Writer {
                     return Err(corrupt("invalid open WARC file".into()));
                 }
                 let mut writer = Self::new(Active::load(root, id)?, policy);
+                let segment = Segment {
+                    site: writer.active.site.clone(),
+                    prefix: writer.active.prefix.clone(),
+                };
+                if paused.keys().any(|s| s.site == segment.site) {
+                    continue;
+                }
                 let latest = commits
                     .get(&id)
                     .copied()
                     .into_iter()
                     .chain(writer.active.saved)
                     .max_by_key(|c| c.end);
-                writer.resume(root, latest)?;
+                let head = root.join("parts").join(segment.dir());
+                let result = Checkpoint::read(&head).and_then(|head| {
+                    head.ok_or_else(|| corrupt("missing site checkpoint".into()))?;
+                    writer.resume(root, latest)
+                });
+                if let Err(error) = result {
+                    paused.insert(segment, format!("{}: {error}", entry.path().display()));
+                    continue;
+                }
                 if writer.length == 0 {
                     fs::remove_file(entry.path())?;
                     writer.remove_state(root)?;
