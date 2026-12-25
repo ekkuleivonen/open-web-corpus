@@ -2023,7 +2023,7 @@ test("HarnessPicker renders locked label once session starts and LiveActivityRow
   assert.ok(document.querySelector('[data-live-activity="true"]') === null);
 });
 
-test("HarnessPicker identifies and renders Claude, Codex, Antigravity and fallback icons", async (t) => {
+test("HarnessPicker identifies and renders Claude, Codex, Antigravity, Pi and fallback icons", async (t) => {
   const harnesses = [
     { id: "claude", displayName: "Claude Code", available: true, isClaude: true, detail: "Ready" },
     { id: "codex", displayName: "Codex", available: true, isClaude: false, detail: "Ready" },
@@ -2035,6 +2035,8 @@ test("HarnessPicker identifies and renders Claude, Codex, Antigravity and fallba
   assert.equal(harnessBrand(harnesses[1]), "codex");
   assert.equal(harnessBrand(harnesses[2]), "antigravity");
   assert.equal(harnessBrand(harnesses[3]), "generic");
+  assert.equal(harnessBrand({ id: "pi", displayName: "Pi", isClaude: false }), "pi");
+  assert.equal(harnessBrand({ id: "override", displayName: "pipeline", isClaude: false }), "generic");
 
   const ui = await mountAgentWorkspace(t, { mockAgent: createMockAgentBridge(harnesses) });
   await act(async () => {

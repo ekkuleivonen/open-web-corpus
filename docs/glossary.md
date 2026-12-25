@@ -120,7 +120,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Connected peer** — The peer the desktop app or `owc mcp` uses for queries, SQL, status and new crawls. In the desktop app that is the peer on **this computer**, the one running the app.
 
-**AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex or Antigravity) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
+**AI harness** — A local AI assistant program installed on your computer (such as Claude Code, Codex, Antigravity or Pi) that the desktop **Agent** view and a **SQL fix** connect to OWC over MCP using your own account or API key.
 
 **Query** — Looking up captured pages in the network through the desktop omnibox or `owc query`, using a scheme-optional URL, `site:`, `page:` or `pattern:` filters, or plain text. Distinct from **SQL**.
 

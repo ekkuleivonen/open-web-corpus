@@ -10,6 +10,7 @@ use crate::shell_path::{effective_path, find_executable_in_path, is_executable_f
 pub const CLAUDE_HARNESS_ID: &str = "claude";
 pub const CODEX_HARNESS_ID: &str = "codex";
 pub const ANTIGRAVITY_HARNESS_ID: &str = "antigravity";
+pub const PI_HARNESS_ID: &str = "pi";
 pub const OVERRIDE_HARNESS_ID: &str = "override";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -31,6 +32,10 @@ pub(crate) enum LaunchPlan {
         cli: PathBuf,
         path_env: OsString,
     },
+    Pi {
+        cli: PathBuf,
+        path_env: OsString,
+    },
     Acp {
         harness_id: String,
         display_name: String,
@@ -49,6 +54,10 @@ fn find_codex_cli(path_env: &OsString) -> Option<PathBuf> {
 fn find_antigravity_cli(path_env: &OsString) -> Option<PathBuf> {
     find_executable_in_path("agy", path_env)
         .or_else(|| find_executable_in_path("antigravity", path_env))
+}
+
+fn find_pi_cli(path_env: &OsString) -> Option<PathBuf> {
+    find_executable_in_path("pi", path_env)
 }
 
 fn safe_override_label(raw: &str) -> (String, String, bool) {
@@ -195,6 +204,20 @@ pub(crate) fn detect_harnesses_in_path(
         });
     }
 
+    let pi = find_pi_cli(path_env).is_some();
+    harnesses.push(HarnessInfo {
+        id: PI_HARNESS_ID.to_owned(),
+        display_name: "Pi".to_owned(),
+        available: pi,
+        is_claude: false,
+        detail: if pi {
+            "Ready"
+        } else {
+            "Install Pi (`pi`) and sign in"
+        }
+        .to_owned(),
+    });
+
     harnesses
 }
 
@@ -234,6 +257,16 @@ fn plan_antigravity(path_env: &OsString) -> Result<LaunchPlan, String> {
     Err("Antigravity (`agy`) not found; install Antigravity CLI and sign in".into())
 }
 
+fn plan_pi(path_env: &OsString) -> Result<LaunchPlan, String> {
+    if let Some(cli) = find_pi_cli(path_env) {
+        return Ok(LaunchPlan::Pi {
+            cli,
+            path_env: path_env.clone(),
+        });
+    }
+    Err("Pi (`pi`) not found; install Pi and sign in".into())
+}
+
 pub(crate) fn plan_agent(agent_override: Option<&str>) -> Result<LaunchPlan, String> {
     let path_env = effective_path();
     let trimmed = agent_override.map(str::trim).filter(|v| !v.is_empty());
@@ -241,6 +274,7 @@ pub(crate) fn plan_agent(agent_override: Option<&str>) -> Result<LaunchPlan, Str
         Some(CLAUDE_HARNESS_ID) => return plan_claude(&path_env),
         Some(CODEX_HARNESS_ID) => return plan_codex(&path_env),
         Some(ANTIGRAVITY_HARNESS_ID) => return plan_antigravity(&path_env),
+        Some(PI_HARNESS_ID) => return plan_pi(&path_env),
         Some(OVERRIDE_HARNESS_ID) => {
             let command = std::env::var("OWC_AI_AGENT")
                 .ok()
@@ -268,8 +302,11 @@ pub(crate) fn plan_agent(agent_override: Option<&str>) -> Result<LaunchPlan, Str
     if let Ok(plan) = plan_antigravity(&path_env) {
         return Ok(plan);
     }
+    if let Ok(plan) = plan_pi(&path_env) {
+        return Ok(plan);
+    }
 
-    Err("no supported AI harness found; install Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`) and sign in, or pass --agent <command>".into())
+    Err("no supported AI harness found; install Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`) or Pi (`pi`) and sign in, or pass --agent <command>".into())
 }
 
 fn plan_custom(command: &str, path_env: &OsString) -> Result<LaunchPlan, String> {
@@ -363,6 +400,7 @@ pub fn format_harness_error(text: &str, harness_id: &str) -> String {
         || lower.contains("login required")
         || lower.contains("invalid api key")
         || lower.contains("please run /login")
+        || lower.contains("no api key found")
     {
         return match harness_id {
             CLAUDE_HARNESS_ID => {
@@ -373,6 +411,9 @@ pub fn format_harness_error(text: &str, harness_id: &str) -> String {
             }
             ANTIGRAVITY_HARNESS_ID => {
                 "Antigravity isn’t signed in. Run `agy login` (or set GEMINI_API_KEY), then try again.".into()
+            }
+            PI_HARNESS_ID => {
+                "Pi isn’t signed in. Run `pi`, type `/login`, then try again.".into()
             }
             _ => format!("AI harness requires sign-in: {}", redact_secrets(text)),
         };
@@ -407,17 +448,19 @@ mod tests {
         write_exe(bin.path(), "claude");
         write_exe(bin.path(), "codex");
         write_exe(bin.path(), "agy");
+        write_exe(bin.path(), "pi");
 
         let found = detect_harnesses_in_path(&bin.path().as_os_str().to_os_string(), None, false);
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
         assert!(found.iter().all(|h| h.available && h.detail == "Ready"));
         assert_eq!(found[0].id, CLAUDE_HARNESS_ID);
         assert_eq!(found[1].id, CODEX_HARNESS_ID);
         assert_eq!(found[2].id, ANTIGRAVITY_HARNESS_ID);
+        assert_eq!(found[3].id, PI_HARNESS_ID);
 
         let empty = tempfile::tempdir().unwrap();
         let none = detect_harnesses_in_path(&empty.path().as_os_str().to_os_string(), None, false);
-        assert_eq!(none.len(), 3);
+        assert_eq!(none.len(), 4);
         assert!(none.iter().all(|h| !h.available));
         assert!(none[1].detail.contains("codex"));
         assert!(!none[1].detail.contains("npx"));
