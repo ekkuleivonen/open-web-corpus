@@ -245,9 +245,9 @@ impl Uptime {
     }
 
     fn note_connection(&mut self, connection: Connection) {
-        if self.known() {
-            let hour = self.record.until / HOUR;
-            self.record.connections.note(hour, connection);
+        let minute = self.record.until / 60;
+        if self.known() && minute % 60 == 30 {
+            self.record.connections.note(minute / 60, connection);
         }
     }
 

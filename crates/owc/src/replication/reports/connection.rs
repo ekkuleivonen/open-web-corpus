@@ -51,6 +51,7 @@ impl Week {
     pub(crate) fn update(&mut self, hour: i64) {
         self.hours.retain(|&noted, _| hour - noted < WEEK);
         if self.hours.len() < ENOUGH {
+            self.steady = None;
             return;
         }
         let hours = self.hours.len() as i64;

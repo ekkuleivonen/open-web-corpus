@@ -802,12 +802,15 @@ impl Replication {
         let own = self.endpoint.id();
         let previous = reports.latest.get(&own);
         let renewal = matches!(post, Post::Renewal { .. });
-        let measured = renewal.then(|| self.uptime.lock().unwrap().connection());
-        let connection = self
-            .policy
-            .connection
-            .or(measured.flatten())
-            .or(previous.and_then(Signed::connection));
+        let (connection, slow_disk) = match previous {
+            Some(report) if !renewal => (report.connection(), report.flag(SLOW_DISK)),
+            _ => {
+                let steady = self.uptime.lock().unwrap().connection();
+                let slow = self.disk_level.lock().unwrap().slow;
+                let policy = &self.policy;
+                (policy.connection.or(steady), policy.slow_disk.or(slow))
+            }
+        };
         let mut fields = fields(self.renders_pages(), connection);
         let [archive, index] = self.keep.copying();
         let mut jobs = Vec::new();
@@ -826,10 +829,6 @@ impl Replication {
         if self.data_centre() {
             fields.insert(DATA_CENTRE.into(), "yes".into());
         }
-        let slow_disk = match previous {
-            Some(report) if !renewal => report.flag(SLOW_DISK),
-            _ => self.slow_disk(),
-        };
         for (field, flag) in [
             (HOLDS_ARCHIVE, holds.map(|(archive, _)| archive)),
             (HOLDS_INDEX, holds.map(|(_, index)| index)),

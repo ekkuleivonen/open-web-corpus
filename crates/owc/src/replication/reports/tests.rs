@@ -1892,7 +1892,7 @@ async fn a_report_gives_the_disk_level_only_at_a_renewal() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_report_gives_the_steady_connection_only_at_a_renewal_and_keeps_the_last_one()
+async fn a_report_gives_the_steady_connection_only_at_a_renewal_and_only_from_the_record()
 -> Result<()> {
     use crate::replication::uptime::Uptime;
     let dir = tempfile::tempdir()?;
@@ -1922,7 +1922,7 @@ async fn a_report_gives_the_steady_connection_only_at_a_renewal_and_keeps_the_la
     let clock = crate::browser::Clock::default();
     *service.uptime.lock().unwrap() = Uptime::open(&dir.path().join("lost"), &clock, None);
     service.post_for_test();
-    assert_eq!((posted(), ranked()), (Some(Connection::Relayed), Some(0)));
+    assert_eq!((posted(), ranked()), (None, None));
     Ok(())
 }
 

@@ -26,7 +26,7 @@ const DAY: Duration = Duration::from_secs(24 * 3600);
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub(super) struct DiskLevel {
     file_system: u64,
-    slow: Option<bool>,
+    pub(super) slow: Option<bool>,
     tested: Option<u64>,
     disagreed: u8,
 }
@@ -160,11 +160,6 @@ async fn measure(files: OldFiles) -> Result<Duration> {
 }
 
 impl Replication {
-    pub(super) fn slow_disk(&self) -> Option<bool> {
-        let measured = self.disk_level.lock().unwrap().slow;
-        self.policy.slow_disk.or(measured)
-    }
-
     pub(super) async fn keep_disk_level(&self) {
         if self.policy.slow_disk.is_some() {
             return;

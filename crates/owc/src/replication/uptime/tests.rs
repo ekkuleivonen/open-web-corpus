@@ -772,6 +772,33 @@ fn a_step_is_saved_and_time_off_counts_when_the_peer_returns() {
 }
 
 #[test]
+fn fewer_than_24_known_hours_in_a_week_leave_the_connection_unknown() {
+    let on = |computer: &mut Computer, hours: u64| {
+        for _ in 0..hours * 60 {
+            computer.run(60, true);
+            computer.uptime.note_connection(Connection::Direct);
+        }
+    };
+    let mut seldom = Computer::new();
+    for _ in 0..14 {
+        on(&mut seldom, 3);
+        seldom.run(21 * HOUR, false);
+        assert_eq!(seldom.uptime.connection(), None);
+    }
+    let mut lonely = Computer::new();
+    on(&mut lonely, 7 * 24);
+    assert_eq!(lonely.uptime.connection(), Some(Connection::Direct));
+    lonely.run(7 * DAY, true);
+    assert_eq!(lonely.uptime.connection(), None);
+    let mut away = Computer::new();
+    on(&mut away, 7 * 24);
+    away.restart(8 * DAY);
+    away.check_clock();
+    away.run(60, true);
+    assert_eq!(away.uptime.connection(), None);
+}
+
+#[test]
 fn the_steady_connection_comes_from_the_hours_on_and_survives_a_restart() {
     let mut computer = Computer::new();
     let hours = |computer: &mut Computer, count: u64, connection| {

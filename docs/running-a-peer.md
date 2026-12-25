@@ -309,7 +309,7 @@ A relayed connection is usually slower than a direct one. If copying is slow, lo
 - **`owc status`** shows each of this peer’s neighbours as it is now. In `owc status --json`, `peer.connections` maps peer IDs to `direct` or `relayed`. A neighbour that isn’t listed there is not known yet.
 - **`owc board`** and **Network → Peers** show one word for each peer, which describes its last seven days. **Direct** and **relayed** mean nearly always, **mixed** anything between.
 
-A peer notes once an hour how it reaches its neighbours: directly if it reaches at least 90% of them that way, relayed if 10% or fewer, and mixed otherwise. Once a day it works out the average of the last seven days. It needs 24 such hours before it can say, so for the first day or so the connection is not known yet: **—** in the terminal and `null` in JSON. After that the word changes only when the week was clearly different, and it survives a restart. A change goes out with the next regular report, which can take six hours.
+A peer notes once an hour how it reaches its neighbours: directly if it reaches at least 90% of them that way, relayed if 10% or fewer, and mixed otherwise. Once a day it works out the average of the last seven days. It needs 24 such hours before it can say, so for the first day or so the connection is not known yet: **—** in the terminal and `null` in JSON. After that the word changes only when the week was clearly different, and it survives a restart. If a week has fewer than 24 such hours, the connection is not known again. A change goes out with the next regular report, which can take six hours.
 
 This describes how a peer reaches its own neighbours, not how it reaches you. It doesn’t say why a peer is relayed.
 

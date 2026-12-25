@@ -174,10 +174,10 @@ Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner s
 **Decided 25 December 2026.** The rankings give a peer with direct connections a little more weight, so the fact must not come and go.
 
 - **Once a minute the peer looks at its neighbours,** together with the check for its uptime record. If it reaches at least 90% of them directly, that counts as direct. If it reaches 10% or fewer directly, that counts as relayed. Anything between is mixed.
-- **It keeps the last answer of every hour it is on,** for seven days: relayed as 0, mixed as 1 and direct as 2. An hour without a neighbour gives nothing.
+- **It notes the answer once an hour, at half past,** and keeps it for seven days: relayed as 0, mixed as 1 and direct as 2. An hour in which it was off or had no neighbour then gives nothing.
 - **Once a day it works out the mean** if it has at least 24 such hours. The value it reports goes up when the mean is at least 0.75 above it and down when it is at least 0.75 below. It starts at mixed.
-- **Until the first mean the report says nothing.** The rankings count that as mixed, and people see that it is not known yet.
-- **It goes out with a renewal and causes no report of its own.** A restart keeps it, because it is saved in `uptime.json`. If that file is lost, the peer repeats the value in its last report.
+- **With fewer than 24 such hours in the last seven days the report says nothing.** The rankings count that as mixed, and people see that it is not known yet. A computer that is on for three hours a day stays there.
+- **It goes out with a renewal and causes no report of its own.** A restart keeps it, because it is saved in `uptime.json`. If that record is lost or can’t be read, the connection is not known. The peer never takes the value from an older report.
 
 There is one field, not two. The word on the board used to sum up the last hours. A second, steady field would have shown people two answers that can differ. What people see stays true, but it now describes a week. `owc status` shows each neighbour as it is now.
 
