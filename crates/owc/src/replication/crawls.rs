@@ -54,6 +54,7 @@ struct Entry {
     captures: Captures,
     summary: Summary,
     streaming: bool,
+    gone: bool,
     last_known: bool,
 }
 
@@ -127,7 +128,9 @@ impl Entry {
         let unchecked = self.checking.is_some() || (self.checked.is_some() && self.needs_check());
         let last_known =
             self.last_known || (unchecked && !self.streaming && summary.ended.is_none());
-        let reason = if summary.ended.is_none()
+        let reason = if self.gone {
+            None
+        } else if summary.ended.is_none()
             && let Some(problem) = peer.browser_check().clock_problem
             && peer
                 .keep
@@ -144,6 +147,7 @@ impl Entry {
         let state = match summary.ended {
             Some(_) if tally.capped => CrawlState::LimitReached,
             Some(_) => CrawlState::Finished,
+            None if self.gone => CrawlState::Gone,
             None if reason.is_some() => CrawlState::Waiting,
             None => CrawlState::Collecting,
         };
@@ -212,6 +216,7 @@ impl Crawls {
                         checked: None,
                         waiting: None,
                         streaming: false,
+                        gone: false,
                         captures: Captures::new(),
                         last_known: summary.ended.is_none(),
                         summary,
@@ -444,6 +449,7 @@ impl Replication {
                     checked: None,
                     waiting: None,
                     streaming: true,
+                    gone: false,
                     captures: Captures::new(),
                     last_known: false,
                 },
@@ -462,13 +468,13 @@ impl Replication {
             .first_dispatch(site, name, |state| {
                 state.crawl == summary.crawl && (summary.ended.is_none() || state.end.is_some())
             })
-            .await
-            .ok()
-            .flatten();
+            .await;
         self.record_progress(key, state);
     }
 
-    pub(super) fn record_progress(&self, key: &str, state: Option<(Crawl, Activity)>) {
+    pub(super) fn record_progress(&self, key: &str, result: Result<Option<(Crawl, Activity)>>) {
+        let gone = matches!(result, Ok(None));
+        let state = result.ok().flatten();
         let mut captures = Captures::new();
         if let Some((state, _)) = &state {
             for (address, id) in &state.checkpoint.visited {
@@ -496,6 +502,7 @@ impl Replication {
         {
             return;
         }
+        entry.gone = gone;
         entry.last_known = entry.summary.ended.is_none();
         entry.waiting = None;
         if let Some((state, activity)) = state {

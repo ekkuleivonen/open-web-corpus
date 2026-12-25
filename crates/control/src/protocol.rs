@@ -362,6 +362,8 @@ pub enum CrawlState {
     LimitReached,
     #[n(3)]
     Finished,
+    #[n(4)]
+    Gone,
 }
 
 impl fmt::Display for CrawlState {
@@ -371,6 +373,7 @@ impl fmt::Display for CrawlState {
             Self::Collecting => "collecting",
             Self::LimitReached => "limit reached",
             Self::Finished => "finished",
+            Self::Gone => "No computer has this crawl any more.",
         })
     }
 }

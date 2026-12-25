@@ -116,7 +116,7 @@ Open **Crawls** in the desktop app (Ctrl+4 or Cmd+4) to see the same counts. Cho
 
 The chart, latest captures, **Open in SQL** and **Export** match the pattern on the starting site from the start through the known end, inclusive. Without an end note there is no upper bound. Their totals can differ from the two counts above. Overlapping requests can match the same captures, and a redirect can take the crawl to another site.
 
-Add `--json` to `list` or `status` for the same fields on each crawl. `captures` and `ready_captures` give the two counts. `last_known` and `ready_last_known` say which counts could not be confirmed. The `state` is `collecting`, `waiting`, `finished` or `limit_reached`. When the crawl is waiting, `reason` explains why.
+Add `--json` to `list` or `status` for the same fields on each crawl. `captures` and `ready_captures` give the two counts. `last_known` and `ready_last_known` say which counts could not be confirmed. The `state` is `collecting`, `waiting`, `finished`, `limit_reached` or `gone`. If every current dispatcher confirms it has no copy, the state is `gone`. Both counts are last known and the Agent resumes once to report the missing crawl. When the crawl is waiting, `reason` explains why.
 
 The dispatcher starts fetching as soon as it has saved the crawl. For example, **saved on 1 of 2 dispatchers** means the request has one confirmed copy. The command prints an update if the second dispatcher confirms while it is running. If it says **only on this computer**, switching it off can leave no copy available.
 

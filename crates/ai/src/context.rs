@@ -29,6 +29,7 @@ pub enum CrawlWakeupOutcome {
     Finished,
     LimitReached,
     LeftList,
+    Gone,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -252,8 +253,12 @@ fn format_crawl_wakeup_fact(
     let outcome_text = match outcome {
         CrawlWakeupOutcome::LimitReached => "reached its page limit",
         CrawlWakeupOutcome::Finished => "finished",
-        CrawlWakeupOutcome::LeftList => {
-            let mut message = format!("Crawl {key} finished and left the crawl list.");
+        CrawlWakeupOutcome::LeftList | CrawlWakeupOutcome::Gone => {
+            let mut message = if outcome == CrawlWakeupOutcome::Gone {
+                format!("Crawl {key}. No computer has this crawl any more.")
+            } else {
+                format!("Crawl {key} finished and left the crawl list.")
+            };
             if let (Some(collected), Some(ready)) = (captures, ready_captures) {
                 let _ = write!(
                     message,
@@ -695,7 +700,13 @@ mod tests {
         assert!(!unknown.contains("0 collected"));
         wake["captures"] = 12.into();
         wake["readyCaptures"] = 10.into();
-        assert!(prompt(wake).contains("12 collected (last known) · 10 ready to query (last known). Neither count is confirmed."));
+        let counts = "12 collected (last known) · 10 ready to query (last known). Neither count is confirmed.";
+        assert!(prompt(wake.clone()).contains(counts));
+        wake["outcome"] = "gone".into();
+        let gone = prompt(wake);
+        assert!(gone.contains("No computer has this crawl any more."));
+        assert!(gone.contains(counts));
+        assert!(!gone.contains("finished"));
     }
 
     #[test]

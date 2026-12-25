@@ -73,6 +73,9 @@ function CrawlOutputRow({
   if (entry.state === "failed") {
     tone = "error";
     metaText = "Failed";
+  } else if (entry.state === "gone") {
+    tone = "error";
+    metaText = entry.message ?? "No computer has this crawl any more.";
   } else if (live) {
     tone = isCrawlActiveStatus(live) ? "info" : "success";
     metaText = `${crawlLabel(live)} · ${crawlCounts(live, statusQuery.isError)}`;

@@ -2387,6 +2387,22 @@ test("two crawls settling together each wake the Agent for one turn", async (t) 
   assert.equal(prompts.length, 3);
 });
 
+test("a gone crawl wakes the Agent once with its last known counts", async (t) => {
+  const { emit, update, prompts, ui } = await waitingAgent(t, makeCrawlStatus());
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update(makeCrawlStatus({ state: "waiting", last_known: true, ready_last_known: true }));
+  assert.ok(prompts.length === 1);
+  await update(makeCrawlStatus({ state: "gone", last_known: true, ready_last_known: true }));
+  assert.ok(prompts.length === 2);
+  const context = prompts[1].contexts[0];
+  assert.ok(context.outcome === "gone");
+  assert.ok(context.captures === 12 && context.readyCaptures === 10 && context.readyLastKnown);
+  assert.match(ui.text(), /No computer has this crawl any more.*12 collected \(last known\).*10 ready to query \(last known\)/i);
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  await update();
+  assert.ok(prompts.length === 2);
+});
+
 test("a crawl leaving the list wakes the Agent with its last counts but a lost connection does not", async (t) => {
   const { emit, update, prompts, ui } = await waitingAgent(t, makeCrawlStatus());
   await emit({ type: "turnDone", stopReason: "end_turn" });

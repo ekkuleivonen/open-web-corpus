@@ -1864,6 +1864,11 @@ async fn handover_wait(case: Handover) -> Result<()> {
                     .to_string(),
                 "No computer has this crawl any more."
             );
+            let key = format!("{SITE}/{name}");
+            let status = starter.service.saved_status(&key)?;
+            assert_eq!(serde_json::to_value(status.state)?, "gone");
+            assert!(status.last_known && status.ready_last_known);
+            assert_eq!(starter.service.list_crawls().await?, [status]);
             return Ok(());
         }
         next.service.dispatch.activity.lock().unwrap().insert(

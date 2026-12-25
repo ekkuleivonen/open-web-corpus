@@ -191,7 +191,7 @@ export type CrawlStatus = {
   from: string;
   limit: number;
   began: string;
-  state: "collecting" | "waiting" | "limit_reached" | "finished";
+  state: "collecting" | "waiting" | "limit_reached" | "finished" | "gone";
   reason: string | null;
   ended: string | null;
   updated: string;

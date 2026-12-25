@@ -564,7 +564,10 @@ impl Replication {
                 );
             }
             let reason = match state {
-                Ok(None) => anyhow::bail!("No computer has this crawl any more."),
+                Ok(None) => {
+                    self.record_progress(key, Ok(None));
+                    anyhow::bail!(owc_control::CrawlState::Gone.to_string());
+                }
                 Err(_) => Waiting::Dispatcher,
                 Ok(Some((state, activity))) => {
                     if let Some(note) = &state.end {
@@ -576,7 +579,7 @@ impl Replication {
                             }
                             .into()
                         };
-                        self.record_progress(key, Some((state, activity)));
+                        self.record_progress(key, Ok(Some((state, activity))));
                         return Ok(report);
                     }
                     match activity {

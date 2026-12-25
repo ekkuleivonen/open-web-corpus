@@ -20,16 +20,18 @@ export function crawlStatusQueryKey(scope: Scope, crawlKey: string) {
   return ["agent-crawl-status", scope.generation, scope.networkId, crawlKey] as const;
 }
 
+export type CrawlAbsence = "leftList" | "gone" | undefined;
+
 export function buildCrawlWakeupContext(
   crawlKey: string,
   status: CrawlStatus | undefined,
-  leftList: boolean,
+  absence: CrawlAbsence,
 ): CrawlWakeupPromptContext {
-  if (leftList || !status) {
+  if (absence || !status) {
     return {
       kind: "crawlWakeup",
       crawlKey,
-      outcome: "leftList",
+      outcome: absence ?? "leftList",
       captures: status?.captures,
       readyCaptures: status?.ready_captures,
       readyLastKnown: true,
@@ -54,10 +56,11 @@ export function buildCrawlWakeupContext(
 export function formatCrawlWakeupSummary(
   crawlKey: string,
   status: CrawlStatus | undefined,
-  leftList: boolean,
+  absence: CrawlAbsence,
 ): string {
-  if (leftList || !status) {
-    return `Crawl ${crawlKey} finished and left the crawl list${status ? ` · ${crawlCounts(status, true)}` : ""}`;
+  if (absence || !status) {
+    const summary = absence === "gone" ? `Crawl ${crawlKey}. No computer has this crawl any more.` : `Crawl ${crawlKey} finished and left the crawl list`;
+    return `${summary}${status ? ` · ${crawlCounts(status, true)}` : ""}`;
   }
   const outcome = status.state === "limit_reached" ? "limit reached" : "finished";
   return `Crawl ${crawlKey} ${outcome} · ${crawlCounts(status)}`;

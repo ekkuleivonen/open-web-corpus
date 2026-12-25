@@ -17,7 +17,7 @@ import { type Crawl, type Status, duration, crawlLabel } from "./history";
 import { activityQuery, previewQuery } from "./queries";
 
 const tones: Record<Status, Tone> = {
-  collecting: "info", waiting: "warning", limit_reached: "success", finished: "success",
+  collecting: "info", waiting: "warning", gone: "warning", limit_reached: "success", finished: "success",
 };
 
 export function CrawlStatus({ crawl }: { crawl: Crawl }) {

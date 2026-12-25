@@ -4,6 +4,7 @@ import { formatNumber } from "@/lib/text";
 export const statuses = {
   collecting: "Collecting",
   waiting: "Waiting",
+  gone: "No computer has this crawl any more.",
   limit_reached: "Limit reached",
   finished: "Finished",
 };
@@ -22,6 +23,7 @@ export function crawlCounts(crawl: CrawlStatus, stale = false) {
 }
 
 export function following(crawl: CrawlStatus) {
+  if (crawl.state === "gone") return false;
   return (crawl.state !== "finished" && crawl.state !== "limit_reached")
     || crawl.last_known || crawl.ready_last_known || crawl.ready_captures !== crawl.captures;
 }

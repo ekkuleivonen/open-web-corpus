@@ -149,7 +149,7 @@ export function CrawlApprovalCard({
 }
 
 function liveCrawlState(status: CrawlStatus): { tone: Tone; label: string } {
-  const tone = status.state === "waiting" ? "warning" : status.state === "collecting" ? "info" : "success";
+  const tone = status.state === "waiting" || status.state === "gone" ? "warning" : status.state === "collecting" ? "info" : "success";
   return { tone, label: crawlLabel(status) };
 }
 
@@ -240,6 +240,8 @@ export function CrawlStatusCard({
               <StatusTile tone={liveBadge.tone} />
               <span>{liveBadge.label}</span>
             </span>
+          ) : item.state === "gone" ? (
+            <span className="type-tag text-muted-foreground">Gone</span>
           ) : item.state === "finished" ? (
             <span className="type-tag text-muted-foreground">
               <StatusTile tone="success" />
@@ -296,7 +298,7 @@ export function CrawlStatusCard({
           </div>
           <p className="type-telemetry text-[11px] text-muted-foreground">{crawlCounts(live, statusQuery.isError)}</p>
         </div>
-      ) : item.state === "finished" ? (
+      ) : item.state === "finished" || item.state === "gone" ? (
         <div className="mt-3 space-y-2">
           {item.captured !== null && item.captured !== undefined && (
             <div className="flex flex-wrap items-center justify-between gap-3">

@@ -1585,7 +1585,7 @@ async fn a_late_index_reply_cannot_confirm_a_replacement_capture() -> Result<()>
     let mut state = service.new_dispatch(crawl());
     state.checkpoint = progress();
     state.end = Some(end());
-    service.record_progress(key, Some((state, Default::default())));
+    service.record_progress(key, Ok(Some((state, Default::default()))));
     drop(gate);
     check.await;
     let status = service.saved_status(key)?;

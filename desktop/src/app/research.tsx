@@ -15,6 +15,7 @@ import {
   CRAWL_POLL_INTERVAL_MS,
   INDEXING_STALL_TIMEOUT_MS,
   type CrawlWatchOptions,
+  type CrawlAbsence,
   buildCrawlWakeupContext,
   crawlStatusQueryKey,
   formatCrawlWakeupSummary,
@@ -162,7 +163,7 @@ function CrawlWatcherEntry({
   scope: Scope;
   pollMs: number;
   stallTimeoutMs: number;
-  onSettled: (researchId: string, itemId: string, crawlKey: string, status: CrawlStatus | undefined, leftList: boolean) => void;
+  onSettled: (researchId: string, itemId: string, crawlKey: string, status: CrawlStatus | undefined, absence: CrawlAbsence) => void;
 }) {
   const crawlKey = item.crawlKey!;
   const settledRef = useRef(false);
@@ -190,7 +191,12 @@ function CrawlWatcherEntry({
     if (data === undefined || settledRef.current || item.state !== "accepted") return;
     if (data === null) {
       settledRef.current = true;
-      emitSettled(researchId, item.id, crawlKey, lastStatus.current, true);
+      emitSettled(researchId, item.id, crawlKey, lastStatus.current, "leftList");
+      return;
+    }
+    if (data.state === "gone") {
+      settledRef.current = true;
+      emitSettled(researchId, item.id, crawlKey, data, "gone");
       return;
     }
     lastStatus.current = data;
@@ -203,7 +209,7 @@ function CrawlWatcherEntry({
     function settle() {
       if (settledRef.current) return;
       settledRef.current = true;
-      emitSettled(researchId, item.id, crawlKey, status, false);
+      emitSettled(researchId, item.id, crawlKey, status, undefined);
     }
     if (!isCrawlActiveStatus(status)) {
       settle();
@@ -1132,7 +1138,7 @@ export function ResearchProvider({
     itemId: string,
     crawlKey: string,
     status: CrawlStatus | undefined,
-    leftList: boolean,
+    absence: CrawlAbsence,
   ) {
     if (closedResearchesRef.current.has(researchId)) return;
     const found = stateRef.current.researches.find((item) => item.id === researchId);
@@ -1143,15 +1149,16 @@ export function ResearchProvider({
     if (!item || item.state !== "accepted") return;
 
     const shouldWake = item.watch === "watching";
-    const summary = formatCrawlWakeupSummary(crawlKey, status, leftList);
+    const summary = formatCrawlWakeupSummary(crawlKey, status, absence);
     dispatch({
       type: "agent-settle-crawl",
       id: researchId,
       itemId,
-      captured: leftList ? null : status?.captures ?? null,
+      unavailable: absence === "gone" ? absence : undefined,
+      captured: absence ? null : status?.captures ?? null,
       capped: status?.state === "limit_reached",
-      stalled: !leftList && Boolean(status && isCrawlActiveStatus(status)),
-      message: leftList ? summary : undefined,
+      stalled: !absence && Boolean(status && isCrawlActiveStatus(status)),
+      message: absence ? summary : undefined,
     });
 
     if (!shouldWake || found.agent.sessionStatus === "closed") return;
@@ -1163,7 +1170,7 @@ export function ResearchProvider({
       id: researchId,
       crawlKey,
       summary,
-      context: buildCrawlWakeupContext(crawlKey, status, leftList),
+      context: buildCrawlWakeupContext(crawlKey, status, absence),
     });
   }
 

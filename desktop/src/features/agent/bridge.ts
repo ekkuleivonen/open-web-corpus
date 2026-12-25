@@ -52,7 +52,7 @@ export type AgentEventEnvelope = {
 export type CrawlWakeupPromptContext = {
   kind: "crawlWakeup";
   crawlKey: string;
-  outcome: "finished" | "limitReached" | "leftList";
+  outcome: "finished" | "limitReached" | "leftList" | "gone";
   captures?: number;
   redirects?: number;
   flagged?: number;
