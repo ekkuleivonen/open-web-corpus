@@ -19,6 +19,7 @@ use crate::{
 };
 
 const STEP: &str = "computer-step";
+pub(crate) const MAIN_WINDOW_CLOSING: &str = "main-window-closing";
 const LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Clone, Serialize)]
@@ -151,10 +152,6 @@ pub(crate) async fn remove(
     let Some(app) = app else {
         return run(data, args, |_| {}).await.map(|_| ());
     };
-    let (cancel, cancelled) = tokio::sync::oneshot::channel();
-    let listener = app.once(format!("cancel-removal-{id}"), move |_| {
-        let _ = cancel.send(());
-    });
     let tell = |step: &Value| {
         if let Some(message) = step["message"].as_str() {
             app.dialog()
@@ -165,10 +162,28 @@ pub(crate) async fn remove(
         }
         let _ = app.emit(STEP, Step { ssh, step });
     };
+    cancellable(app, id, run(data, args, tell)).await
+}
+
+async fn cancellable<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+    work: impl Future<Output = Result<Value, String>>,
+) -> Result<(), String> {
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let listener = app.once(format!("cancel-removal-{id}"), move |_| {
+        let _ = cancel.send(());
+    });
+    let (close, closed) = tokio::sync::oneshot::channel();
+    let window = app.once(MAIN_WINDOW_CLOSING, move |_| {
+        let _ = close.send(());
+    });
     let result = tokio::select! {
-        result = run(data, args, tell) => result.map(|_| ()),
+        result = work => result.map(|_| ()),
         _ = cancelled => Err("Removal cancelled.".into()),
+        _ = closed => Err("Removal cancelled.".into()),
     };
+    app.unlisten(window);
     app.unlisten(listener);
     result
 }
@@ -281,4 +296,18 @@ pub fn older_data(state: State<'_, Connections>) -> Vec<OlderData> {
         .collect();
     found.sort_by(|a, b| a.folder.cmp(&b.folder));
     found
+}
+
+#[tokio::test]
+async fn closing_the_main_window_cancels_a_handover_even_if_the_app_stays_open() {
+    let app = tauri::test::mock_app();
+    let handle = app.handle();
+    let copying = async {
+        handle.emit(MAIN_WINDOW_CLOSING, ()).unwrap();
+        std::future::pending().await
+    };
+    let result = timeout(Duration::from_secs(1), cancellable(handle, "abc", copying))
+        .await
+        .unwrap();
+    assert_eq!(result, Err("Removal cancelled.".into()));
 }

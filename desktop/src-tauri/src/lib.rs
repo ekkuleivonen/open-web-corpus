@@ -707,6 +707,7 @@ pub fn run() {
                     event: tauri::WindowEvent::CloseRequested { api, .. },
                     ..
                 } if label == "main" => {
+                    let _ = app.emit(computers::MAIN_WINDOW_CLOSING, ());
                     if let Some(window) = app.get_webview_window(label)
                         && window.hide().is_ok()
                     {
