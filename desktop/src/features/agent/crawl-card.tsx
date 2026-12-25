@@ -4,7 +4,7 @@ import { LoadingTiles } from "@/components/loading-progress";
 import type { Tone } from "@/components/state-dot";
 import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
-import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
+import { crawlStatusQueryKey, isCrawlActiveStatus, resumeTitle } from "@/features/agent/crawl-watch";
 import type { AgentCrawlApprovalItem, AgentCrawlStatusItem } from "@/features/agent/state";
 import { crawlCounts, crawlLabel } from "@/features/crawls/history";
 import { control, type CrawlStatus, type Scope } from "@/lib/control";
@@ -260,11 +260,11 @@ export function CrawlStatusCard({
               variant="ghost"
               aria-pressed={item.watch === "watching"}
               onClick={onToggleWatch}
-              title={item.watch === "watching" ? "Resume when done (click to turn off)" : "Resume when done is off (click to turn on)"}
+              title={resumeTitle(item.watch === "watching")}
               className={item.watch === "watching" ? "text-info-foreground" : "text-muted-foreground hover:text-foreground"}
             >
               {item.watch === "watching" ? <Eye /> : <EyeOff />}
-              {item.watch === "watching" ? "Resume when done" : "Resume off"}
+              Resume when done
             </Button>
           )}
           <Button

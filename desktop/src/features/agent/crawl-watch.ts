@@ -6,6 +6,11 @@ export { following as isCrawlActiveStatus } from "@/features/crawls/history";
 export const INDEXING_STALL_TIMEOUT_MS = 30_000;
 export const CRAWL_POLL_INTERVAL_MS = 2000;
 
+export function resumeTitle(watching: boolean) {
+  const action = watching ? "Turn off" : "Turn on";
+  return `${action} Resume when done. After collection ends, the Agent resumes when all captures are ready to query or indexing stalls for 30 seconds.`;
+}
+
 export type CrawlWatchOptions = {
   pollMs?: number;
   stallTimeoutMs?: number;

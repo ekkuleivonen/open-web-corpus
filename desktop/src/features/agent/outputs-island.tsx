@@ -17,7 +17,7 @@ import { LoadingTiles } from "@/components/loading-progress";
 import { CrawlTileMeter } from "@/components/tile-meters";
 import { Button } from "@/components/ui/button";
 import { crawlCounts, crawlLabel } from "@/features/crawls/history";
-import { crawlStatusQueryKey, isCrawlActiveStatus } from "@/features/agent/crawl-watch";
+import { crawlStatusQueryKey, isCrawlActiveStatus, resumeTitle } from "@/features/agent/crawl-watch";
 import type { AgentOutputs, OutputCrawlEntry } from "@/features/agent/state";
 import type { VisualKind } from "@/features/agent/visual-spec";
 import { control, type Scope } from "@/lib/control";
@@ -137,16 +137,8 @@ function CrawlOutputRow({
             size="icon-xs"
             variant="ghost"
             aria-pressed={watching}
-            aria-label={
-              watching
-                ? `Stop watching crawl ${label}`
-                : `Watch crawl ${label} and wake agent when finished`
-            }
-            title={
-              watching
-                ? "Watching — wakes agent when ready to query (click to stop)"
-                : "Not watching — click to wake agent when ready to query"
-            }
+            aria-label={`Resume when done for ${label}`}
+            title={resumeTitle(watching)}
             onClick={onToggleWatch}
             className={
               watching

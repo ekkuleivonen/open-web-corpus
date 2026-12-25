@@ -2151,9 +2151,10 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   const island = document.querySelector('aside[data-outputs-island="true"]');
   assert.ok(island !== null);
   assert.ok(island.querySelector('[data-loading-tiles="true"]') !== null);
-  const eyeBtn = island.querySelector('button[aria-label="Stop watching crawl books.toscrape.com/k9f2a1"]');
+  const eyeBtn = island.querySelector('button[aria-label="Resume when done for books.toscrape.com/k9f2a1"]');
   assert.ok(eyeBtn !== null);
   assert.equal(eyeBtn.getAttribute("aria-pressed"), "true");
+  assert.match(eyeBtn.title, /ready to query or indexing stalls for 30 seconds/);
   assert.match(island.textContent, /12 collected · 10 ready to query/);
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
 
@@ -2178,7 +2179,7 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].outcome, "finished");
   assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyCaptures, 20);
   assert.ok(document.querySelector('[data-crawl-wakeup="books.toscrape.com/k9f2a1"]') !== null);
-  assert.ok(island.querySelector('button[aria-label*="watching crawl"]') === null);
+  assert.ok(island.querySelector('button[aria-label*="Resume when done for"]') === null);
 
   await act(async () => {
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
@@ -2245,7 +2246,7 @@ test("an unwatched crawl refreshes only on the open Agent screen and a watched o
   await flush();
 
   const island = document.querySelector('aside[data-outputs-island="true"]');
-  const eyeOffTarget = island.querySelector('button[aria-label="Stop watching crawl site.one/c1"]');
+  const eyeOffTarget = island.querySelector('button[aria-label="Resume when done for site.one/c1"]');
   assert.ok(eyeOffTarget !== null);
   await act(async () => {
     eyeOffTarget.click();
@@ -2253,7 +2254,7 @@ test("an unwatched crawl refreshes only on the open Agent screen and a watched o
   await flush();
 
   const reEnableBtn = island.querySelector(
-    'button[aria-label="Watch crawl site.one/c1 and wake agent when finished"]',
+    'button[aria-label="Resume when done for site.one/c1"]',
   );
   assert.ok(reEnableBtn !== null);
   assert.equal(reEnableBtn.getAttribute("aria-pressed"), "false");
@@ -2318,61 +2319,60 @@ test("an unwatched crawl refreshes only on the open Agent screen and a watched o
 });
 
 for (const lastKnown of [false, true]) {
-test(`stalled indexing after end note wakes agent with partial-indexing note (last known ${lastKnown})`, async (t) => {
-  const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 40 },
-    controlImpl: {
-      crawlStatus: async () =>
-        makeCrawlStatus({
-          state: "limit_reached",
-          captures: 50,
-          ready_captures: 47,
-          ready_last_known: lastKnown,
-        }),
-    },
-  });
-
-  await act(async () => {
-    ui.getResearch().openAgent();
-  });
-  await flush();
-
-  const agentTabId = ui.getResearch().active.id;
-  const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
-  await act(async () => {
-    ui.setInputValue(textarea, "Crawl books");
-  });
-  await ui.click("Send");
-  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
-
-  await act(async () => {
-    ui.mockAgent.emit({
-      sessionId,
-      tabId: agentTabId,
-      event: {
-        type: "toolCallUpdate",
-        id: "crawl-stall",
-        name: "mcp__owc__crawl",
-        status: "completed",
-        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+  test(`stalled indexing after end note wakes agent with partial-indexing note (last known ${lastKnown})`, async (t) => {
+    const ui = await mountAgentWorkspace(t, {
+      crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 40 },
+      controlImpl: {
+        crawlStatus: async () =>
+          makeCrawlStatus({
+            state: "limit_reached",
+            captures: 50,
+            ready_captures: 47,
+            ready_last_known: lastKnown,
+          }),
       },
     });
-    ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+
+    await act(async () => {
+      ui.getResearch().openAgent();
+    });
+    await flush();
+
+    const agentTabId = ui.getResearch().active.id;
+    const textarea = document.querySelector('textarea[aria-label="Ask Agent"]');
+    await act(async () => {
+      ui.setInputValue(textarea, "Crawl books");
+    });
+    await ui.click("Send");
+    const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+
+    await act(async () => {
+      ui.mockAgent.emit({
+        sessionId,
+        tabId: agentTabId,
+        event: {
+          type: "toolCallUpdate",
+          id: "crawl-stall",
+          name: "mcp__owc__crawl",
+          status: "completed",
+          outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+        },
+      });
+      ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
+    });
+    await flush();
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+    });
+    await flush();
+
+    assert.equal(ui.mockAgent.calls.prompt.length, 2);
+    assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
+    assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyCaptures, 47);
+    assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyLastKnown, lastKnown);
+    assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].stalledIndexing, true);
   });
-  await flush();
-
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 90));
-  });
-  await flush();
-
-  assert.equal(ui.mockAgent.calls.prompt.length, 2);
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].kind, "crawlWakeup");
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyCaptures, 47);
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].readyLastKnown, lastKnown);
-  assert.equal(ui.mockAgent.calls.prompt[1].contexts[0].stalledIndexing, true);
-});
-
 }
 
 test("equal last known counts wait for confirmation before the stall timeout", async (t) => {
