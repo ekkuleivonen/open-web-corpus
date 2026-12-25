@@ -9,6 +9,17 @@ use crate::search::TextView;
 #[derive(Debug, Default)]
 pub(crate) struct Damage(Mutex<BTreeMap<PathBuf, (String, Option<crate::Stamp>)>>);
 
+pub(crate) fn sealed_hash(path: &Path) -> Option<blake3::Hash> {
+    let name = path.file_name()?.to_str()?.strip_suffix(".warc.gz")?;
+    blake3::Hash::from_hex(name).ok()
+}
+
+pub(crate) fn matches_hash(path: &Path, expected: blake3::Hash) -> bool {
+    std::fs::File::open(path)
+        .and_then(|file| Ok(blake3::Hasher::new().update_reader(file)?.finalize()))
+        .is_ok_and(|hash| hash == expected)
+}
+
 impl Damage {
     pub fn record(&self, site: &str, path: &Path, stamp: crate::Stamp) {
         self.record_file(site, path, Some(stamp));
@@ -26,33 +37,65 @@ impl Damage {
     }
 
     pub fn contains(&self, path: &Path) -> bool {
-        let mut files = self.0.lock().unwrap();
-        if let Some((_, saved)) = files.get(path) {
-            if !crate::Stamp::read(path).is_ok_and(|now| Some(&now) != saved.as_ref()) {
-                return true;
-            }
-            files.remove(path);
+        self.check(path, None)
+    }
+
+    pub fn check(&self, path: &Path, writer: Option<&crate::writer::Writer>) -> bool {
+        let Some((_, saved)) = self.0.lock().unwrap().get(path).cloned() else {
+            return false;
+        };
+        let Ok(now) = crate::Stamp::read(path) else {
+            return true;
+        };
+        if Some(&now) == saved.as_ref() {
+            return true;
         }
-        false
+        let valid = if let Some(expected) =
+            sealed_hash(path).or_else(|| writer.map(|w| w.commit().hash.into()))
+        {
+            matches_hash(path, expected) && crate::Stamp::read(path).ok().as_ref() == Some(&now)
+        } else if path.to_string_lossy().ends_with(".warc.gz") {
+            return true;
+        } else {
+            !path.parent().is_some_and(|dir| dir.ends_with("locations")) || now.size() == 32
+        };
+        let mut files = self.0.lock().unwrap();
+        let Some((_, stamp)) = files.get_mut(path) else {
+            return false;
+        };
+        if *stamp != saved {
+            return true;
+        }
+        if valid {
+            files.remove(path);
+        } else {
+            *stamp = Some(now);
+        }
+        !valid
     }
 
     pub fn files(&self) -> Vec<(String, PathBuf)> {
-        let mut files = self.0.lock().unwrap();
-        files.retain(|path, (_, saved)| {
-            !crate::Stamp::read(path).is_ok_and(|now| Some(&now) != saved.as_ref())
-        });
-        files
+        let mut files: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
             .iter()
             .map(|(path, (site, _))| (site.clone(), path.clone()))
-            .collect()
+            .collect();
+        files.retain(|(_, path)| self.contains(path));
+        files
     }
 
     pub fn at(&self, site: &str) -> bool {
-        let mut files = self.0.lock().unwrap();
-        files.retain(|path, (name, saved)| {
-            name != site || !crate::Stamp::read(path).is_ok_and(|now| Some(&now) != saved.as_ref())
-        });
-        files.values().any(|(name, _)| name == site)
+        let paths: Vec<_> = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (name, _))| name == site)
+            .map(|(path, _)| path.clone())
+            .collect();
+        paths.iter().any(|path| self.contains(path))
     }
 }
 

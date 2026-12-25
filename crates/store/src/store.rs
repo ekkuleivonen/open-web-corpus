@@ -681,7 +681,8 @@ impl Store {
     }
 
     fn open_damaged(&self, id: u64) -> bool {
-        self.damage.contains(&crate::writer::opened(&self.dir, id))
+        self.damage
+            .check(&crate::writer::opened(&self.dir, id), self.writers.get(&id))
     }
 
     pub fn paused(&self, site: &str) -> Option<&str> {

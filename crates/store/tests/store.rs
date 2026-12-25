@@ -1347,6 +1347,9 @@ fn confirming_the_readable_files_cannot_retire_a_site_with_a_damaged_copy() {
     assert!(store.delete_sealed_files(site).is_err());
     assert_eq!(fs::read(&file).unwrap(), damaged);
     let replacement = dir.path().join("replacement");
+    fs::write(&replacement, b"also damaged").unwrap();
+    fs::rename(&replacement, &file).unwrap();
+    assert_eq!(store.sealed_chunks(site).unwrap(), confirmed);
     fs::write(&replacement, original).unwrap();
     fs::rename(replacement, file).unwrap();
     assert_eq!(store.sealed_chunks(site).unwrap().len(), 2);
@@ -1480,4 +1483,22 @@ fn a_missing_site_folder_does_not_stop_building_other_sites_rows_or_text() {
     assert!(store.damaged("example.com"));
     assert!(!store.damaged("other.test"));
     assert!(owc_store::snapshot(root).is_err());
+}
+
+#[test]
+fn a_wrong_offset_does_not_disqualify_a_good_sealed_warc() {
+    let dir = test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    record_pages(&mut store, &[("/a", 12)]);
+    let file = store.seal().unwrap().unwrap();
+    let offsets = &files(dir.path(), "open-")[0];
+    let mut bytes = fs::read(offsets).unwrap();
+    bytes[8] ^= 1;
+    fs::write(offsets, bytes).unwrap();
+    assert!(store.verify().is_err());
+    assert_eq!(
+        store.damaged_files(),
+        [("example.com".into(), offsets.display().to_string())]
+    );
+    assert_eq!(store.sealed_files("example.com").unwrap(), [file]);
 }
