@@ -19,7 +19,7 @@ use owc::format::{
     answer_delimited, answer_json, answer_jsonl, answer_table, crawl_file, crawl_summary,
     doctor_report, format_client_error, log_line, parse_crawl_request,
 };
-use owc::network::{Membership, Network, Protection, SOLO_REFUSAL};
+use owc::network::{Membership, Network, SOLO_REFUSAL};
 use owc_control::{
     Client, ClientError, CrawlArgs, DeleteViewRequest, PROTOCOL_VERSION, QueryAnswer,
     SaveViewRequest, StatusInfo, peer_dir, prepare_run_dir, resolve_data_dir,
@@ -343,8 +343,6 @@ enum PeerCommand {
 enum NetworkCommand {
     #[command(about = "Start a new network and its first peer")]
     Create {
-        #[command(flatten)]
-        protection: Protection,
         /// Optional display label, not an invitation or folder name.
         #[arg(long)]
         name: Option<String>,
@@ -1010,15 +1008,8 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             Ok(None)
         }
         Command::Network { command } => match command {
-            NetworkCommand::Create {
-                name,
-                solo,
-                protection,
-                start,
-            } => {
-                start
-                    .create(&data, data_flag.as_deref(), name, protection, solo)
-                    .await
+            NetworkCommand::Create { name, solo, start } => {
+                start.create(&data, data_flag.as_deref(), name, solo).await
             }
             NetworkCommand::Invite => {
                 let (saved, _) = Membership::load(&peer_dir)?;

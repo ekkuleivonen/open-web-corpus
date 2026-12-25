@@ -80,7 +80,7 @@ fn rebuild(peer: &Peer) -> Result<()> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 16384.try_into()?;
+    net.test_settings.segment_archive_bytes = 16384.try_into()?;
     let peers = network(&net, &MemoryLookup::new()).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     add(&stores[0], 4, 10)?;
@@ -147,7 +147,7 @@ async fn sealed_bytes_split_both_chains_even_after_indexes_retire_the_input() ->
 #[tokio::test]
 async fn one_oversized_address_does_not_double() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 1.try_into()?;
+    net.test_settings.segment_archive_bytes = 1.try_into()?;
     let peers = network(&net, &MemoryLookup::new()).await?;
     let first = &peers[0];
     let store = first.attach()?;
@@ -640,7 +640,7 @@ async fn root_dispatch_accepts_remote_fetches_saved_on_other_segment_holders() -
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sealed_higher_segment_redirects_without_a_local_root_record() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 1.try_into()?;
+    net.test_settings.segment_archive_bytes = 1.try_into()?;
     let (peers, site) = separate_archives(&net, &MemoryLookup::new()).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let fetcher = &peers[0].service;
@@ -739,7 +739,7 @@ async fn live_split_crawl(segments: u32) -> Result<()> {
         })
         .unwrap();
     let mut net = Network::new(None).unwrap();
-    net.protection.segment_archive_bytes = 1.try_into()?;
+    net.test_settings.segment_archive_bytes = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let peers = if segments == 1 {
         let peer = Peer::new(&net, &lookup).await;

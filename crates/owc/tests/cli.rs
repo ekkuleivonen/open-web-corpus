@@ -874,17 +874,10 @@ impl Computer {
 }
 
 #[tokio::test]
-async fn the_network_age_seals_idle_tables_without_an_open_chunk() {
+async fn the_release_age_seals_idle_tables_without_an_open_chunk() {
     let peer = Computer(short_dir());
-    peer.run(&[
-        "network",
-        "create",
-        "--yes",
-        "--max-age-seconds",
-        "1",
-        "--no-start",
-    ])
-    .await;
+    peer.run(&["network", "create", "--yes", "--no-start"])
+        .await;
     let dir = peer_dir(peer.0.path());
     let mut store = Store::open(&dir).unwrap();
     let segment = Segment::from_key("example.com");
@@ -898,10 +891,23 @@ async fn the_network_age_seals_idle_tables_without_an_open_chunk() {
     store.seal().unwrap().unwrap();
     store.finish_index(&segment).unwrap();
     drop(store);
-    peer.run(&["peer", "start"]).await;
+    let output = Command::new(owc_bin())
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SETTINGS", r#"{"max_age_seconds":1}"#)
+        .arg("--data")
+        .arg(peer.0.path())
+        .args(["peer", "start"])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     tokio::time::timeout(
         Duration::from_secs(15),
-        wait::until("the network's one-second deadline", || async {
+        wait::until("the one-second deadline", || async {
             let files = &owc_store::snapshot(&dir).unwrap()[0].ranges[0];
             (files.len() == 3
                 && files
@@ -1041,16 +1047,7 @@ async fn broken_contributions_stop_the_peer_and_prevent_restart() {
 async fn invitation_links_distinct_identities_and_exchanges_only_current_contributions() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());
-    a.run(&[
-        "network",
-        "create",
-        "--yes",
-        "--max-age-seconds",
-        "60",
-        "--segment-archive-bytes",
-        "65536",
-    ])
-    .await;
+    a.run(&["network", "create", "--yes"]).await;
     let first = a.status().await;
     let alice = first["peerId"].as_str().unwrap();
     assert_ne!(first["networkId"], alice);
@@ -1103,11 +1100,6 @@ async fn invitation_links_distinct_identities_and_exchanges_only_current_contrib
     b.run(&["peer", "start"]).await;
     let second = b.status().await;
     let bob = second["peerId"].as_str().unwrap();
-    assert_eq!(
-        first["protection"],
-        serde_json::json!({"max_age_seconds":60, "segment_archive_bytes":65536})
-    );
-    assert_eq!(first["protection"], second["protection"]);
     assert_ne!(alice, bob);
     assert_eq!(first["networkId"], second["networkId"]);
     let existing = a.join(ticket, &["--yes", "--replace"]).await;
@@ -1294,21 +1286,20 @@ async fn reviewed_setup_persists_exact_reviewed_storage_and_rejects_excess_or_mi
 }
 
 #[tokio::test]
-async fn a_network_without_protection_settings_is_kept_and_not_started() {
-    let dir = short_dir();
-    let data = dir.path().to_str().unwrap();
-    create_stopped(data).await;
-    let path = peer_dir(dir.path()).join("network.json");
-    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    old["network"].as_object_mut().unwrap().remove("protection");
-    let bytes = serde_json::to_vec(&old).unwrap();
-    fs::write(&path, &bytes).unwrap();
-    let result = run_cli(&["--data", data, "peer", "start"]).await;
-    assert!(!result.status.success());
-    assert!(
-        String::from_utf8_lossy(&result.stderr).contains("create or join a network to replace it")
-    );
-    assert_eq!(fs::read(path).unwrap(), bytes);
+async fn a_peer_from_0_1_29_starts_with_the_release_settings() {
+    let peer = Computer(short_dir());
+    peer.run(&["network", "create", "--yes", "--no-start"])
+        .await;
+    let path = peer_dir(peer.0.path()).join("network.json");
+    let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(saved["network"].get("protection").is_none());
+    saved["network"]["protection"] =
+        serde_json::json!({"max_age_seconds": 5, "site_requests_per_second": 2});
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    peer.run(&["peer", "start"]).await;
+    let status = peer.status().await;
+    assert_eq!(status["peerId"], saved["peer"]);
+    assert!(status.get("protection").is_none());
 }
 
 #[tokio::test]

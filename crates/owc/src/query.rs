@@ -1111,7 +1111,7 @@ mod tests {
     #[tokio::test]
     async fn compiled_sql_executes_against_real_tables_across_formats_and_special_chars() {
         let dir = tempfile::tempdir().unwrap();
-        crate::network::Network::create(None, crate::network::Protection::default())
+        crate::network::Network::new(None)
             .unwrap()
             .initialise(dir.path())
             .unwrap();

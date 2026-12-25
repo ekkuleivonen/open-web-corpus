@@ -227,20 +227,6 @@ async fn solo_peer_refuses_networking_and_promotes_in_place() {
     );
     wait_complete(&peer).await;
 
-    let bad_protection = run_cli(&[
-        "--data",
-        data,
-        "network",
-        "create",
-        "--name",
-        "Nordic news",
-        "--max-age-seconds",
-        "120",
-        "--yes",
-    ])
-    .await;
-    assert!(!bad_protection.status.success());
-
     let promoted = run_cli(&[
         "--data",
         data,

@@ -46,7 +46,8 @@ async function mount(t, choices, overrides = {}) {
     { ...quiet, ...Object.fromEntries(Object.entries(overrides).map(([name, next]) => [name, record(name, next)])) },
     { get: (known, name) => known[name] ?? record(name) },
   );
-  const session = { autoOpen: loader({})("@/lib/store").createStore(true) };
+  const { createStore } = loader({})("@/lib/store");
+  const session = { autoOpen: createStore(true), inviting: createStore(false) };
   const modules = {
     "./resizable": {},
     "@/app/session": session,
@@ -148,6 +149,44 @@ async function adding(t, overrides, props = {}) {
   await ui.render(createElement(AddComputer, { address: "studio", network: "Home", others: [], close() {}, ...props }));
   return ui;
 }
+
+test("the first invitation uses the chosen name and shows who will see it", async (t) => {
+  const ui = await mount(t, { generation: 7, selected: here, saved: [saved(here)] }, {
+    suggestedNetworkName: () => "Alice’s network",
+    reviewSetup: () => ({ fingerprint: "reviewed" }),
+    finishSetup: () => added,
+  });
+  const { InviteDialog } = ui.load("@/features/network/invitations");
+  ui.session.inviting.set(true);
+  await ui.render(createElement(InviteDialog, { alone: true, generation: 7 }));
+  const field = document.querySelector("input");
+  assert.equal(field.value, "Alice’s network");
+  assert.match(ui.text(), /People you invite will see/);
+  assert.deepEqual(ui.calls.map(([name]) => name), ["suggestedNetworkName"]);
+  await ui.type(field, "Nordic news");
+  await ui.submit();
+  const input = { source: { create: "Nordic news" } };
+  assert.deepEqual(ui.calls.slice(-2), [["reviewSetup", input], ["finishSetup", input, "reviewed", {}, false, 7]]);
+});
+
+test("adding a computer from solo mode needs a visible, editable network name", async (t) => {
+  for (const suggestion of ["Alice’s network", ""]) {
+    const check = review({ suggestedName: suggestion });
+    const ui = await adding(t, {
+      signIn: () => ({ state: "ready" }),
+      reviewComputer: () => check,
+      addComputer: () => added,
+    });
+    const field = document.querySelector("input");
+    assert.equal(field.value, suggestion);
+    assert.match(ui.text(), /People you invite will see/);
+    assert.equal(ui.button("Add").disabled, !suggestion);
+    assert.equal(ui.calls.some(([name]) => name === "addComputer"), false);
+    await ui.type(field, "Nordic news");
+    await ui.click("Add");
+    assert.deepEqual(ui.calls.at(-1), ["addComputer", "studio", { ...check, networkName: "Nordic news" }, null]);
+  }
+});
 
 test("a new computer is trusted and signed in to by the person, and added only after a last look", async (t) => {
   const answers = [

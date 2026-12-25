@@ -5130,6 +5130,7 @@ name = "owc-control"
 version = "0.1.29"
 dependencies = [
  "minicbor",
+ "nix 0.32.0",
  "serde",
  "serde_json",
  "tempfile",

@@ -111,7 +111,7 @@ async fn a_small_step_back_keeps_the_site_date_after_restart() -> Result<()> {
 
 async fn resume_alone(damaged: bool, seconds: i64) -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let a = Peer::new(&net, &lookup).await;
@@ -406,7 +406,7 @@ struct World {
 impl World {
     async fn new() -> Result<Self> {
         let mut net = Network::new(None).unwrap();
-        net.protection.site_requests_per_second = 1.try_into()?;
+        net.test_settings.site_requests_per_second = 1.try_into()?;
         let lookup = MemoryLookup::new();
         let server = TestServer::start().await;
         let mut peers = Vec::new();
@@ -660,7 +660,7 @@ const PAUSED: &str =
 #[tokio::test]
 async fn the_last_dispatcher_saves_the_live_frontier_before_reporting_a_pause() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let peer = Peer::new(&net, &lookup).await;
     peer.service.keep.refresh(offers(&[peer.id()]));
@@ -991,7 +991,7 @@ async fn the_starter_reports_a_paused_crawl_when_the_last_dispatcher_leaves_the_
 
 async fn interrupted_handback(first_returns: bool) -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
@@ -1446,7 +1446,7 @@ async fn repeated_questions_and_one_page_crawls_do_not_wait_again_for_silent_pee
 #[tokio::test]
 async fn a_wrong_note_about_the_running_dispatcher_does_not_lend_an_address_twice() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let a = Peer::new(&net, &lookup).await;
@@ -1492,7 +1492,7 @@ async fn a_wrong_note_about_the_running_dispatcher_does_not_lend_an_address_twic
 #[tokio::test]
 async fn the_second_dispatcher_hands_back_a_new_crawl_when_the_noted_first_answers() -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let a = Peer::new(&net, &lookup).await;
@@ -1596,7 +1596,7 @@ async fn the_dispatcher_reports_a_memory_shortage_until_it_can_fetch() -> Result
 async fn a_remote_crawl_stays_queryable_after_the_client_leaves_and_the_starter_restarts()
 -> Result<()> {
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let server = TestServer::start().await;
     let dispatcher = Peer::new(&net, &lookup).await;
@@ -1791,7 +1791,7 @@ enum Handover {
 async fn handover_wait(case: Handover) -> Result<()> {
     let listening = !matches!(case, Handover::Closed);
     let mut net = Network::new(None).unwrap();
-    net.protection.site_requests_per_second = 1.try_into()?;
+    net.test_settings.site_requests_per_second = 1.try_into()?;
     let lookup = MemoryLookup::new();
     let old = Peer::new(&net, &lookup).await;
     let next = Peer::new(&net, &lookup).await;

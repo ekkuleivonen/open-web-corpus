@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use owc::daemon::{DEFAULT_WRITE_TIMEOUT, DaemonOptions, serve_with_options};
-use owc::network::{Network, Protection};
+use owc::network::Network;
 use owc_control::{
     Client, ClientError, CrawlArgs, ErrorCode, PROTOCOL_VERSION, Request, Response, Value,
     prepare_run_dir, read_frame, socket_path, write_frame,
@@ -44,18 +44,11 @@ fn checked() -> DaemonOptions {
 }
 
 fn short_dir() -> tempfile::TempDir {
-    peer_dir(Protection::default())
-}
-
-fn peer_dir(protection: Protection) -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("owc")
         .tempdir_in("/tmp")
         .unwrap();
-    Network::create(None, protection)
-        .unwrap()
-        .initialise(dir.path())
-        .unwrap();
+    Network::new(None).unwrap().initialise(dir.path()).unwrap();
     dir
 }
 
@@ -290,11 +283,7 @@ async fn interrupting_the_crawl_request_stops_watching_without_stopping_the_peer
 #[tokio::test]
 async fn stop_cancels_active_crawl_without_faking_done() {
     let server = TestServer::start().await;
-    let dir = peer_dir(Protection {
-        site_requests_per_second: 1.try_into().unwrap(),
-        max_age_seconds: 1.try_into().unwrap(),
-        ..Default::default()
-    });
+    let dir = short_dir();
     let (_shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let data = dir.path().to_path_buf();
     let fetcher = paced_fetcher(&server, Duration::from_millis(60));
@@ -952,10 +941,7 @@ async fn cli_lists_local_crawls_after_restart() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&data)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
     let start = || {
         let data = data.clone();
         let fetcher = server.fetcher();
@@ -1156,10 +1142,7 @@ async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&data)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
 
     {
         let mut store = Store::open(&data).unwrap();
@@ -1463,10 +1446,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     let root = tempfile::tempdir_in("/tmp").unwrap();
     let data = owc_control::peer_dir(root.path());
     fs::create_dir(&data).unwrap();
-    Network::create(None, Protection::default())
-        .unwrap()
-        .initialise(&data)
-        .unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
 
     {
         let mut store = Store::open(&data).unwrap();

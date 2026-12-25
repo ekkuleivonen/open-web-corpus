@@ -175,7 +175,7 @@ where
             .map_or(SystemTime::UNIX_EPOCH, |peer| peer.archive_now())
     })?;
     let peer_id = store.peer().to_string();
-    let max_age = saved.network.protection.max_age();
+    let max_age = crate::release::settings()?.max_age();
     let solo = saved.solo;
     let has_bootstrap = saved.network.bootstrap.is_some();
     let discovery = Arc::new(Discovery::start(&data, saved.network, key, solo).await?);

@@ -19,10 +19,14 @@ pub struct ArchivePolicy {
     pub now: Box<dyn Fn() -> SystemTime + Send>,
 }
 
+impl ArchivePolicy {
+    pub const MAX_AGE_SECONDS: std::num::NonZeroU32 = std::num::NonZeroU32::new(900).unwrap();
+}
+
 impl Default for ArchivePolicy {
     fn default() -> Self {
         Self {
-            max_age: Duration::from_secs(900),
+            max_age: Duration::from_secs(Self::MAX_AGE_SECONDS.get().into()),
             resources: Box::new(|| (None, None)),
             now: Box::new(SystemTime::now),
         }

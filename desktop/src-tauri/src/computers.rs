@@ -99,6 +99,7 @@ pub async fn add_computer(
     let tell = |step: &Value| {
         let _ = app.emit(STEP, Step { ssh: &ssh, step });
     };
+    let network_name = review["networkName"].clone();
     let mut review = review;
     if review["preparation"] == "update" {
         tell(&serde_json::json!({ "step": "updating" }));
@@ -108,6 +109,7 @@ pub async fn add_computer(
     let reviewed = serde_json::json!({
         "computer": review["computer"],
         "peerId": review["peer"]["peerId"],
+        "networkName": network_name,
     })
     .to_string();
     let mut args = vec!["fleet", "add", &ssh, "--reviewed", &reviewed];

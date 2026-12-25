@@ -40,7 +40,7 @@ use tokio::sync::{Notify, OnceCell, Semaphore};
 
 use crate::{
     contribution::{Capacity, Limits, Settings},
-    network::{Network, Protection},
+    network::Network,
 };
 use disk::Reservation;
 pub(crate) use protocol::ALPN;
@@ -78,7 +78,7 @@ pub(crate) struct Replication {
     pub(crate) settings: Settings,
     inspections: Arc<Semaphore>,
     pub fleets: Arc<fleet::Fleets>,
-    policy: Protection,
+    policy: crate::release::Settings,
     secret: [u8; 32],
     cache: OnceCell<FsStore>,
     helper: OnceLock<Box<dyn crawl::Helper>>,
@@ -218,7 +218,10 @@ impl Replication {
             deletion: Notify::new(),
             settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
-            policy: network.protection,
+            #[cfg(test)]
+            policy: network.test_settings,
+            #[cfg(not(test))]
+            policy: crate::release::settings().map_err(anyhow::Error::msg)?,
             secret: network.membership_key(),
             cache: OnceCell::new(),
             helper: OnceLock::new(),

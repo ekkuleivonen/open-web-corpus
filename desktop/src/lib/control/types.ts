@@ -301,6 +301,8 @@ export type SignIn =
   | { state: "password"; wrong: boolean }
   | { state: "passphrase"; wrong: boolean };
 export type ComputerReview = {
+  suggestedName?: string;
+  networkName?: string;
   computer: { ssh: string; hostname: string; installed: boolean };
   cores: number;
   storageMb: number;
