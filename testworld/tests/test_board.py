@@ -3,7 +3,7 @@ import json
 import os
 import time
 
-from testworld.world import World, WorldTest
+from testworld.world import World, WorldTest, run
 
 
 class BoardWorld(World):
@@ -105,3 +105,66 @@ class PeerBoard(WorldTest):
             if i < len(peers):
                 world.owc(peer, "peer", "start")
                 expected[identity] = offer + 246
+
+
+class OneWrongClock(BoardWorld):
+    def compose(self, target):
+        settings = super().compose(target)
+        for peer in self.peers:
+            env = settings["services"][peer]["environment"]
+            if peer != self.peers[0]:
+                del env["LD_PRELOAD"]
+            page = f"http://{self.server_address}:8090/"
+            env["OWC_TEST_CHECK_PAGES"] = f"{page}?first,{page}?second"
+        return settings
+
+
+class ClockCheck(WorldTest):
+    world = OneWrongClock(peers=0, open_peers=3, auto_start=False)
+
+    def test_a_locked_peer_stays_on_the_board_and_keeps_the_saved_board(self):
+        world = self.world
+        a, b, c = world.peers
+        run("docker", "exec", "--detach", world.container("server"), "python3", "-m", "http.server",
+            "8090", "--directory", "/tmp")
+        world.owc(a, "network", "create", "--yes", "--no-start", "--report-stay-up-seconds", "86400")
+        world.owc(a, "peer", "start")
+        for peer in (b, c):
+            world.join(peer, world.owc(a, "network", "invite").strip(), "--no-start")
+            world.owc(peer, "peer", "start")
+        self.board(world.peers)
+        identity = json.loads(world.owc(a, "status", "--json"))["peer"]["peerId"]
+        problem = "This computer's clock is 26 hours ahead. Set it to the right time."
+
+        def locked(peer):
+            deadline = time.monotonic() + 90
+            while True:
+                view = json.loads(world.owc(peer, "board", "--json"))
+                rows = view["board"]
+                if (len(rows) == 3 and (peer != a or view["clockProblem"] == problem)
+                        and [row["peerId"] for row in rows if not row["rendersPages"]] == [identity]):
+                    self.assertTrue(all(abs(row["postedAtSeconds"] - time.time()) < 300 for row in rows))
+                    return
+                self.assertLess(time.monotonic(), deadline, view)
+
+        world.advance(26 * 3600)
+        for peer in world.peers:
+            locked(peer)
+        for args in (["sql", "SELECT 1"], ["query", "terms"], ["crawl", "http://size.test/terms", "--limit", "1"]):
+            code, message = world.run_owc(a, args)
+            self.assertNotEqual(code, 0)
+            self.assertIn(problem, message)
+        self.assertIn("3 of 3 peers answered", world.owc(b, "sql", "SELECT count(*) FROM captures"))
+        world.owc(b, "peer", "stop")
+        world.owc(c, "peer", "stop")
+        world.owc(a, "peer", "stop")
+        world.owc(a, "peer", "start")
+        locked(a)
+        counter = run("docker", "exec", world.container(a), "cat", "/root/.local/share/owc/peer/peer-report-counter.json")
+        self.assertLess(abs(int(counter) / 1_000_000 - time.time()), 300)
+        world.owc(b, "peer", "start")
+        world.owc(c, "peer", "start")
+        world.advance(-26 * 3600)
+        self.board(world.peers)
+        world.owc(a, "crawl", "http://size.test/terms", "--limit", "1")
+        self.wait_for_count(a, "SELECT count(*) FROM captures", 1, 30)
