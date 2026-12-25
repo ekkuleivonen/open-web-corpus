@@ -670,7 +670,11 @@ async fn a_created_network_runs_under_the_peer_key_it_printed_and_is_made_only_o
     assert!(!again.status.success());
     let refused = String::from_utf8_lossy(&again.stderr);
     assert!(refused.contains("peer is in My collection"), "{refused}");
-    assert!(refused.contains("--replace"), "{refused}");
+    assert!(!refused.contains("--replace"), "{refused}");
+    assert!(
+        refused.contains("owc peer start") && refused.contains("--data"),
+        "{refused}"
+    );
 
     let mut peer = Command::new(owc_bin())
         .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
@@ -1662,12 +1666,15 @@ async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membershi
     let own = desktop.command(&["fleet", "remove", &desktop_id]).await;
     assert!(!own.status.success());
     assert!(peer_dir(desktop.0.path()).exists());
-    owc_control::Client::connect(&peer_dir(desktop.0.path()))
-        .await
-        .unwrap()
-        .remove(desktop_id.clone())
-        .await
-        .unwrap();
+    desktop.run(&["peer", "stop"]).await;
+    laptop.run(&["fleet", "remove", &desktop_id]).await;
+    laptop.run(&["peer", "stop"]).await;
+    fs::copy(
+        peer_dir(laptop.0.path()).join("fleets.sqlite"),
+        peer_dir(desktop.0.path()).join("fleets.sqlite"),
+    )
+    .unwrap();
+    desktop.run(&["peer", "start"]).await;
     assert_eq!(
         desktop.status().await["removed"],
         serde_json::json!([&desktop_id])

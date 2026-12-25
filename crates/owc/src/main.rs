@@ -324,8 +324,14 @@ enum PeerCommand {
     Run,
     /// Stop a running peer cleanly, keeping its data.
     Stop,
-    #[command(about = "Stop this computer’s peer and delete it with its captures")]
+    #[command(about = "Hand over this computer’s pages and delete its peer")]
     Delete {
+        #[arg(long, hide = true, conflicts_with_all = ["review", "reviewed", "yes"])]
+        finish: Option<String>,
+        #[arg(long, help = "Confirm without interactive review")]
+        yes: bool,
+        #[arg(long, help = "Delete even if pages would be lost")]
+        discard: bool,
         #[arg(long, hide = true, conflicts_with = "reviewed")]
         review: bool,
         #[arg(long, hide = true)]
@@ -480,6 +486,9 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
     let saved = {
         let _setup_lock = if data.try_exists().map_err(|e| e.to_string())? {
             let lock = replace::lock_setup(data)?;
+            if replace::finish_deletion_locked(data, None)? {
+                return Ok(None);
+            }
             replace::recover_staged_solo_locked(data)?;
             Some(lock)
         } else {
@@ -880,6 +889,16 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         Command::Peer { command } => match command {
             PeerCommand::Start => run_peer_start(&data, Peers::Known).await,
             PeerCommand::Run => {
+                if peer_dir
+                    .join(owc::network::DELETING)
+                    .try_exists()
+                    .map_err(|e| e.to_string())?
+                {
+                    let _lock = replace::lock_setup(&data)?;
+                    if replace::finish_deletion_locked(&data, None)? {
+                        return Ok(ExitCode::SUCCESS);
+                    }
+                }
                 ignore_hangup();
                 let logs = owc_logs::subscriber(&peer_dir)
                     .map_err(|error| format!("cannot open the logs: {error}"))?;
@@ -920,9 +939,18 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 }
             }
             PeerCommand::Stop => replace::stop(&peer_dir, data_flag.as_deref()).await,
-            PeerCommand::Delete { review, reviewed } => {
-                replace::delete(&data, review, reviewed).await
-            }
+            PeerCommand::Delete {
+                finish: Some(id),
+                discard,
+                ..
+            } => replace::finish_deletion(&data, &id, discard).await,
+            PeerCommand::Delete {
+                finish: None,
+                review,
+                reviewed,
+                yes,
+                discard,
+            } => replace::delete(&data, review, reviewed, yes, discard).await,
         },
         Command::Fleet { command } => match command {
             FleetCommand::Backup(output) => {

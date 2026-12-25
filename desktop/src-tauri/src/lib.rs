@@ -587,6 +587,24 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     Ok(menu)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn close_main_window<R: Runtime>(app: &AppHandle<R>, event: &tauri::RunEvent) {
+    if let tauri::RunEvent::WindowEvent {
+        label,
+        event: tauri::WindowEvent::CloseRequested { api, .. },
+        ..
+    } = event
+        && label == "main"
+    {
+        let _ = app.emit(computers::MAIN_WINDOW_CLOSING, ());
+        if let Some(window) = app.get_webview_window(label)
+            && window.hide().is_ok()
+        {
+            api.prevent_close();
+        }
+    }
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -700,24 +718,13 @@ pub fn run() {
         .expect("the desktop app failed to start")
         .run(|app, event| {
             #[cfg(target_os = "macos")]
-            match &event {
-                tauri::RunEvent::WindowEvent {
-                    label,
-                    event: tauri::WindowEvent::CloseRequested { api, .. },
-                    ..
-                } if label == "main" => {
-                    if let Some(window) = app.get_webview_window(label)
-                        && window.hide().is_ok()
-                    {
-                        api.prevent_close();
-                    }
+            {
+                close_main_window(app, &event);
+                if matches!(event, tauri::RunEvent::Reopen { .. })
+                    && let Err(error) = menu_bar::open(app)
+                {
+                    eprintln!("Could not reopen window: {error}");
                 }
-                tauri::RunEvent::Reopen { .. } => {
-                    if let Err(error) = menu_bar::open(app) {
-                        eprintln!("Could not reopen window: {error}");
-                    }
-                }
-                _ => {}
             }
             if matches!(event, tauri::RunEvent::Exit) {
                 app.state::<agent::AgentSessions>().shutdown();

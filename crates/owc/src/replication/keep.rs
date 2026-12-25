@@ -3,14 +3,14 @@ mod feed;
 mod index;
 mod split;
 use super::{
-    Replication, Reservation, SealedChunk, Session,
+    Replication, Reply, Request, Reservation, SealedChunk, Session,
     capture::Receipt,
     protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     segments,
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
-use futures::{FutureExt, StreamExt, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use iroh::{
     EndpointId,
     endpoint::{Connection, SendStream},
@@ -1078,6 +1078,212 @@ impl Keep {
         );
     }
 
+    pub(super) fn handover(&self, peer: &Replication) -> Result<owc_control::fleet::Handover> {
+        let writer = peer.archive_writer()?;
+        let board = self.view.borrow();
+        writer.with_store(|store| {
+            Self::count_copies(peer, &board, store, |site, id, files| {
+                self.segments
+                    .lock()
+                    .unwrap()
+                    .get(site)
+                    .and_then(|s| s.confirmed.get(&id))
+                    .is_some_and(|hashes| files.iter().all(|f| hashes.contains(&chunk(*f).hash)))
+            })
+        })
+    }
+
+    pub(super) async fn check_deletion<T>(
+        &self,
+        peer: &Replication,
+        requester: EndpointId,
+        discard: bool,
+        closed: impl Future<Output = T>,
+    ) -> Result<owc_control::fleet::Handover> {
+        let writer = peer.archive_writer()?;
+        let own = peer.endpoint.id();
+        let id = own.to_string();
+        let mut changes = self.board_view();
+        let stopped = |view: &View| {
+            !view
+                .board
+                .iter()
+                .any(|offer| offer.id == id && offer.storage > 0)
+        };
+        let mut check = async || {
+            let before = timeout(HANDSHAKE, changes.wait_for(stopped))
+                .await
+                .context("This computer is still accepting pages.")??
+                .clone();
+            let mut confirmed = BTreeMap::<String, BTreeMap<EndpointId, BTreeSet<Hash>>>::new();
+            if !discard {
+                let source = writer.clone();
+                let sites = blocking(move || source.with_store(|store| store.segments())).await?;
+                confirmed = stream::iter(sites)
+                    .map(|part| {
+                        let site = part.site;
+                        let board = &before;
+                        let writer = writer.clone();
+                        async move {
+                            let key = site.clone();
+                            let hashes = blocking(move || {
+                                writer.with_store(|store| {
+                                    Ok::<Vec<_>, io::Error>(
+                                        store
+                                            .sealed_chunks(&key)?
+                                            .into_iter()
+                                            .map(|f| chunk(f).hash)
+                                            .collect(),
+                                    )
+                                })
+                            })
+                            .await??;
+                            let mut copies = BTreeMap::new();
+                            for id in board.try_now(Job::Archive, &site, Purpose::Handover).0 {
+                                if id != own && !hashes.is_empty() {
+                                    let found = peer.confirmed_hashes(id, &site, &hashes).await;
+                                    if hashes.iter().all(|hash| found.contains(hash)) {
+                                        copies.insert(id, found);
+                                    }
+                                }
+                            }
+                            Ok::<_, anyhow::Error>((site, copies))
+                        }
+                    })
+                    .buffer_unordered(8)
+                    .try_collect()
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>((before, confirmed))
+        };
+        let mut closed = std::pin::pin!(closed);
+        let mut retry = true;
+        let (before, confirmed) = loop {
+            let (before, confirmed) = tokio::select! {
+                biased;
+                _ = &mut closed => anyhow::bail!("The connection was lost."),
+                result = check() => result?,
+            };
+            let mut relied_on = BTreeMap::<EndpointId, Vec<String>>::new();
+            for (site, copies) in &confirmed {
+                for &holder in copies.keys() {
+                    relied_on.entry(holder).or_default().push(site.clone());
+                }
+            }
+            if relied_on.is_empty() {
+                break (before, confirmed);
+            }
+            let staying = futures::future::try_join_all(
+                relied_on
+                    .into_iter()
+                    .map(|(holder, sites)| peer.check_staying(holder, sites)),
+            );
+            tokio::select! {
+                biased;
+                _ = &mut closed => anyhow::bail!("The connection was lost."),
+                result = staying => if result.is_ok() {
+                    break (before, confirmed);
+                }
+            }
+            ensure!(
+                retry,
+                "A computer could not confirm that it is keeping the pages."
+            );
+            retry = false;
+        };
+        let board = self.view.borrow();
+        ensure!(stopped(&board), "This computer is still accepting pages.");
+        writer.with_store(|store| {
+            let result = if discard {
+                Default::default()
+            } else {
+                Self::count_copies(peer, &board, store, |site, id, files| {
+                    holders(&before, site) == holders(&board, site)
+                        && confirmed
+                            .get(site)
+                            .and_then(|copies| copies.get(&id))
+                            .is_some_and(|hashes| {
+                                files.iter().all(|f| hashes.contains(&chunk(*f).hash))
+                            })
+                })?
+            };
+            if result.without_copy == 0 {
+                peer.fleets
+                    .while_member(requester, || {
+                        let marker = crate::network::deletion_marker(&peer.dir, &id)
+                            .map_err(|e| e.to_string())?;
+                        if closed.now_or_never().is_some() {
+                            return Err("The connection was lost.".into());
+                        }
+                        owc_keys::replace_private(
+                            &peer.dir.join(crate::network::DELETING),
+                            marker.as_bytes(),
+                        )
+                        .map_err(|e| format!("Could not save the deletion. {e}"))
+                    })
+                    .map_err(anyhow::Error::msg)?;
+            }
+            Ok(result)
+        })
+    }
+
+    fn count_copies(
+        peer: &Replication,
+        board: &View,
+        store: &owc_store::Store,
+        confirmed: impl Fn(&str, EndpointId, &[ArchiveChunk]) -> bool,
+    ) -> Result<owc_control::fleet::Handover> {
+        let own = peer.endpoint.id();
+        let mut result = owc_control::fleet::Handover {
+            alone: peer
+                .fleets
+                .known_peers()
+                .iter()
+                .all(|(id, _, removed)| *id == own || *removed),
+            ..Default::default()
+        };
+        ensure!(!store.is_broken(), "The store needs to be opened again.");
+        let mut sites = store.segments();
+        sites.sort_unstable_by(|a, b| {
+            owc_ranking::root_site(&a.site).cmp(owc_ranking::root_site(&b.site))
+        });
+        for group in sites
+            .chunk_by(|a, b| owc_ranking::root_site(&a.site) == owc_ranking::root_site(&b.site))
+        {
+            let mut copies = usize::MAX;
+            let mut waiting = false;
+            for part in group {
+                let key = &part.site;
+                let files = store.sealed_chunks(key)?;
+                let open = store.open_chunk(key).is_some();
+                if files.is_empty() && !open {
+                    continue;
+                }
+                let (ask, unanswered) = board.try_now(Job::Archive, key, Purpose::Handover);
+                let confirmed = if open || store.transient(key) {
+                    0
+                } else {
+                    ask.iter()
+                        .filter(|&&id| id != own && confirmed(key, id, &files))
+                        .count()
+                };
+                copies = copies.min(confirmed);
+                waiting |= confirmed == 0 || confirmed < ask.len() + unanswered.len();
+            }
+            result.waiting += u64::from(waiting);
+            let (count, names) = match copies {
+                0 => (&mut result.without_copy, &mut result.without_copy_sites),
+                1 => (&mut result.one_copy, &mut result.one_copy_sites),
+                _ => continue,
+            };
+            *count += 1;
+            if names.len() < 20 {
+                names.push(owc_ranking::root_site(&group[0].site).to_owned());
+            }
+        }
+        Ok(result)
+    }
+
     #[cfg(test)]
     pub(super) fn confirmed_by(&self, site: &str, holder: EndpointId) -> bool {
         self.segments
@@ -1109,9 +1315,17 @@ impl Keep {
         }
         let hashes: BTreeSet<_> = files.iter().map(|f| chunk(*f).hash).collect();
         {
+            let current = self.view.borrow();
+            if self::holders(&current, site) != holders {
+                return Ok(());
+            }
             let mut segments = self.segments.lock().unwrap();
             let segment = segments.entry(site.to_owned()).or_default();
             segment.confirmed.insert(holder, hashes.clone());
+            if peer.leaving.load(super::Ordering::Acquire) {
+                peer.report_changed.notify_one();
+                return Ok(());
+            }
             if !holders
                 .iter()
                 .all(|id| segment.confirmed.get(id) == Some(&hashes))
@@ -1659,4 +1873,53 @@ fn failed_handovers_wait_for_later_sites_before_the_next_round() {
     assert_eq!(next(other), "c.test");
     keep.refill_offers();
     assert_eq!(next(slow), "a.test");
+}
+
+impl Replication {
+    async fn check_staying(&self, holder: EndpointId, sites: Vec<String>) -> Result<()> {
+        let addr = self.address(holder).await;
+        let ask = async |batch| {
+            let reply = self.ask(addr.clone(), Request::Staying(batch)).await?;
+            ensure!(matches!(reply, Reply::Ready));
+            Ok::<_, anyhow::Error>(())
+        };
+        let mut batch = Vec::new();
+        let overhead = serde_json::to_vec(&Request::Staying(Vec::new()))?.len();
+        let mut bytes = overhead;
+        for site in sites {
+            let size = serde_json::to_vec(&site)?.len() + 1;
+            if bytes + size > super::protocol::MAX_METADATA {
+                ask(std::mem::take(&mut batch)).await?;
+                bytes = overhead;
+            }
+            batch.push(site);
+            bytes += size;
+        }
+        ask(batch).await
+    }
+
+    pub(super) async fn staying(&self, sites: Vec<String>) -> Result<Reply> {
+        let own = self.endpoint.id();
+        let view = self.keep.board_view();
+        let writer = self.archive_writer()?;
+        let held = blocking(move || {
+            let board = view.borrow();
+            writer.with_store(|store| {
+                !store.is_broken()
+                    && sites.iter().all(|site| {
+                        holders(&board, site).contains(&own)
+                            && !store.transient(site)
+                            && store
+                                .archived_hashes(site)
+                                .is_ok_and(|files| !files.is_empty())
+                    })
+            })
+        })
+        .await?;
+        Ok(if held && !self.leaving.load(super::Ordering::Acquire) {
+            Reply::Ready
+        } else {
+            Reply::Refused
+        })
+    }
 }

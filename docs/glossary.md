@@ -8,7 +8,9 @@
 
 **Move** — What happens when a computer changes network. It gets a new peer ID, and the captures its fleet fetched are signed again and delivered through the new network’s ranking. Captures other fleets fetched stay in the network it leaves. In the desktop app all your computers move together.
 
-**Leaving peer** — A peer that reports it offers no storage. Every ranking leaves it out. It hands its sites to the current holders, and lets go when they have confirmed every capture. Until it reports that it holds no more sites, answers about the collection may be incomplete. Removing a computer waits for the handover before resetting it.
+**Leaving peer** — A peer that offers no storage while a command hands its pages over for deletion. Every ranking leaves it out. Its files stay in place until deletion. If the command stops before the peer marks itself for deletion, it offers storage again with its previous limits. Once marked, it finishes deleting itself when OWC next starts there.
+
+**Handover** — Passing each segment to its current archivers. A displaced holder waits for every current archiver to confirm all its sealed chunks by hash. When deleting a peer, one freshly confirmed copy elsewhere for each segment is enough. A leaving peer cannot confirm a copy. Until the leaving peer reports that every holder has confirmed, answers about the collection can be incomplete.
 
 **Network ID** — The public identifier of one network. It doesn’t grant access to the network.
 

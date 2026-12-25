@@ -785,8 +785,24 @@ async fn solo_replace_deletes_without_importing_and_corrupt_import_fails_visibly
             .unwrap();
     }
 
+    let kept = run_cli(&["--data", solo_data, "peer", "delete", "--yes"]).await;
+    let message = String::from_utf8_lossy(&kept.stderr);
+    assert!(
+        !kept.status.success()
+            && message.contains("only copies")
+            && message.contains("dropme.example"),
+        "{message}"
+    );
     let replaced = run_cli_stdin(
-        &["--data", solo_data, "join", "--stdin", "--yes", "--replace"],
+        &[
+            "--data",
+            solo_data,
+            "join",
+            "--stdin",
+            "--yes",
+            "--replace",
+            "--discard",
+        ],
         &ticket,
     )
     .await;
@@ -1152,10 +1168,7 @@ async fn pages_other_people_fetched_stay_in_the_network_you_leave() {
     }
 }
 
-#[tokio::test]
-async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when_it_can() {
-    let dirs: [tempfile::TempDir; 2] = std::array::from_fn(|_| short_dir());
-    let [home, there] = dirs.each_ref().map(|dir| dir.path());
+fn ssh_computer(there: &Path) -> std::path::PathBuf {
     let bin = there.join(".local/bin");
     let data = there.join(".local/share/owc");
     fs::create_dir_all(&bin).unwrap();
@@ -1172,6 +1185,85 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
     .unwrap();
     fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 
+    data
+}
+
+#[tokio::test]
+async fn discarding_over_ssh_when_start_fails_requires_the_same_readable_peer() {
+    let dirs: [tempfile::TempDir; 2] = std::array::from_fn(|_| short_dir());
+    let [home, there] = dirs.each_ref().map(|dir| dir.path());
+    let data = ssh_computer(there);
+    start_network(home, "Home").await;
+    join(&data, &fleet_invitation(home).await).await;
+    stop_peer(&data).await;
+    let folder = peer_dir(&data);
+    let id = Membership::load(&folder).unwrap().0.peer.to_string();
+    record_page(&folder, "https://example.com/only", 1);
+    let log = owc_control::prepare_run_dir(&folder)
+        .unwrap()
+        .join("peer.log");
+    fs::remove_file(&log).unwrap();
+    fs::create_dir(log).unwrap();
+    let remove = async |discard: bool| {
+        let mut command = Command::new(owc_bin());
+        command
+            .env("PATH", format!("{}:/usr/bin:/bin", there.display()))
+            .args([
+                "--data",
+                home.to_str().unwrap(),
+                "fleet",
+                "remove",
+                &id,
+                "--over",
+                "studio",
+                "--steps",
+            ]);
+        if discard {
+            command.arg("--discard");
+        }
+        command.output().await.unwrap()
+    };
+    let refused = remove(false).await;
+    assert!(!refused.status.success());
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        message.contains("could not start") && message.contains("--discard"),
+        "{message}"
+    );
+    let key = folder.join("peer.key");
+    fs::rename(&key, there.join("saved")).unwrap();
+    let unreadable = remove(true).await;
+    assert!(!unreadable.status.success());
+    assert!(
+        String::from_utf8_lossy(&unreadable.stderr).contains("on that computer"),
+        "{unreadable:?}"
+    );
+    fs::rename(there.join("saved"), &key).unwrap();
+    let wrong = run_cli(&[
+        "--data",
+        data.to_str().unwrap(),
+        "peer",
+        "delete",
+        "--finish",
+        &"f".repeat(64),
+        "--discard",
+    ])
+    .await;
+    assert!(!wrong.status.success());
+    assert_eq!(held_captures(&folder), 1);
+    fs::remove_file(folder.join("lock")).unwrap();
+    let deleted = remove(true).await;
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert!(String::from_utf8_lossy(&deleted.stdout).contains("until its report expires"));
+    assert!(!folder.exists());
+    stop_peer(home).await;
+}
+
+#[tokio::test]
+async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when_it_can() {
+    let dirs: [tempfile::TempDir; 2] = std::array::from_fn(|_| short_dir());
+    let [home, there] = dirs.each_ref().map(|dir| dir.path());
+    let data = ssh_computer(there);
     start_network(home, "Home").await;
     join(&data, &fleet_invitation(home).await).await;
     for data in [home, &data] {
@@ -1220,8 +1312,21 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
         peer_id
     );
     fs::write(&limits, offered).unwrap();
+    let reason = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        reason.contains("1 site (example.com)") && reason.contains("--discard"),
+        "{reason}"
+    );
+    stop_peer(&data).await;
     let removed = remove().await;
     assert!(removed.status.success(), "{removed:?}");
+    let result = String::from_utf8_lossy(&removed.stderr);
+    assert!(
+        result.contains("Only one copy")
+            && result.contains("1 site (example.com)")
+            && result.contains("until its report expires"),
+        "{result}"
+    );
     assert!(!peer_dir(&data).exists());
     let rows = wait_rows(&peer_dir(home), URLS, 1).await;
     assert_eq!(rows, [page("only")]);

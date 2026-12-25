@@ -19,3 +19,15 @@ export function useStep(ssh: string | null, active: boolean) {
   }, [ssh, active]);
   return step;
 }
+
+export function handoverProblem(error: unknown) {
+  const message = String(error);
+  if (!message.includes("--discard")) return null;
+  return message.split("Nothing was deleted.")[0].trim() + " Nothing was deleted. Deleting anyway can lose these pages.";
+}
+
+export function handoverProgress(step: Step | null) {
+  if (step?.step === "resetting") return "Deleting the peer…";
+  if (step?.sites) return `Copying pages from ${step.sites} ${step.sites === 1 ? "site" : "sites"}…`;
+  return "Checking that another computer has each page…";
+}

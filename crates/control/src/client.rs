@@ -182,6 +182,27 @@ impl Client {
         operation: crate::fleet::Operation,
     ) -> Result<crate::fleet::Reply, ClientError> {
         write_frame(&mut self.stream, &Request::fleet(peer_id, operation)).await?;
+        self.fleet_reply().await
+    }
+
+    pub async fn leave(&mut self, peer_id: String) -> Result<(), ClientError> {
+        write_frame(
+            &mut self.stream,
+            &Request::fleet(peer_id, crate::fleet::Operation::Leave),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn handover(
+        &mut self,
+        request: crate::fleet::HandoverRequest,
+    ) -> Result<crate::fleet::Reply, ClientError> {
+        write_frame(&mut self.stream, &request).await?;
+        self.fleet_reply().await
+    }
+
+    async fn fleet_reply(&mut self) -> Result<crate::fleet::Reply, ClientError> {
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             crate::protocol::RESPONSE_FLEET => response

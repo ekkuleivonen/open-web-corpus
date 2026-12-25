@@ -822,6 +822,78 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
 }
 
 #[tokio::test]
+async fn publication_on_the_last_index_waits_for_an_archive_copy_before_dropping_the_input()
+-> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let a = &peers[0];
+    let i = &peers[5];
+    let archive = a.attach()?;
+    let _second = peers[1].attach()?;
+    let _third = peers[2].attach()?;
+    let (input, _rows) = writer(&i.service, None)?;
+    let capture = prepare_capture(&archive, TERMS, 1);
+    archive.with_store(|s| s.archive_group(&[capture]))?;
+    let path = archive.with_store(|s| s.seal())?.unwrap();
+    i.service.follow(SITE, a.id(), false).await?;
+    ready(&i.service, 1).await?;
+    let backup = a.dir.path().join("stored-elsewhere");
+    fs::rename(&path, &backup)?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    fs::rename(backup, path)?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert!(input.with_store(|s| s.sealed_chunks(SITE))?.is_empty());
+    assert_eq!(input.with_store(|s| s.known_inputs(SITE))?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_indexer_restores_a_lost_archive_before_dropping_its_input() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    let a = &peers[0];
+    let i = &peers[3];
+    for peer in [a, i] {
+        peer.service.keep.refresh(board.clone());
+    }
+    let archive = a.attach()?;
+    let input = i.attach()?;
+    let capture = prepare_capture(&archive, TERMS, 1);
+    archive.with_store(|s| s.archive_group(&[capture]))?;
+    archive.with_store(|s| s.seal())?;
+    i.service.follow(SITE, a.id(), false).await?;
+    assert!(input.with_store(|s| s.transient(SITE)));
+    let files = input.with_store(|s| s.sealed_chunks(SITE))?;
+    assert_eq!(files.len(), 1);
+    assert!(archive.with_store(|s| s.let_go(SITE, &files))? > 0);
+    for peer in [a, i] {
+        peer.service.keep.refresh(offers(&[a.id()]));
+    }
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?, files);
+    tokio::select! {
+        _ = i.service.keep.run(&i.service) => unreachable!(),
+        result = ends::wait_for(&input, |s| !s.has_site(SITE)) => result?,
+    }
+    assert_eq!(archive.with_store(|s| s.sealed_chunks(SITE))?, files);
+    assert_eq!(archive.with_store(|s| s.verify())?, 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()> {
     let network = Network::new(None).unwrap();
     let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
@@ -836,8 +908,11 @@ async fn archive_handover_preserves_an_earlier_index_confirmation() -> Result<()
     }
     let _next = peers[4].attach()?;
     peers[4].service.follow(SITE, i.id(), false).await?;
+    let _archives = peers[..3]
+        .iter()
+        .map(Peer::attach)
+        .collect::<Result<Vec<_>>>()?;
     for peer in &peers[..3] {
-        let _archive = peer.attach()?;
         peer.service.follow(SITE, i.id(), false).await?;
     }
     ends::wait_for(&store, |s| s.transient(SITE)).await?;
@@ -953,6 +1028,76 @@ async fn a_silent_archiver_does_not_make_a_displaced_indexer_flood_a_healthy_one
     assert_eq!(
         displaced.store.with_store(|s| s.sealed_chunks(SITE))?.len(),
         1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn index_cleanup_keeps_only_hashes_missing_from_every_archiver() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let i = &peers[5];
+    let (input, _rows) = writer(&i.service, None)?;
+    let mut archives = Vec::new();
+    for (n, peer) in peers[..3].iter().enumerate() {
+        let archive = peer.attach()?;
+        let capture = prepare_capture(&archive, TERMS, n as i64 + 1);
+        archive.with_store(|s| s.archive_group(&[capture]))?;
+        archive.with_store(|s| s.seal())?;
+        i.service.follow(SITE, peer.id(), false).await?;
+        archives.push(archive);
+    }
+    ready(&i.service, 3).await?;
+    let missing = archives[2].with_store(|s| s.sealed_chunks(SITE))?;
+    archives[2].with_store(|s| s.let_go(SITE, &missing))?;
+    i.service
+        .keep
+        .cleanup_index(&i.service, SITE.into())
+        .await?;
+    assert_eq!(input.with_store(|s| s.sealed_chunks(SITE))?, missing);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_leaving_archiver_cannot_confirm_a_copy_even_before_its_report_changes() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (store, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    a.service.keep.refresh(offers(&[a.id()]));
+    let files = store.with_store(|s| s.sealed_chunks(site))?;
+    let _leaving = a.service.leave(a.id()).await.unwrap();
+    assert!(matches!(
+        a.service
+            .archived(site.clone(), vec![files[0].hash.into()])
+            .await?,
+        Reply::Refused
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn archive_confirmation_batches_include_the_hash_beyond_the_message_limit() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (store, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    a.service.keep.refresh(offers(&[a.id()]));
+    let file = store.with_store(|s| s.sealed_chunks(site))?[0];
+    let mut hashes = vec![Hash::from([0; 32]); 9000];
+    hashes.push(file.hash.into());
+    assert!(
+        serde_json::to_vec(&Request::Archived(site.clone(), hashes.clone()))?.len()
+            > protocol::MAX_METADATA
+    );
+    assert_eq!(
+        b.service.confirmed_hashes(a.id(), site, &hashes).await,
+        [Hash::from(file.hash)].into()
     );
     Ok(())
 }

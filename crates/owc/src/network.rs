@@ -1,6 +1,7 @@
 use std::fs;
 use std::io;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use iroh::{Endpoint, EndpointId, SecretKey, Signature};
@@ -11,6 +12,21 @@ use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "network.json";
+pub const DELETING: &str = "deleting";
+
+pub fn deletion_marker(dir: &Path, id: &str) -> io::Result<String> {
+    let folder = fs::metadata(dir)?;
+    Ok(format!("{id} {} {}", folder.dev(), folder.ino()))
+}
+
+pub fn deleting(dir: &Path, id: &str) -> Result<bool, String> {
+    let marker = fs::read_to_string(dir.join(DELETING)).map_err(|e| e.to_string())?;
+    if marker.split_whitespace().next() != Some(id) {
+        return Err("The deletion was for a different peer. The files have been kept.".into());
+    }
+    Ok(marker == deletion_marker(dir, id).map_err(|e| e.to_string())?)
+}
+
 const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
 const LABEL: &[u8] = b"owc:invitation:v3:";
 pub const SOLO_REFUSAL: &str = "this peer is in solo mode; start a network with `owc network create --name <name>` or join one with `owc join`";
@@ -137,6 +153,11 @@ impl Membership {
         };
         let store =
             Store::open_with(dir, policy).map_err(|error| format!("{}: {error}", dir.display()))?;
+        if dir.join(DELETING).try_exists().map_err(|e| e.to_string())?
+            && deleting(dir, &saved.peer.to_string())?
+        {
+            return Err("This peer is being deleted.".into());
+        }
         if saved.peer != store.peer() {
             return Err("the peer key changed while opening the store".into());
         }

@@ -141,6 +141,99 @@ async fn a_named_holder_catches_up_then_answers_before_the_next_seal() -> Result
 }
 
 #[tokio::test]
+async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chunk() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (store, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    let extra = prepare_capture(&store, &format!("http://{site}/more"), 2);
+    store.with_store(|s| s.archive_group(&[extra]))?;
+    let [b, c, d] = std::array::from_fn(|_| SecretKey::generate().public());
+    let keep = &a.service.keep;
+    keep.refresh(offers(&[b, c]));
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    let first = store.with_store(|s| s.sealed_chunks(site))?;
+    keep.confirm(&a.service, site, b, 1, first).await?;
+    let waiting = async |guard: &mut management::Leaving| {
+        let owc_control::fleet::Reply::Details(details) = guard.progress().await else {
+            panic!()
+        };
+        details.handover.unwrap().without_copy
+    };
+    assert_eq!(waiting(&mut leaving).await, 1);
+    store.with_store(|s| s.seal())?;
+    assert_eq!(waiting(&mut leaving).await, 1);
+    let files = store.with_store(|s| s.sealed_chunks(site))?;
+    keep.confirm(&a.service, site, b, 1, files.clone()).await?;
+    assert_eq!(waiting(&mut leaving).await, 0);
+    let copied = keep.handover(&a.service)?;
+    assert_eq!(copied.one_copy, 1);
+    assert_eq!(copied.one_copy_sites, sites);
+    assert_eq!(a.service.sites_held(), Some(1));
+    let mut noted = offers(&[b, c]);
+    noted[0].no_answer = true;
+    keep.refresh(noted);
+    assert_eq!(waiting(&mut leaving).await, 1);
+    assert_eq!(keep.handover(&a.service)?.without_copy_sites, sites);
+    keep.refresh(offers(&[b, d]));
+    assert_eq!(waiting(&mut leaving).await, 1);
+    for id in [b, d] {
+        keep.confirm(&a.service, site, id, 1, files.clone()).await?;
+    }
+    assert_eq!(waiting(&mut leaving).await, 0);
+    assert_eq!(a.service.sites_held(), Some(0));
+    assert_eq!(keep.handover(&a.service)?.one_copy, 0);
+    drop(leaving);
+    assert_eq!(store.with_store(|s| s.verify())?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (store, sites) = sealed_sites(&a, 43)?;
+    let b = SecretKey::generate().public();
+    let keep = &a.service.keep;
+    keep.refresh(offers(&[b]));
+    let _leaving = a.service.leave(a.id()).await.unwrap();
+    for site in &sites[..21] {
+        store.with_store(|s| s.seal_site(site))?;
+        let files = store.with_store(|s| s.sealed_chunks(site))?;
+        keep.confirm(&a.service, site, b, 1, files).await?;
+    }
+    let progress = keep.handover(&a.service)?;
+    assert_eq!(progress.one_copy, 21);
+    assert_eq!(progress.without_copy, 22);
+    assert_eq!(progress.one_copy_sites.len(), 20);
+    assert_eq!(progress.without_copy_sites.len(), 20);
+    assert!(
+        progress
+            .one_copy_sites
+            .iter()
+            .all(|site| sites[..21].contains(site))
+    );
+    assert!(
+        progress
+            .without_copy_sites
+            .iter()
+            .all(|site| sites[21..].contains(site))
+    );
+    let url = (0..)
+        .map(|n| format!("http://{}/{n}", sites[0]))
+        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
+        .unwrap();
+    let extra = prepare_capture(&store, &url, 2);
+    let segment = format!("{}/1", sites[0]);
+    store.with_store(|s| s.archive_group_in(&segment, &[extra]))?;
+    let split = keep.handover(&a.service)?;
+    assert_eq!(split.one_copy, 20);
+    assert_eq!(split.without_copy, 23);
+    assert!(split.without_copy_sites.contains(&sites[0]));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -1972,5 +2065,108 @@ async fn completed_crawl_status_with_two_peers_off() -> Result<()> {
         assert!(start.elapsed() < protocol::HANDSHAKE);
         assert_eq!((status.captures, status.ready_captures), (1, 1));
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (source, sites) = sealed_sites(&a, 1)?;
+    let site = &sites[0];
+    let copy = b.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&[b.id()]));
+    }
+    b.service.follow(site, a.id(), false).await?;
+    let path = copy.with_store(|s| s.sealed_files(site))?.remove(0);
+    let files = source.with_store(|s| s.sealed_chunks(site))?;
+    a.service
+        .keep
+        .confirm(&a.service, site, b.id(), 1, files)
+        .await?;
+    assert_eq!(a.service.keep.handover(&a.service)?.without_copy, 0);
+    let backup = b.dir.path().join("saved");
+    fs::rename(&path, &backup)?;
+    let marker = a.dir.path().join(crate::network::DELETING);
+    let refused = async |leaving: &mut management::Leaving| {
+        assert!(
+            matches!(leaving.request(Delete).await, Decision::Unconfirmed(h) if h.without_copy == 1)
+        );
+        assert!(!marker.exists());
+        assert_eq!(source.with_store(|s| s.verify()).unwrap(), 1);
+        assert!(!a.service.fleets.removed(a.id()));
+        drop(leaving.progress().await);
+    };
+    refused(&mut leaving).await;
+    fs::rename(backup, path)?;
+    let mut also_leaving = b.service.leave(b.id()).await.unwrap();
+    b.service.keep.refresh(offers(&[a.id()]));
+    let ((), other) = tokio::join!(refused(&mut leaving), also_leaving.request(Delete));
+    assert!(matches!(other, Decision::Unconfirmed(h) if h.without_copy == 1));
+    assert!(!b.dir.path().join(crate::network::DELETING).exists());
+    drop(also_leaving);
+    b.service.keep.refresh(offers(&[b.id()]));
+    fs::create_dir(&marker)?;
+    assert!(matches!(leaving.request(Delete).await, Decision::Failed(_)));
+    assert!(!a.service.fleets.removed(a.id()));
+    fs::remove_dir(&marker)?;
+    assert!(matches!(leaving.request(Delete).await, Decision::Deleting(h, _) if h.one_copy == 1));
+    assert!(crate::network::deleting(a.dir.path(), &a.id().to_string()).unwrap());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_disconnect_during_the_final_check_prevents_the_marker() -> Result<()> {
+    use owc_control::fleet::HandoverRequest::Discard;
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    let (_source, _) = sealed_sites(&a, 1)?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    a.service.keep.refresh(offers(&[]));
+    let mut connected = true;
+    let closed = std::future::poll_fn(|_| {
+        if std::mem::take(&mut connected) {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(())
+        }
+    });
+    let reply = leaving.request_on(Discard, closed).await;
+    assert!(
+        matches!(reply, owc_control::fleet::Reply::Failed(reason) if reason.contains("connection was lost"))
+    );
+    assert!(!a.dir.path().join(crate::network::DELETING).exists());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_holder_that_leaves_after_its_last_confirmation_cannot_count() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (_source, sites) = sealed_sites(&a, 1)?;
+    let _copy = b.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for p in [&a, &b] {
+        p.service.keep.refresh(offers(&[b.id()]));
+    }
+    b.service.follow(&sites[0], a.id(), false).await?;
+    let gate = b.service.reply_gate.lock().await;
+    let mut deleting = std::pin::pin!(leaving.request(Delete));
+    tokio::select! {
+        _ = &mut deleting => panic!("the copy was never checked"),
+        _ = b.service.reached_gate.notified() => (),
+    }
+    let _also_leaving = b.service.leave(b.id()).await.unwrap();
+    drop(gate);
+    assert!(matches!(deleting.await, Decision::Unconfirmed(h) if h.without_copy == 1));
+    assert!(!a.dir.path().join(crate::network::DELETING).exists());
     Ok(())
 }

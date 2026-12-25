@@ -6,7 +6,7 @@ use std::time::Duration;
 use owc::Limits;
 use owc::display::{Theme, short_id, write_stderr, write_stdout};
 use owc::network::{Membership, Network};
-use owc_control::fleet::{Limit, Operation, Reply};
+use owc_control::fleet::{Handover, HandoverRequest, Reply};
 use owc_control::remote::{self, Check, Computer, Direction, Peer, PeerState, Preparation, Remote};
 use owc_control::{Client, peer_dir};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,6 @@ use super::{replace, setup::Start, setup::ask_confirm};
 
 const LIMIT: Duration = Duration::from_secs(600);
 const STALLED: Duration = Duration::from_secs(60);
-const TELL: Duration = Duration::from_secs(2);
 const OLDER: &str = "That computer has an older OWC. Update it, then remove it.";
 const OWN_NETWORK: &str = "My network";
 
@@ -308,12 +307,93 @@ pub struct Remove {
     steps: bool,
 }
 
+pub(super) struct HandedOver {
+    connection: Client,
+    discard: bool,
+    warning: Option<String>,
+}
+
+pub(super) fn finish_handover(done: Option<HandedOver>, announced: bool, steps: bool) {
+    let mut message = done.and_then(|done| done.warning).unwrap_or_default();
+    if !announced {
+        if !message.is_empty() {
+            message.push(' ');
+        }
+        message.push_str("OWC could not confirm that another computer learnt of the deletion. Others may still show this peer as handing over pages until its report expires.");
+    }
+    if !message.is_empty() {
+        if steps {
+            write_stdout(&json!({ "step": "copied", "message": message }).to_string());
+        } else {
+            write_stderr(&message);
+        }
+    }
+}
+
+fn sites(count: u64, names: &[String]) -> String {
+    let mut list = names.join(", ");
+    if count > names.len() as u64 {
+        list.push_str(&format!(" and {} more", count - names.len() as u64));
+    }
+    let noun = if count == 1 { "site" } else { "sites" };
+    format!("{count} {noun} ({list})")
+}
+
+fn warning(progress: &Handover) -> Option<String> {
+    (progress.one_copy > 0).then(|| {
+        format!(
+            "Only one copy of the pages from {} is confirmed elsewhere.",
+            sites(progress.one_copy, &progress.one_copy_sites)
+        )
+    })
+}
+
+impl HandedOver {
+    pub(super) async fn delete_now(&mut self) -> Result<bool, String> {
+        let action = if self.discard {
+            HandoverRequest::Discard
+        } else {
+            HandoverRequest::Delete
+        };
+        match self.connection.handover(action).await {
+            Ok(Reply::Deleting(progress, announced)) => {
+                if !self.discard {
+                    self.warning = warning(&progress);
+                }
+                Ok(announced)
+            }
+            Ok(Reply::Unconfirmed(progress)) => Err(format!(
+                "Pages from {} no longer have a confirmed copy elsewhere. Nothing was deleted. Try again when another computer can take the pages, or add --discard to delete them anyway.",
+                sites(progress.without_copy, &progress.without_copy_sites)
+            )),
+            Ok(Reply::Failed(message)) => Err(message),
+            _ => Err("The connection was lost. Check the peer before trying again.".into()),
+        }
+    }
+}
+
 impl Remove {
+    pub(super) async fn local(
+        folder: &Path,
+        peer: &str,
+        files: &Path,
+        steps: bool,
+        discard: bool,
+    ) -> Result<HandedOver, String> {
+        Self {
+            peer_id: peer.into(),
+            over: None,
+            discard,
+            steps,
+        }
+        .hand_over(folder, &files.display().to_string())
+        .await
+    }
+
     pub async fn run(self, data: &Path) -> Result<Option<String>, String> {
         let folder = peer_dir(data);
         let (_, mine) = here(&folder).await?;
-        let own = self.peer_id == mine.peer_id;
-        if own && !self.steps {
+        if self.peer_id == mine.peer_id {
             return Err("That is this computer. Run this on another of your computers, or use `owc peer delete` here.".into());
         }
         if let Some(ssh) = &self.over
@@ -326,31 +406,49 @@ impl Remove {
         {
             return Err("cancelled".into());
         }
-        let client = async || Client::connect(&folder).await.map_err(|e| e.to_string());
         if let Some(ssh) = &self.over {
-            self.reset_key(ssh).await?;
-            if !self.discard {
-                self.hand_over(&client).await?;
+            let review = self.review(ssh).await?;
+            if review["olderFolder"].is_string() || review["moving"] == true {
+                return Err("OWC cannot hand over older data or pages still moving between networks. Nothing was deleted. Check the files on that computer.".into());
             }
-        }
-        if own && !self.discard {
-            self.hand_over(&client).await?;
-        }
-        client()
-            .await?
-            .remove(self.peer_id.clone())
-            .await
-            .map_err(|e| e.to_string())?;
-        if own {
-            self.step(json!({ "step": "resetting" }));
-            sleep(TELL).await;
-            let found = replace::found(data)?.ok_or(remote::INVALID)?;
-            replace::install(data, Some(&found), None, false).await?;
-        }
-        if let Some(ssh) = &self.over {
-            self.step(json!({ "step": "resetting" }));
-            let fingerprint = self.reset_key(ssh).await?;
-            owc_there(ssh, &format!("peer delete --reviewed {fingerprint}")).await?;
+            let files = review["archiveFolder"]
+                .as_str()
+                .or_else(|| review["peerFolder"].as_str())
+                .ok_or(OLDER)?;
+            let status = owc_there(ssh, "status --json").await?;
+            let status: Value = serde_json::from_slice(&status).map_err(|_| remote::INVALID)?;
+            if status["peer"]["state"] == "stopped"
+                && let Err(e) = owc_there(ssh, "peer start").await
+            {
+                if !self.discard {
+                    return Err(format!(
+                        "OWC could not start the peer on {ssh}. {e} The files are in {files}. Nothing was deleted. Add --discard only if you want to delete them anyway."
+                    ));
+                }
+                self.step(json!({ "step": "resetting" }));
+                owc_there(
+                    ssh,
+                    &format!("peer delete --finish {} --discard", self.peer_id),
+                )
+                .await?;
+                finish_handover(None, false, self.steps);
+            } else {
+                let mut handover = self.hand_over(&folder, files).await?;
+                if self.review(ssh).await?["fingerprint"] != review["fingerprint"] {
+                    return Err("That computer’s peer changed. Nothing was deleted.".into());
+                }
+                self.step(json!({ "step": "resetting" }));
+                let announced = handover.delete_now().await?;
+                owc_there(ssh, &format!("peer delete --finish {}", self.peer_id)).await?;
+                finish_handover(Some(handover), announced, self.steps);
+            }
+        } else {
+            Client::connect(&folder)
+                .await
+                .map_err(|e| e.to_string())?
+                .remove(self.peer_id.clone())
+                .await
+                .map_err(|e| e.to_string())?;
         }
         Ok(Some(if self.steps {
             json!({ "removed": self.peer_id }).to_string()
@@ -367,81 +465,117 @@ impl Remove {
         }
     }
 
-    async fn reset_key(&self, ssh: &str) -> Result<String, String> {
+    async fn review(&self, ssh: &str) -> Result<Value, String> {
         let review = owc_there(ssh, "peer delete --review").await?;
         let review: Value = serde_json::from_slice(&review).map_err(|_| remote::INVALID)?;
+        if review["kind"] == "unreadable" {
+            return Err(replace::UNREADABLE.into());
+        }
         if review["peerId"].as_str() != Some(&self.peer_id) {
             return Err("That computer has a different peer. Check it again.".into());
         }
-        Ok(review["fingerprint"]
+        if !review["fingerprint"]
             .as_str()
-            .ok_or(remote::INVALID)?
-            .to_owned())
-    }
-
-    async fn hand_over(
-        &self,
-        client: &impl AsyncFn() -> Result<Client, String>,
-    ) -> Result<(), String> {
-        let ask = async |operation| {
-            client()
-                .await?
-                .fleet(self.peer_id.clone(), operation)
-                .await
-                .map_err(|e| e.to_string())
-        };
-        let mut leaving = false;
-        let result = self.empty(&ask, &mut leaving).await;
-        if leaving && result.is_err() {
-            let stay = Operation::Edit {
-                cpu_millicores: Limit::Keep,
-                memory_bytes: Limit::Keep,
-                disk_bytes: Limit::Recommended,
-            };
-            let _ = ask(stay).await;
+            .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(remote::INVALID.into());
         }
-        result
+        Ok(review)
     }
 
-    async fn empty(
-        &self,
-        ask: &impl AsyncFn(Operation) -> Result<Reply, String>,
-        leaving: &mut bool,
-    ) -> Result<(), String> {
+    async fn hand_over(&self, folder: &Path, files: &str) -> Result<HandedOver, String> {
         let (mut least, mut moved) = (u64::MAX, Instant::now());
+        let mut connection = None;
         loop {
-            let operation = if *leaving {
-                Operation::Inspect
-            } else {
-                Operation::Leave
-            };
-            match ask(operation).await? {
-                Reply::Details(details) => {
-                    let held = details.sites_held.ok_or(OLDER);
-                    if *leaving && held == Ok(0) {
-                        return Ok(());
-                    }
-                    *leaving = true;
-                    let held = held?;
-                    if held < least {
-                        (least, moved) = (held, Instant::now());
-                        self.step(json!({ "step": "copying", "sites": held }));
-                    }
-                }
-                Reply::Unreachable => (),
-                Reply::Failed(message) => return Err(message),
-                _ => return Err("That computer isn’t one of yours.".into()),
+            if connection.is_none() {
+                let mut next = Client::connect(folder).await.map_err(|e| e.to_string())?;
+                next.leave(self.peer_id.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                connection = Some(next);
             }
-            if moved.elapsed() > STALLED {
-                if !*leaving {
+            let stream = connection.as_mut().unwrap();
+            let progress = match stream
+                .handover(HandoverRequest::Progress)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                Reply::Details(details) if details.peer_id == self.peer_id => {
+                    details.handover.ok_or(OLDER)?
+                }
+                Reply::Unreachable if least == u64::MAX && moved.elapsed() < STALLED => {
+                    connection = None;
+                    sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+                Reply::Unreachable => {
                     return Err("The computer didn’t answer, so nothing was removed.".into());
                 }
-                self.step(json!({ "step": "stalled", "sites": least }));
-                return Err(format!(
-                    "Pages from {least} sites on that computer have no other copy yet, so nothing was removed. Free some space on your other computers, or add --discard to delete them."
-                ));
+                Reply::Failed(message) => return Err(message),
+                _ => return Err("That computer isn’t one of yours.".into()),
+            };
+            let held = progress.without_copy;
+            if held == 0 || self.discard {
+                return Ok(HandedOver {
+                    connection: connection.unwrap(),
+                    discard: self.discard,
+                    warning: warning(&progress),
+                });
             }
-            sleep(Duration::from_secs(1)).await;
+            let first = least == u64::MAX;
+            if held < least {
+                (least, moved) = (held, Instant::now());
+                self.step(json!({ "step": "copying", "sites": held }));
+            }
+            if !(progress.alone && first) && moved.elapsed() < STALLED {
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            let names = sites(held, &progress.without_copy_sites);
+            let mut message = if progress.alone {
+                format!(
+                    "There is no other computer in this network. The only copies of pages from {names} are in {files}."
+                )
+            } else {
+                format!(
+                    "Pages from {names} have no confirmed copy elsewhere. The files are in {files}."
+                )
+            };
+            if let Some(warning) = warning(&progress) {
+                message.push_str(&format!(" {warning}"));
+            }
+            if !self.steps && io::stdin().is_terminal() && io::stderr().is_terminal() {
+                write_stderr(&message);
+                match super::setup::ask_select(
+                    "What would you like to do?",
+                    vec!["Cancel", "Wait", "Delete anyway"],
+                    &Theme::for_stderr(),
+                )? {
+                    1 => {
+                        moved = Instant::now();
+                        continue;
+                    }
+                    2 => {
+                        return Ok(HandedOver {
+                            connection: connection.unwrap(),
+                            discard: true,
+                            warning: warning(&progress),
+                        });
+                    }
+                    _ => return Err("Nothing was deleted.".into()),
+                }
+            }
+            return Err(format!(
+                "{message} Nothing was deleted. Try again when another computer can take the pages, or add --discard to delete them anyway."
+            ));
         }
     }
+}
+
+#[test]
+fn a_short_list_of_sites_still_gives_the_full_count() {
+    assert_eq!(
+        sites(54, &["one.test".into(), "two.test".into()]),
+        "54 sites (one.test, two.test and 52 more)"
+    );
 }

@@ -3,7 +3,8 @@ use std::{path::Path, process::Stdio, time::Duration};
 use owc_control::remote::{LOST, Peer};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Listener, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
@@ -18,6 +19,7 @@ use crate::{
 };
 
 const STEP: &str = "computer-step";
+pub(crate) const MAIN_WINDOW_CLOSING: &str = "main-window-closing";
 const LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Clone, Serialize)]
@@ -137,6 +139,55 @@ pub async fn add_computer(
     )
 }
 
+pub(crate) async fn remove(
+    app: Option<&AppHandle>,
+    data: &Path,
+    args: &[&str],
+    id: &str,
+    ssh: &str,
+) -> Result<(), String> {
+    if !id.bytes().all(|b| b.is_ascii_hexdigit()) || id.len() != 64 {
+        return Err("Check which peer to remove and try again.".into());
+    }
+    let Some(app) = app else {
+        return run(data, args, |_| {}).await.map(|_| ());
+    };
+    let tell = |step: &Value| {
+        if let Some(message) = step["message"].as_str() {
+            app.dialog()
+                .message(message)
+                .title("Pages handed over")
+                .kind(MessageDialogKind::Warning)
+                .show(|_| {});
+        }
+        let _ = app.emit(STEP, Step { ssh, step });
+    };
+    cancellable(app, id, run(data, args, tell)).await
+}
+
+async fn cancellable<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+    work: impl Future<Output = Result<Value, String>>,
+) -> Result<(), String> {
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let listener = app.once(format!("cancel-removal-{id}"), move |_| {
+        let _ = cancel.send(());
+    });
+    let (close, closed) = tokio::sync::oneshot::channel();
+    let window = app.once(MAIN_WINDOW_CLOSING, move |_| {
+        let _ = close.send(());
+    });
+    let result = tokio::select! {
+        result = work => result.map(|_| ()),
+        _ = cancelled => Err("Removal cancelled.".into()),
+        _ = closed => Err("Removal cancelled.".into()),
+    };
+    app.unlisten(window);
+    app.unlisten(listener);
+    result
+}
+
 #[tauri::command]
 pub async fn remove_computer(
     app: AppHandle,
@@ -148,11 +199,6 @@ pub async fn remove_computer(
 ) -> Result<Choices, String> {
     state.check_generation(generation)?;
     let data = state.local_data_dir();
-    let here = state
-        .snapshot()
-        .saved
-        .iter()
-        .any(|c| c.target.ssh.is_none() && c.peer_id == peer_id);
     let mut args = vec!["fleet", "remove", &peer_id, "--steps"];
     if let Some(ssh) = &ssh {
         args.extend(["--over", ssh]);
@@ -160,19 +206,14 @@ pub async fn remove_computer(
     if discard {
         args.push("--discard");
     }
-    let tell = |step: &Value| {
-        let _ = app.emit(
-            STEP,
-            Step {
-                ssh: ssh.as_deref().unwrap_or_default(),
-                step,
-            },
-        );
-    };
-    run(&data, &args, tell).await?;
-    if here {
-        return state.forget_local(generation);
-    }
+    remove(
+        Some(&app),
+        &data,
+        &args,
+        &peer_id,
+        ssh.as_deref().unwrap_or_default(),
+    )
+    .await?;
     state.change_saved(generation, |saved| {
         saved.retain(|c| {
             c.target.ssh.is_none()
@@ -255,4 +296,31 @@ pub fn older_data(state: State<'_, Connections>) -> Vec<OlderData> {
         .collect();
     found.sort_by(|a, b| a.folder.cmp(&b.folder));
     found
+}
+
+#[tokio::test]
+async fn closing_the_main_window_cancels_a_handover_even_if_the_app_stays_open() {
+    let app = tauri::test::mock_app();
+    let handle = app.handle().clone();
+    let window = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let copying = async move {
+        app.run_return(move |app, event| {
+            crate::close_main_window(app, &event);
+            match event {
+                tauri::RunEvent::Ready => window.close().unwrap(),
+                tauri::RunEvent::WindowEvent {
+                    event: tauri::WindowEvent::CloseRequested { .. },
+                    ..
+                } => window.destroy().unwrap(),
+                _ => {}
+            }
+        });
+        std::future::pending().await
+    };
+    let result = timeout(Duration::from_secs(5), cancellable(&handle, "abc", copying))
+        .await
+        .unwrap();
+    assert_eq!(result, Err("Removal cancelled.".into()));
 }

@@ -219,12 +219,16 @@ async function removing(t, changes, overrides = {}) {
 test("pages without another copy are deleted only after a second yes", async (t) => {
   const ui = await removing(t, {}, {
     removeComputer: (_peer, _ssh, discard) => {
-      if (!discard) throw "Pages have no other copy yet. Add --discard to delete them.";
+      if (!discard) throw "Pages from 1 site (news.test) have no confirmed copy elsewhere. Nothing was deleted. Add --discard to delete them.";
       return added;
     },
   });
   assert.deepEqual(ui.calls, [["removeComputer", "studio-id", "studio", false]]);
-  await ui.click("Remove anyway");
+  assert.match(ui.text(), /1 site \(news.test\)/);
+  assert.doesNotMatch(ui.text(), /--discard/);
+  await ui.click("Wait");
+  assert.deepEqual(ui.calls.at(-1), ["removeComputer", "studio-id", "studio", false]);
+  await ui.click("Delete anyway");
   assert.deepEqual(ui.calls.at(-1), ["removeComputer", "studio-id", "studio", true]);
 });
 
@@ -256,4 +260,36 @@ test("a computer that was off moves by itself once it answers, and stays waiting
     ["reviewComputer", "studio"],
     ["addComputer", "studio", review({ direction: "ask" }), "mine"],
   ]);
+});
+
+test("this computer hands over to another fleet before deletion and shows the sites at risk", async (t) => {
+  const choices = { generation: 7, selected: here, saved: [saved(here)] };
+  const ui = await mount(t, choices, {
+    deletePeer: (_fingerprint, discard) => {
+      if (!discard) throw "The only copies of pages from 21 sites (news.test and 20 more) are in /saved. Nothing was deleted. Add --discard to delete them.";
+      return choices;
+    },
+  });
+  const { DeletePeer } = ui.load("@/features/network/setup");
+  await ui.render(createElement(DeletePeer, { close() {} }));
+  assert.match(ui.text(), /crawls and saved views/);
+  await ui.click("Delete peer");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "reviewed", false]);
+  assert.match(ui.text(), /21 sites .*news.test and 20 more.*\/saved/);
+  assert.doesNotMatch(ui.text(), /--discard/);
+  await ui.click("Wait");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "reviewed", false]);
+  await ui.click("Delete anyway");
+  assert.deepEqual(ui.calls.at(-1), ["deletePeer", "reviewed", true]);
+});
+
+test("cancelling while pages are being copied stops the removal command", async (t) => {
+  let stop;
+  const ui = await removing(t, {}, {
+    removeComputer: () => new Promise((_, reject) => { stop = reject; }),
+    cancelRemoval: () => stop("Cancelled."),
+  });
+  await ui.click("Cancel");
+  assert.deepEqual(ui.calls.at(-1), ["cancelRemoval", "studio-id"]);
+  assert.ok(ui.button("Remove"));
 });

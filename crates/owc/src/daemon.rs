@@ -318,6 +318,7 @@ where
                 });
                 break;
             }
+            _ = discovery.replication.deletion.notified() => break,
             _ = &mut shutdown => {
                 break;
             }
@@ -834,16 +835,39 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         }
         owc_control::protocol::COMMAND_FLEET => {
             let (mut reader, mut writer) = stream.split();
-            let result = async {
-                let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
-                    (Some(id), Some(operation)) => {
-                        discovery.replication.manage(id, operation).await
-                    }
-                    _ => owc_control::fleet::Reply::Rejected,
-                };
-                write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await
+            use owc_control::fleet::{Operation, Reply};
+            let reply = match (request.peer_id.and_then(|s| s.parse().ok()), request.fleet) {
+                (Some(id), Some(Operation::Leave)) => match discovery.replication.leave(id).await {
+                    Ok(mut leaving) => loop {
+                        let Ok(Some(action)) = read_frame_with_limit(&mut reader, 1024).await
+                        else {
+                            return;
+                        };
+                        let mut reply = leaving.request_on(action, reader.read(&mut [0])).await;
+                        if let Reply::Deleting(_, announced) = &mut reply {
+                            *announced = leaving.announce().await;
+                        }
+                        let more = matches!(reply, Reply::Details(_));
+                        if !write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await
+                            || !more
+                        {
+                            return;
+                        }
+                    },
+                    Err(reply) => reply,
+                },
+                (Some(id), Some(operation)) => {
+                    let Some(reply) =
+                        unless_hung_up(&mut reader, discovery.replication.manage(id, operation))
+                            .await
+                    else {
+                        return;
+                    };
+                    reply
+                }
+                _ => Reply::Rejected,
             };
-            let _ = unless_hung_up(&mut reader, result).await;
+            let _ = write_bounded(&mut writer, &Response::fleet(reply), write_timeout).await;
         }
         COMMAND_DOCTOR => {
             let (mut reader, mut writer) = stream.split();
@@ -918,6 +942,10 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 Response::error(ErrorCode::InvalidRequest, SOLO_REFUSAL)
             } else {
                 match request.peer_id.and_then(|id| id.parse().ok()) {
+                    Some(id) if id == discovery.replication.fleets.own.peer => Response::error(
+                        ErrorCode::InvalidRequest,
+                        "Use owc peer delete on this computer.",
+                    ),
                     Some(id) => match discovery.replication.fleets.remove(id) {
                         Ok(()) => {
                             tracing::info!(peer = %id, "peer removed from the fleet");
@@ -1109,8 +1137,9 @@ async fn unless_hung_up<T>(
 ) -> Option<T> {
     let mut byte = [0u8; 1];
     tokio::select! {
-        done = work => Some(done),
+        biased;
         _ = stream.read(&mut byte) => None,
+        done = work => Some(done),
     }
 }
 
