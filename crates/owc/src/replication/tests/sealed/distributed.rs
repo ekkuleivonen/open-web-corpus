@@ -828,8 +828,9 @@ async fn queries_and_status_count_each_segment_once_after_index_failure() -> Res
         store.with_store(|s| -> Result<()> {
             for segment in s.segments() {
                 for stored in s.captures(&segment)? {
-                    let id = Some(crate::replication::dispatch::Kept::First(
+                    let id = Some(crate::replication::dispatch::Kept::new(
                         stored.capture_id.into(),
+                        stored.record.segment.unwrap_or(0),
                     ));
                     saved.checkpoint.visited.insert(stored.record.url, id);
                 }
