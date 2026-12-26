@@ -158,7 +158,8 @@ async fn one_oversized_address_does_not_double() -> Result<()> {
 }
 
 #[tokio::test]
-async fn split_takeover_requires_a_second_save_and_rejects_an_index_sender() -> Result<()> {
+async fn split_takeover_requires_a_second_save_and_rejects_a_sender_without_files_of_the_site()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let mut peers = network(&net, &lookup).await?;
@@ -184,6 +185,10 @@ async fn split_takeover_requires_a_second_save_and_rejects_an_index_sender() -> 
         file: *file,
     };
     let target = first.service.keep.archivers(&key)[0];
+    let receiver = &peers[rank(&peers, target)].service.keep;
+    let whole = receiver.board().board.to_vec();
+    receiver.refresh(offers(&peers[..3].iter().map(Peer::id).collect::<Vec<_>>()));
+    assert!(receiver.archivers(&key).contains(&target));
     assert!(
         peers[3]
             .service
@@ -191,6 +196,7 @@ async fn split_takeover_requires_a_second_save_and_rejects_an_index_sender() -> 
             .await
             .is_err()
     );
+    receiver.refresh(whole);
     assert!(stores.iter().all(|s| !s.with_store(|s| s.has_site(&key))));
     first.router.shutdown().await?;
     lookup.remove_endpoint_info(first.id());
@@ -1011,168 +1017,231 @@ async fn a_split_requires_a_receipt_from_a_recorded_holder() -> Result<()> {
     Ok(())
 }
 
-fn holding(stores: &[Arc<CrawlStore>], site: &str, id: [u8; 32]) -> Vec<usize> {
-    let keys = [site.to_owned(), segment_key(site, 1)];
-    (0..stores.len())
-        .filter(|&i| {
-            stores[i].with_store(|s| {
-                keys.iter().any(|key| {
-                    s.sealed_files(key).unwrap().iter().any(|path| {
-                        let mut found = false;
-                        owc_store::read_warc(path, |row, _| {
-                            found |= row.capture_id == id;
-                            Ok(())
-                        })
-                        .unwrap();
-                        found
-                    })
-                })
+fn holding(stores: &[Arc<CrawlStore>], id: [u8; 32]) -> Vec<usize> {
+    let holds = |s: &mut Store| {
+        let keys = [SITE.to_owned(), segment_key(SITE, 1)];
+        let files = keys.iter().flat_map(|key| s.sealed_files(key).unwrap());
+        files.into_iter().any(|path| {
+            let mut found = false;
+            owc_store::read_warc(&path, |row, _| {
+                found |= row.capture_id == id;
+                Ok(())
             })
+            .unwrap();
+            found
         })
-        .collect()
+    };
+    let all = 0..stores.len();
+    all.filter(|&n| stores[n].with_store(holds)).collect()
 }
 
-async fn only_copy_after_a_split(half: u32, input: bool) -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let peers = network(&net, &MemoryLookup::new()).await?;
-    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
-    let (archiver, displaced) = (&peers[0].service, &peers[3].service);
-    if input {
-        stores[3].with_store(|s| s.select_storage(SITE, false))?;
+fn keep_page(store: &CrawlStore, p: u32, at: i64) -> Result<[u8; 32]> {
+    let page = delivery::prepare_capture(store, &address(SITE, p), at);
+    store.with_store(|s| s.archive(&Segment::from_key(SITE), &page))?;
+    store.with_store(|s| s.seal_site(SITE))?;
+    Ok(page.id())
+}
+
+fn receive_input(from: &CrawlStore, to: &CrawlStore) -> Result<()> {
+    let files = from.with_store(|s| s.sealed_chunks(SITE))?;
+    to.with_store(|s| s.select_storage(SITE, false))?;
+    for path in from.with_store(|s| s.sealed_files(SITE))? {
+        let bytes = fs::read(path)?;
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let file = files.iter().find(|file| file.hash == hash).unwrap();
+        to.with_store(|s| s.receive_sealed(SITE, *file, &bytes))?;
     }
-    let only = capture(&stores[3], SITE, half)?;
-    assert_eq!(stores[3].with_store(|s| s.transient(SITE)), input);
-    capture(&stores[0], SITE, 0)?;
-    let other = delivery::prepare_capture(&stores[0], &address(SITE, 1), 2);
-    stores[0].with_store(|s| s.archive(&Segment::from_key(SITE), &other))?;
-    stores[0].with_store(|s| s.seal_site(SITE))?;
-    for i in 1..3 {
-        peers[i]
-            .service
-            .follow(SITE, peers[i - 1].id(), false)
-            .await?;
-    }
-    archiver.raise_segment_count(SITE, 2).await?;
-    let scratch = tempfile::tempdir()?;
-    let split = stores[0].with_store(|s| s.prepare_split(SITE, 2, scratch.path()))?;
-    archiver.deliver_moving(SITE, 2, &split).await?;
-    stores[0].with_store(|s| s.compact_split(&split))?;
-    assert_eq!(holding(&stores, SITE, only.id()), [3]);
-    assert!(!displaced.keep.archivers(SITE).contains(&peers[3].id()));
-    assert!(displaced.keep.indexers(SITE).contains(&peers[3].id()));
-    let result = displaced.follow(SITE, peers[0].id(), false).await;
-    let left = holding(&stores, SITE, only.id());
-    assert!(
-        !left.is_empty(),
-        "the last copy is gone, follow said {result:?}"
-    );
     Ok(())
 }
 
-#[tokio::test]
-async fn a_displaced_archiver_keeps_its_only_moving_capture_when_it_becomes_an_indexer()
--> Result<()> {
-    only_copy_after_a_split(1, false).await
-}
-
-#[tokio::test]
-async fn a_displaced_archiver_keeps_its_only_staying_capture_when_it_becomes_an_indexer()
--> Result<()> {
-    only_copy_after_a_split(0, false).await
-}
-
-#[tokio::test]
-async fn an_indexer_keeps_an_input_that_no_archiver_has_after_a_split() -> Result<()> {
-    only_copy_after_a_split(1, true).await
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn running_peers_keep_the_only_copy_when_holders_change_during_a_split() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let peers = network(&net, &MemoryLookup::new()).await?;
-    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
-    let _builders = builders(&peers, &stores);
-    let mut after = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
-    for (i, offer) in after.iter_mut().enumerate() {
-        if i < 3 {
-            offer.cpu_millicores = 0;
-            offer.storage = 1 << 50;
-        } else {
-            offer.storage = 1 << 20;
-        }
-    }
-    peers[3].service.keep.refresh(offers(&[peers[3].id()]));
-    assert_eq!(peers[3].service.keep.archivers(SITE), [peers[3].id()]);
-    let only = capture(&stores[3], SITE, 1)?;
-    capture(&stores[0], SITE, 0)?;
-    peers[1].service.follow(SITE, peers[0].id(), false).await?;
-    peers[2].service.follow(SITE, peers[1].id(), false).await?;
-    peers[0].service.raise_segment_count(SITE, 2).await?;
+async fn split_now(peer: &Peer, store: &CrawlStore) -> Result<()> {
     let scratch = tempfile::tempdir()?;
-    stores[0].with_store(|s| {
-        let split = s.prepare_split(SITE, 2, scratch.path())?;
-        s.compact_split(&split)
-    })?;
-    assert_eq!(holding(&stores, SITE, only.id()), [3]);
-    let run = futures::future::join_all(peers.iter().map(|p| p.service.run()));
-    let work = async {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(holding(&stores, SITE, only.id()), [3]);
-        peers[3].service.keep.refresh(after);
-        for _ in 0..300 {
-            let left = holding(&stores, SITE, only.id());
-            assert!(!left.is_empty(), "the last copy is gone");
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let split = store.with_store(|s| s.prepare_split(SITE, 2, scratch.path()))?;
+    peer.service.deliver_moving(SITE, 2, &split).await?;
+    store.with_store(|s| s.compact_split(&split))?;
+    Ok(())
+}
+
+async fn all_archivers_get(
+    peers: &[Peer],
+    stores: &[Arc<CrawlStore>],
+    archivers: &[usize],
+    pages: &[[u8; 32]],
+    waits_for: Option<usize>,
+) -> Result<()> {
+    let let_go = |n: usize| stores[n].with_store(|s| !s.has_site(SITE) || s.transient(SITE));
+    let settled = |archivers: &[usize]| {
+        pages.iter().all(|&id| {
+            let holders = holding(stores, id);
+            assert!(!holders.is_empty(), "the last copy is gone");
+            archivers.iter().all(|n| holders.contains(n))
+        })
+    };
+    let finish = async {
+        if let Some(full) = waits_for {
+            let others: Vec<_> = (0..3).filter(|&n| n != full).collect();
+            while !settled(&others) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(!let_go(6), "let go before every archiver had the pages");
+            fs::remove_file(peers[full].dir.path().join("contribution.json"))?;
+        }
+        while !settled(archivers) || !(archivers.len()..peers.len()).all(let_go) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         Ok(())
     };
-    tokio::select! { _ = run => unreachable!(), result = work => result }
+    let run = futures::future::join_all(peers.iter().map(|p| p.service.run()));
+    tokio::select! {
+        _ = run => unreachable!(),
+        result = timeout(Duration::from_secs(60), finish) => result?,
+    }
 }
 
-async fn old_copies_after_a_split(
-    net: &Network,
-) -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>, [u8; 32])> {
-    let peers = network(net, &MemoryLookup::new()).await?;
+async fn returning_after_a_split(full: Option<usize>) -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = network(&net, &lookup).await?;
+    for n in 7..=8 {
+        let key = SecretKey::from_bytes(&[n; 32]);
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
+    for (n, offer) in board.iter_mut().enumerate() {
+        offer.storage = [1 << 50, 1 << 20, 1 << 10][n / 3];
+        offer.cpu_millicores = [0, 1000, 0][n / 3];
+        offer.displaced = n >= 6;
+    }
+    for peer in &peers {
+        for other in &peers {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+        peer.service.keep.refresh(board.clone());
+    }
+    let keep = &peers[0].service.keep;
+    for key in [SITE, &segment_key(SITE, 1)] {
+        assert!(keep.archivers(key).iter().all(|&id| rank(&peers, id) < 3));
+        assert!(
+            keep.indexers(key)
+                .iter()
+                .all(|&id| (3..6).contains(&rank(&peers, id)))
+        );
+    }
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
-    let only = delivery::prepare_capture(&stores[3], &address(SITE, 1), 1);
-    for store in &stores[3..] {
-        store.with_store(|s| s.archive(&Segment::from_key(SITE), &only))?;
-        store.with_store(|s| s.seal_site(SITE))?;
+    let mut pages = vec![keep_page(&stores[0], 1, 1)?];
+    receive_input(&stores[0], &stores[7])?;
+    let dropped = stores[7].with_store(|s| s.sealed_chunks(SITE))?;
+    for (at, n) in [(2, 0), (3, 3), (4, 6)] {
+        for p in 0..2 {
+            pages.push(keep_page(&stores[n], p, at)?);
+        }
     }
-    capture(&stores[0], SITE, 0)?;
+    for (at, n) in [(5, 4), (6, 7)] {
+        let author = Peer::new(&net, &MemoryLookup::new()).await;
+        let store = author.attach()?;
+        for p in 0..2 {
+            pages.push(keep_page(&store, p, at)?);
+        }
+        receive_input(&store, &stores[n])?;
+    }
+    rebuild(&peers[7])?;
+    assert!(stores[7].with_store(|s| s.drop_inputs(SITE, |file| dropped.contains(file)))? > 0);
+    for n in 1..3 {
+        let service = &peers[n].service;
+        service.follow(SITE, peers[n - 1].id(), false).await?;
+    }
     peers[0].service.raise_segment_count(SITE, 2).await?;
-    let scratch = tempfile::tempdir()?;
-    stores[0].with_store(|s| {
-        let split = s.prepare_split(SITE, 2, scratch.path())?;
-        s.compact_split(&split)
-    })?;
-    assert_eq!(holding(&stores, SITE, only.id()), [3, 4, 5]);
-    Ok((peers, stores, only.id()))
-}
-
-#[tokio::test]
-async fn three_displaced_archivers_do_not_all_drop_a_capture_nobody_else_has() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let (peers, stores, only) = old_copies_after_a_split(&net).await?;
-    for peer in &peers[3..] {
-        let _ = peer.service.follow(SITE, peers[0].id(), false).await;
+    split_now(&peers[0], &stores[0]).await?;
+    if let Some(n) = full {
+        Limits {
+            disk_bytes: Some(1),
+            ..Default::default()
+        }
+        .save(peers[n].dir.path())?;
     }
-    assert!(
-        !holding(&stores, SITE, only).is_empty(),
-        "all three copies are gone"
-    );
-    Ok(())
+    let _builders = builders(&peers[3..6], &stores[3..6]);
+    all_archivers_get(&peers, &stores, &[0, 1, 2], &pages, full).await
 }
 
-#[tokio::test]
-async fn a_displaced_archiver_can_still_hand_over_after_the_new_archivers_split() -> Result<()> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peers_back_after_a_split_deliver_what_only_they_have_before_letting_go() -> Result<()> {
+    returning_after_a_split(None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_archiver_delays_letting_go_after_a_split_but_not_the_other_copies() -> Result<()> {
+    returning_after_a_split(Some(1)).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_during_a_fall_from_six_copies_to_three_loses_no_page() -> Result<()> {
     let net = Network::new(None).unwrap();
-    let (peers, stores, only) = old_copies_after_a_split(&net).await?;
-    let result = peers[0].service.follow(SITE, peers[3].id(), false).await;
-    let left = holding(&stores, SITE, only);
-    assert!(
-        left.iter().any(|&i| i < 3),
-        "still only on {left:?}, follow said {result:?}"
-    );
-    Ok(())
+    let lookup = MemoryLookup::new();
+    let mut peers = Vec::new();
+    for n in 1..=7 {
+        let key = SecretKey::from_bytes(&[n; 32]);
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let ids: Vec<_> = peers.iter().map(Peer::id).collect();
+    let board = |step: u8| {
+        let mut board = offers(&ids);
+        for (n, offer) in board.iter_mut().enumerate() {
+            let archive = n < 3;
+            offer.storage = if n == 6 { 1 << 10 } else { 1 << 40 };
+            offer.reliability_step = Some(if archive { step } else { 1 });
+            offer.total_step = Some(200);
+            offer.displaced = !archive && step == 3;
+        }
+        board
+    };
+    let refresh = |step| {
+        for peer in &peers {
+            peer.service.keep.refresh(board(step));
+        }
+        peers[0].service.keep.archivers(SITE)
+    };
+    for peer in &peers {
+        for other in &peers {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+    }
+    assert_eq!(refresh(1).len(), 6);
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let mut pages = Vec::new();
+    for store in &stores {
+        for p in 0..2 {
+            pages.push(keep_page(store, p, 1)?);
+        }
+    }
+    let current = refresh(3);
+    assert_eq!(current.len(), 3);
+    assert!(current.iter().all(|id| ids[..3].contains(id)));
+    let first = rank(&peers, current[0]);
+    peers[first].service.raise_segment_count(SITE, 2).await?;
+    split_now(&peers[first], &stores[first]).await?;
+    let _builders = builders(&peers, &stores);
+    all_archivers_get(&peers, &stores, &[0, 1, 2], &pages, None).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leaving_peer_hands_an_older_copy_of_a_split_site_to_the_only_archiver_left() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let mut peers = network(&net, &MemoryLookup::new()).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    add(&stores[0], 2, 1)?;
+    peers[0].service.raise_segment_count(SITE, 2).await?;
+    split_now(&peers[0], &stores[0]).await?;
+    let pages = [keep_page(&stores[3], 0, 5)?, keep_page(&stores[3], 1, 5)?];
+    let mut board = offers(&[peers[0].id(), peers[3].id()]);
+    board[1].storage = 0;
+    peers.swap(1, 3);
+    peers.truncate(2);
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let stores = [stores[0].clone(), stores[3].clone()];
+    all_archivers_get(&peers, &stores, &[0], &pages, None).await
 }
