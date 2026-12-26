@@ -7,6 +7,7 @@ import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { agentBridge } from "@/features/agent/bridge";
+import { AssistantMarkdown } from "@/features/agent/markdown";
 import { runOneShot } from "@/features/agent/one-shot";
 import { type SelectionsPage, buildSqlContextChip, toPromptContexts } from "@/features/agent/state";
 import { useSaveView, useViews } from "@/features/views/queries";
@@ -56,11 +57,13 @@ function Proposal({
   view,
   proposal,
   onOpenSql,
+  onOpenUrl,
 }: {
   scope: Scope;
   view: ViewInfo | null;
   proposal: ViewProposal;
   onOpenSql: (sql: string) => void;
+  onOpenUrl: (url: string) => void;
 }) {
   const { sql } = proposal;
   const [name, setName] = useState(proposal.name);
@@ -92,7 +95,11 @@ function Proposal({
 
   return (
     <>
-      {proposal.description && <p className="text-muted-foreground select-text">{proposal.description}</p>}
+      {proposal.description && (
+        <div className="text-muted-foreground select-text">
+          <AssistantMarkdown compact text={proposal.description} onOpenUrl={onOpenUrl} />
+        </div>
+      )}
       {rows.isPending ? (
         <p role="status" className="flex items-center gap-2 text-muted-foreground">
           <LoadingTiles />
@@ -222,7 +229,7 @@ function HighlightPanel({
 
   if (step.kind === "menu") {
     return (
-      <Panel anchor={pick.anchor} width={312} onClose={onClose}>
+      <Panel anchor={pick.anchor} width={292} onClose={onClose}>
         <div className="flex items-center gap-1">
           <Button type="button" size="xs" variant="ghost" onClick={() => propose(null)}>
             <Plus />
@@ -289,13 +296,16 @@ function HighlightPanel({
           scope={scope}
           view={view}
           proposal={step.proposal}
+          onOpenUrl={(url) => research.openBrowse(url)}
           onOpenSql={(sql) => {
             onClose();
             research.openSql(sql, { run: true });
           }}
         />
       ) : (
-        <p role="alert" className="wrap-anywhere select-text">{step.reason}</p>
+        <div role="alert" className="select-text">
+          <AssistantMarkdown compact text={step.reason} onOpenUrl={(url) => research.openBrowse(url)} />
+        </div>
       )}
       {step.kind !== "working" && (
         <Button
