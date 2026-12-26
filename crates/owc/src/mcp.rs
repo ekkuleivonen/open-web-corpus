@@ -672,7 +672,25 @@ pub struct OwcMcp {
     tool_router: ToolRouter<Self>,
 }
 
+pub const TOOL_NAMES: [&str; 6] = [
+    "sql",
+    "crawl",
+    "status",
+    "visualize",
+    "save_view",
+    "delete_view",
+];
+
 impl OwcMcp {
+    pub fn with_only_tools(mut self, tools: &[String]) -> Self {
+        for name in TOOL_NAMES {
+            if !tools.iter().any(|tool| tool == name) {
+                self.tool_router.disable_route(name);
+            }
+        }
+        self
+    }
+
     pub fn new(
         target: PeerTarget,
         data_flag: Option<PathBuf>,
@@ -1245,8 +1263,13 @@ pub async fn serve_stdio(
     data_flag: Option<PathBuf>,
     allow_crawl: bool,
     allow_views: bool,
+    only_tools: &[String],
 ) -> Result<(), String> {
-    let service = OwcMcp::new(target, data_flag, allow_crawl, allow_views)
+    let mut server = OwcMcp::new(target, data_flag, allow_crawl, allow_views);
+    if !only_tools.is_empty() {
+        server = server.with_only_tools(only_tools);
+    }
+    let service = server
         .serve(rmcp::transport::stdio())
         .await
         .map_err(|error| format!("starting MCP server: {error}"))?;

@@ -880,6 +880,24 @@ async fn mcp_isolates_crawl_and_view_flags_across_all_four_combinations() {
 }
 
 #[tokio::test]
+async fn mcp_tools_flag_serves_and_answers_only_the_named_tools() {
+    let dir = temp_data_dir();
+    let client = connect_mcp_flags(dir.path(), &["--tools", "sql,save_view"]).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["save_view", "sql"]);
+    for tool in ["crawl", "status", "visualize", "delete_view"] {
+        let outcome = client.call_tool(CallToolRequestParams::new(tool)).await;
+        assert!(
+            matches!(outcome, Err(ServiceError::McpError(_))),
+            "{tool}: {outcome:?}"
+        );
+    }
+    let _ = client.cancel().await;
+}
+
+#[tokio::test]
 async fn mcp_reports_peer_not_running() {
     let dir = temp_data_dir();
     let client = connect_mcp(dir.path(), false).await;
