@@ -1543,6 +1543,18 @@ impl Keep {
             }
             segment.confirmed.clear();
         }
+        let asked: Vec<_> = hashes.iter().copied().collect();
+        let mut lacking = holders.clone();
+        for (id, read) in peer.read_by(&holders, site, &asked).await {
+            lacking.retain(|other| *other != id || read != hashes);
+        }
+        if !lacking.is_empty() {
+            let mut unconfirmed = self.unconfirmed.lock().unwrap();
+            for id in lacking {
+                unconfirmed.entry(id).or_default().insert(site.to_owned());
+            }
+            return Ok(());
+        }
         let site = site.to_owned();
         let used = peer.used.clone();
         let view = self.view.subscribe();
@@ -1855,8 +1867,7 @@ impl Replication {
             return keep.passed_on(self, &site, conn.remote_id(), &files);
         }
         let mut files = files;
-        let own = self.endpoint.id();
-        if inputs.is_none() && holders.contains(&conn.remote_id()) && !holders.contains(&own) {
+        if self.leaving.load(super::Ordering::Acquire) && holders.contains(&conn.remote_id()) {
             let asked = known.iter().copied().collect();
             let read = self.check_held(
                 conn.remote_id(),
@@ -2193,6 +2204,21 @@ impl Replication {
         }
         ask(batch).await?;
         Ok(held)
+    }
+
+    async fn read_by(
+        &self,
+        holders: &[EndpointId],
+        site: &str,
+        hashes: &[Hash],
+    ) -> Vec<(EndpointId, BTreeSet<Hash>)> {
+        let asked = holders.iter().map(|&id| async move {
+            let sites = vec![(site.to_owned(), hashes.to_vec())];
+            let read = self.check_held(id, sites, Request::Staying).await;
+            let read = read.unwrap_or_default().remove(site);
+            (id, read.unwrap_or_default())
+        });
+        futures::future::join_all(asked).await
     }
 
     pub(super) async fn staying(&self, mut sites: Vec<(String, Vec<Hash>)>) -> Result<Reply> {

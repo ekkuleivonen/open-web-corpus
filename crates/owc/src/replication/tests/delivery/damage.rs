@@ -275,3 +275,54 @@ async fn a_site_split_by_an_older_version_is_copied_read_and_repaired() -> Resul
     assert_eq!(fs::read(path)?, bytes);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_indexer_drops_an_input_only_when_two_archivers_have_read_it() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let (indexer, store) = (&copies.peers[5].service, &copies.stores[5]);
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    owc_store::build_missing_rows(copies.peers[5].dir.path(), &Default::default())?;
+    let inputs = async || {
+        indexer.keep.cleanup_index(indexer, SITE.into()).await?;
+        store
+            .with_store(|s| s.sealed_chunks(SITE))
+            .map_err(anyhow::Error::from)
+    };
+    for at in 0..3 {
+        copies.damage(at)?;
+    }
+    assert_eq!(inputs().await?.len(), 1);
+    let mend = |at: usize| {
+        let copy = copies.peers[at].dir.path().join("copy");
+        fs::write(&copy, &copies.good[0])?;
+        copies.stores[at].with_store(|s| s.mend(&copies.path(at), &copy))
+    };
+    mend(2)?;
+    assert_eq!(inputs().await?.len(), 1);
+    mend(1)?;
+    assert_eq!(inputs().await?.len(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archiver_asks_again_before_it_lets_go_whatever_was_confirmed_earlier() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let files = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+    let displaced = &copies.peers[6].service;
+    let store = &copies.stores[6];
+    store.with_store(|s| s.receive_sealed(SITE, files[0], &copies.good[0]))?;
+    copies.damage(1)?;
+    let confirm = async || {
+        for peer in &copies.peers[..3] {
+            let confirmed = displaced
+                .keep
+                .confirm(displaced, SITE, peer.id(), files.clone());
+            confirmed.await?;
+        }
+        Ok::<_, anyhow::Error>(store.with_store(|s| s.has_site(SITE)))
+    };
+    assert!(confirm().await?);
+    copies.peers[1].service.mend_damaged().await;
+    assert!(!confirm().await?);
+    Ok(())
+}

@@ -138,13 +138,14 @@ impl Keep {
         site: &str,
         forwarded: bool,
         keeps_tables: bool,
-    ) -> Result<BTreeSet<Hash>> {
+    ) -> Result<(Vec<EndpointId>, BTreeSet<Hash>)> {
         let own = peer.endpoint.id();
-        if self.archivers(site).contains(&own)
+        let archivers = self.archivers(site);
+        if archivers.contains(&own)
             || after(&self.indexers(site), own)
                 .map_or(!keeps_tables, |rest| !rest.is_empty() && !forwarded)
         {
-            return Ok(BTreeSet::new());
+            return Ok((archivers, BTreeSet::new()));
         }
         let writer = peer.archive_writer()?;
         let name = site.to_owned();
@@ -160,16 +161,16 @@ impl Keep {
             })
         })
         .await??;
-        let mut remaining = hashes;
-        let mut confirmed = BTreeSet::new();
-        for id in self.try_now(Job::Archive, site, Purpose::Handover).0 {
-            if remaining.is_empty() {
-                break;
-            }
-            confirmed.extend(peer.confirmed_hashes(id, site, &remaining).await);
-            remaining.retain(|hash| !confirmed.contains(hash));
+        let mut read = BTreeSet::new();
+        if !hashes.is_empty() {
+            let ask = self.try_now(Job::Archive, site, Purpose::Handover).0;
+            let copies = peer.read_by(&ask, site, &hashes).await;
+            read.extend(hashes.into_iter().filter(|hash| {
+                let copies = copies.iter().filter(|(_, read)| read.contains(hash));
+                copies.count() >= archivers.len().min(2)
+            }));
         }
-        Ok(confirmed)
+        Ok((archivers, read))
     }
 
     pub(in crate::replication) async fn cleanup_index(
@@ -189,7 +190,7 @@ impl Keep {
             .get(&site)
             .map(|p| p.forwarded.clone())
             .unwrap_or_default();
-        let archived = self
+        let (archivers, archived) = self
             .confirmed_inputs(peer, &site, !forwarded.is_empty(), keeps_tables)
             .await?;
         let announcements = self.announcements.clone();
@@ -197,7 +198,7 @@ impl Keep {
             let freed = free_space(&writer, &used, || {
                 let board = view.borrow();
                 let archives = holders(&board, &site);
-                if archives.is_empty() || board.has_changed() {
+                if archives.is_empty() || archives != archivers || board.has_changed() {
                     return Ok(None);
                 }
                 let indexes = board.indexes(&site);
