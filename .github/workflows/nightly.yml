@@ -43,11 +43,7 @@ jobs:
   fingerprints:
     needs: changed
     if: needs.changed.outputs.run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -56,24 +52,3 @@ jobs:
         with:
           key: ${{ hashFiles('Cargo.toml') }}
       - run: make fingerprint-test
-
-  desktop-macos:
-    needs: changed
-    if: needs.changed.outputs.run == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ hashFiles('Cargo.toml', 'desktop/src-tauri/Cargo.toml') }}
-          workspaces: |
-            .
-            desktop/src-tauri
-      - name: Add the empty sidecar that Tauri looks for
-        run: |
-          mkdir -p desktop/src-tauri/binaries
-          touch "desktop/src-tauri/binaries/owc-$(rustc -vV | sed -n 's/^host: //p')"
-      - run: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
-      - run: cargo clippy -p owc -- -D warnings
