@@ -717,3 +717,104 @@ async fn a_grown_site_stays_whole_while_its_holders_are_displaced_and_one_leaves
     };
     running(&peers, work).await
 }
+
+fn away(peer: &Peer, away: bool) {
+    let other_version = &peer.service.requests.other_version;
+    other_version.store(away, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_count_that_only_one_of_three_archivers_could_sign_is_not_used() -> Result<()> {
+    let (peers, stores) = grown(1 << 30).await?;
+    let work = async {
+        let first = &peers[0].service;
+        first.raise_segment_count(SITE, 2).await?;
+        for segment in [0, 1] {
+            let url = format!("https://example.com/early/{segment}");
+            let page = delivery::prepare_in(&stores[5], &url, 1, segment);
+            peers[5].service.deliver_capture(&page).await?;
+        }
+        settle(&peers, &stores, 2).await?;
+        away(&peers[1], true);
+        away(&peers[2], true);
+        assert!(first.raise_segment_count(SITE, 3).await.is_err());
+        let count = peers[5].service.delivery_count(SITE).await?;
+        let mut sent = 2;
+        for segment in [count - 1, 2] {
+            let url = format!("https://example.com/{segment}");
+            let page = delivery::prepare_in(&stores[5], &url, 1, segment);
+            sent += i64::from(peers[5].service.deliver_capture(&page).await.is_ok());
+        }
+        assert!(sent > 2, "the crawl stopped");
+        settle(&peers, &stores, 3).await?;
+        away(&peers[0], true);
+        away(&peers[1], false);
+        away(&peers[2], false);
+        let sql = "SELECT count(*) FROM captures WHERE site = 'example.com'";
+        let (rows, status) = ask(&peers[4], sql).await?;
+        assert!(
+            rows == [[Value::Integer(sent)]] || !status.is_complete(),
+            "{rows:?} of {sent}: {status}"
+        );
+        assert_eq!(count, 2);
+        Ok(())
+    };
+    running(&peers, work).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_keeps_a_later_segment_has_it_counted_when_two_groups_meet() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peers = with_archives(&net, &MemoryLookup::new(), 6, 4).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let board = peers[0].service.keep.board().board.to_vec();
+    let roots = peers[0].service.keep.archivers(SITE);
+    let archives = |peer: &Peer| {
+        let id = peer.id().to_string();
+        board
+            .iter()
+            .any(|offer| offer.id == id && offer.cpu_millicores == 0)
+    };
+    let (mut low, mut high) = (Vec::new(), Vec::new());
+    for (at, peer) in peers.iter().enumerate() {
+        match archives(peer) {
+            true if roots.contains(&peer.id()) => low.push(at),
+            true => high.push(at),
+            false if at % 2 == 0 => low.push(at),
+            false => high.push(at),
+        }
+    }
+    let work = async {
+        for (group, count) in [(&low, 2), (&high, 3)] {
+            let known = |id: &String| group.iter().any(|n| peers[*n].id().to_string() == *id);
+            let own: Vec<_> = board.iter().filter(|p| known(&p.id)).cloned().collect();
+            for n in group {
+                peers[*n].service.keep.refresh(own.clone());
+            }
+            let author = *group.iter().find(|n| archives(&peers[**n])).unwrap();
+            peers[author]
+                .service
+                .raise_segment_count(SITE, count)
+                .await?;
+            for segment in 0..count {
+                let url = format!("https://example.com/{author}/{segment}");
+                let page = delivery::prepare_in(&stores[author], &url, 1, segment);
+                peers[author].service.deliver_capture(&page).await?;
+            }
+        }
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        let counted = async {
+            for id in &roots {
+                let root = &peers[rank(&peers, *id)].service;
+                while root.segment_count_to_read(SITE).await.ok() != Some(3) {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+            anyhow::Ok(())
+        };
+        timeout(Duration::from_secs(40), counted).await?
+    };
+    running(&peers, work).await
+}

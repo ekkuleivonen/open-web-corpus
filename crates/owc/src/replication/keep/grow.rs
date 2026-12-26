@@ -14,18 +14,16 @@ impl Keep {
 
 impl Replication {
     pub(in crate::replication) async fn begin_next_segment(&self, key: &str) -> Result<()> {
-        let archivers = self.keep.archivers(key);
-        let bytes = self
-            .archive_writer()?
-            .with_store(|s| s.archive_bytes(key))?;
-        if !archivers.contains(&self.endpoint.id())
-            || bytes < self.policy.segment_archive_bytes.get()
-        {
+        if !self.keep.archivers(key).contains(&self.endpoint.id()) {
             return Ok(());
         }
+        let writer = self.archive_writer()?;
+        let bytes = writer.with_store(|s| s.sealed_chunk_bytes(key))?;
+        let full = bytes >= self.policy.segment_archive_bytes.get();
         let (site, number) = split_segment_key(key).context("invalid segment")?;
-        if self.segment_count(site).await? == number + 1 {
-            self.raise_segment_count(key, number + 2).await?;
+        let count = number + 1 + u32::from(full);
+        if count > 1 && self.segment_count(site).await? < count {
+            self.raise_segment_count(key, count).await?;
         }
         Ok(())
     }

@@ -351,7 +351,7 @@ pub(super) struct Keep {
     copying: Mutex<copying::Copying>,
     displaced: Mutex<displaced::Displaced>,
     pub(super) refused: AtomicU64,
-    pub(super) delivery_counts: Mutex<BTreeMap<String, (u32, Instant)>>,
+    pub(super) delivery_counts: Mutex<BTreeMap<String, (super::segments::SegmentRecord, Instant)>>,
     #[cfg(test)]
     pub(super) feed_yielded: tokio::sync::Notify,
     #[cfg(test)]

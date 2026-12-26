@@ -1,6 +1,7 @@
 use super::{
     Ordering, Replication,
     protocol::{HANDSHAKE, blocking},
+    segments::{Action, SegmentRecord},
 };
 use crate::discovery::Discovery;
 use anyhow::{Context, Result, ensure};
@@ -57,31 +58,33 @@ impl Replication {
         limits.after_storing(self.used()).space(&self.dir)
     }
 
-    fn remember_count(&self, site: &str, count: u32) -> u32 {
+    fn remember_count(&self, site: &str, record: SegmentRecord) -> u32 {
         let mut counts = self.keep.delivery_counts.lock().unwrap();
         if counts.len() >= 1024 && !counts.contains_key(site) {
             counts.pop_first();
         }
-        let entry = counts.entry(site.into()).or_insert((count, Instant::now()));
-        *entry = (entry.0.max(count), Instant::now());
-        entry.0
+        let count = record.count;
+        counts.insert(site.into(), (record, Instant::now()));
+        count
     }
 
     pub(super) async fn count_segment(&self, key: &str) -> Result<()> {
         let (site, number) = owc_ranking::split_segment_key(key).context("invalid segment")?;
         if number > 0 && self.delivery_count(site).await? <= number {
-            self.remember_count(site, self.raise_segment_count(key, number + 1).await?);
+            let raised = self.route_segments(key, Action::Raise(number + 1));
+            self.remember_count(site, raised.await?);
         }
         Ok(())
     }
 
     pub(super) async fn delivery_count(&self, site: &str) -> Result<u32> {
-        if let Some(&(count, at)) = self.keep.delivery_counts.lock().unwrap().get(site)
+        if let Some((record, at)) = self.keep.delivery_counts.lock().unwrap().get(site)
             && at.elapsed() < Duration::from_secs(30)
+            && self.is_usable(site, record)
         {
-            return Ok(count);
+            return Ok(record.count);
         }
-        Ok(self.remember_count(site, self.segment_count(site).await?))
+        Ok(self.remember_count(site, self.route_segments(site, Action::Read).await?))
     }
 
     pub(crate) async fn deliver_capture(
