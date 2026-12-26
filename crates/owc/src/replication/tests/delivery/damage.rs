@@ -326,3 +326,96 @@ async fn an_archiver_asks_again_before_it_lets_go_whatever_was_confirmed_earlier
     assert!(!confirm().await?);
     Ok(())
 }
+
+#[tokio::test]
+async fn an_indexer_remembers_a_missing_chunk_until_it_has_it_or_nobody_has_had_it_for_days()
+-> Result<()> {
+    let copies = Copies::new(1).await?;
+    let (first, indexer) = (&copies.peers[0], &copies.peers[5].service);
+    let page = prepare_capture(&copies.stores[0], "https://example.com/next", 0);
+    copies.stores[0].with_store(|s| s.archive_group(&[page]))?;
+    copies.stores[0].with_store(|s| s.seal_site(SITE))?;
+    super::ends::room(&copies.peers[5], 1)?;
+    let lacks = || indexer.keep.lacking().contains(SITE);
+    indexer.keep.catch_up(indexer, SITE, None).await;
+    assert!(lacks());
+    super::ends::room(&copies.peers[5], 1 << 30)?;
+    first.router.shutdown().await?;
+    indexer.keep.catch_up(indexer, SITE, None).await;
+    assert_eq!(
+        copies.stores[5].with_store(|s| s.known_inputs(SITE))?.len(),
+        1
+    );
+    assert!(lacks());
+    let restarted = crate::replication::keep::Keep::new();
+    restarted.resume_copying(copies.peers[5].dir.path());
+    assert!(restarted.lacking().contains(SITE));
+
+    let later = |days: u64| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let at = now.unwrap().as_secs() + days * 86_400;
+        indexer.peer_reports.lock().unwrap().time = Some(at);
+    };
+    later(4);
+    indexer.keep.catch_up(indexer, SITE, None).await;
+    assert!(lacks());
+    let mut board = copies.board.clone();
+    board.retain(|offer| offer.id != first.id().to_string());
+    for peer in &copies.peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    for (at, ends) in [(1, false), (4, true)] {
+        later(at);
+        assert!(
+            indexer
+                .keep
+                .archivers(SITE)
+                .contains(&indexer.endpoint.id())
+        );
+        indexer.keep.repair(indexer, SITE).await;
+        assert_eq!(lacks(), !ends, "day {at}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_indexer_goes_on_to_the_next_one_when_an_earlier_one_has_nothing() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let from = copies.peers[0].id();
+    copies.peers[5].service.follow(SITE, from, false).await?;
+    for archiver in &copies.peers[..3] {
+        archiver.router.shutdown().await?;
+    }
+    let indexer = &copies.peers[4].service;
+    indexer.keep.catch_up(indexer, SITE, None).await;
+    assert_eq!(
+        copies.stores[4].with_store(|s| s.known_inputs(SITE))?.len(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_indexer_says_it_is_not_ready_while_no_archiver_it_reaches_has_its_input() -> Result<()>
+{
+    let copies = Copies::new(1).await?;
+    let (indexer, store) = (&copies.peers[5].service, &copies.stores[5]);
+    let page = prepare_capture(&copies.stores[0], "https://example.com/next", 0);
+    copies.stores[0].with_store(|s| s.archive_group(&[page]))?;
+    copies.stores[0].with_store(|s| s.seal_site(SITE))?;
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?.len(), 2);
+    copies.note(&[0]);
+    copies.peers[0].router.shutdown().await?;
+    for (bytes, unheld) in [(1, true), (1 << 30, false)] {
+        for peer in &copies.peers[1..3] {
+            super::ends::room(peer, bytes)?;
+        }
+        for _ in 0..2 {
+            indexer.keep.catch_up(indexer, SITE, None).await;
+        }
+        assert_eq!(indexer.keep.lacking().contains(SITE), unheld);
+    }
+    assert_eq!(copies.stores[1].with_store(|s| s.verify())?, 2);
+    Ok(())
+}

@@ -237,7 +237,10 @@ impl Change {
     fn settle(&self) -> Result<()> {
         for node in &self.nodes {
             let dir = node.peer.dir.path();
-            disk::save(&dir.join("copying.json"), &[false, false])?;
+            disk::save(
+                &dir.join("copying.json"),
+                &([false; 2], std::collections::BTreeMap::<String, ()>::new()),
+            )?;
             node.peer.service.keep.resume_copying(dir);
         }
         Ok(())

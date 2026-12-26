@@ -403,7 +403,6 @@ impl Keep {
         let archivers = self.archivers(site);
         let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
         let mut reached = false;
-        let mut lacking = [false; 2];
         let mut unheld = Vec::new();
         for id in sources {
             let archiver = archivers.contains(&id);
@@ -412,13 +411,15 @@ impl Keep {
             }
             let mut compared = Compared::default();
             let followed = peer.compare(site, id, false, &mut compared).await.is_ok();
-            reached |= followed;
-            lacking[usize::from(archiver)] |= compared.lacking;
+            reached |= followed && (archiver || !compared.empty);
             if archiver && followed {
                 unheld.push(compared.unheld);
             }
         }
-        peer.note_lacking(site, lacking[1] || (lacking[0] && unheld.is_empty()));
+        let all = !archivers.is_empty() && unheld.len() == archivers.len();
+        if let Err(error) = peer.settle_lacking(site, all) {
+            tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
+        }
         if !unheld.is_empty()
             && unheld.iter().all(|unheld| *unheld)
             && let Ok(writer) = peer.archive_writer()
@@ -437,18 +438,17 @@ impl Keep {
         let inputs = blocking(move || {
             writer.with_store(|s| s.transient(&name).then(|| s.sealed_chunks(&name)))
         });
-        let Ok(Some(Ok(inputs))) = inputs.await else {
-            return;
+        let inputs = match inputs.await {
+            Ok(Some(Ok(inputs))) => inputs,
+            _ => Vec::new(),
         };
         let mut unknown: Vec<_> = inputs.into_iter().map(|file| chunk(file).hash).collect();
         let archivers = self.try_now(Job::Archive, site, Purpose::Handover).0;
         for &id in &archivers {
-            if unknown.is_empty() {
-                return;
-            }
             let confirmed = peer.confirmed_hashes(id, site, &unknown).await;
             unknown.retain(|hash| !confirmed.contains(hash));
         }
+        peer.note_unheld(site, !unknown.is_empty() && !archivers.is_empty());
         for id in archivers {
             let offer = FrontierRequest::ArchiveOffer(site.into());
             if unknown.is_empty() || self.offer_files(peer, id, site, offer, None).await.is_ok() {

@@ -444,7 +444,7 @@ async fn two_archivers_that_took_over_the_same_chunk_end_with_the_same_files() -
     Ok(())
 }
 
-fn room(peer: &Peer, bytes: u64) -> Result<()> {
+pub(super) fn room(peer: &Peer, bytes: u64) -> Result<()> {
     let limits = Limits {
         disk_bytes: Some(bytes),
         ..Default::default()
@@ -483,7 +483,10 @@ async fn an_indexer_is_not_ready_while_an_archiver_has_a_chunk_it_could_not_get(
     let service = &peers[3].service;
     let ready = || {
         let dir = peers[3].dir.path();
-        crate::replication::disk::save(&dir.join("copying.json"), &[false, false])?;
+        crate::replication::disk::save(
+            &dir.join("copying.json"),
+            &([false; 2], std::collections::BTreeMap::<String, ()>::new()),
+        )?;
         service.keep.resume_copying(dir);
         service.check_copies(&stores[3]);
         anyhow::Ok(!service.keep.copying()[1])

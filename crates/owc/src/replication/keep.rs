@@ -1138,17 +1138,17 @@ impl Keep {
             return;
         }
         let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
-        let (mut told, mut lacking) = (false, false);
+        let (mut told, mut answered) = (false, 1);
         for other in order {
             if other == own || silent.contains(&other) {
                 continue;
             }
             let mut compared = Compared::default();
             let same = peer.compare(site, other, false, &mut compared).await;
-            lacking |= compared.lacking;
             let Ok(same) = same else {
                 continue;
             };
+            answered += 1;
             let Ok(writer) = peer.archive_writer() else {
                 return;
             };
@@ -1163,7 +1163,9 @@ impl Keep {
                 self.tell(peer, site, Change::Live, None, None).await;
             }
         }
-        peer.note_lacking(site, lacking);
+        if let Err(error) = peer.settle_lacking(site, answered == ranks.len()) {
+            tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
+        }
     }
 
     async fn repair_segment_counts(&self, peer: &Replication) {
@@ -1614,8 +1616,9 @@ const TAKEOVER: u8 = 0x80;
 
 #[derive(Default)]
 struct Compared {
-    lacking: bool,
+    missing: BTreeSet<Hash>,
     unheld: bool,
+    empty: bool,
 }
 
 fn archive_end(bytes: &[u8]) -> Result<ArchiveChunk> {
@@ -1797,6 +1800,10 @@ impl Replication {
             sealed.sort_by_key(|f| f.id != open.id);
         }
         sealed.retain(|f| !known.contains(&chunk(*f).hash));
+        tx.write_all(&(sealed.len() as u64).to_le_bytes()).await?;
+        for file in &sealed {
+            tx.write_all(&file.hash).await?;
+        }
         for file in sealed {
             let resume = prefix.take().filter(|f| f.id == file.id);
             let takeover = self.archive_writer()?.with_store(|s| s.took_over(file))?;
@@ -1924,9 +1931,8 @@ impl Replication {
         let followed = self.follow_files(site, writer, finish_previous, compared);
         let result = timeout(TRANSFER, followed).await;
         let result = result.unwrap_or_else(|late| Err(late.into()));
-        compared.lacking &= result.is_err();
-        if compared.lacking {
-            self.note_lacking(site, true);
+        if result.is_err() {
+            self.note_lacking(site, &compared.missing);
         }
         result
     }
@@ -1978,11 +1984,21 @@ impl Replication {
             let takeover = self.archive_writer()?.with_store(|s| s.took_over(*file))?;
             ack.write_all(&[u8::from(takeover)]).await?;
         }
+        let mut count = [0; 8];
+        timeout(HANDSHAKE, rx.read_exact(&mut count)).await??;
+        let count = u64::from_le_bytes(count);
+        ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
+        for _ in 0..count {
+            let mut hash = [0; 32];
+            timeout(HANDSHAKE, rx.read_exact(&mut hash)).await??;
+            compared.missing.insert(hash.into());
+        }
         loop {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
                 compared.unheld = header[1] == 1;
+                compared.empty = inventory(&[]).as_bytes() == &header[17..];
                 if indexing || keep.archivers(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
@@ -2000,7 +2016,6 @@ impl Replication {
                 ensure!(keep.archivers(site).contains(&own));
             }
             let file = archive_end(&header[1..])?;
-            compared.lacking = true;
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
                 return Ok(false);
             }
