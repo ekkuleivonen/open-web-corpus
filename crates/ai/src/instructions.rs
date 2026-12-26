@@ -37,6 +37,16 @@ Task context (SQL fix):
 - If the SQL is already right, the pages it needs are not captured or indexed, or the peer cannot be reached, say so in one short, plain sentence without capture counts, and leave out the fenced block.
 - There is no follow-up conversation, so do not ask questions or offer further help.";
 
+const VIEW_AUTHOR_TASK: &str = "\
+Task context (Extract to View):
+- The user picked parts of one saved page that belong to a record. The attached context gives the page's URL, site, capture ID and selections. Turn them into one documented fleet view that returns such records from every matching page of the site.
+- Check the capture first: read `captures.format`, `captures.flagged` and `documents.parse_error` for that `capture_id`. Then find each selection in `dom`, `json` or `csv` with `sql`. Selections come from a cleaned-up reader, so an element, id or class can be missing or differ. Match on text as well, and take the exact `node_index`, `parent_index` and `subtree_end_index`, or the JSON `path` and `array_indices`, from the rows.
+- Decide what one row is. On a listing page, the records sit in a container that repeats: find the closest ancestor that encloses one whole record and has siblings of the same shape, and return one row for each container. Join each field to its container by `capture_id` and the range from `node_index` to `subtree_end_index`. In JSON, records are the elements of an array. In CSV, they are rows. On a detail page, return one row for each page. Use `LEFT JOIN` for fields that a record may lack, so the record is kept.
+- Join `pages` for the current captures, limit by `site` and by the narrowest URL pattern that covers pages of the same kind, and return the page's `url`. Compare other URLs of the site before choosing the pattern. Never put the `capture_id` or a `LIMIT` in the view.
+- Before proposing the view, run its exact SQL inside checks: total rows, rows for each page, empty values in each column, duplicates, and samples from pages other than the selected one. The record the user picked must be among the rows with the same values. Keep values as text unless a conversion works on every row. Say so if the site has only one such page, or if coverage is incomplete.
+- When the view is right, call `save_view` once, with a new snake_case name, a description that says what one row is, which pages it covers and its known gaps, and a description for every column. The user approves or declines it there, so do not ask first. Leave out `replace` unless the user asked to change an existing view. After it is saved, give its name and one short example query. If the user declines, do not try again until they say what to change.
+- If the capture has a `parse_error`, the selections match no parsed rows, the page is flagged, or the structure is too inconsistent or empty to give sensible records, do not call `save_view`. Say in plain words what failed and what the user could try instead.";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptPreferences {
     pub custom: Option<String>,
@@ -47,6 +57,7 @@ pub struct PromptPreferences {
 pub enum TaskProfile {
     Chat { crawl_watch: bool },
     SqlFix,
+    ViewAuthor,
     Custom { name: String, instructions: String },
 }
 
@@ -77,6 +88,13 @@ impl<'a> PromptSpec<'a> {
                 replace_defaults: true,
             },
             views: None,
+        }
+    }
+
+    pub fn view_author(policy: &'a SessionPolicy) -> Self {
+        Self {
+            task: TaskProfile::ViewAuthor,
+            ..Self::sql_fix(policy)
         }
     }
 
@@ -226,6 +244,7 @@ fn format_task_section(task: &TaskProfile, policy: &SessionPolicy) -> Option<Str
             }
         }
         TaskProfile::SqlFix => Some(SQL_FIX_TASK.to_owned()),
+        TaskProfile::ViewAuthor => Some(VIEW_AUTHOR_TASK.to_owned()),
         TaskProfile::Custom { name, instructions } => {
             let trimmed = instructions.trim();
             if trimmed.is_empty() {
@@ -413,6 +432,17 @@ mod tests {
         assert!(!inline.contains("- `crawl`:"));
         assert!(!inline.contains("Prefer `visualize`"));
         assert!(!inline.contains("before proposing crawls"));
+
+        let view_author = SessionPolicy::view_author(PathBuf::from("/bin/owc"), vec!["mcp".into()]);
+        let extract =
+            compose_instructions(&PromptSpec::view_author(&view_author).with_views(&views));
+        let extract_tools = extract.find("Enabled tools and capabilities:").unwrap();
+        let extract_task = extract.find("Task context (Extract to View):").unwrap();
+        assert!(extract_tools < extract_task);
+        assert!(extract_task < extract.find("### views.ok_pages").unwrap());
+        assert!(extract[extract_tools..].contains("MCP server `owc`: `save_view`, `sql`\n"));
+        assert!(!extract.contains("Workflow preferences:"));
+        assert!(!extract.contains("- `crawl`:"));
 
         let asymmetric = SessionPolicy::new(vec![
             McpServerSpec::new("owc", PathBuf::from("/bin/owc"), vec!["mcp".into()])

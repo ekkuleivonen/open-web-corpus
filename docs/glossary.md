@@ -184,6 +184,10 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **SQL fix** — A proposed correction to SQL that failed in the desktop **SQL** view, made by a local **AI harness** that cannot use OWC to request a crawl or change a fleet **view**. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made, though a large result is checked only on its first rows. Distinct from **Agent**.
 
+**Selection** — One thing you picked from a capture in **Browse**: text you highlighted in **Content**, a JSON value, a CSV cell or a row in **Rows**. It says where in the page the thing sits, as far as Browse can tell. A **highlight** becomes a selection when you add it or extract it.
+
+**Extract to View** — Asking your **AI harness** to turn up to 20 **selections** from one capture into a fleet **view** that returns the same fields from every matching page of the site. A **record** is what one row of that view describes, such as one book. A **listing page** holds many records and a **detail page** holds one. The harness works as a **view author**: in its own chat, where OWC lets it run SQL and, when you approve, save a view, and nothing else.
+
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 
 **Browse** — The desktop web data browser view for navigating captured URLs and running omnibox queries. For each URL it shows the capture timeline alongside **Content** (readable offline HTML, JSON, CSV or plain text), **Links** (incoming and outgoing sites and URLs) and **Rows** (indexed `dom`, `json` and `csv` rows), plus **Capture now** to record a fresh version through the ranking.

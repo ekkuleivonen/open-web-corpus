@@ -171,6 +171,14 @@ impl SessionPolicy {
         ])
     }
 
+    pub fn view_author(owc_exe: PathBuf, mcp_args: Vec<String>) -> Self {
+        Self::new(vec![
+            McpServerSpec::new(OWC_MCP_SERVER_NAME, owc_exe, mcp_args)
+                .with_tool_policy("sql", ToolPolicy::AllowAll)
+                .with_tool_policy("save_view", ToolPolicy::AskUser),
+        ])
+    }
+
     pub fn with_harness_capabilities(mut self, capabilities: HarnessCapabilities) -> Self {
         self.harness_capabilities = capabilities;
         self
