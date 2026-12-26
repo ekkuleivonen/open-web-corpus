@@ -607,6 +607,22 @@ async fn the_first_archiver_that_answers_passes_on_the_open_chunk() -> Result<()
 }
 
 #[tokio::test]
+async fn a_writer_whose_open_chunk_was_sealed_as_it_is_seals_it_too() -> Result<()> {
+    let [writer, other, _] = chain().await?;
+    let source = writer.attach()?;
+    let copy = other.attach()?;
+    append(&source, 1)?;
+    copy_open(&source, &copy)?;
+    copy.with_store(|s| s.seal_site(SITE))?;
+    assert!(writer.service.follow(SITE, other.id(), false).await?);
+    assert_eq!(
+        source.with_store(|s| s.sealed_chunks(SITE))?,
+        copy.with_store(|s| s.sealed_chunks(SITE))?
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_open_chunk_that_only_an_indexer_still_has_reaches_the_others() -> Result<()> {
     let network = Network::new(None).unwrap();
     let (peers, mut board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;

@@ -2036,8 +2036,8 @@ impl Replication {
                     if !bytes.is_empty() {
                         s.follow(&name, file, start, &bytes)?;
                     }
-                    if takeover {
-                        ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
+                    if takeover || !s.following(&name) {
+                        ensure!(s.open_chunk(&name) == Some(file));
                         s.seal_site(&name)?;
                     } else {
                         s.seal_followed(&name, file)?;
