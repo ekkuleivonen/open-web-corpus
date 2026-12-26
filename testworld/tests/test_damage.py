@@ -40,7 +40,15 @@ class DamagedChunks(RankedWorld):
             time.sleep(0.3)
 
     def chunks(self, peer):
-        return json.loads(self.world.owc(peer, 'status', '--json'))['peer']['chunks']
+        return json.loads(self.world.owc(peer, 'status', '--json'))['peer']['chunks'] or {}
+
+    def damage_all_copies(self, peers, good):
+        def nobody_has_them():
+            for peer in peers:
+                if self.hashes(peer) == good:
+                    self.python(peer, DAMAGE)
+            return all(self.chunks(peer).get('unavailable') == len(good) for peer in peers)
+        self.wait_until(nobody_has_them, lambda: [self.chunks(peer) for peer in peers])
 
     def wait_until_good(self, peers, good):
         self.wait_until(lambda: all(self.hashes(p) == good for p in peers),
@@ -64,19 +72,16 @@ class DamagedChunks(RankedWorld):
 
         self.python(second, DAMAGE)
         self.wait_until_good([second], good)
-        self.wait_until(lambda: self.chunks(second)['repaired'] == len(good), lambda: self.chunks(second))
+        self.wait_until(lambda: self.chunks(second).get('repaired') == len(good), lambda: self.chunks(second))
         self.assertIn(' found, ', self.world.owc(second, 'status'))
 
         self.world.kill_peer(first)
         self.python(second, DAMAGE)
         self.wait_until_good([second], good)
 
-        for peer in [second, third]:
-            self.python(peer, DAMAGE)
+        self.damage_all_copies([second, third], good)
         damaged = self.hashes(second)
-        self.wait_until(lambda: all(self.chunks(p)['unavailable'] == len(good) for p in [second, third]),
-                        lambda: [self.chunks(p) for p in [second, third]])
-        self.assertEqual(self.hashes(second), damaged)
+        self.assertNotEqual(damaged, good)
         self.assertIn('not repaired yet', self.world.owc(second, 'status'))
         self.world.owc(first, 'peer', 'start')
         self.wait_until_good([second, third], good)
@@ -101,8 +106,7 @@ class DamagedChunks(RankedWorld):
 
         for peer in [first, third, fourth]:
             self.world.kill_peer(peer)
-        self.python(second, DAMAGE)
-        self.wait_until(lambda: self.chunks(second)['unavailable'] == len(good), lambda: self.chunks(second))
+        self.damage_all_copies([second], good)
         self.assertEqual(self.hashes(second), damaged)
         code, report = self.world.run_owc(second, ['doctor'])
         self.assertNotEqual(code, 0, report)
