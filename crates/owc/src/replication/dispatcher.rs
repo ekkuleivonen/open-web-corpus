@@ -792,7 +792,10 @@ impl Replication {
                 };
                 if save {
                     checkpoint(&mut state)?;
-                    if !full && !done && state.checkpoint.is_full() {
+                    if !full
+                        && !done
+                        && state.checkpoint.size() > self.policy.checkpoint_bytes.get()
+                    {
                         full = true;
                         let waiting = registration.stop()? + links.len();
                         links.clear();

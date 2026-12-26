@@ -75,7 +75,13 @@ impl Peer {
     async fn with_fetcher<L: owc_fetcher::Lookup, C: owc_fetcher::AddressCheck>(
         fetcher: owc_fetcher::Fetcher<L, C>,
     ) -> Self {
-        let net = Network::new(None).unwrap();
+        Self::on_network(Network::new(None).unwrap(), fetcher).await
+    }
+
+    async fn on_network<L: owc_fetcher::Lookup, C: owc_fetcher::AddressCheck>(
+        net: Network,
+        fetcher: owc_fetcher::Fetcher<L, C>,
+    ) -> Self {
         let node = Node::new(&net, &MemoryLookup::new()).await;
         node.service.keep.refresh(offers(&[node.id()]));
         node.service.enable_crawling(Arc::new(fetcher));
@@ -433,7 +439,9 @@ async fn the_logs_give_both_the_status_and_the_problem_of_a_fetch() {
 #[tokio::test]
 async fn a_crawl_whose_saved_progress_is_full_ends_and_says_it_reached_its_limit() {
     let server = TestServer::start().await;
-    let mut peer = Peer::new(&server).await;
+    let mut net = Network::new(None).unwrap();
+    net.test_settings.checkpoint_bytes = (4 << 20).try_into().unwrap();
+    let mut peer = Peer::on_network(net, server.fetcher()).await;
     let start = Some("size.test/links/count");
     let crawl = server.crawl(&mut peer, "size.test/*", start, CEILING);
     let report = timeout(Duration::from_secs(30), crawl)

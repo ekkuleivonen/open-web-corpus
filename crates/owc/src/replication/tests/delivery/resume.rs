@@ -550,7 +550,10 @@ struct World {
 
 impl World {
     async fn new() -> Result<Self> {
-        let mut net = Network::new(None).unwrap();
+        Self::on_network(Network::new(None).unwrap()).await
+    }
+
+    async fn on_network(mut net: Network) -> Result<Self> {
         net.test_settings.site_requests_per_second = 1.try_into()?;
         let lookup = MemoryLookup::new();
         let server = TestServer::start().await;
@@ -1021,7 +1024,9 @@ async fn dispatchers_wait_for_a_page_lent_by_one_that_left_the_ranking() -> Resu
 
 #[tokio::test]
 async fn a_crawl_stopped_by_full_progress_ends_when_it_is_handed_back() -> Result<()> {
-    let world = World::new().await?;
+    let mut net = Network::new(None).unwrap();
+    net.test_settings.checkpoint_bytes = (4 << 20).try_into()?;
+    let world = World::on_network(net).await?;
     let site = "size.test";
     let ranks = world.keep().dispatchers(site);
     let old = &world.peers[0];

@@ -99,11 +99,6 @@ pub(super) struct Checkpoint {
     pub lost: bool,
 }
 
-#[cfg(not(test))]
-const FULL: usize = 48 << 20;
-#[cfg(test)]
-const FULL: usize = 4 << 20;
-
 fn written(address: &str) -> usize {
     let escaped = address.bytes().filter(|b| matches!(b, b'"' | b'\\'));
     address.len() + escaped.count()
@@ -115,10 +110,6 @@ impl Checkpoint {
         let pending = self.pending.iter();
         let pending = pending.map(|p| written(p.linked.as_str()) + 160);
         visited.chain(pending).sum()
-    }
-
-    pub fn is_full(&self) -> bool {
-        self.size() > FULL
     }
 
     pub fn tally(&self) -> Tally {
