@@ -5,7 +5,10 @@ const { createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const loader = require("./loader.cjs");
 
-const load = loader({});
+const modules = {};
+const load = loader(modules);
+modules["./html-reader"] = load("@/features/browse/html-reader");
+const { readPage } = modules["./html-reader"];
 const selection = load("@/features/browse/selection");
 
 function page(t, html) {
@@ -32,18 +35,17 @@ function page(t, html) {
 }
 
 test("an HTML highlight names the page's own elements and leaves out what the reader added", (t) => {
-  const { window } = new JSDOM("");
-  t.after(() => window.close());
-  const { prepareReadableHtml } = load("@/features/browse/html-reader");
-  const reader = prepareReadableHtml(
-    `<aside id="side"><ol class="row wide"><li><article class="product_pod">
-      <img alt="Cover"><h3><a href="/dune" title="Dune">Du<b>ne</b></a></h3><p class="price_color">£9</p>
-    </article></li></ol></aside><p>Outside</p>`,
-    "https://books.example/",
-    window,
+  const ui = page(t, `<div data-highlight="text"></div><footer>Elsewhere</footer>`);
+  ui.window.document.querySelector("[data-highlight]").append(
+    ...readPage(
+      `<aside id="side"><ol class="row wide"><li><article class="product_pod">
+        <img id="cover" class="thumb" alt="Cover"><h3><a href="/dune" title="Dune">Du<b>ne</b></a></h3><p class="price_color">£9</p>
+      </article></li></ol></aside><p>Outside</p>
+      <shop-basket class="open"><form id="buy"><button class="btn">Add to basket</button></form></shop-basket>`,
+      "https://books.example/",
+      ui.window,
+    ),
   );
-  const shown = reader.replace('<details class="owc-folded">', '<details class="owc-folded" open>');
-  const ui = page(t, `<div data-highlight="text">${shown}</div><footer>Elsewhere</footer>`);
 
   const card = { tag: "article", id: null, classes: ["product_pod"] };
   const above = [
@@ -60,9 +62,16 @@ test("an HTML highlight names the page's own elements and leaves out what the re
       commonAncestor: card,
     },
   ]);
-  assert.deepEqual(ui.highlight("Cover")[0].element, { tag: "img", id: null, classes: [] });
-  assert.deepEqual(ui.highlight("Aside"), []);
-  assert.equal(ui.highlight("Aside", "Cover")[0].selectedText, "Cover");
+  const [cover] = ui.highlight("Cover");
+  assert.deepEqual(cover.element, { tag: "img", id: "cover", classes: ["thumb"] });
+  assert.deepEqual(cover.commonAncestor, cover.element);
+  assert.deepEqual(cover.ancestorPath, [...above, card]);
+  const [button] = ui.highlight("Add to basket");
+  assert.deepEqual(button.element, { tag: "button", id: null, classes: ["btn"] });
+  assert.deepEqual(button.ancestorPath, [
+    { tag: "shop-basket", id: null, classes: ["open"] },
+    { tag: "form", id: "buy", classes: [] },
+  ]);
   assert.equal(ui.highlight("£9", "Outside")[0].commonAncestor, null);
   assert.deepEqual(ui.highlight("Outside", "Elsewhere"), []);
 });
@@ -93,11 +102,10 @@ test("JSON and CSV highlights give the paths and row numbers SQL uses", (t) => {
   ]);
 });
 
-test("a highlight leaves out what the reader keeps closed or hidden", (t) => {
+test("a highlight leaves out what the page keeps closed or hidden", (t) => {
   const ui = page(
     t,
     `<div data-highlight="text"><p>Dune</p>
-      <details class="owc-folded"><summary>Aside</summary><aside>Folded</aside></details>
       <details><summary>More</summary><p>Closed</p></details>
       <p hidden>Hidden</p><dialog>Dialog</dialog><datalist><option>Option</option></datalist><p>£9</p></div>`,
   );

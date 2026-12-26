@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ChevronRight, Download, ExternalLink } from "lucide-react";
-import { type MouseEvent, useMemo, useState } from "react";
+import { type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { control, type Scope } from "@/lib/control";
@@ -8,7 +8,7 @@ import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { formatHttpStatus, formatSqlCoverage } from "./history";
-import { prepareReadableHtml } from "./html-reader";
+import { readPage } from "./html-reader";
 import { csvSelection, jsonSelection, selectionKey } from "./selection";
 import {
   type TimelineCapture,
@@ -442,7 +442,9 @@ function HtmlReaderView({
   baseUrl: string;
   onOpenUrl: (url: string, newResearch?: boolean) => void;
 }) {
-  const readableHtml = useMemo(() => prepareReadableHtml(text, baseUrl), [text, baseUrl]);
+  const page = useMemo(() => readPage(text, baseUrl), [text, baseUrl]);
+  const reader = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => reader.current?.replaceChildren(...page), [page]);
 
   function handleClick(event: MouseEvent<HTMLDivElement>) {
     const target = event.target as Element | null;
@@ -455,7 +457,7 @@ function HtmlReaderView({
     }
   }
 
-  if (!readableHtml.trim() && text.trim()) {
+  if (page.every((node) => !("tagName" in node) && !node.textContent?.trim()) && text.trim()) {
     return (
       <div className="min-h-0 flex-1 overflow-auto p-6">
         <pre
@@ -471,10 +473,10 @@ function HtmlReaderView({
   return (
     <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
       <div
+        ref={reader}
         className="owc-reader"
         data-highlight="text"
         onClick={handleClick}
-        dangerouslySetInnerHTML={{ __html: readableHtml }}
       />
     </div>
   );

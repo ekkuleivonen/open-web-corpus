@@ -6,7 +6,7 @@ const peer = require("./peer.cjs");
 
 const modules = { "@/lib/control": { control: {} } };
 const load = loader(modules);
-modules["./selection"] = load("@/features/browse/selection");
+modules["./html-reader"] = load("@/features/browse/html-reader");
 const { excerptAround, similarSql } = load("@/features/browse/surroundings");
 
 function reader(t, html) {
@@ -15,7 +15,7 @@ function reader(t, html) {
   const root = window.document.querySelector("[data-highlight]");
   const at = (words, ...selectors) =>
     excerptAround(selectors.map((selector) => (selector ? root.querySelector(selector) : root)), root, words);
-  return Object.assign((...selectors) => at("", ...selectors), { at });
+  return Object.assign((...selectors) => at("", ...selectors), { at, root });
 }
 
 test("the excerpt reaches past the highlight to its neighbours, as the page wrote them", (t) => {
@@ -34,11 +34,13 @@ test("the excerpt reaches past the highlight to its neighbours, as the page wrot
 
   const whole = reader(
     t,
-    `<main><details class="owc-folded"><summary>Aside</summary><aside><p id="a">One</p></aside></details>
-     <a href="/x" data-owc-url="/x"><span class="owc-img-placeholder">Cover</span></a></main>`,
-  )("#a");
-  for (const part of ["<main>", '<p id="a">One</p>', '<img alt="Cover">', "</main>"]) assert.ok(whole.includes(part), part);
-  assert.doesNotMatch(whole, /owc-|Aside/);
+    `<main><p id="a">One</p><a href="/x" data-owc-url="/x"><img alt="Cover"></a></main>`,
+  );
+  const image = whole.root.querySelector("img");
+  image.replaceWith(...modules["./html-reader"].readPage(image.outerHTML, "https://x.example/", whole.root.ownerDocument.defaultView));
+  const excerptOfPage = whole("#a");
+  for (const part of ["<main>", '<p id="a">One</p>', '<img alt="Cover">', "</main>"]) assert.ok(excerptOfPage.includes(part), part);
+  assert.doesNotMatch(excerptOfPage, /owc-/);
 });
 
 test("the excerpt always holds the highlight, whatever surrounds it", (t) => {

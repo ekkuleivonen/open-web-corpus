@@ -11,6 +11,37 @@
     line-height: 1.65;
     overflow-wrap: anywhere;
     user-select: text;
+    contain: layout paint;
+}
+
+.owc-reader :not(svg, svg *, owc-stand-in) {
+    all: revert;
+}
+
+.owc-reader :is(svg, svg [class]) {
+    position: static;
+    display: inline;
+    visibility: visible;
+    opacity: 1;
+    z-index: auto;
+    translate: none;
+    rotate: none;
+    scale: none;
+    clip-path: none;
+    filter: none;
+    animation: none;
+}
+
+.owc-reader :is([hidden], svg title, svg desc) {
+    display: none !important;
+}
+
+.owc-reader dialog {
+    position: static;
+    margin: 0.75em 0;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: inherit;
 }
 
 .owc-reader h1,
@@ -159,23 +190,128 @@
     margin: 1.25em 0;
 }
 
-.owc-reader .owc-img-placeholder {
+.owc-reader :is(nav, header, footer) :is(ul, ol) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.125rem 1rem;
+    padding: 0;
+    list-style: none;
+}
+
+.owc-reader :is(nav, header, footer, aside) :is(ul, ol):has(> :nth-child(61)) {
+    max-height: 9rem;
+    overflow: auto;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: var(--control-radius);
+}
+
+.owc-reader svg {
+    display: inline-block;
+    max-width: 100%;
+    margin-inline-end: 0.25em;
+    vertical-align: -0.2em;
+}
+
+.owc-reader svg:not([height]) {
+    width: auto;
+    height: 1.25em;
+}
+
+.owc-reader form,
+.owc-reader optgroup {
+    display: block;
+}
+
+.owc-reader :is(img, input, textarea, select, button) {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: middle;
+}
+
+.owc-reader input[type="hidden" i],
+.owc-reader datalist,
+.owc-reader select option:not([data-owc-chosen]) {
+    display: none;
+}
+
+.owc-reader :is(button, input[data-owc-button]) {
+    padding: 0.2rem 0.6rem;
+    margin: 0.125rem 0.25rem 0.125rem 0;
+    border: 1px solid var(--input);
+    border-radius: var(--control-radius);
+    background: var(--secondary);
+    color: var(--foreground);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.5;
+}
+
+.owc-reader :is(input:not([data-owc-button]), select, textarea) {
+    min-width: 8rem;
+    min-height: 1.75rem;
+    padding: 0.2rem 0.6rem;
+    margin: 0.125rem 0.25rem 0.125rem 0;
+    border: 1px solid var(--input);
+    border-radius: var(--control-radius);
+    background: var(--panel);
+    color: var(--muted-foreground);
+    font-size: 0.8125rem;
+    line-height: 1.5;
+}
+
+.owc-reader textarea {
+    min-height: 3.5rem;
+    white-space: pre-wrap;
+}
+
+.owc-reader input:is([type="checkbox" i], [type="radio" i]) {
+    min-width: 0;
+    width: 0.875rem;
+    min-height: 0;
+    height: 0.875rem;
+    padding: 0;
+    border-color: var(--muted-foreground);
+}
+
+.owc-reader input[type="radio" i] {
+    border-radius: 50%;
+}
+
+.owc-reader input:is([type="checkbox" i], [type="radio" i])[checked] {
+    background: var(--info-foreground);
+    box-shadow: inset 0 0 0 2px var(--background);
+}
+
+.owc-reader owc-stand-in[data-owc-image] {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 0.375rem;
-    padding: 0.125rem 0.5rem;
-    margin: 0.125rem;
+    max-width: 100%;
+    overflow: hidden;
     border: 1px solid var(--border);
     border-radius: var(--control-radius);
     background: var(--muted);
     color: var(--muted-foreground);
     font-size: 0.75rem;
-    font-style: normal;
+    font-weight: 400;
     line-height: 1.4;
+    text-align: center;
     vertical-align: middle;
 }
 
-.owc-reader .owc-img-placeholder::before {
+.owc-reader owc-stand-in[data-owc-image="unsized"] {
+    padding: 0.125rem 0.5rem;
+    margin: 0.125rem;
+}
+
+.owc-reader owc-stand-in[data-owc-image="spacer"] {
+    height: 0;
+    border: 0;
+}
+
+.owc-reader owc-stand-in[data-owc-image]:not([data-owc-image="spacer"])::before {
     content: "";
     width: 0.875rem;
     height: 0.75rem;
@@ -186,59 +322,4 @@
         radial-gradient(circle at 30% 35%, currentColor 1.25px, transparent 1.5px),
         linear-gradient(135deg, transparent 48%, currentColor 49%, currentColor 62%, transparent 63%);
     opacity: 0.75;
-}
-
-.owc-reader details.owc-folded {
-    margin: 0.5rem 0;
-    border: 0;
-    padding: 0;
-    background: transparent;
-}
-
-.owc-reader details.owc-folded > summary {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.375rem;
-    width: fit-content;
-    list-style: none;
-    cursor: pointer;
-    padding: 0.2rem 0.5rem;
-    margin-left: -0.5rem;
-    border-radius: var(--control-radius);
-    font-size: 0.6875rem;
-    font-weight: 500;
-    line-height: 1.4;
-    color: var(--muted-foreground);
-    user-select: none;
-    transition: background-color 120ms ease, color 120ms ease;
-}
-
-.owc-reader details.owc-folded > summary::-webkit-details-marker {
-    display: none;
-}
-
-.owc-reader details.owc-folded > summary::before {
-    content: "";
-    width: 0.375rem;
-    height: 0.375rem;
-    border-right: 1.5px solid currentColor;
-    border-bottom: 1.5px solid currentColor;
-    transform: rotate(-45deg);
-    transition: transform 140ms ease;
-    flex-shrink: 0;
-}
-
-.owc-reader details.owc-folded[open] > summary::before {
-    transform: rotate(45deg);
-}
-
-.owc-reader details.owc-folded > summary:hover {
-    background: var(--accent);
-    color: var(--foreground);
-}
-
-.owc-reader details.owc-folded[open] > :not(summary) {
-    margin-top: 0.375rem;
-    padding-left: 0.75rem;
-    border-left: 2px solid var(--border);
 }

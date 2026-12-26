@@ -275,91 +275,63 @@ test("timelineSql, parseTimelineCapture, defaultCapture and documentContentSql h
   assert.equal(sql.defaultCapture([]), null);
 });
 
-test("prepareReadableHtml strips unsafe elements, neutralises images offline, folds landmarks and menus safely, and resolves links", () => {
-  const { prepareReadableHtml } = loader({})("@/features/browse/html-reader");
-  const { window } = new JSDOM("<!doctype html><html><body></body></html>");
-  const menuItems = Array.from({ length: 35 }, (_, i) => `<li><a href="/cat/${i}">Category ${i}</a></li>`).join("");
-  const bookGridItems = Array.from(
-    { length: 35 },
-    (_, i) =>
-      `<li><article class="product_pod"><h3><a href="catalogue/book-${i}.html">Book ${i}</a></h3><p class="price_color">£12.00</p></article></li>`,
-  ).join("");
+test("the reader shows the whole page with nothing that can run, send or load", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const page = window.document.createElement("div");
+  page.append(
+    ...readPage(
+      `<!doctype html><html><head><title>Ignored</title><base href="https://evil.example/"><style>body { display: none; }</style></head>
+      <body bgcolor="#ffffff">
+        <header><a href="/">Site Home</a></header>
+        <nav><a href="/docs">Docs</a></nav>
+        <aside><p>Sidebar note</p></aside>
+        <ul>${Array.from({ length: 35 }, (_, i) => `<li><a href="/cat/${i}">Category ${i}</a></li>`).join("")}</ul>
+        <table bgcolor="#f6f6ef"><tr><td><font color="#000000" style="color:red" onclick="alert(1)">Comment</font></td></tr></table>
+        <p>Read <a href="about" ping="https://evil.example">About</a>, <a href="javascript:alert(1)">Bad JS</a>, <a href="data:text/html,hi">Bad Data</a></p>
+        <img src="https://evil.example/hero.jpg" srcset="https://evil.example/2x.jpg 2x" alt="Mountain view" width="600" height="300" onerror="alert(1)">
+        <img src="https://evil.example/indent.gif" width="40" height="1">
+        <script>window.pwned = true;</script><iframe src="https://evil.example/frame"></iframe>
+        <svg viewBox="0 0 9 9"><path d="M0 0" fill="#000"></path><path d="M1 1" fill="#ff333f"></path><path d="M2 2" fill="none"></path>
+          <image href="https://evil.example/i.png"></image><use href="https://evil.example/u.svg#a"></use><script>alert(2)</script></svg>
+        <video src="https://evil.example/v.mp4"></video><object data="https://evil.example/a.swf"></object><embed src="https://evil.example/b.swf">
+        <form action="https://evil.example/submit"><input name="q" placeholder="Find a book"><input type="password" value="hunter2">
+          <input type="submit" value="Go"><button formaction="https://evil.example">Buy now</button><button aria-label="Share"><i></i></button>
+          <select><option>Paperback</option><option selected>Hardback</option></select><textarea>Dear shop</textarea></form>
+        <footer><p>Copyright Acme</p></footer>
+      </body></html>`,
+      "https://acme.example/docs/intro",
+      window,
+    ),
+  );
 
-  const rawHtml = `<!doctype html>
-  <html>
-    <head>
-      <title>Ignored title</title>
-      <link rel="stylesheet" href="https://cdn.example/style.css">
-      <meta http-equiv="refresh" content="0;url=https://evil.example">
-      <base href="https://evil.example/">
-      <style>body { display: none; }</style>
-    </head>
-    <body>
-      <header class="site-bar"><a href="/">Site Home</a><a href="/login">Sign in</a></header>
-      <header class="article-head"><h1>Wikipedia Article</h1></header>
-      <nav><a href="/docs">Docs</a><a href="/blog">Blog</a></nav>
-      <aside><p>Sidebar note</p></aside>
-      <ul class="category-menu">${menuItems}</ul>
-      <main>
-        <p style="color:red" onclick="alert(1)">Welcome to <a href="/about" ping="https://track.example">About</a> and <a href="javascript:alert(1)">Bad JS</a> and <a href="data:text/html,hi">Bad Data</a>.</p>
-        <img src="https://cdn.example/hero.jpg" srcset="https://cdn.example/hero-2x.jpg 2x" alt="Mountain view" onerror="alert(1)">
-        <img src="https://tracker.example/pixel.gif" alt="">
-        <img src="https://tracker.example/no-alt.gif">
-        <script>window.pwned = true;</script>
-        <iframe src="https://evil.example/frame"></iframe>
-        <svg><circle r="10"></circle><script>alert(2)</script></svg>
-        <video src="https://cdn.example/v.mp4"><source src="https://cdn.example/v.webm"></video>
-        <audio src="https://cdn.example/a.mp3"></audio>
-        <canvas>fallback</canvas>
-        <object data="https://evil.example/a.swf"></object>
-        <embed src="https://evil.example/b.swf">
-        <form action="https://evil.example/submit"><input type="text" value="secret"><button>Submit</button></form>
-        <ol class="books-grid">${bookGridItems}</ol>
-      </main>
-      <footer><p>Copyright Acme</p></footer>
-    </body>
-  </html>`;
+  assert.equal(page.querySelectorAll("script, style, iframe, object, embed, link, meta, base, video, image, use").length, 0);
+  assert.doesNotMatch(page.outerHTML, /evil\.example|onclick|onerror|srcset|ping=|javascript:|bgcolor|color=/i);
+  assert.ok(!page.textContent.includes("hunter2"));
+  const live = ["HTMLFormElement", "HTMLButtonElement", "HTMLInputElement", "HTMLSelectElement", "HTMLTextAreaElement", "HTMLImageElement"];
+  for (const element of page.querySelectorAll("*")) for (const name of live) assert.ok(!(element instanceof window[name]), name);
 
-  const prepared = prepareReadableHtml(rawHtml, "https://acme.example/docs/intro", window);
-  const parsed = new JSDOM(`<body>${prepared}</body>`).window.document.body;
+  for (const words of ["Site Home", "Docs", "Sidebar note", "Category 34", "Comment", "Buy now", "Paperback", "Dear shop", "Copyright Acme"]) {
+    assert.ok(page.textContent.includes(words), words);
+  }
+  assert.equal(page.querySelector("details, summary"), null);
+  assert.deepEqual(
+    [...page.querySelectorAll("form owc-stand-in")].map((added) => added.textContent),
+    ["Find a book", "", "Go", "Share"],
+  );
+  assert.equal(page.querySelector("[data-owc-chosen]").textContent, "Hardback");
 
-  assert.equal(parsed.querySelectorAll("script, style, iframe, object, embed, link, meta, base, form, input, button, svg, canvas, video, audio, source, img").length, 0);
-  assert.doesNotMatch(prepared, /cdn\.example|tracker\.example|evil\.example|onclick|onerror|style=|srcset=|ping=|javascript:/i);
+  const [hero, indent] = page.querySelectorAll("img > owc-stand-in");
+  assert.deepEqual([hero.textContent, hero.style.width, hero.style.aspectRatio], ["Mountain view", "480px", "600 / 300"]);
+  assert.deepEqual([indent.dataset.owcImage, indent.style.width], ["spacer", "40px"]);
+  assert.deepEqual([...page.querySelectorAll("path")].map((path) => path.getAttribute("fill")), ["currentColor", "#ff333f", "none"]);
 
-  const placeholders = [...parsed.querySelectorAll(".owc-img-placeholder")];
-  assert.equal(placeholders.length, 1);
-  assert.equal(placeholders[0].textContent, "Mountain view");
-  assert.equal(placeholders[0].getAttribute("role"), "img");
-  assert.equal(placeholders[0].getAttribute("aria-label"), "Mountain view");
-
-  const foldedSummaries = [...parsed.querySelectorAll("details.owc-folded > summary")].map((el) => el.textContent);
-  assert.deepEqual(foldedSummaries, ["Header", "Navigation", "Aside", "Links (35)", "Footer"]);
-
-  const h1 = parsed.querySelector("h1");
-  assert.ok(h1);
-  assert.equal(h1.textContent, "Wikipedia Article");
-  assert.ok(h1.closest("details.owc-folded") === null);
-
-  const grid = parsed.querySelector("ol");
-  assert.ok(grid);
-  assert.ok(grid.closest("details.owc-folded") === null);
-  assert.equal(grid.querySelectorAll("article").length, 35);
-
-  const aboutLink = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "About");
-  assert.equal(aboutLink.getAttribute("href"), "https://acme.example/about");
-  assert.equal(aboutLink.getAttribute("data-owc-url"), "https://acme.example/about");
-
-  const bookLink = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "Book 0");
-  assert.equal(bookLink.getAttribute("href"), "https://acme.example/docs/catalogue/book-0.html");
-  assert.equal(bookLink.getAttribute("data-owc-url"), "https://acme.example/docs/catalogue/book-0.html");
-
-  const badJs = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "Bad JS");
-  assert.equal(badJs.getAttribute("href"), null);
-  assert.equal(badJs.getAttribute("data-owc-url"), null);
-
-  const badData = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "Bad Data");
-  assert.equal(badData.getAttribute("href"), null);
-
+  const links = Object.fromEntries([...page.querySelectorAll("p a")].map((a) => [a.textContent, [a.getAttribute("href"), a.dataset.owcUrl]]));
+  assert.deepEqual(links, {
+    About: ["https://acme.example/docs/about", "https://acme.example/docs/about"],
+    "Bad JS": [null, undefined],
+    "Bad Data": [null, undefined],
+  });
   window.close();
 });
 

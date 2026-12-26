@@ -1,4 +1,5 @@
 import type { SelectedElement, Selection } from "@/features/agent/bridge";
+import { STAND_IN } from "./html-reader";
 
 const MAX_SELECTIONS = 101;
 const MAX_TEXT_LENGTH = 5000;
@@ -30,12 +31,11 @@ function clip(text: string): string {
   return text.slice(0, MAX_TEXT_LENGTH).replace(/[\uD800-\uDBFF]$/, "");
 }
 
-export function isReaderFold(element: Element | null): boolean {
-  return Boolean(element?.matches("details.owc-folded"));
+function isStandIn(element: Element): boolean {
+  return element.localName === STAND_IN;
 }
 
 function describe(element: Element): SelectedElement {
-  if (element.classList.contains("owc-img-placeholder")) return { tag: "img", id: null, classes: [] };
   return {
     tag: element.tagName.toLowerCase(),
     id: element.getAttribute("id") || null,
@@ -44,7 +44,8 @@ function describe(element: Element): SelectedElement {
 }
 
 function elementOf(node: Node): Element | null {
-  return node.nodeType === ELEMENT_NODE ? (node as Element) : node.parentElement;
+  const element = node.nodeType === ELEMENT_NODE ? (node as Element) : node.parentElement;
+  return element && isStandIn(element) ? element.parentElement : element;
 }
 
 function textNodes(range: Range): Text[] {
@@ -77,28 +78,22 @@ function isShown(node: Text): boolean {
 }
 
 function shownText(range: Range): Text[] {
-  return textNodes(range).filter((node) => {
-    const summary = node.parentElement?.closest("summary");
-    return isShown(node) && !(summary && isReaderFold(summary.parentElement)) && selectedText(range, node).trim() !== "";
-  });
+  return textNodes(range).filter((node) => isShown(node) && selectedText(range, node).trim() !== "");
 }
 
 function readText(range: Range, nodes: readonly Text[], root: Element): Selection[] {
   if (nodes.length === 0) return [];
   const text = nodes.map((node) => selectedText(range, node)).join(" ").replace(/\s+/g, " ").trim();
 
-  const first = nodes[0].parentElement!;
+  const first = elementOf(nodes[0])!;
   const bounds = root.ownerDocument.createRange();
   bounds.setStartBefore(nodes[0]);
   bounds.setEndAfter(nodes[nodes.length - 1]);
-  let common = elementOf(bounds.commonAncestorContainer);
-  while (common && common !== root && isReaderFold(common)) common = common.parentElement;
+  const common = elementOf(bounds.commonAncestorContainer);
 
   const ancestors: Element[] = [];
   if (first !== root) {
-    for (let node = first.parentElement; node && node !== root; node = node.parentElement) {
-      if (!isReaderFold(node)) ancestors.unshift(node);
-    }
+    for (let node = first.parentElement; node && node !== root; node = node.parentElement) ancestors.unshift(node);
   }
   return [
     {
@@ -131,7 +126,7 @@ export function readHighlight(container: Element, highlight: globalThis.Selectio
   const nodes = shownText(range);
   const selections = root.getAttribute("data-highlight") === "values" ? readValues(nodes) : readText(range, nodes, root);
   if (selections.length === 0) return null;
-  const leaves = new Set(nodes.map((node) => node.parentElement!).filter((leaf) => !leaf.matches(".owc-img-placeholder")));
+  const leaves = new Set(nodes.map((node) => node.parentElement!).filter((leaf) => !isStandIn(leaf)));
   return { selections, leaves: [...leaves], root };
 }
 

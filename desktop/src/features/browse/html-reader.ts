@@ -9,12 +9,6 @@ const FORBID_TAGS = [
   "link",
   "meta",
   "base",
-  "form",
-  "input",
-  "button",
-  "select",
-  "textarea",
-  "svg",
   "canvas",
   "video",
   "audio",
@@ -25,15 +19,10 @@ const FORBID_TAGS = [
   "applet",
   "frame",
   "frameset",
+  "image",
 ];
 
-const ADD_FORBID_CONTENTS = [
-  "object",
-  "embed",
-  "canvas",
-  "select",
-  "textarea",
-];
+const ADD_FORBID_CONTENTS = ["object", "embed", "canvas"];
 
 const FORBID_ATTR = [
   "style",
@@ -42,22 +31,28 @@ const FORBID_ATTR = [
   "src",
   "poster",
   "background",
+  "bgcolor",
+  "color",
   "action",
   "formaction",
   "dynsrc",
   "lowsrc",
   "target",
   "rel",
+  "popover",
+  "xlink:href",
 ];
 
-const LANDMARK_LABELS: Record<string, string> = {
-  NAV: "Navigation",
-  ASIDE: "Aside",
-  FOOTER: "Footer",
-  HEADER: "Header",
-};
+const INERT = "form, button, input, select, optgroup, option, textarea, img";
+const INERT_NAMESPACE = "urn:owc:inert";
+export const STAND_IN = "owc-stand-in";
 
-const LINK_MENU_THRESHOLD = 30;
+const BUTTON_WORDS: Record<string, string> = { submit: "Submit", reset: "Reset", button: "", image: "Submit" };
+const SPACER_PIXELS = 2;
+const LARGEST_IMAGE_PIXELS = 480;
+const SMALLEST_LABELLED_PIXELS = 24;
+const PAINTS = ["fill", "stroke", "stop-color"];
+const KEPT_PAINT = /^(?:none|transparent|inherit|url\(#[^)]*\))$/i;
 
 function resolveHttpUrl(href: string, baseUrl: string): string | null {
   const trimmed = href.trim();
@@ -73,116 +68,118 @@ function resolveHttpUrl(href: string, baseUrl: string): string | null {
   }
 }
 
-function wrapInDetails(doc: Document, element: Element, label: string) {
-  const parent = element.parentNode;
-  if (!parent) return;
-  const details = doc.createElement("details");
-  details.setAttribute("class", "owc-folded");
-  const summary = doc.createElement("summary");
-  summary.textContent = label;
-  parent.insertBefore(details, element);
-  details.appendChild(summary);
-  details.appendChild(element);
-}
-
-function replaceImages(doc: Document, root: Element) {
-  const images = Array.from(root.querySelectorAll("img"));
-  for (const img of images) {
-    const alt = (img.getAttribute("alt") ?? "").trim();
-    if (alt) {
-      const placeholder = doc.createElement("span");
-      placeholder.setAttribute("class", "owc-img-placeholder");
-      placeholder.setAttribute("role", "img");
-      placeholder.setAttribute("aria-label", alt);
-      placeholder.textContent = alt;
-      img.replaceWith(placeholder);
-    } else {
-      img.remove();
-    }
-  }
-
-  const pictures = Array.from(root.querySelectorAll("picture"));
-  for (const picture of pictures) {
-    const parent = picture.parentNode;
-    if (!parent) continue;
-    while (picture.firstChild) {
-      parent.insertBefore(picture.firstChild, picture);
-    }
-    picture.remove();
-  }
-}
-
 function rewriteLinks(root: Element, baseUrl: string) {
-  const anchors = Array.from(root.querySelectorAll("a"));
-  for (const anchor of anchors) {
-    const rawHref = anchor.getAttribute("href");
-    if (!rawHref) {
-      anchor.removeAttribute("href");
-      anchor.removeAttribute("data-owc-url");
-      continue;
-    }
-    const resolved = resolveHttpUrl(rawHref, baseUrl);
+  for (const anchor of root.querySelectorAll("a")) {
+    const resolved = resolveHttpUrl(anchor.getAttribute("href") ?? "", baseUrl);
     if (resolved) {
       anchor.setAttribute("href", resolved);
       anchor.setAttribute("data-owc-url", resolved);
     } else {
       anchor.removeAttribute("href");
-      anchor.removeAttribute("data-owc-url");
     }
   }
 }
 
-function foldLandmarks(doc: Document, root: Element) {
-  const landmarks = Array.from(root.querySelectorAll("nav, aside, footer, header"));
-  for (const element of landmarks) {
-    if (!element.isConnected || element.closest("details.owc-folded")) continue;
-    const tag = element.tagName.toUpperCase();
-    if (tag === "HEADER" && element.querySelector("h1")) continue;
-    const text = (element.textContent ?? "").trim();
-    if (!text) continue;
-    const label = LANDMARK_LABELS[tag];
-    if (label) {
-      wrapInDetails(doc, element, label);
+function makeInert(element: Element): Element {
+  const inert = element.ownerDocument.createElementNS(INERT_NAMESPACE, element.localName);
+  for (const { name, value } of element.attributes) inert.setAttribute(name, value);
+  inert.append(...element.childNodes);
+  element.replaceWith(inert);
+  return inert;
+}
+
+function standIn(element: Element, text: string): HTMLElement {
+  const added = element.ownerDocument.createElement(STAND_IN);
+  added.textContent = text;
+  element.append(added);
+  return added;
+}
+
+function pixels(element: Element, name: string): number | null {
+  const value = /^\s*(\d+(?:\.\d+)?)(?:px)?\s*$/.exec(element.getAttribute(name) ?? "");
+  return value && Number(value[1]);
+}
+
+function frameImage(image: Element) {
+  const [width, height] = [pixels(image, "width"), pixels(image, "height")];
+  const alt = image.getAttribute("alt")?.trim();
+  const frame = standIn(image, alt ?? "");
+  if (alt) frame.title = alt;
+  if (Math.min(width ?? Infinity, height ?? Infinity) <= SPACER_PIXELS) {
+    frame.textContent = "";
+    frame.setAttribute("data-owc-image", "spacer");
+    frame.style.width = `${width ?? 0}px`;
+  } else if (width && height && alt !== "") {
+    if (Math.min(width, height) < SMALLEST_LABELLED_PIXELS) frame.textContent = "";
+    frame.setAttribute("data-owc-image", "sized");
+    frame.style.width = `${Math.min(width, LARGEST_IMAGE_PIXELS)}px`;
+    frame.style.aspectRatio = `${width} / ${height}`;
+  } else {
+    frame.setAttribute("data-owc-image", "unsized");
+  }
+}
+
+function nameButton(button: Element) {
+  if (button.textContent?.trim() || button.querySelector("svg, img")) return;
+  standIn(button, button.getAttribute("aria-label") || button.getAttribute("title") || "");
+}
+
+function fillField(field: Element) {
+  if (field.localName === "select") {
+    const chosen = field.querySelector("option[selected]") ?? field.querySelector("option");
+    chosen?.setAttribute("data-owc-chosen", "");
+    return;
+  }
+  const type = (field.getAttribute("type") ?? "text").toLowerCase();
+  if (field.localName === "textarea") {
+    if (!field.textContent?.trim()) standIn(field, field.getAttribute("placeholder") ?? "");
+  } else if (Object.hasOwn(BUTTON_WORDS, type)) {
+    field.setAttribute("data-owc-button", "");
+    standIn(field, field.getAttribute("value") || field.getAttribute("alt") || BUTTON_WORDS[type]);
+  } else if (!["hidden", "checkbox", "radio"].includes(type)) {
+    const value = type === "password" ? null : field.getAttribute("value");
+    standIn(field, value || field.getAttribute("placeholder") || "");
+  }
+}
+
+function isColourful(paint: string): boolean {
+  const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(paint)?.[1];
+  const channels = hex
+    ? (hex.length === 3 ? [...hex].map((digit) => digit + digit) : hex.match(/../g)!).map((pair) => parseInt(pair, 16))
+    : (/^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(paint)?.slice(1).map(Number) ?? []);
+  return channels.length === 3 && Math.max(...channels) - Math.min(...channels) > 40;
+}
+
+function repaintIcons(root: Element) {
+  for (const element of root.querySelectorAll("svg, svg *")) {
+    for (const name of PAINTS) {
+      const paint = element.getAttribute(name)?.trim();
+      if (paint && !KEPT_PAINT.test(paint) && !isColourful(paint)) element.setAttribute(name, "currentColor");
     }
+    if (element.localName === "svg" && !element.hasAttribute("fill")) element.setAttribute("fill", "currentColor");
   }
 }
 
-function foldLinkMenus(doc: Document, root: Element) {
-  const candidates = Array.from(root.querySelectorAll("ul, ol, div, section"));
-  for (const element of candidates) {
-    if (!element.isConnected || element.closest("details.owc-folded")) continue;
-    if (element.querySelector("h1, h2, h3, h4, h5, h6, article, p")) continue;
-    const linkCount = element.querySelectorAll("a").length;
-    if (linkCount <= LINK_MENU_THRESHOLD) continue;
-    wrapInDetails(doc, element, `Links (${linkCount})`);
-  }
-}
-
-export function prepareReadableHtml(rawHtml: string, baseUrl: string, windowLike?: Window): string {
-  if (!rawHtml) return "";
-  const targetWindow = windowLike ?? (typeof window !== "undefined" ? window : undefined);
-  if (!targetWindow) {
-    throw new Error("A window object is required to prepare readable HTML.");
-  }
-
-  const purify = createDOMPurify(targetWindow as unknown as WindowLike);
-  const body = purify.sanitize(rawHtml, {
-    USE_PROFILES: { html: true },
+export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window = window): ChildNode[] {
+  if (!rawHtml) return [];
+  const body = createDOMPurify(targetWindow as unknown as WindowLike).sanitize(rawHtml, {
+    USE_PROFILES: { html: true, svg: true },
+    CUSTOM_ELEMENT_HANDLING: { tagNameCheck: (name: string) => name.includes("-") && !name.startsWith("owc-") },
     FORBID_TAGS,
     ADD_FORBID_CONTENTS,
     FORBID_ATTR,
     ALLOW_DATA_ATTR: false,
     RETURN_DOM: true,
   });
+  if (!body) return [];
 
-  if (!body) return "";
-  const doc = body.ownerDocument;
-  if (!doc) return "";
-
-  replaceImages(doc, body);
   rewriteLinks(body, baseUrl);
-  foldLandmarks(doc, body);
-  foldLinkMenus(doc, body);
-
-  return body.innerHTML;
+  repaintIcons(body);
+  for (const element of [...body.querySelectorAll(INERT)].reverse()) {
+    const inert = makeInert(element);
+    if (inert.localName === "img") frameImage(inert);
+    if (inert.localName === "button") nameButton(inert);
+    if (["input", "select", "textarea"].includes(inert.localName)) fillField(inert);
+  }
+  return [...body.childNodes];
 }

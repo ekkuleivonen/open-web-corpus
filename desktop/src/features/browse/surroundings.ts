@@ -2,7 +2,7 @@ import type { SimilarCapture } from "@/features/agent/bridge";
 import type { SelectionsPage } from "@/features/agent/state";
 import { type Scope, control } from "@/lib/control";
 import { quote } from "@/lib/sql";
-import { isReaderFold } from "./selection";
+import { STAND_IN } from "./html-reader";
 
 const MAX_EXCERPT_BYTES = 5_000;
 const BEFORE_WORDS = 500;
@@ -11,14 +11,11 @@ const SIMILAR_PAGES = 5;
 
 function original(element: Element): string {
   const copy = element.cloneNode(true) as Element;
-  for (const fold of copy.querySelectorAll("details.owc-folded")) fold.replaceWith(...[...fold.children].slice(1));
-  for (const image of copy.querySelectorAll(".owc-img-placeholder")) {
-    const plain = copy.ownerDocument.createElement("img");
-    plain.setAttribute("alt", image.textContent ?? "");
-    image.replaceWith(plain);
+  for (const added of copy.querySelectorAll(STAND_IN)) added.remove();
+  for (const node of [copy, ...copy.querySelectorAll("*")]) {
+    for (const name of node.getAttributeNames()) if (name.startsWith("data-owc-")) node.removeAttribute(name);
   }
-  for (const link of [copy, ...copy.querySelectorAll("[data-owc-url]")]) link.removeAttribute("data-owc-url");
-  return copy.outerHTML.replace(/\s+/g, " ");
+  return copy.outerHTML.replace(/<\/(?:img|input)>/g, "").replace(/\s+/g, " ");
 }
 
 function bytes(text: string): number {
@@ -61,10 +58,6 @@ export function excerptAround(leaves: readonly Element[], root: Element, words: 
 
   while (first !== root) {
     const parent: Element = first.parentElement!;
-    if (isReaderFold(parent)) {
-      [first, last] = [parent, parent];
-      continue;
-    }
     if (parent !== root && parent.innerHTML.length < MAX_EXCERPT_BYTES * 3) {
       const whole = original(parent);
       if (bytes(whole) <= MAX_EXCERPT_BYTES) {
