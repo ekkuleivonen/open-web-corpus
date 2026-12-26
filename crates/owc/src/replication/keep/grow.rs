@@ -18,8 +18,7 @@ impl Replication {
         let bytes = self
             .archive_writer()?
             .with_store(|s| s.archive_bytes(key))?;
-        if archivers.len() < 2
-            || !archivers.contains(&self.endpoint.id())
+        if !archivers.contains(&self.endpoint.id())
             || bytes < self.policy.segment_archive_bytes.get()
         {
             return Ok(());

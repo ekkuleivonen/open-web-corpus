@@ -493,3 +493,67 @@ async fn an_archiver_back_with_an_old_count_does_not_hide_the_newest_segment() -
     };
     running(&peers, work).await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_site_grown_by_one_peer_stays_whole_when_two_join_and_the_first_leaves() -> Result<()> {
+    let mut net = Network::new(None).unwrap();
+    net.test_settings.segment_archive_bytes = 2500.try_into()?;
+    let lookup = MemoryLookup::new();
+    let mut peers = Vec::new();
+    for i in 1..=3 {
+        let key = SecretKey::from_bytes(&[i; 32]);
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    for peer in &peers {
+        for other in &peers {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+    }
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let first = &peers[0].service;
+    first.keep.refresh(offers(&[peers[0].id()]));
+    let work = async {
+        for n in 0..8 {
+            let segment = first.segment_count(SITE).await? - 1;
+            let url = format!("https://example.com/{n}");
+            let page = delivery::prepare_in(&stores[0], &url, n, segment);
+            first.deliver_capture(&page).await?;
+            let key = segment_key(SITE, segment);
+            stores[0].with_store(|s| s.seal_site(&key))?;
+            first.begin_next_segment(&key).await?;
+        }
+        let count = first.segment_count(SITE).await?;
+        assert!((3..=6).contains(&count), "{count}");
+        let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        for _ in 0..2 {
+            for peer in &peers {
+                peer.service.repair_segments(SITE, None).await;
+            }
+            settle(&peers, &stores, count).await?;
+        }
+        let whole =
+            "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site = 'example.com'";
+        for peer in &peers {
+            assert_eq!(peer.service.segment_count_to_read(SITE).await?, count);
+            let (rows, status) = ask(peer, whole).await?;
+            assert_eq!(rows, [vec![Value::Integer(8); 2]], "{status}");
+        }
+        let other_version = &first.requests.other_version;
+        other_version.store(true, std::sync::atomic::Ordering::Relaxed);
+        let away = peers[0].id().to_string();
+        board.iter_mut().find(|p| p.id == away).unwrap().no_answer = true;
+        for peer in &peers[1..] {
+            peer.service.keep.refresh(board.clone());
+        }
+        for peer in &peers[1..] {
+            let (rows, status) = ask(peer, whole).await?;
+            assert_eq!(rows, [vec![Value::Integer(8); 2]], "{status}");
+        }
+        Ok(())
+    };
+    running(&peers, work).await
+}

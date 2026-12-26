@@ -305,7 +305,8 @@ impl Replication {
             record.prune(&self.fleets);
             ensure!(record.signed_by(id));
         }
-        ensure!(record.count >= min && (!raise || record.witnesses.len() >= 2));
+        let signers = self.keep.archivers(root(key)?.0).len().min(2);
+        ensure!(record.count >= min && (!raise || record.witnesses.len() >= signers));
         Ok(Reply::Segments(record))
     }
 
@@ -441,7 +442,10 @@ impl Replication {
                 return Ok(confirmed);
             }
         }
-        ensure!(copy, "only one archiver saved the segment count");
+        ensure!(
+            copy || ranks.len() == 1,
+            "only one archiver saved the segment count"
+        );
         Ok(record)
     }
 
