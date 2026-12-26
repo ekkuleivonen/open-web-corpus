@@ -60,6 +60,7 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
                 "handingOver": reply.status.handing_over(),
                 "unconfirmedSegments": reply.status.segment_warning().is_some(),
                 "differentIndexers": reply.status.indexer_warning().is_some(),
+                "movingData": reply.status.moving_warning().is_some(),
                 "complete": !indexing_uncertain,
                 "answered": answered,
                 "expected": expected,
@@ -147,6 +148,7 @@ pub fn board(
                     "rendersPages": report.renders_pages,
                     "holdsArchive": report.holds_archive,
                     "holdsIndex": report.holds_index,
+                    "displaced": report.displaced,
                     "notReady": report.not_ready,
                     "reliabilityStep": report.reliability_step,
                     "totalStep": report.total_step,
@@ -310,6 +312,11 @@ fn render_board(
             };
             let archive = held(report.holds_archive, 'A');
             let index = held(report.holds_index, 'I');
+            let displaced = if report.displaced == Some(true) {
+                "D"
+            } else {
+                ""
+            };
             let age = format_relative_age(report.published, now);
             let posted = match age.as_str() {
                 "just now" => "now".into(),
@@ -323,7 +330,7 @@ fn render_board(
                 stored,
                 version,
                 connection.to_owned(),
-                format!("{archive}{index}"),
+                format!("{archive}{index}{displaced}"),
                 report
                     .reliability_step
                     .map_or("?".into(), |step| step.to_string()),
@@ -363,6 +370,9 @@ fn render_board(
         ));
         if shown.iter().any(|report| report.data_centre == Some(true)) {
             sections.push(theme.muted("# known to be in a data centre"));
+        }
+        if shown.iter().any(|report| report.displaced == Some(true)) {
+            sections.push(theme.muted("D: still has sites for others, so data is moving"));
         }
         if shown.iter().any(|report| report.slow_disk == Some(true)) {
             sections.push(theme.muted("~ slow disk, so it gets fewer tables"));
@@ -1401,6 +1411,7 @@ mod tests {
                 reliability_step: [Some(3), Some(0), Some(1), None][i % 4],
                 total_step: [Some(262), None][i % 2],
                 data_centre: (i == 3).then_some(true),
+                displaced: [Some(true), Some(false), None, None][i % 4],
                 slow_disk: Some(false),
             });
         }
@@ -1574,7 +1585,7 @@ mod tests {
             "{four}"
         );
         assert!(four.contains("Not ready for Archive, Index"), "{four}");
-        for facts in ["AI", "A–", "–I", "??"] {
+        for facts in ["AID", "A–", "–I", "??"] {
             assert!(four.contains(&format!(" {facts} ")), "{four}");
         }
         let json = super::board(sample_board(4, 1), None, true, false, false, false, &plain);
@@ -1586,6 +1597,7 @@ mod tests {
         assert_eq!(json["board"][1]["notReady"], serde_json::json!([]));
         assert_eq!(json["board"][1]["holdsArchive"], true);
         assert_eq!(json["board"][1]["holdsIndex"], false);
+        assert_eq!(json["board"][0]["displaced"], true);
         assert!(json["board"][3]["holdsIndex"].is_null());
         assert_eq!(json["board"][0]["reliabilityStep"], 3);
         assert_eq!(json["board"][0]["totalStep"], 262);
@@ -1673,6 +1685,7 @@ mod tests {
             handing_over: 2,
             unconfirmed_segments: false,
             different_indexers: false,
+            moving: false,
             damaged: None,
             answered: 1,
             expected: 2,

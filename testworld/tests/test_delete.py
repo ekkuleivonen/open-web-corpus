@@ -56,7 +56,14 @@ class DeletePeer(RankedWorld):
                 break
             self.assertLess(time.monotonic(), deadline, board)
             time.sleep(0.1)
-        answer = self.world.owc(other, 'sql', '--require-complete', query)
+        deadline = time.monotonic() + 60
+        while True:
+            code, answer = self.world.run_owc(other, ['sql', '--require-complete', query])
+            if code == 0:
+                break
+            self.assertIn('still moving data', answer)
+            self.assertLess(time.monotonic(), deadline, answer)
+            time.sleep(1)
         self.assertEqual(answer.splitlines()[1].strip(), '1')
 
 

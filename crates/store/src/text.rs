@@ -373,7 +373,13 @@ impl Builder {
                 let mut records = Records::open(segment, chunk, Bodies::All)?;
                 if let Some(done) = done {
                     let reached = match cursor.take() {
-                        Some((id, cursor)) if id == first && cursor.next == through + 1 => cursor,
+                        Some((id, cursor))
+                            if id == first
+                                && cursor.next == through + 1
+                                && cursor.file == records.cursor.file =>
+                        {
+                            cursor
+                        }
                         _ => skip(segment, chunk, through, stop)?,
                     };
                     if reached.hash.clone().finalize().as_slice() != done.id {

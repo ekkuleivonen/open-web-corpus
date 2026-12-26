@@ -49,6 +49,8 @@ pub(super) struct Indexers {
     pub peers: BTreeMap<EndpointId, Indexer>,
 }
 
+pub(super) type Displaced = BTreeMap<EndpointId, BTreeMap<String, u32>>;
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Work {
@@ -59,6 +61,8 @@ pub(super) enum Work {
         indexers: Arc<Indexers>,
         #[serde(default)]
         retry_read: bool,
+        #[serde(default)]
+        displaced: Arc<Displaced>,
     },
 }
 
@@ -606,7 +610,7 @@ impl std::fmt::Display for Refusal {
 }
 
 async fn ready(rx: impl AsyncRead + Unpin, budget: &Budget) -> Result<Progress> {
-    let max = 128;
+    let max = 512;
     let mut input = BufReader::new(budget.reader(rx));
     let mut bytes = Vec::new();
     (&mut input)

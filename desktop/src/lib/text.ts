@@ -35,6 +35,6 @@ export function networkLabel(name: string, id: string) {
 }
 
 export function coverageWarnings(coverage: string): string | null {
-  const warnings = coverage.match(/A file for \S+ is damaged\. Some pages may be missing\. Unreadable text is NULL\.|\d+ computers? (?:is|are) still handing over [^.]+\.|Some computers that keep this site didn’t answer[^.]*\./g);
+  const warnings = coverage.match(/A file for \S+ is damaged\. Some pages may be missing\. Unreadable text is NULL\.|\d+ computers? (?:is|are) still handing over [^.]+\.|Some computers (?:that keep this site didn’t answer|are still moving data)[^.]*\./g);
   return warnings ? [...new Set(warnings)].join(" ") : null;
 }

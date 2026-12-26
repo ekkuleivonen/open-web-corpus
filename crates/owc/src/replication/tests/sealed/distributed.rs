@@ -180,6 +180,7 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         total_step: None,
         no_answer: false,
         data_centre: false,
+        displaced: false,
         connection: None,
         slow_disk: false,
         id: reader.id().to_string(),
@@ -349,7 +350,9 @@ async fn a_question_skips_empty_peers_and_counts_an_indexer_that_stops() -> Resu
     }
     let run = start(&reader, sql).await?;
     assert_eq!(run.workers(), [first.id()]);
-    assert!(run.status.is_complete(), "{}", run.status);
+    let all = "1 of 1 peers answered";
+    assert!(run.status.to_string().starts_with(all), "{}", run.status);
+    assert!(run.status.indexer_warning().is_none());
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     post_to(second, first)?;
     let run = start(&reader, sql).await?;
@@ -357,7 +360,9 @@ async fn a_question_skips_empty_peers_and_counts_an_indexer_that_stops() -> Resu
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     share_report(second, &reader)?;
     let run = start(&reader, sql).await?;
-    assert!(run.status.is_complete(), "{}", run.status);
+    let all = "2 of 2 peers answered";
+    assert!(run.status.to_string().starts_with(all), "{}", run.status);
+    assert!(run.status.indexer_warning().is_none());
     assert_eq!(run.workers().len(), 2);
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     timeout(Duration::from_secs(30), async {
@@ -1018,6 +1023,7 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
             total_step: None,
             no_answer: false,
             data_centre: false,
+            displaced: false,
             connection: None,
             slow_disk: false,
             id: id.to_string(),
@@ -1178,6 +1184,7 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
             total_step: None,
             no_answer: false,
             data_centre: false,
+            displaced: false,
             connection: None,
             slow_disk: false,
             id: id.to_string(),
@@ -1433,6 +1440,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         handing_over: 0,
         unconfirmed_segments: false,
         different_indexers: false,
+        moving: false,
         damaged: None,
     } = &prices_run.status
     else {

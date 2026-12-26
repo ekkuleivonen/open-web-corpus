@@ -95,6 +95,12 @@ impl Store {
         Ok(count)
     }
 
+    pub fn known_count(&self, site: &str) -> Option<u32> {
+        let count = self.compacted_count(site).ok()?;
+        split_segment_number(site, count).ok()?;
+        Some(count)
+    }
+
     pub fn prepare_split(&mut self, site: &str, count: u32, scratch: &Path) -> io::Result<Split> {
         self.seal_site(site)?;
         let original = self.sealed_chunks(site)?;

@@ -624,6 +624,9 @@ pub enum QueryStatus {
         #[n(8)]
         #[cbor(default)]
         different_indexers: bool,
+        #[n(9)]
+        #[cbor(default)]
+        moving: bool,
     },
 }
 
@@ -639,12 +642,14 @@ impl QueryStatus {
                 handing_over,
                 unconfirmed_segments,
                 different_indexers,
+                moving,
                 damaged,
                 ..
             } => {
                 damaged.is_none()
                     && !unconfirmed_segments
                     && !different_indexers
+                    && !moving
                     && *handing_over == 0
                     && answered >= expected
                     && missing.is_empty()
@@ -683,6 +688,11 @@ impl QueryStatus {
         .then_some(
             "Computers disagree about which peers index the sites, so some pages may be missing.",
         )
+    }
+
+    pub fn moving_warning(&self) -> Option<&'static str> {
+        matches!(self, Self::Holders { moving: true, .. })
+            .then_some("Some computers are still moving data, so some pages may be missing.")
     }
 
     pub fn segment_warning(&self) -> Option<&'static str> {
@@ -736,6 +746,9 @@ impl fmt::Display for QueryStatus {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.indexer_warning() {
+                    write!(f, " {warning}")?;
+                }
+                if let Some(warning) = self.moving_warning() {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.handover_warning() {

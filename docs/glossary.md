@@ -72,7 +72,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Total step** — A peer’s estimate of the size of one copy of everything in the network, archive and tables together. It goes up and down in steps of 10% and is part of the **peer report**. The estimate says nothing about one peer.
 
-**Table speed** — How fast the ranking expects a peer to read tables, worked out from what the peer offers and written as an amount of data. Peers with the same reliability step share the tables in proportion to it. It is not a limit. It is 128 GiB for each core, counting at most four, or 64 GiB for each GiB of memory, or four fifths of the storage, whichever is least.
+**Table speed** — How fast the ranking expects a peer to read tables, worked out from what the peer offers and written as an amount of data. Among peers with the same reliability step, the faster ones get more tables, up to 90% of their storage, and the rest goes to the others. It is not a limit. It is 128 GiB for each core, counting at most four, or 64 GiB for each GiB of memory, or four fifths of the storage, whichever is least.
 
 **Disk level** — Whether the disk under a peer’s data folder is **fast** or **slow** at small reads. The peer measures it and puts it in its **peer report**. The ranking gives a **slow disk** fewer tables. A disk that hasn’t been measured counts as fast.
 
@@ -82,7 +82,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
-**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It says whether the peer holds any archive data and whether it holds any index data. It gives the peer’s **reliability step**, its **total step** and a **sketch** of the archive it holds. It lists any jobs the peer is **not ready** for. It says when the peer is known to be in a **data centre**, and gives its **disk level** once that has been measured. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
+**Peer report** — A peer’s signed account of itself in one network, posted on the board. It says how much storage, CPU and memory the peer offers, its fleet, IP country, software version and connection, with figures on how it has been running. It says whether the peer holds any archive data and whether it holds any index data. It gives the peer’s **reliability step**, its **total step** and a **sketch** of the archive it holds. It says whether the peer still has segments for others (**displaced**). It lists any jobs the peer is **not ready** for. It says when the peer is known to be in a **data centre**, and gives its **disk level** once that has been measured. It can include no-answer notes and say when a leaving peer has handed over its last site. A peer posts only its own report. The higher signed counter identifies the newer report from that peer, even if the clock moves back. It is not a promise that the peer is ready for work. A report is **overdue** when the peer has missed two renewals in a row.
 
 **Board** — The latest unexpired peer reports a peer has for its network. Each peer keeps a copy, saved on disk, and connected peers bring their copies into line. A report stays up for a set time after it was posted. Unless the peer renews it, it is then off the board. Different peers can see different boards while reports spread. Each peer keeps up to 1,024 reports, for three days in this release.
 
@@ -107,6 +107,10 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 **Archive / Archiver** — The archive holds original captures. An archiver keeps them in open and sealed chunks for a segment.
 
 **Index / Indexer** — The index is the set of tables built from a segment’s archive chunks. An indexer builds the tables and answers SQL. It can rebuild the tables from the archive.
+
+**Displaced** — A peer is displaced for a segment when it still has data for it but the ranking no longer names it. It then has a **segment for others**. A displaced indexer keeps its tables and goes on answering until every current indexer can. A displaced archiver keeps its chunks until every current archiver has confirmed them. The peer report says whether a peer has any segments for others.
+
+**Moving data** — A peer is moving data when it isn’t ready for Index or still has segments for others. While a peer that matters to a question is moving data, the answer isn’t complete and says so.
 
 **Root archivers** — The archivers ranked for the site name itself (segment 0). They keep the site’s segment count.
 

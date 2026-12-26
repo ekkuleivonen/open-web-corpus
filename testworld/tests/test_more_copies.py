@@ -4,7 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from testworld.tests.test_reliable_peers import QUERY, SITES, SteppedWorld
-from testworld.world import CommandFailed, World
+from testworld.world import World
 
 BY_SITE = 'SELECT site, count(*) AS n FROM captures GROUP BY site ORDER BY site'
 NAMED = "SELECT count(*) AS n FROM captures WHERE site='big.test'"
@@ -57,7 +57,7 @@ class MoreCopies(SteppedWorld):
 
         for peer in laptops[3:]:
             self.start(peer, [8] * 30)
-        counted, unanswered, done = [], [], threading.Event()
+        counted, asked, done = [], 0, threading.Event()
 
         def count():
             while not done.is_set():
@@ -73,12 +73,9 @@ class MoreCopies(SteppedWorld):
                     self.start(peer, [24] * 30)
                 while counted[-1] != dict.fromkeys(everything, 3):
                     for sql in expected:
-                        try:
-                            rows, status = self.ask(self.asker, sql)
-                            self.assertEqual(rows, expected[sql], (sql, status))
-                        except CommandFailed as error:
-                            self.assertIn('no holder could be read for big.test', error.output)
-                            unanswered.append(sql)
+                        rows, status = self.ask(self.asker, sql)
+                        self.assertEqual(rows, expected[sql], (sql, status))
+                        asked += 1
                     self.assertFalse(counting.done())
                     self.assertLess(time.monotonic(), started + 120, counted[-1])
                 took = time.monotonic() - started
@@ -97,4 +94,4 @@ class MoreCopies(SteppedWorld):
         self.wait_for_indexes(ids, SITES)
         for (peer, sql), (rows, status) in self.ask_all(ids):
             self.assertEqual(rows, expected[sql], (peer, sql, status))
-        print(f'Three copies {took:.0f}s after two reliable peers were started. {len(counted)} counts, never fewer than {fewest}. {len(unanswered)} questions unanswered', flush=True)
+        print(f'Three copies {took:.0f}s after two reliable peers were started. {len(counted)} counts, never fewer than {fewest}. {asked} questions answered in full', flush=True)
