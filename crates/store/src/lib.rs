@@ -49,6 +49,7 @@ pub use snapshot::{
 };
 pub use store::{
     Kept, PreparedRows, RowPlan, SegmentCheck, SegmentSnapshot, Store, Stored, discovery_segments,
+    is_unchecked,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

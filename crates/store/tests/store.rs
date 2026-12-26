@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use owc_store::{ArchivePolicy, CaptureRecord, Segment, Store};
+use owc_store::{ArchivePolicy, CaptureRecord, Segment, SignedCapture, Store};
 use std::sync::atomic::AtomicU64;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -1006,6 +1006,126 @@ fn two_sealed_ends_of_one_file_keep_each_capture_once_in_either_order() -> std::
 }
 
 #[test]
+fn a_damaged_file_does_not_hide_its_good_twin_from_another_day() -> std::io::Result<()> {
+    let source = test_peer::folder()?;
+    let mut writer = Store::open(source.path())?;
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1)]);
+    let short = writer.open_chunk(site).unwrap();
+    record_pages(&mut writer, &[("/two", 1)]);
+    let long = writer.open_chunk(site).unwrap();
+    let bytes = fs::read(writer.seal()?.unwrap())?;
+    let home = test_peer::folder()?;
+    let mut holder = Store::open(home.path())?;
+    let day_before = owc_store::ArchiveChunk {
+        id: short.id - 86_400_000_000_000,
+        ..short
+    };
+    holder.receive_sealed(site, day_before, &bytes[..short.end as usize])?;
+    holder.receive_sealed(site, long, &bytes)?;
+    holder.take_seal(site, short)?;
+    let files = holder.sealed_chunks(site)?;
+    assert_eq!(files.len(), 2);
+    let name = format!("{}.warc.gz", owc_store::hex(&short.hash));
+    let mut twins = Vec::new();
+    for day in fs::read_dir(home.path().join("archive"))? {
+        twins.push(day?.path().join(&name));
+    }
+    twins.retain(|path| path.is_file());
+    twins.sort();
+    assert_eq!(twins.len(), 2);
+    for path in &twins {
+        let good = damage(path)?;
+        holder.report_damage(path, owc_store::Stamp::read(path)?);
+        let hashes = |files: &[owc_store::ArchiveChunk]| {
+            let hashes = files.iter().map(|file| file.hash);
+            hashes.collect::<std::collections::BTreeSet<_>>()
+        };
+        assert_eq!(hashes(&holder.sealed_chunks(site)?), hashes(&files));
+        assert_eq!(
+            holder.good_twin(site, path),
+            twins.iter().find(|p| *p != path).cloned()
+        );
+        let copy = home.path().join("copy");
+        fs::write(&copy, good)?;
+        holder.mend(path, &copy)?;
+    }
+    Ok(())
+}
+
+fn page(store: &Store, path: &str, at: i64) -> std::io::Result<SignedCapture> {
+    let url = format!("https://example.com/{path}");
+    let mut record = CaptureRecord::new(&url, at, "r1");
+    record.http_status = Some(200);
+    record.format = Some("html".into());
+    let body = b"<p>words</p>";
+    store.prepare(record, Some(body), Some(body))
+}
+
+fn damage(path: &Path) -> std::io::Result<Vec<u8>> {
+    let good = fs::read(path)?;
+    let mut bytes = good.clone();
+    bytes[20..60].iter_mut().for_each(|byte| *byte ^= 0xff);
+    fs::write(path, bytes)?;
+    Ok(good)
+}
+
+#[test]
+fn a_repeat_that_cannot_be_checked_waits_for_the_repair_and_counts_once() -> std::io::Result<()> {
+    let site = "example.com";
+    for tables in [false, true] {
+        for restart in [false, true] {
+            let home = test_peer::folder()?;
+            let source = test_peer::folder()?;
+            let mut store = Store::open(home.path())?;
+            let mut other = Store::open(source.path())?;
+            let first = page(&store, "first", 5)?;
+            store.archive_group(std::slice::from_ref(&first))?;
+            let path = store.seal()?.unwrap();
+            if tables {
+                owc_store::build_missing_rows(home.path(), &Default::default())?;
+            }
+            other.archive_group(&[page(&other, "other", 1)?, first.clone()])?;
+            let chunk = other.open_chunk(site).unwrap();
+            let bytes = fs::read(other.seal()?.unwrap())?;
+            let good = damage(&path)?;
+            if restart {
+                drop(store);
+                store = Store::open(home.path())?;
+            }
+            let sent = store.archive_group(std::slice::from_ref(&first));
+            store.seal_site(site)?;
+            let received = store.receive_sealed(site, chunk, &bytes);
+            for arrived in [sent.map(|_| ()), received] {
+                let refused = arrived.is_err_and(|error| owc_store::is_unchecked(&error));
+                assert_eq!(refused, !tables, "restart {restart}");
+            }
+            assert_eq!(store.refuses(site), !tables);
+            let later = store.archive_group(&[page(&other, "later", 9)?]);
+            assert_eq!(later.is_ok(), tables || !restart);
+            let known = 1 + u64::from(tables) + u64::from(later.is_ok());
+
+            let copy = home.path().join("copy");
+            fs::write(&copy, &good)?;
+            store.mend(&path, &copy)?;
+            assert!(!store.refuses(site) && !store.damaged(site));
+            assert_eq!(store.verify()?, known);
+            store.archive_group(std::slice::from_ref(&first))?;
+            store.seal_site(site)?;
+            store.receive_sealed(site, chunk, &bytes)?;
+            drop(store);
+            owc_store::build_missing_rows(home.path(), &Default::default())?;
+            let store = Store::open(home.path())?;
+            let expected = 2 + u64::from(later.is_ok());
+            assert_eq!(store.verify()?, expected);
+            let (view, _) = owc_store::ReadView::open(home.path(), Segment::from_key(site), None)?;
+            assert_eq!((view.ready, view.committed), (expected, expected));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_chunk_shortened_to_one_that_is_already_here_counts_as_one_file() -> std::io::Result<()> {
     let source = test_peer::folder()?;
     let mut writer = Store::open(source.path())?;
@@ -1415,7 +1535,7 @@ fn confirming_the_readable_files_cannot_retire_a_site_with_a_damaged_copy() {
 }
 
 #[test]
-fn a_replay_check_keeps_published_ids_and_continues_past_a_damaged_original() {
+fn a_replay_check_knows_published_ids_and_refuses_what_a_damaged_original_may_hold() {
     let dir = test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
     let capture = |n| {
@@ -1440,16 +1560,17 @@ fn a_replay_check_keeps_published_ids_and_continues_past_a_damaged_original() {
     let second = damage_file(&unpublished, &[]);
     let mut store = Store::open(dir.path()).unwrap();
     let saved = store
-        .archive_group(&[
-            captures[0].clone(),
-            captures[2].clone(),
-            captures[3].clone(),
-        ])
+        .archive_group(&[captures[0].clone(), captures[2].clone()])
         .unwrap();
-    assert_eq!(
-        saved.iter().map(|s| s.sequence).collect::<Vec<_>>(),
-        [0, 0, 4]
-    );
+    assert_eq!(saved.iter().map(|s| s.sequence).collect::<Vec<_>>(), [0, 0]);
+    for hidden in &captures[1..] {
+        let sent = store.archive_group(std::slice::from_ref(hidden));
+        let known = hidden.id() == captures[2].id();
+        assert_eq!(
+            sent.map(drop).map_err(|e| owc_store::is_unchecked(&e)),
+            if known { Ok(()) } else { Err(true) }
+        );
+    }
     assert_eq!(fs::read(published).unwrap(), first);
     assert_eq!(fs::read(unpublished).unwrap(), second);
 }

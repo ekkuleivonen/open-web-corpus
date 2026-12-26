@@ -213,6 +213,7 @@ struct SegmentState {
     latest: Option<Commit>,
     newest: Option<i64>,
     writable: bool,
+    unchecked: bool,
 }
 
 type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64, Option<&str>) + Send>;
@@ -263,6 +264,21 @@ pub(crate) fn corrupt(what: String) -> io::Error {
 
 pub(crate) fn at_path(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+#[derive(Debug)]
+struct Unchecked;
+
+impl std::error::Error for Unchecked {}
+
+impl std::fmt::Display for Unchecked {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a damaged file hides which captures are already here")
+    }
+}
+
+pub fn is_unchecked(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|error| error.is::<Unchecked>())
 }
 
 pub(crate) fn damaged_file(error: &io::Error) -> bool {
@@ -700,6 +716,34 @@ impl Store {
         self.damage.contains(path)
     }
 
+    pub fn refuses(&self, site: &str) -> bool {
+        let state = self.segments.get(&Segment::from_key(site));
+        state.is_some_and(|state| state.unchecked)
+    }
+
+    pub fn good_twin(&self, site: &str, path: &Path) -> Option<PathBuf> {
+        let files = crate::writer::segment_files(&self.dir, site).ok()?;
+        let mut twins = files.into_iter().map(|file| file.path);
+        twins.find(|twin| {
+            twin != path
+                && twin.file_name() == path.file_name()
+                && twin.is_file()
+                && !self.damage.contains(twin)
+        })
+    }
+
+    pub fn mend(&mut self, path: &Path, good: &Path) -> io::Result<()> {
+        File::open(good)?.sync_all()?;
+        fs::rename(good, path)?;
+        sync_dir(path.parent().unwrap())?;
+        self.damage.clear(path);
+        self.segments
+            .values_mut()
+            .for_each(|state| state.unchecked = false);
+        self.tell();
+        Ok(())
+    }
+
     pub fn report_damage(&self, path: &Path, stamp: crate::Stamp) {
         for segment in self.segments() {
             if crate::writer::segment_files(&self.dir, &segment.site)
@@ -777,6 +821,7 @@ impl Store {
             open: None,
             newest: None,
             writable: false,
+            unchecked: false,
             latest: checkpoint.as_ref().and_then(|head| head.latest),
         };
         for entry in fs::read_dir(&dir)? {
@@ -896,6 +941,7 @@ impl Store {
             }
         }
         let mut seen = HashSet::new();
+        let mut unchecked = false;
         if !possible.is_empty() {
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             let mut newest = None;
@@ -914,12 +960,21 @@ impl Store {
                 let through = index.through.get(&archive.name.first).copied().unwrap_or(0);
                 if through < archive.name.last {
                     let records = Records::open(segment, &archive, Bodies::None)?;
-                    if records.unpublished_ids(through, &mut observe)? && archive.length.is_some() {
+                    let hidden = records.unpublished_ids(through, &mut observe)?;
+                    unchecked |= hidden;
+                    if hidden && archive.length.is_some() {
                         self.finish_index(segment)?;
                     }
                 }
             }
-            self.segments.get_mut(segment).unwrap().newest = newest;
+            let state = self.segments.get_mut(segment).unwrap();
+            state.unchecked = unchecked;
+            if unchecked && possible == seen {
+                return Ok(seen);
+            } else if unchecked {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, Unchecked));
+            }
+            state.newest = newest;
             self.replay_filter = Some((segment.clone(), filter));
         }
         Ok(seen)
@@ -1123,6 +1178,7 @@ impl Store {
                     latest: None,
                     newest: None,
                     writable: true,
+                    unchecked: false,
                 },
             );
         }
@@ -1619,7 +1675,7 @@ impl Store {
     pub fn sealed_chunks(&self, site: &str) -> io::Result<Vec<crate::ArchiveChunk>> {
         let (mut files, mut seen) = (Vec::new(), HashSet::new());
         for file in crate::writer::segment_files(&self.dir, site)? {
-            if !seen.insert(file.hash) || self.damage.contains(&file.path) {
+            if self.damage.contains(&file.path) || !seen.insert(file.hash) {
                 continue;
             }
             files.push(crate::ArchiveChunk {
