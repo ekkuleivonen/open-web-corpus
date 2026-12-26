@@ -576,7 +576,7 @@ async fn a_full_peer_drops_one_spare_segment_first_and_warns_after_a_restart() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn waiting_never_replaces_a_confirmation_when_nothing_was_split() -> Result<()> {
+async fn waiting_never_replaces_a_confirmation() -> Result<()> {
     let change = Change::prepare().await?;
     change.apply().await?;
     let one = std::slice::from_ref(&change.sites[0]);

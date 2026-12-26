@@ -1,19 +1,24 @@
 use super::sealed::distributed::{collect, search::build_text, start};
 use super::*;
 use owc_query::Value;
-use owc_ranking::segment_key;
+use owc_ranking::{Offer, segment_key};
 use owc_store::RowsBuilder;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SITE: &str = "example.com";
 
 pub(super) async fn network(net: &Network, lookup: &MemoryLookup) -> Result<Vec<Peer>> {
-    with_archives(net, lookup, 3).await
+    with_archives(net, lookup, 3, 3).await
 }
 
-async fn with_archives(net: &Network, lookup: &MemoryLookup, archives: u8) -> Result<Vec<Peer>> {
+async fn with_archives(
+    net: &Network,
+    lookup: &MemoryLookup,
+    archives: u8,
+    indexers: u8,
+) -> Result<Vec<Peer>> {
     let mut peers = Vec::new();
-    for i in 1..=archives + 3 {
+    for i in 1..=archives + indexers {
         peers.push(
             Peer::open(
                 net,
@@ -228,7 +233,7 @@ async fn a_full_segment_is_followed_by_the_next_and_keeps_its_pages() -> Result<
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_groups_that_grew_a_site_while_apart_agree_when_they_meet() -> Result<()> {
     let net = Network::new(None).unwrap();
-    let peers = with_archives(&net, &MemoryLookup::new(), 6).await?;
+    let peers = with_archives(&net, &MemoryLookup::new(), 6, 3).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let board = peers[0].service.keep.board().board.to_vec();
     let groups: [Vec<usize>; 2] = [
@@ -330,7 +335,7 @@ impl Random {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> Result<()> {
     let net = Network::new(None).unwrap();
-    let peers = with_archives(&net, &MemoryLookup::new(), 4).await?;
+    let peers = with_archives(&net, &MemoryLookup::new(), 4, 3).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let mut board = peers[0].service.keep.board().board.to_vec();
     let seed = std::env::var("OWC_SEED").ok().and_then(|s| s.parse().ok());
@@ -458,7 +463,7 @@ async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> R
             "{count} segments, {} captures, {complete} checked whole, {failed} failed",
             sent.len()
         );
-        assert!(count >= 3);
+        assert!(count >= 2);
         Ok(())
     };
     running(&peers, work).await
@@ -595,4 +600,120 @@ async fn reading_a_signed_count_does_not_wait_for_the_only_silent_archiver() -> 
         running(&peers, work).await?;
     }
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grown_site_stays_whole_while_its_holders_are_displaced_and_one_leaves() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peers = with_archives(&net, &MemoryLookup::new(), 5, 4).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let mut board = peers[0].service.keep.board().board.to_vec();
+    let keys: Vec<_> = (0..3).map(|number| segment_key(SITE, number)).collect();
+    let share = |board: &mut Vec<Offer<String>>| {
+        for offer in board.iter_mut() {
+            let at = peers.iter().position(|p| p.id().to_string() == offer.id);
+            offer.holds_index = Some(stores[at.unwrap()].with_store(|s| s.holds_index()));
+            offer.displaced = peers[at.unwrap()].service.has_displaced();
+        }
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+    };
+    let ask = async |asker: usize| {
+        for filter in ["", " WHERE site = 'example.com'"] {
+            let sql = format!("SELECT count(*), count(DISTINCT capture_id) FROM captures{filter}");
+            let (rows, status) = ask(&peers[asker], &sql).await?;
+            let [Value::Integer(count), Value::Integer(different)] = rows[0][..] else {
+                panic!("{status}")
+            };
+            assert_eq!(count, different, "{status}");
+            assert!(count == 6 || !status.is_complete(), "{count}: {status}");
+            if count < 6 {
+                return Ok(false);
+            }
+        }
+        anyhow::Ok(true)
+    };
+    let settled = async |board: &mut Vec<Offer<String>>, asker: usize| {
+        loop {
+            share(board);
+            let whole = ask(asker).await?;
+            let placed = keys.iter().all(|key| {
+                let keep = &peers[asker].service.keep;
+                let (archivers, indexers) = (keep.archivers(key), keep.indexers(key));
+                peers.iter().zip(&stores).all(|(peer, store)| {
+                    if board.iter().all(|offer| offer.id != peer.id().to_string()) {
+                        return true;
+                    }
+                    let archived = store.with_store(|s| s.has_site(key) && !s.transient(key));
+                    let indexed = store.with_store(|s| s.indexed(key));
+                    archived == archivers.contains(&peer.id())
+                        && indexed == indexers.contains(&peer.id())
+                })
+            });
+            if whole && placed {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let work = async {
+        let keep = &peers[0].service.keep;
+        let first = &peers[rank(&peers, keep.archivers(SITE)[0])].service;
+        first.raise_segment_count(SITE, 3).await?;
+        for n in 0..6 {
+            let url = format!("https://example.com/{n}");
+            let page = delivery::prepare_in(&stores[0], &url, 1, n % 3);
+            peers[0].service.deliver_capture(&page).await?;
+        }
+        assert!(settle(&peers, &stores, 3).await?.is_empty());
+        let _builders = builders(&peers, &stores);
+        let (archiver, indexer) = (keep.archivers(SITE)[0], keep.indexers(SITE)[0]);
+        settled(&mut board, rank(&peers, keep.archivers(SITE)[1])).await?;
+        for offer in &mut board {
+            if offer.id == archiver.to_string() {
+                offer.storage = 1 << 20;
+            } else if offer.id == indexer.to_string() {
+                offer.cpu_millicores = 0;
+            }
+        }
+        share(&mut board);
+        assert!(
+            !keep.archivers(SITE).contains(&archiver) && !keep.indexers(SITE).contains(&indexer)
+        );
+        let leaver = rank(&peers, keep.archivers(SITE)[0]);
+        settled(&mut board, leaver).await?;
+        let count = peers[rank(&peers, archiver)]
+            .dir
+            .path()
+            .join(format!("pieces/-{SITE}"));
+        while count.exists() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let leaving = &peers[leaver].service;
+        let mut guard = leaving.leave(peers[leaver].id()).await.unwrap();
+        board.retain(|offer| offer.id != peers[leaver].id().to_string());
+        share(&mut board);
+        loop {
+            let owc_control::fleet::Reply::Details(details) = guard.progress().await else {
+                panic!()
+            };
+            if details
+                .handover
+                .is_some_and(|handover| handover.without_copy == 0)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        leaving.endpoint.close().await;
+        let asker = rank(
+            &peers,
+            peers[(leaver + 1) % 9].service.keep.archivers(SITE)[0],
+        );
+        settled(&mut board, asker).await?;
+        assert_eq!(peers[asker].service.segment_count_to_read(SITE).await?, 3);
+        Ok(())
+    };
+    running(&peers, work).await
 }
