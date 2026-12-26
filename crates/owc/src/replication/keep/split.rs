@@ -327,6 +327,7 @@ impl Replication {
         site: &str,
         count: u32,
         files: Vec<ArchiveChunk>,
+        keeps: bool,
     ) -> Result<()> {
         ensure!(files.len() <= MAX_METADATA / 48);
         tx.write_all(&(files.len() as u64).to_le_bytes()).await?;
@@ -339,10 +340,15 @@ impl Replication {
         let mut ack = timeout(TRANSFER, conn.accept_uni()).await??;
         ensure!(timeout(TRANSFER, ack.read_to_end(32)).await?? == inventory(&files).as_bytes());
         for &file in &files {
-            self.saved(site, conn.remote_id(), file).await?;
+            self.saved(site, conn.remote_id(), file, keeps).await?;
         }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if !keeps {
+            return self
+                .keep
+                .passed_on(self, site, conn.remote_id(), count, &files);
+        }
         self.keep
             .confirm(self, site, conn.remote_id(), count, files)
             .await
@@ -355,11 +361,12 @@ impl Replication {
         site: &str,
         count: u32,
         previous: u32,
+        indexing: bool,
     ) -> Result<()> {
         let own = self.endpoint.id();
         let sender = conn.remote_id();
         let ranks = self.keep.archivers(site);
-        let indexing = !ranks.contains(&own);
+        ensure!(indexing != ranks.contains(&own));
         ensure!(!indexing || self.accept_index(site, sender));
         let current = self.segment_count(root_site(site)).await?;
         ensure!(current >= count);

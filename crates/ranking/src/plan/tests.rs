@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Board, ranking_for};
+use crate::{Board, job_order, ranking_for};
 
 const GIB: u64 = 1 << 30;
 
@@ -442,6 +442,162 @@ fn a_board_at_the_limits_of_a_report_has_a_plan() {
         let offers: Vec<_> = (0..1024u16).map(|i| largest(cpu, (i % 4) as u8)).collect();
         let weights = Plan::new(&offers).weights;
         assert!(weights.iter().flatten().all(|&(turn, _)| turn == PART));
+    }
+}
+
+fn laptops(count: usize, total: u16) -> Vec<Offer<&'static str>> {
+    let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    ids[..count]
+        .iter()
+        .map(|id| Offer {
+            total_step: Some(total),
+            ..peer(id, 500, 4, 8, 1)
+        })
+        .collect()
+}
+
+fn named(board: &Board<&'static str>, job: Job, site: usize) -> Vec<&'static str> {
+    let key = format!("site-{site}.test");
+    let order = job_order(board, job, key.as_bytes());
+    order.iter().map(|offer| offer.id).collect()
+}
+
+#[test]
+fn peers_that_are_seldom_on_keep_up_to_six_copies_and_steady_ones_three() {
+    let count = |step, peers, total| {
+        let mut offers = laptops(peers, total);
+        for offer in &mut offers {
+            offer.reliability_step = Some(step);
+        }
+        let board = Board::from(offers);
+        [Job::Archive, Job::Index].map(|job| {
+            let counts = (0..500).map(|site| named(&board, job, site).len());
+            let counts: std::collections::BTreeSet<_> = counts.collect();
+            (*counts.first().unwrap(), *counts.last().unwrap())
+        })
+    };
+    for (step, expected) in [(0, (6, 6)), (1, (6, 6)), (2, (3, 4)), (3, (3, 3))] {
+        assert_eq!(count(step, 8, 200), [expected; 2], "{step}");
+    }
+    for peers in 1..=5 {
+        assert_eq!(count(1, peers, 200), [(peers, peers); 2]);
+    }
+    assert_eq!(count(1, 8, 275), [(3, 3); 2]);
+    assert_eq!(count(1, 8, 269), [(3, 4); 2]);
+}
+
+#[test]
+fn one_reliable_peer_with_room_for_everything_brings_the_copies_back_to_three() {
+    let mut offers = laptops(6, 240);
+    assert_eq!(Plan::new(&offers).copies, [MOST; 2]);
+    offers.push(peer("server", 1000, 4, 8, 3));
+    assert_eq!(Plan::new(&offers).copies, [FEWEST; 2]);
+    offers[6].storage = 40 * GIB;
+    let [archive, index] = Plan::new(&offers).copies;
+    assert!(archive > FEWEST && index > FEWEST);
+}
+
+#[test]
+fn extra_copies_give_way_before_any_third_copy_does() {
+    for peers in 4..=8 {
+        let mut before = [0; 2];
+        for total in (200..290).rev() {
+            let offers = laptops(peers, total);
+            let plan = Plan::new(&offers);
+            let one = total_bytes(total);
+            let one = [one / 5, one - one / 5];
+            let mut held = vec![0; peers];
+            for job in 0..2 {
+                let copies = plan.copies[job].min(peers * PART_OF_COPY);
+                let shares = plan.weights.iter().map(|weights| match weights[job] {
+                    (FULL_COPY, _) => one[job],
+                    (PART, share) => share,
+                    _ => 0,
+                });
+                let shares: Vec<_> = shares.collect();
+                for (held, share) in held.iter_mut().zip(&shares) {
+                    *held += share;
+                }
+                let planned = u128::from(one[job]) * copies as u128 / PART_OF_COPY as u128;
+                let given: u64 = shares.iter().sum();
+                if copies > FEWEST {
+                    assert!(u128::from(given) + 8 >= planned, "{peers} {total}");
+                }
+            }
+            if plan.copies != [FEWEST; 2] {
+                assert!(held.iter().all(|&held| held <= 400 * GIB));
+            }
+            assert!((0..2).all(|job| plan.copies[job] >= before[job]));
+            before = plan.copies;
+        }
+        assert_eq!(before, [peers.min(6) * PART_OF_COPY; 2]);
+    }
+}
+
+#[test]
+fn a_small_change_of_the_number_adds_or_drops_a_copy_for_a_few_segments() {
+    let changed = |before, after| {
+        let keys = (0..5000).map(|site| format!("site-{site}.test"));
+        keys.filter(|key| holders(before, key.as_bytes()) != holders(after, key.as_bytes()))
+            .count()
+    };
+    assert!((15..=60).contains(&changed(FEWEST, FEWEST + 2)));
+    assert!((15..=60).contains(&changed(4 * PART_OF_COPY - 1, 4 * PART_OF_COPY + 1)));
+    for site in 0..500 {
+        let key = format!("site-{site}.test");
+        assert_eq!(holders(FEWEST, key.as_bytes()), 3);
+        assert_eq!(holders(MOST, key.as_bytes()), 6);
+        let counts = (FEWEST..=MOST).map(|copies| holders(copies, key.as_bytes()));
+        assert!(counts.is_sorted());
+    }
+}
+
+#[test]
+fn a_question_reads_each_segment_once_and_as_the_ranking_names_it() {
+    let steady = [("a", 500), ("b", 500), ("c", 1000)].map(|(id, disk)| peer(id, disk, 4, 8, 2));
+    let mut mixed = steady.to_vec();
+    mixed.extend(["d", "e", "f", "g"].map(|id| peer(id, 2000, 4, 8, 1)));
+    for offer in &mut mixed {
+        offer.total_step = Some(263);
+    }
+    for (offers, archive, index) in [(laptops(8, 269), 3..=4, 3..=4), (mixed, 4..=5, 3..=4)] {
+        let board = Board::from(offers);
+        let copies = board.copies(Job::Index);
+        assert!(copies % PART_OF_COPY > 0);
+        for site in 0..500 {
+            let key = format!("site-{site}.test");
+            let order = named(&board, Job::Index, site);
+            assert!(index.contains(&order.len()));
+            assert!(archive.contains(&named(&board, Job::Archive, site).len()));
+            for off in 0..order.len() {
+                let indexers: Vec<_> = crate::candidates(&board, Job::Index)
+                    .map(|(offer, weight)| crate::Indexer {
+                        id: offer.id.into(),
+                        weight,
+                        taking_part: !order[..off].contains(&offer.id),
+                        not_ready: false,
+                    })
+                    .collect();
+                let answer = crate::answering_indexer(&indexers, copies, key.as_bytes());
+                assert_eq!(answer, Some(order[off]));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_segment_count_is_asked_of_all_root_archivers_and_then_of_as_many_again() {
+    let ids = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+    ];
+    for (step, expected) in [(1, 6), (3, 3)] {
+        let offers = ids.map(|id| peer(id, 500, 4, 8, step));
+        let board = Board::from(offers.to_vec());
+        let groups = crate::root_archivers(&board, b"example.com");
+        let order = ranking_for(&board, Job::Archive, b"example.com");
+        let asked = groups.map(|group| group.ask.iter().map(|p| p.id).collect::<Vec<_>>());
+        assert_eq!(asked[0], order[..expected]);
+        assert_eq!(asked[1], order[expected..2 * expected]);
     }
 }
 

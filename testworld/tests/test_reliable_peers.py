@@ -11,9 +11,7 @@ SITES = ['big.test', 'status.test', 'other.test']
 QUERY = 'SELECT count(*) FROM captures'
 
 
-class ReliablePeers(RankedWorld):
-    world = World(peers=0, open_peers=5, auto_start=False)
-
+class SteppedWorld(RankedWorld):
     def start(self, peer, days):
         self.world.test_settings['uptime_days'] = days
         self.world.owc(peer, 'peer', 'start')
@@ -48,6 +46,10 @@ class ReliablePeers(RankedWorld):
     def copies(self, ids):
         return Counter(name for p in ids for name in self.files(p))
 
+
+class ReliablePeers(SteppedWorld):
+    world = World(peers=0, open_peers=5, auto_start=False)
+
     def test_a_peer_that_proves_itself_takes_over_and_three_bad_days_move_nothing(self):
         ids = self.prepare(3, stay_up=40)
         *others, server = ids
@@ -63,7 +65,7 @@ class ReliablePeers(RankedWorld):
                        'http://status.test/redirect/other-site', '--limit', '2')
         self.wait_for_count(self.asker, QUERY, 12, timeout=30)
         files = self.held(ids)
-        self.assertEqual(files[server], [])
+        self.assertEqual(self.files(server, inputs=True), [])
         everything = {name for group in files.values() for name in group}
 
         self.restart(server, [24] * 30)
@@ -103,7 +105,7 @@ class ReliablePeers(RankedWorld):
 
         self.restart(server, [24] * 25 + [0] * 5)
         self.planned(ids, steps | {server: 1})
-        self.until(lambda: not self.files(server))
+        self.until(lambda: not self.files(server, inputs=True))
         self.wait_for_count(self.asker, QUERY, 12, timeout=30)
         answer = self.world.owc(self.asker, 'sql', QUERY)
         self.assertTrue(re.search(r'(\d) of \1 peers answered', answer), answer)

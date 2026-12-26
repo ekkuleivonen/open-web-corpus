@@ -47,17 +47,22 @@ impl Change {
         Self::prepare_in(Network::new(None).unwrap()).await
     }
 
-    async fn prepare_in(network: Network) -> Result<Self> {
+    async fn prepare_in(mut network: Network) -> Result<Self> {
+        network.test_settings.uptime_days = Some([24; 30]);
         let lookup = MemoryLookup::new();
         let (peers, board) = ranked_peers(&network, &lookup, SITE).await?;
+        for peer in &peers[..3] {
+            peer.service.disk_level.lock().unwrap().slow = Some(true);
+        }
         let building: Arc<Mutex<BTreeSet<(usize, String)>>> = Arc::default();
         let order: Vec<_> = peers.iter().map(Peer::id).collect();
         let offers: Vec<_> = order
             .iter()
-            .map(|id| {
+            .enumerate()
+            .map(|(n, id)| {
                 let offer = board.iter().find(|p| p.id == id.to_string()).unwrap();
                 owc_control::Contribution {
-                    disk_bytes: Some(offer.storage.min(owc_ranking::MAX_BYTES)),
+                    disk_bytes: Some([1 << 45, 1 << 43, 1 << 20][n / 3]),
                     cpu_millicores: Some(offer.cpu_millicores.min(1_000_000)),
                     memory_bytes: Some(offer.memory_bytes.min(owc_ranking::MAX_BYTES)),
                     ..Default::default()
@@ -69,9 +74,12 @@ impl Change {
         let boards = [(&offers, 3), (&after, 6)].map(|(offers, indexers)| {
             let boards = [None, Some(0), Some(20), Some(60)].map(|total| {
                 let keep = keep::Keep::new();
-                let peers = order.iter().zip(offers).map(|(id, offer)| Offer {
+                let peers = order.iter().zip(offers).enumerate();
+                let peers = peers.map(|(n, (id, offer))| Offer {
+                    slow_disk: n < 3,
                     storage: offer.disk_bytes.unwrap(),
                     total_step: total,
+                    reliability_step: Some(3),
                     ..board
                         .iter()
                         .find(|p| p.id == id.to_string())
@@ -391,15 +399,22 @@ async fn no_answer_is_called_complete_while_all_three_indexers_are_replaced() ->
         }));
     }
     let service = &change.nodes[0].peer.service;
+    let board = service.keep.board();
+    let old: Vec<_> = change.nodes[3..6].iter().map(Node::id).collect();
+    let nobody = (0..)
+        .map(|n| format!("nobody-{n}.test"))
+        .find(|site| {
+            let archivers = board.read_archivers(site).into_iter();
+            let mut named = archivers.flat_map(|(ask, silent)| [ask, silent].concat());
+            !named.any(|id| old.contains(&id))
+                && !board.indexes(site).iter().any(|id| old.contains(id))
+        })
+        .unwrap();
     let asked = service.traffic.lock().unwrap().len();
-    let unknown = start(
-        &change.nodes[0].peer,
-        "SELECT 1 FROM captures WHERE site='nobody.test'",
-    );
-    assert!(unknown.await.is_err());
+    let sql = format!("SELECT 1 FROM captures WHERE site='{nobody}'");
+    assert!(start(&change.nodes[0].peer, &sql).await.is_err());
     let traffic = service.traffic.lock().unwrap()[asked..].to_vec();
-    let mut old = change.nodes[3..6].iter();
-    assert!(!old.any(|node| traffic.iter().any(|(id, _)| *id == node.id())));
+    assert!(!traffic.iter().any(|(id, _)| old.contains(id)));
     Ok(())
 }
 
@@ -590,6 +605,7 @@ async fn dropped_tables_count_as_moving_until_every_chunk_they_had_is_confirmed(
     assert_eq!(change.chunks(8, site), 1);
     assert_eq!(change.listed(3), [(site.clone(), None)]);
     change.limit(8, 1 << 30)?;
+    change.nodes[8].peer.service.keep.reconnected();
     until(|| !service.has_displaced()).await
 }
 
@@ -937,5 +953,122 @@ async fn every_segment_counts_once_under_random_boards() -> Result<()> {
         previous.clone_from(&board);
     }
     assert!(whole >= 20 && moved >= 20, "{whole} whole, {moved} moved");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peers_displaced_by_a_fall_from_six_copies_to_three_answer_until_all_have_confirmed()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mut peers = Vec::new();
+    for n in 1..=8 {
+        let key = SecretKey::from_bytes(&[n; 32]);
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let ids: Vec<_> = peers.iter().map(Peer::id).collect();
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let build = |n: usize| {
+        owc_store::build_missing_rows(peers[n].dir.path(), &Default::default())?;
+        anyhow::Ok(())
+    };
+    let refresh = |count: usize| {
+        let mut board = offers(&ids[..count]);
+        for ((n, offer), store) in board.iter_mut().enumerate().zip(&stores) {
+            offer.storage = 1 << 40;
+            offer.reliability_step = Some(if n < 6 { 1 } else { 3 });
+            offer.total_step = Some(200);
+            offer.holds_index = Some(store.with_store(|s| s.holds_index()));
+            offer.displaced = peers[n].service.has_displaced();
+        }
+        for peer in &peers[..count] {
+            peer.service.keep.refresh(board.clone());
+        }
+    };
+    refresh(6);
+    let keep = |n: usize| &peers[n].service.keep;
+    let at = |id: &EndpointId| ids.iter().position(|other| other == id).unwrap();
+    let archivers = keep(0).archivers(SITE);
+    assert_eq!((archivers.len(), keep(0).indexers(SITE).len()), (6, 6));
+    let first = at(&archivers[0]);
+    let page = prepare_capture(&stores[first], TERMS, 1);
+    stores[first].with_store(|s| s.archive_group(&[page]))?;
+    stores[first].with_store(|s| s.seal())?;
+    let files = stores[first].with_store(|s| s.sealed_chunks(SITE))?;
+    for n in (0..6).filter(|&n| n != first) {
+        peers[n].service.follow(SITE, ids[first], false).await?;
+    }
+    (0..6).try_for_each(build)?;
+
+    refresh(8);
+    refresh(8);
+    let current: Vec<_> = keep(0).archivers(SITE).iter().map(at).collect();
+    assert_eq!(keep(0).indexers(SITE).len(), 3);
+    assert!(current.len() == 3 && current.contains(&6) && current.contains(&7));
+    let old: Vec<_> = (0..6)
+        .filter(|&n| !keep(0).indexers(SITE).contains(&ids[n]) && !current.contains(&n))
+        .collect();
+    assert!(old.len() >= 4);
+    let archives: Vec<_> = (0..6).filter(|n| !current.contains(n)).collect();
+    let has = |n: usize, tables: bool| {
+        stores[n].with_store(|s| match tables {
+            true => s.indexed(SITE),
+            false => s.sealed_chunks(SITE).unwrap() == files && !s.transient(SITE),
+        })
+    };
+    let ask = async |asker: usize| {
+        for sql in [
+            PER_SITE,
+            "SELECT count(*) FROM captures WHERE site='example.com'",
+        ] {
+            let run = start(&peers[asker], sql).await?;
+            let status = run.status.clone();
+            let rows = collect(run).await?.0;
+            assert_eq!(rows[0].last(), Some(&Value::Integer(1)), "{status}");
+        }
+        anyhow::Ok(())
+    };
+    for new in [6, 7] {
+        for &n in &old {
+            peers[n].service.hand_over().await?;
+            keep(n)
+                .cleanup_index(&peers[n].service, SITE.into())
+                .await?;
+            assert!(
+                has(n, true) && has(n, false),
+                "{n} let go before {new} had it"
+            );
+        }
+        ask(old[0]).await?;
+        ask(6).await?;
+        for &n in current.iter().filter(|&&n| n < 6) {
+            for &from in &archives {
+                peers[n].service.follow(SITE, ids[from], false).await?;
+            }
+        }
+        for &from in &archives {
+            peers[new].service.follow(SITE, ids[from], false).await?;
+        }
+    }
+    let has_tables: Vec<_> = (0..6).map(|n| has(n, true)).collect();
+    until(|| archives.iter().all(|&n| !has(n, false))).await?;
+    for (n, peer) in peers[..6].iter().enumerate() {
+        keep(n).cleanup_index(&peer.service, SITE.into()).await?;
+        assert_eq!(has(n, true), has_tables[n], "tables went with the archive");
+    }
+    ask(6).await?;
+    build(6)?;
+    build(7)?;
+    for (n, peer) in peers[..6].iter().enumerate() {
+        peer.service.hand_over().await?;
+        keep(n).cleanup_index(&peer.service, SITE.into()).await?;
+    }
+    for &n in &old {
+        assert!(!stores[n].with_store(|s| s.has_site(SITE)));
+    }
+    refresh(8);
+    refresh(8);
+    assert!(keep(0).board().displaced().is_empty());
+    ask(6).await?;
     Ok(())
 }

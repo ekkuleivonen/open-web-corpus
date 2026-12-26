@@ -8,7 +8,7 @@ from testworld.world import CommandFailed, World, run
 class DisplacedTables(RankedWorld):
     world = World(peers=0, open_peers=6, auto_start=False)
     strong = {'cpu_millicores': 4000, 'memory_bytes': 16 << 30, 'disk_bytes': 1 << 40}
-    weak = strong | {'cpu_millicores': 1}
+    small = strong | {'disk_bytes': 4 << 30}
 
     def offer(self, peer, limits):
         self.world.replace_file(peer, f'{self.root}/contribution.json', json.dumps(limits))
@@ -59,7 +59,7 @@ class DisplacedTables(RankedWorld):
         expected = {sql: reply[1] for sql, reply in before.items()}
         self.assertEqual(len(expected[every]), len(sites))
         board = self.board(ids)
-        after = [row | {'cpuMillicores': 1 if row['peerId'] in first else 4000} for row in board]
+        after = [row | {'storageOffered': (self.small if row['peerId'] in first else self.strong)['disk_bytes']} for row in board]
         then = self.ranking(asker, after, sites, 'index')
         self.assertFalse({id for group in then.values() for id in group} & set(first), then)
         self.assertEqual(set(self.ranking(asker, board, ['big.test'], 'index')['big.test']), set(first))
@@ -70,7 +70,7 @@ class DisplacedTables(RankedWorld):
             run('docker', 'update', '--cpus', '0.25', self.world.container(peer))
         changed = time.monotonic()
         for peer in ids:
-            self.offer(peer, self.weak if peer in old else self.strong)
+            self.offer(peer, self.small if peer in old else self.strong)
         answers = {every: [], named: []}
         settled = None
         while settled is None or time.monotonic() < settled + 5:

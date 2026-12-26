@@ -42,7 +42,7 @@ class Comparison(unittest.TestCase):
         with patch.object(world, 'owc', return_value=json.dumps({'board': rows})), patch(
                 'testworld.comparison.run', return_value='nanoseconds 3\nsample.test d b a\n') as ranking:
             self.assertEqual(world.predict(ids, ['sample.test']), {'sample.test': [world.peers[i] for i in (3, 1, 0)]})
-            self.assertEqual(ranking.call_args.kwargs['input'], 'peer a 1\npeer b 2\npeer c 3\npeer d 4\nkey sample.test\ntake 3\n')
+            self.assertEqual(ranking.call_args.kwargs['input'], 'peer a 1\npeer b 2\npeer c 3\npeer d 4\nkey sample.test\n')
             for row in rows:
                 row.update(cpuMillicores=500, memoryBytes=4000)
             with patch.object(world, 'owc', return_value=json.dumps({'board': rows})):

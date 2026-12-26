@@ -1,10 +1,17 @@
-use super::{Replication, Reply, Request, disk, fleet::Fleets, keep, protocol::blocking};
+use super::{
+    Replication, Reply, Request, disk, fleet::Fleets, keep, protocol::blocking, routes::CONTACTS,
+};
 use anyhow::{Context, Result, bail, ensure};
 use futures::{StreamExt, stream};
 use iroh::{EndpointId, SecretKey, Signature};
-use owc_ranking::{Job, Purpose, is_valid_segment_count, split_segment_key};
+use owc_ranking::{Job, MOST_HOLDERS, Purpose, is_valid_segment_count, split_segment_key};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io, path::Path, sync::atomic::Ordering};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::Path,
+    sync::atomic::Ordering,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) enum Action {
@@ -55,7 +62,10 @@ impl SegmentRecord {
     }
 
     fn verify(&self, fleets: &Fleets, site: &str) -> Result<()> {
-        ensure!(is_valid_segment_count(self.count) && (1..=3).contains(&self.witnesses.len()));
+        ensure!(
+            is_valid_segment_count(self.count)
+                && (1..=MOST_HOLDERS).contains(&self.witnesses.len())
+        );
         let message = self.message(fleets, site);
         for (i, w) in self.witnesses.iter().enumerate() {
             ensure!(!self.witnesses[..i].iter().any(|other| other.peer == w.peer));
@@ -89,7 +99,7 @@ impl SegmentRecord {
                 .position(|&id| id == w.peer)
                 .unwrap_or(usize::MAX)
         });
-        self.witnesses.truncate(3);
+        self.witnesses.truncate(MOST_HOLDERS);
     }
 }
 
@@ -159,30 +169,58 @@ impl Replication {
         site: &str,
         board: &super::keep::View,
     ) -> Result<(SegmentRecord, bool)> {
-        let own = self.endpoint.id();
+        let key = root(site)?.0;
+        let read = async |id| {
+            let own = self.endpoint.id();
+            let reply = if id == own {
+                self.answer_segments(own, site, Action::Read).await
+            } else {
+                self.ask_about_segments(id, site, Action::Read).await
+            };
+            reply.map(|reply| match reply {
+                Reply::Segments(record) => Some(record),
+                _ => None,
+            })
+        };
         let (mut whole, mut unknown, mut failed) = (0, 0, [0; 2]);
-        for (group, (ask, unanswered)) in
-            board.read_archivers(root(site)?.0).into_iter().enumerate()
+        let (mut asked, mut found) = (BTreeSet::new(), None);
+        'groups: for (group, (ask, unanswered)) in board.read_archivers(key).into_iter().enumerate()
         {
             if group == 1 && unknown == 0 && failed[0] != 1 {
                 break;
             }
             failed[group] = unanswered.len();
             for id in ask {
-                let reply = if id == own {
-                    self.answer_segments(own, site, Action::Read).await
-                } else {
-                    self.ask_about_segments(id, site, Action::Read).await
-                };
-                match reply {
-                    Ok(Reply::Segments(record)) if !record.witnesses.is_empty() => {
-                        return Ok((record, true));
+                asked.insert(id);
+                match read(id).await {
+                    Ok(Some(record)) if !record.witnesses.is_empty() => {
+                        found = Some(record);
+                        break 'groups;
                     }
-                    Ok(Reply::Segments(_)) => whole += 1,
-                    Ok(_) => unknown += usize::from(group == 0),
+                    Ok(Some(_)) => whole += 1,
+                    Ok(None) => unknown += usize::from(group == 0),
                     Err(_) => failed[group] += 1,
                 }
             }
+        }
+        let (mut others, mut silent) = board.displaced_archivers(key);
+        others.retain(|id| !asked.contains(id));
+        silent.retain(|id| !asked.contains(id));
+        let others = others
+            .into_iter()
+            .map(|id| async move { (id, read(id).await) });
+        let mut replies = stream::iter(others).buffer_unordered(CONTACTS);
+        while let Some((id, reply)) = replies.next().await {
+            match reply {
+                Ok(Some(record)) if !record.witnesses.is_empty() => {
+                    found = found.into_iter().chain([record]).max_by_key(|r| r.count);
+                }
+                Ok(_) => {}
+                Err(_) => silent.push(id),
+            }
+        }
+        if let Some(record) = found {
+            return Ok((record, true));
         }
         ensure!(
             whole + unknown > 0,
@@ -194,7 +232,7 @@ impl Replication {
              no holder could be read for {site}"
         );
         let [current, displaced] = failed;
-        let confirmed = current <= 1 && (unknown == 0 || displaced == 0);
+        let confirmed = current <= 1 && (unknown == 0 || displaced == 0) && silent.is_empty();
         Ok((SegmentRecord::new(1), confirmed))
     }
 

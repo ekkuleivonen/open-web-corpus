@@ -1,13 +1,15 @@
 use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
-use owc_ranking::{Board, Job, MAX_BYTES, MAX_MILLICORES, Offer, choose, fetchers, ranking_for};
+use owc_ranking::{
+    Board, Job, MAX_BYTES, MAX_MILLICORES, Offer, choose, fetchers, job_order, ranking_for,
+};
 
 fn main() -> io::Result<()> {
     let mut offers = Vec::new();
     let mut job = Job::Archive;
     let mut keys = Vec::new();
-    let mut take = 3;
+    let mut take = None;
     for line in io::stdin().lock().lines() {
         let line = line?;
         let mut words = line.split_whitespace();
@@ -26,7 +28,7 @@ fn main() -> io::Result<()> {
                 }
             }
             (Some("key"), Some(key), None, None) => keys.push(key.to_owned()),
-            (Some("take"), Some(count), None, None) => take = count.parse().map_err(invalid)?,
+            (Some("take"), Some(count), None, None) => take = Some(count.parse().map_err(invalid)?),
             (None, ..) => {}
             _ => return Err(invalid(format!("cannot read this line: {line}"))),
         }
@@ -45,7 +47,11 @@ fn main() -> io::Result<()> {
             } else {
                 ranking_for(&board, job, key.as_bytes())
             };
-            choose(&order, |taken| taken.len() >= take, |_| true)
+            let count = take.unwrap_or_else(|| match job {
+                Job::Fetch => 3,
+                _ => job_order(&board, job, key.as_bytes()).len(),
+            });
+            choose(&order, |taken| taken.len() >= count, |_| true)
         })
         .collect();
     let each = started.elapsed().as_nanos() / keys.len().max(1) as u128;

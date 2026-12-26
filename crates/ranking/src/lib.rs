@@ -7,7 +7,7 @@ use std::cmp::Ordering;
 
 pub use disk_level::next_disk_level;
 pub use held::{Held, Posted, renews, vote};
-use plan::{Plan, REST};
+use plan::{Plan, REST, holders};
 pub use plan::{next_total_step, total_bytes};
 pub use sketch::{PLACES, Sketch, add_segment, one_copy};
 
@@ -65,6 +65,7 @@ const ARCHIVE_SHARE: u64 = 5;
 pub const MAX_BYTES: u64 = (1 << 53) - 1;
 pub const MAX_MILLICORES: u64 = 8192 * 1000;
 const DISPATCHERS: usize = 3;
+pub const MOST_HOLDERS: usize = 6;
 const LINK: [u64; 3] = [16, 18, 20];
 const MIXED: u8 = 1;
 const NEWCOMER: u8 = 1;
@@ -198,8 +199,8 @@ impl<I> std::ops::Deref for Board<I> {
 }
 
 impl<I> Board<I> {
-    pub fn copies(&self) -> usize {
-        self.plan.copies
+    pub fn copies(&self, job: Job) -> usize {
+        self.plan.copies[usize::from(job == Job::Index)]
     }
 
     pub fn same_for_keeping(&self, other: &Self) -> bool
@@ -265,7 +266,7 @@ pub fn job_order<'a, I: AsRef<[u8]> + PartialEq>(
 ) -> Vec<&'a Offer<I>> {
     let mut ranked = ranked_offers(board, job, key);
     match job {
-        Job::Archive | Job::Index => ranked.truncate(board.plan.copies),
+        Job::Archive | Job::Index => ranked.truncate(holders(board.copies(job), key)),
         Job::Dispatch => ranked.truncate(DISPATCHERS),
         Job::Fetch => {}
     }
@@ -277,8 +278,9 @@ pub fn root_archivers<'a, I: AsRef<[u8]> + PartialEq>(
     site: &[u8],
 ) -> [TryNow<'a, I>; 2] {
     let mut current = ranked_offers(board, Job::Archive, site);
-    current.truncate(2 * board.plan.copies);
-    let displaced = current.split_off(current.len().min(board.plan.copies));
+    let copies = holders(board.copies(Job::Archive), site);
+    current.truncate(2 * copies);
+    let displaced = current.split_off(current.len().min(copies));
     [current, displaced].map(|group| try_now(group, Purpose::Read))
 }
 
@@ -457,7 +459,7 @@ pub fn answering_indexer<'a>(
 ) -> Option<&'a str> {
     ranked_indexers(indexers, key)
         .into_iter()
-        .take(copies)
+        .take(holders(copies, key))
         .filter(|p| p.taking_part)
         .min_by_key(|p| p.not_ready)
         .map(|p| p.id.as_str())
@@ -675,7 +677,7 @@ mod tests {
             if !old.contains(&new[2]) {
                 third.insert(new[2].id);
             }
-            let answer = answering_indexer(&staying, 3, key).unwrap();
+            let answer = answering_indexer(&staying, 3 * 256, key).unwrap();
             assert_eq!(answer, new[0].id);
             assert!(old.iter().any(|p| p.id == answer));
         }
@@ -695,14 +697,14 @@ mod tests {
             not_ready: p.id != order[3],
         });
         for id in &order[..3] {
-            assert_eq!(answering_indexer(&indexers, 3, key), Some(*id));
+            assert_eq!(answering_indexer(&indexers, 3 * 256, key), Some(*id));
             indexers
                 .iter_mut()
                 .find(|p| p.id == *id)
                 .unwrap()
                 .taking_part = false;
         }
-        assert_eq!(answering_indexer(&indexers, 3, key), None);
+        assert_eq!(answering_indexer(&indexers, 3 * 256, key), None);
     }
 
     #[test]

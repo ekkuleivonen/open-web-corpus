@@ -72,11 +72,13 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Total step** — A peer’s estimate of the size of one copy of everything in the network, archive and tables together. It goes up and down in steps of 10% and is part of the **peer report**. The estimate says nothing about one peer.
 
-**Table speed** — How much table data the ranking expects a peer to serve well, worked out from what the peer offers. It is 128 GiB for each core, counting at most four, or 64 GiB for each GiB of memory, or four fifths of the storage, whichever is least.
+**Table speed** — How fast the ranking expects a peer to read tables, worked out from what the peer offers and written as an amount of data. Among peers with the same reliability step, the faster ones get more tables, up to 90% of their storage, and the rest goes to the others. It is not a limit. It is 128 GiB for each core, counting at most four, or 64 GiB for each GiB of memory, or four fifths of the storage, whichever is least.
 
 **Disk level** — Whether the disk under a peer’s data folder is **fast** or **slow** at small reads. The peer measures it and puts it in its **peer report**. The ranking gives a **slow disk** fewer tables. A disk that hasn’t been measured counts as fast.
 
-**Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps**, **connections**, **disk levels** and **total steps**. It gives each peer a **share**, which is at most one full copy. The plan is the same on every peer with the same board and names no segment.
+**Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps**, **connections**, **disk levels** and **total steps**. It gives each peer a **share**, which is at most one full copy, and sets the **number of copies**. The plan is the same on every peer with the same board and names no segment.
+
+**Number of copies** — How many archivers and how many indexers each segment has. The **plan** works out one number for the archive and one for the tables, from 3 to 6. It is 3 when there are reliable peers with room, and higher when the peers are on less often and have room for more. With 3.5 copies, half of the segments have three holders and half have four. A network with fewer peers has one copy on each. Dispatch always has up to three holders.
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
