@@ -1673,6 +1673,9 @@ impl Replication {
         }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if accepted && !index && !current.contains(&writer) {
+            keep.repair(self, &site).await;
+        }
         Ok(())
     }
 

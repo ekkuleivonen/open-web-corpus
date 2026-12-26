@@ -421,7 +421,6 @@ async fn recover_from_holder(running: bool) -> Result<()> {
     drop(conn);
     a.router.shutdown().await?;
     drop((a, source));
-    assert!(late.with_store(|s| s.sealed_chunks(site))?.is_empty());
     tokio::select! { _=b.service.run()=>unreachable!(), _=c.service.run()=>unreachable!(), result=caught_up(late.clone())=>result }
 }
 

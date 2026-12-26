@@ -623,6 +623,31 @@ async fn a_writer_whose_open_chunk_was_sealed_as_it_is_seals_it_too() -> Result<
 }
 
 #[tokio::test]
+async fn an_archiver_passes_a_chunk_from_an_indexer_on_to_those_above_it() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        for other in &peers {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+        peer.service.keep.refresh(board.clone());
+    }
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    append(&stores[8], 1)?;
+    stores[3].with_store(|s| s.select_storage(SITE, false))?;
+    copy_open(&stores[8], &stores[3])?;
+    stores[3].with_store(|s| s.seal_open(SITE))?;
+    let indexer = &peers[3].service;
+    let last = peers[2].id();
+    indexer.keep.offer_sealed(indexer, last, SITE).await?;
+    for store in &stores[..3] {
+        wait_for(store, |s| s.sealed_chunks(SITE).unwrap().len() == 1).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_open_chunk_that_only_an_indexer_still_has_reaches_the_others() -> Result<()> {
     let network = Network::new(None).unwrap();
     let (peers, mut board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
