@@ -1,5 +1,4 @@
 mod index;
-mod replace;
 mod takeover;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -533,7 +532,11 @@ impl Store {
         finish_retirement(dir).map_err(|e| at_path(&dir.join("retiring"), e))?;
         index::finish(dir).map_err(|e| at_path(&dir.join("dropping-input"), e))?;
         takeover::finish(dir).map_err(|e| at_path(&dir.join("takeover"), e))?;
-        replace::finish(dir).map_err(|e| at_path(&dir.join("compacting"), e))?;
+        let unfinished = dir.join("compacting");
+        if unfinished.try_exists()? {
+            let error = corrupt("version 0.1.31 did not finish splitting a site here".into());
+            return Err(at_path(&unfinished, error));
+        }
         let mut broken_rows = BTreeMap::new();
         let segments = scan(dir, |segment, _, error| {
             broken_rows.insert(segment.clone(), Some(error.to_string()));
@@ -1692,6 +1695,10 @@ impl Store {
         }
         files.sort_by_key(|file| file.id);
         Ok(files)
+    }
+
+    pub fn sealed_chunk_bytes(&self, site: &str) -> io::Result<u64> {
+        Ok(self.sealed_chunks(site)?.iter().map(|f| f.end).sum())
     }
 
     pub fn archive_bytes(&self, site: &str) -> io::Result<u64> {

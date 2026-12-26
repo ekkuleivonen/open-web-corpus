@@ -342,29 +342,3 @@ fn hourly_captures_do_not_leave_a_file_per_table_per_hour() {
         owc_store::read_document_batches(&segment(), &view.archives[0], None, 64).unwrap();
     assert_eq!(documents.map(|b| b.unwrap().num_rows()).sum::<usize>(), 32);
 }
-
-#[test]
-fn missing_staying_capture_discards_uncommitted_replacement() -> std::io::Result<()> {
-    let dir = test_peer::folder()?;
-    let mut store = Store::open(dir.path())?;
-    let site = "example.com";
-    let url = "https://example.com/";
-    store.record_response(&segment(), CaptureRecord::new(url, 1, "crawl"), None, None)?;
-    store.seal_site(site)?;
-    let incoming = [(
-        store.sealed_chunks(site)?[0],
-        store.sealed_files(site)?.remove(0),
-    )];
-    store.record_response(&segment(), CaptureRecord::new(url, 2, "crawl"), None, None)?;
-    store.seal_site(site)?;
-    let original = store.sealed_chunks(site)?;
-    let error = store
-        .replace_segment(site, &original, &incoming, false)
-        .unwrap_err();
-    assert!(error.to_string().contains("missing capture"), "{error}");
-    assert!(!dir.path().join("compacting.tmp").exists());
-    assert!(!dir.path().join("compacting").exists());
-    assert_eq!(store.sealed_chunks(site)?, original);
-    assert_eq!(store.verify()?, 2);
-    Ok(())
-}
