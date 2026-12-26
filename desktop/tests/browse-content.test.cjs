@@ -318,6 +318,60 @@ test("a page opens at its own title, not at the site's name or an article deep i
   assert.equal(opens('<h1 id="empty"> </h1><p>Text</p>'), null);
 });
 
+test("each layout rule applies only where the page's own markup is clear", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const read = (html) => {
+    const page = window.document.createElement("div");
+    page.append(...readPage(html, "https://acme.example/", window).nodes);
+    return page;
+  };
+  const marked = (html, name) => [...read(html).querySelectorAll(`[data-owc-${name}]`)].map((element) => element.id);
+
+  const steps = '<li><a href="/">Home</a></li><li><a href="/b">Books</a></li><li>Dune</li>';
+  assert.deepEqual(marked(`<ul id="a" class="breadcrumb">${steps}</ul><nav aria-label="Breadcrumbs"><ol id="b">${steps}</ol></nav><ul id="c">${steps}</ul>`, "crumbs"), ["a", "b"]);
+
+  const details = '<div id="details"><h1>Dune</h1><p>£9, in stock</p></div>';
+  const beside = (picture, rest = details) => `<main><div id="pair">${picture}${rest}</div></main>`;
+  assert.deepEqual(marked(beside('<div id="cover"><img alt="Dune"></div>'), "side"), ["cover", "details"]);
+  for (const plain of [
+    beside('<div><img alt="Logo" width="40" height="40"></div>'),
+    beside('<div><img alt=""></div>'),
+    beside(`<div><img alt="Map"><p>${"A long story. ".repeat(20)}</p></div>`),
+    beside('<nav><img alt="Acme"></nav>'),
+    beside('<div><img alt="Dune"></div>', "<h1>Dune</h1>"),
+  ]) assert.deepEqual(marked(plain, "pair"), [], plain);
+
+  const list = (items) => `<ul id="list">${items.map((item) => `<li>${item}</li>`).join("")}</ul>`;
+  const book = (name, image = `<img alt="${name} cover">`) => `<a href="/${name}">${image}${name}</a><p>£9</p>`;
+  assert.deepEqual(marked(list([book("Dune"), book("Emma"), book("Ulysses")]), "cards"), ["list"]);
+  for (const plain of [
+    list([book("Dune"), book("Emma")]),
+    list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img alt="">'))),
+    list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img alt="Avatar" width="32" height="32">'))),
+    list([book("Dune"), book("Emma"), book("Ulysses"), book("Notes") + "word ".repeat(100)]),
+    `<nav>${list([book("Dune"), book("Emma"), book("Ulysses")])}</nav>`,
+  ]) assert.deepEqual(marked(plain, "cards"), [], plain);
+
+  const drawn = (html) => [...read(html).querySelectorAll("[data-owc-stars]")].map((stars) => [stars.dataset.owcStars, stars.textContent, stars.title]);
+  assert.deepEqual(drawn('<p class="star-rating Three"><i></i></p><span aria-label="4.7 out of 5"></span>'), [
+    ["★★★☆☆", "", "Drawn by OWC from the page’s “star-rating Three”"],
+    ["★★★★★", "", "Drawn by OWC from the page’s “4.7 out of 5”"],
+  ]);
+  assert.deepEqual(drawn('<p class="star-rating"><i></i></p><p class="column three"></p><p class="rating four">Four</p><i aria-label="yachts out of 50"></i>'), []);
+
+  const links = Array.from({ length: 6 }, (_, i) => `<li><a href="/${i}">Language ${i}</a></li>`).join("");
+  const opener = (menu) => `<button aria-expanded="false" aria-controls="menu">Open</button><div id="menu">${menu}</div>`;
+  assert.deepEqual(marked(opener(`<ul>${links}</ul>`), "menu"), ["menu"]);
+  assert.deepEqual(marked(`<input type="checkbox" aria-haspopup="true"><label>Tools</label><div id="tools"><ul>${links}</ul></div>`, "menu"), ["tools"]);
+  assert.deepEqual(marked(opener(`<p>${"An answer to a question. ".repeat(20)}</p><ul>${links}</ul>`), "menu"), []);
+  assert.deepEqual(marked(`<ul>${links}</ul>`, "menu"), []);
+
+  const captions = [...read('<figure><img alt="A crater in Kyiv"><figcaption>A crater in Kyiv</figcaption></figure><img alt="A map">').querySelectorAll("img")];
+  assert.deepEqual(captions.map((image) => [image.textContent, image.firstChild.title]), [["", "A crater in Kyiv"], ["A map", "A map"]]);
+  window.close();
+});
+
 test("the reader shows the whole page with nothing that can run, send or load", () => {
   const { readPage } = loader({})("@/features/browse/html-reader");
   const { window } = new JSDOM("");
