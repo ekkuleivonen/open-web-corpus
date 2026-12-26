@@ -18,7 +18,7 @@ If the installer says it added the folder to your `PATH`, open a new terminal or
 owc --version
 ```
 
-The [desktop app](../README.md#try-it) has its own installer, which doesn’t add `owc` to your `PATH`. To build from source instead, [install Rust](../CONTRIBUTING.md#choose-checks) and run `cargo build -p owc`.
+The [desktop app](../README.md#try-it) has its own installer, which doesn’t add `owc` to your `PATH`. To build from source instead, [install Rust](../CONTRIBUTING.md#choose-checks), run `cargo build -p owc` and add `target/debug` to your `PATH`.
 
 ## Create a network and start its peer
 

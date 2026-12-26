@@ -172,7 +172,7 @@ jobs:
               echo "The desktop archive does not carry owc-desktop" >&2
               exit 1
             fi
-            if ldd "desktop-contents/owc-desktop" | grep -Fq "=> not found"; then
+            if ldd "desktop-contents/owc-desktop" 2>&1 | grep -Fq "not found"; then
               ldd "desktop-contents/owc-desktop" >&2
               exit 1
             fi
@@ -180,7 +180,7 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           for program in desktop-contents/owc desktop-contents/owc-desktop; do
-            needs="$(objdump -T "$program" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
+            needs="$(objdump -p "$program" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)"
             echo "$program needs ${needs:-an unknown glibc}"
             if [ -z "$needs" ] || [ "$(printf '%s\n' "$needs" GLIBC_2.35 | sort -V | tail -n 1)" != GLIBC_2.35 ]; then
               echo "$program must run on glibc 2.35" >&2
