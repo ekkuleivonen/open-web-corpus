@@ -139,12 +139,26 @@ impl Replication {
 
     pub(in crate::replication) fn has_for_others(&self, sites: Vec<String>) -> Reply {
         let all = sites.is_empty();
+        let roots: BTreeSet<_> = sites
+            .iter()
+            .map(|site| owc_ranking::root_site(site).to_owned())
+            .collect();
         if all && matches!(self.can_answer(Vec::new()), Reply::Busy) {
             return Reply::Busy;
         }
-        self.for_others(sites).map_or(Reply::Busy, |has| {
-            Reply::Displaced(if all { self.moving() } else { !has.is_empty() }, has)
-        })
+        let has_site = self.displaced(|displaced, s| {
+            let mut kept = displaced.tables.keys().chain(&displaced.archives);
+            kept.any(|site| {
+                roots.contains(owc_ranking::root_site(site)) && displaced.count(s, site).is_some()
+            })
+        });
+        let moving = if all {
+            self.moving()
+        } else {
+            has_site.unwrap_or(true)
+        };
+        self.for_others(sites)
+            .map_or(Reply::Busy, |has| Reply::Displaced(moving, has))
     }
 
     pub(in crate::replication) async fn indexed_chunks(

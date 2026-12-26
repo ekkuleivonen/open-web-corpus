@@ -676,7 +676,7 @@ An empty newcomer takes no part while another peer reports tables. Once it has t
 A peer is moving data when it isn’t ready for Index, or still has segments for others. Both are on the board. A peer that is asked also says so in its reply, and again with its rows, so a change in the middle of a question isn’t missed. The answer then carries one warning: **Some computers are still moving data, so some pages may be missing.**
 
 - **A question about everything** warns if any peer asked says so.
-- **A named site** warns only if a holder of its segments is moving data, or a peer says that it still has that site for others. In a large network something is always moving somewhere, and that shouldn’t put a warning on every answer.
+- **A named site** warns only if a holder of its segments is moving data, or a peer says that it still has any segment of that site for others. In a large network something is always moving somewhere, and that shouldn’t put a warning on every answer.
 - **A peer that gives no answer says nothing.** For a question about everything the count of replies shows it. For a named site a silent peer that still has the only copy of a page isn’t noticed.
 
 The rows come from wherever the tables are:

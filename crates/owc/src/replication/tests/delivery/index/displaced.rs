@@ -776,6 +776,12 @@ async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> 
         "let go too early"
     );
     change.settle()?;
+    let board = || change.nodes[0].peer.service.keep.board();
+    until(|| !board().moving(&moved[0])).await?;
+    let n = (1..).find(|n| half(n) == 1).unwrap();
+    let address = format!("SELECT count(*) FROM captures WHERE url='https://{site}/{n}'");
+    let run = start(&change.nodes[0].peer, &address).await?;
+    assert!(run.status.moving_warning().is_some(), "{}", run.status);
     until(|| (3..6).all(|n| change.held(n, &change.sites) == 0)).await?;
     assert!(built.elapsed() >= Duration::from_secs(12));
     let (count, status) = ask().await?;
