@@ -63,6 +63,10 @@ fn sealed_inputs(s: &Store, site: &str) -> Option<Vec<Hash>> {
         .then(|| files.into_iter().map(|file| chunk(file).hash).collect())
 }
 
+fn count_of_tables(s: &Store, site: &str) -> u32 {
+    s.known_count(site).unwrap_or(1)
+}
+
 impl Replication {
     fn displaced<T>(&self, read: impl FnOnce(&mut Displaced, &mut Store) -> T) -> Result<T> {
         let writer = self.archive_writer()?;
@@ -192,22 +196,29 @@ impl Replication {
     pub(in crate::replication) async fn hand_over(&self) -> Result<()> {
         let tables: Vec<_> = self.displaced(|displaced, _| {
             let tables = displaced.tables.iter();
-            tables.map(|(site, t)| (site.clone(), t.dropped)).collect()
+            let read = |(site, t): (&String, &Tables)| {
+                let waited = t.unsettled.elapsed() >= AFTER_SPLIT;
+                (site.clone(), t.dropped, waited)
+            };
+            tables.map(read).collect()
         })?;
         let writer = self.archive_writer()?;
-        let read = move |(site, dropped): (String, bool)| {
-            let hashes = if dropped {
-                Vec::new()
-            } else {
-                writer.with_store(|s| sealed_inputs(s, &site))?
-            };
-            Some((site, hashes))
+        let read = move |(site, dropped, waited): (String, bool, bool)| {
+            writer.with_store(|s| {
+                let hashes = if dropped {
+                    Vec::new()
+                } else {
+                    sealed_inputs(s, &site)?
+                };
+                let count = waited.then(|| count_of_tables(s, &site));
+                Some((site, hashes, count))
+            })
         };
         let sites =
             blocking(move || tables.into_iter().filter_map(read).collect::<Vec<_>>()).await?;
         let view = self.keep.board();
         let mut asks = BTreeMap::<_, Vec<_>>::new();
-        for (site, hashes) in &sites {
+        for (site, hashes, _) in &sites {
             for id in view.try_now(Job::Index, site, Purpose::Handover).0 {
                 let asked = (site.clone(), hashes.clone());
                 asks.entry(id).or_default().push(asked);
@@ -221,7 +232,7 @@ impl Replication {
             .buffer_unordered(super::super::routes::CONTACTS)
             .collect()
             .await;
-        for (site, hashes) in sites {
+        for (site, hashes, count) in sites {
             let (ask, silent) = view.try_now(Job::Index, &site, Purpose::Handover);
             let spare = !ask.is_empty()
                 && ask.iter().all(|id| {
@@ -229,6 +240,13 @@ impl Replication {
                     held.is_some_and(|held| hashes.iter().all(|hash| held.contains(hash)))
                 });
             let settled = silent.is_empty() && !view.moving(&site);
+            let split = match count {
+                Some(old) if settled && !spare => {
+                    let count = self.saved_segment_count(owc_ranking::root_site(&site));
+                    count.await.is_ok_and(|count| count > Some(old))
+                }
+                _ => false,
+            };
             self.displaced(|displaced, s| {
                 let unchanged = self.keep.indexers(&site) == view.indexes(&site);
                 let Some(tables) = displaced.tables.get_mut(&site).filter(|_| unchanged) else {
@@ -241,7 +259,7 @@ impl Replication {
                 let confirmed = spare
                     && silent.is_empty()
                     && (tables.dropped || sealed_inputs(s, &site) == Some(hashes));
-                if !confirmed && tables.unsettled.elapsed() < AFTER_SPLIT {
+                if !confirmed && !split {
                     return Ok(());
                 }
                 displaced.tables.remove(&site);

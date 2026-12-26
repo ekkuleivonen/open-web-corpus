@@ -252,6 +252,41 @@ impl Change {
         assert!(!self.nodes[n].peer.service.admits(bytes));
     }
 
+    fn limit(&self, n: usize) -> Result<()> {
+        let peer = &self.nodes[n].peer;
+        Limits {
+            disk_bytes: Some(peer.service.used() + 1),
+            ..Default::default()
+        }
+        .save(peer.dir.path())?;
+        Ok(())
+    }
+
+    async fn miss_a_chunk(&self, site: &str) -> Result<()> {
+        let one = [site.to_owned()];
+        let (old, new) = (&self.nodes[3], &self.nodes[8]);
+        let others: Vec<_> = self.sites.iter().filter(|s| *s != site).cloned().collect();
+        self.build(6..8, &self.sites);
+        self.build(8..9, &others);
+        until(|| self.held(3, &self.sites) == 1 && self.held(8, &others) == others.len()).await?;
+        new.peer.service.measure_index().await?;
+        self.limit(8)?;
+        let capture = prepare_capture(&old.store, &format!("https://{site}/9"), 9);
+        old.store.with_store(|s| {
+            s.select_storage(site, true)?;
+            s.archive_group(&[capture])?;
+            s.seal_site(site)
+        })?;
+        self.build(8..9, &one);
+        until(|| self.held(8, &one) == 1).await?;
+        self.settle()
+    }
+
+    fn chunks(&self, n: usize, site: &str) -> usize {
+        let store = &self.nodes[n].store;
+        store.with_store(|s| s.known_inputs(site).unwrap().len())
+    }
+
     fn build(&self, nodes: std::ops::Range<usize>, sites: &[String]) {
         for n in nodes {
             let sites = sites.iter().map(|site| (n, site.clone()));
@@ -469,11 +504,7 @@ async fn a_full_peer_drops_one_spare_segment_first_and_warns_after_a_restart() -
     let file = full.peer.dir.path().join("displaced.json");
     let _ = std::fs::remove_file(&file);
     std::fs::create_dir(&file)?;
-    Limits {
-        disk_bytes: Some(service.used() + 1),
-        ..Default::default()
-    }
-    .save(full.peer.dir.path())?;
+    change.limit(3)?;
     change.refuse(3, 2);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(
@@ -526,6 +557,18 @@ async fn a_full_peer_drops_one_spare_segment_first_and_warns_after_a_restart() -
     change.build(6..9, &change.sites);
     until(|| !change.nodes[3].peer.service.has_displaced()).await?;
     change.ask().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_never_replaces_a_confirmation_when_nothing_was_split() -> Result<()> {
+    let change = Change::prepare().await?;
+    change.apply().await?;
+    let one = std::slice::from_ref(&change.sites[0]);
+    change.miss_a_chunk(&one[0]).await?;
+    tokio::time::sleep(Duration::from_secs(16)).await;
+    assert_eq!(change.chunks(8, &one[0]), 1);
+    assert_eq!(change.held(3, one), 1);
     Ok(())
 }
 
