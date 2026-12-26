@@ -11,8 +11,8 @@ test("the panel sits below the highlight, above it when there is no room, and al
   const window = { width: 1000, height: 700 };
   assert.deepEqual(placePanel({ top: 100, bottom: 120, left: 400 }, panel, window), { top: 128, left: 400 });
   assert.deepEqual(placePanel({ top: 600, bottom: 620, left: 900 }, panel, window), { top: 392, left: 692 });
-  assert.deepEqual(placePanel({ top: 50, bottom: 680, left: -20 }, panel, window), { top: 492, left: 8 });
-  assert.deepEqual(placePanel(null, panel, window), { top: 492, left: 692 });
+  assert.deepEqual(placePanel({ top: 50, bottom: 680, left: -20 }, panel, window), { top: 468, left: 8 });
+  assert.deepEqual(placePanel(null, panel, window), { top: 468, left: 692 });
   assert.deepEqual(placePanel(null, panel, { width: 200, height: 100 }), { top: 8, left: 8 });
 });
 

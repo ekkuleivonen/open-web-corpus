@@ -46,7 +46,9 @@ function RecordPreview({
   const before = useRows(scope, `SELECT count(*) AS total FROM views.${proposal.name}`, existing !== undefined);
   const [found, pages] = (total.data?.rows[0] ?? []).map(Number);
   const had = before.data ? Number(before.data.rows[0]?.[0]) : null;
-  const lost = existing?.columns.map((column) => column.name).filter((name) => !columns.includes(name)) ?? [];
+  const oldColumns = existing?.columns.map((column) => column.name) ?? [];
+  const lost = oldColumns.filter((name) => !columns.includes(name));
+  const added = columns.filter((name) => !oldColumns.includes(name));
   const coverage = formatSqlCoverage([rows.data, total.data]);
 
   return (
@@ -80,7 +82,7 @@ function RecordPreview({
               {rows.data.rows.map((row, index) => (
                 <tr key={index}>
                   {row.map((value, column) => (
-                    <td key={column} title={cellText(value)} className="max-w-40 truncate border-b px-2 py-1 select-text">
+                    <td key={column} title={cellText(value)} className="max-w-32 truncate border-b px-2 py-1 select-text">
                       {cellText(value)}
                     </td>
                   ))}
@@ -100,8 +102,9 @@ function RecordPreview({
       {coverage?.uncertain && <p className="text-warning-foreground">{coverage.text}</p>}
       {existing && (
         <p className={rows.isSuccess && lost.length > 0 ? "text-warning-foreground" : "text-muted-foreground"}>
-          Replaces views.{proposal.name} on all your computers.
-          {rows.isSuccess && lost.length > 0 && ` It loses ${lost.join(", ")}.`}
+          Updates views.{proposal.name} on all your computers.
+          {added.length > 0 && ` Adds ${added.join(", ")}.`}
+          {rows.isSuccess && lost.length > 0 && ` Loses ${lost.join(", ")}.`}
         </p>
       )}
       {proposal.error && (

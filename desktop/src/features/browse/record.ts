@@ -5,6 +5,7 @@ import type { ViewInfo } from "@/lib/control";
 export const PREVIEW_ROWS = 5;
 const MAX_VIEW_SQL_BYTES = 4 * 1024;
 const MARGIN = 8;
+const STATUS_BAR = 24;
 
 export type Anchor = { top: number; bottom: number; left: number };
 export type Pick = { selections: Selection[]; anchor: Anchor };
@@ -22,7 +23,7 @@ export function placePanel(
   panel: { width: number; height: number },
   viewport: { width: number; height: number },
 ): { top: number; left: number } {
-  const lastTop = Math.max(MARGIN, viewport.height - panel.height - MARGIN);
+  const lastTop = Math.max(MARGIN, viewport.height - panel.height - STATUS_BAR - MARGIN);
   const lastLeft = Math.max(MARGIN, viewport.width - panel.width - MARGIN);
   if (!anchor) return { top: lastTop, left: lastLeft };
   const below = anchor.bottom + MARGIN;

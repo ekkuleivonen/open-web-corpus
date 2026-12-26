@@ -50,14 +50,16 @@ export function AddToView({
         onSubmit={find}
       />
       <div className="flex items-center justify-between gap-2">
-        <Select aria-label="View" value={name} onChange={(event) => setName(event.target.value)}>
-          <option value="">New view</option>
-          {choices.map(({ view, blocked }) => (
-            <option key={view.name} value={view.name} disabled={blocked !== null}>
-              {blocked ? `${view.name} (${blocked})` : view.name}
-            </option>
-          ))}
-        </Select>
+        <div className="min-w-0 flex-1">
+          <Select aria-label="View" value={name} onChange={(event) => setName(event.target.value)}>
+            <option value="">New view</option>
+            {choices.map(({ view, blocked }) => (
+              <option key={view.name} value={view.name} disabled={blocked !== null}>
+                {blocked ? `${view.name} (${blocked})` : view.name}
+              </option>
+            ))}
+          </Select>
+        </div>
         <Button
           type="button"
           size="sm"

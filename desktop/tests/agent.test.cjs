@@ -2247,7 +2247,8 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.ok(eyeBtn !== null);
   assert.equal(eyeBtn.getAttribute("aria-pressed"), "true");
   assert.match(eyeBtn.title, /ready to query or indexing stalls for 30 seconds/);
-  assert.match(island.textContent, /12 collected · 10 ready to query/);
+  assert.match(island.textContent, /12 collected, 10 ready/);
+  assert.doesNotMatch(island.textContent, /Collecting|to query/);
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
 
   currentStatus = makeCrawlStatus({ state: "finished", captures: 20, ready_captures: 18 });
