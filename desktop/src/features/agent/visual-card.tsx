@@ -230,7 +230,7 @@ export function VisualCard({
             aria-label="Refresh visualisation"
             title="Refresh"
           >
-            <RefreshCw className={query.isFetching ? "animate-spin" : undefined} />
+            {query.isFetching ? <LoadingTiles /> : <RefreshCw />}
           </Button>
           <Button
             type="button"

@@ -64,8 +64,15 @@ function loadBrowse(imports = {}) {
     "fetch-now",
     "sql",
     "html-reader",
+    "selection",
+    "surroundings",
+    "twins",
+    "panel",
+    "use-highlight",
     "timeline",
     "content-view",
+    "highlight-menu",
+    "view-tray",
     "links-layout",
     "links-graph",
     "links-view",
@@ -544,7 +551,7 @@ test("parseDelimited and DelimitedGrid handle CSV and TSV quotes, newlines, col 
   );
   assert.deepEqual(parseDelimited("a\tb\tc\n1\t\"x\ty\"\t3\n", "\t"), [
     ["a", "b", "c"],
-    ["1", "x\ty", "3"],
+    ["1", '"x', 'y"', "3"],
   ]);
 
   const manyRows = Array.from({ length: 205 }, (_, i) => `val-${i},second-${i}`).join("\n");

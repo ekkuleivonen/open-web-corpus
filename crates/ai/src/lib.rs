@@ -14,8 +14,8 @@ mod stdio;
 
 pub use agent_client_protocol::v1::schema::{StopReason, ToolCallStatus};
 pub use context::{
-    BrowseRowContext, ContextItem, CrawlWakeupOutcome, MAX_CONTEXT_ENVELOPE_BYTES, PromptTurn,
-    format_context_envelope,
+    BrowseRowContext, ContextItem, CrawlWakeupOutcome, MAX_CONTEXT_ENVELOPE_BYTES, MAX_SELECTIONS,
+    PromptTurn, SelectedElement, Selection, SimilarCapture, format_context_envelope,
 };
 pub use harness::{
     ANTIGRAVITY_HARNESS_ID, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, HarnessInfo, OVERRIDE_HARNESS_ID,

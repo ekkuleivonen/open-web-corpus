@@ -80,6 +80,7 @@ function createMockAgentBridge(initialHarnesses) {
     models: [],
     startSession: [],
     startSqlFix: [],
+    startViewProposal: [],
     sendSqlFix: [],
     prompt: [],
     choices: [],
@@ -112,6 +113,12 @@ function createMockAgentBridge(initialHarnesses) {
       sessionSeq += 1;
       const sessionId = `agent-${sessionSeq}`;
       calls.startSqlFix.push({ ...args, sessionId });
+      return sessionId;
+    },
+    startViewProposal: async (args) => {
+      sessionSeq += 1;
+      const sessionId = `agent-${sessionSeq}`;
+      calls.startViewProposal.push({ ...args, sessionId });
       return sessionId;
     },
     sendSqlFix: async (sessionId, request) => {
@@ -239,8 +246,15 @@ function loadAgentWorkspaceModules(imports = {}) {
     "fetch-now",
     "sql",
     "html-reader",
+    "selection",
+    "surroundings",
+    "twins",
+    "panel",
+    "use-highlight",
     "timeline",
     "content-view",
+    "highlight-menu",
+    "view-tray",
     "links-layout",
     "links-graph",
     "links-view",
@@ -802,7 +816,7 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
   assert.equal(mockAgent.calls.harnessRefresh.at(-1), false);
 });
 
-test("Browse PageView and Browse RowsView hand off context to Agent, and + Context attaches open tabs", async (t) => {
+function pricingPage() {
   const hit = {
     url: "https://acme.example/pricing",
     site: "acme.example",
@@ -919,6 +933,350 @@ test("Browse PageView and Browse RowsView hand off context to Agent, and + Conte
     },
   };
 
+  return { hit, controlImpl };
+}
+
+async function highlightPrices(t, answer, { parseError = null, views = [], saveView, similar } = {}) {
+  const { hit, controlImpl } = pricingPage();
+  const base = controlImpl.sql;
+  const saved = [];
+  const items = ["Free", "Team", "Pro"].map((name) => `<li class="plan"><h3>${name}</h3></li>`).join("");
+  controlImpl.listViews = async () => views;
+  controlImpl.saveView = async (_, request) => {
+    if (saveView) return saveView(request);
+    saved.push(request);
+    return { ...request, columns: [] };
+  };
+  controlImpl.sql = async (sql, ...rest) => {
+    const reply = { indexingUncertain: false, coverage: "1/1 indexers answered", elapsedMs: 1 };
+    if (sql.includes("WITH own AS")) {
+      await similar;
+      return { ...reply, columns: ["capture_id", "url"], rows: [["cap-9", "https://acme.example/old"]] };
+    }
+    if (sql.includes("AS found")) return { ...reply, ...(await answer(sql)) };
+    if (sql.includes("JOIN documents")) {
+      const text = `<ul>${items}</ul><p>A closing remark.</p>`;
+      return { ...reply, columns: ["text", "parse_error"], rows: [[text, parseError]] };
+    }
+    return base(sql, ...rest);
+  };
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+  window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 20, left: 30 });
+  global.CSS = { highlights: new Map() };
+  global.Highlight = class extends Set {
+    get ranges() {
+      return [...this];
+    }
+  };
+  t.after(() => {
+    delete global.CSS;
+    delete global.Highlight;
+  });
+  await act(async () => ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url));
+  await flush();
+  const highlight = (index = 1) =>
+    act(async () => {
+      document.getSelection().selectAllChildren(document.querySelectorAll(".owc-reader h3")[index]);
+      document.dispatchEvent(new window.Event("selectionchange"));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+  await highlight();
+  return { ui, hit, saved, highlight };
+}
+
+const tinted = (name) => [...(global.CSS.highlights.get(name)?.ranges ?? [])].map((range) => range.toString());
+const nameView = (ui, name) =>
+  act(async () => ui.setInputValue(document.querySelector('input[aria-label="View name"]'), name));
+
+const viewReply = async (ui, text, { checked = true } = {}) => {
+  const { sessionId, tabId } = ui.mockAgent.calls.startViewProposal.at(-1);
+  await act(async () => {
+    if (checked) {
+      const call = { id: "check", name: "mcp__owc__sql" };
+      ui.mockAgent.emit({ sessionId, tabId, event: { type: "toolCall", ...call, rawInput: { query: "SELECT 1" } } });
+      ui.mockAgent.emit({
+        sessionId,
+        tabId,
+        event: { type: "toolCallUpdate", ...call, status: "completed", outputText: JSON.stringify({ total_rows: 1, returned_rows: 1, rows: [[1]] }) },
+      });
+    }
+    ui.mockAgent.emit({ sessionId, tabId, event: { type: "textDelta", text } });
+    ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+};
+const viewTable = () => document.querySelector('table[aria-label="Everything like the highlight"]')?.textContent;
+const viewName = () => document.querySelector('input[aria-label="View name"]').value;
+
+test("the AI makes a view from the page itself, and only a click starts it", async (t) => {
+  const previews = [];
+  const { ui, hit, saved, highlight } = await highlightPrices(t, (sql) => {
+    previews.push(sql);
+    if (sql.includes("count(*) AS total")) return { columns: ["total", "pages", "here"], rows: [[557, 52, 3]] };
+    const rows = sql.includes("url <>") ? [["Basic", "https://acme.example/old"]] : [["Free", hit.url], ["Team", hit.url]];
+    return { columns: ["title", "url"], rows };
+  });
+  const { calls } = ui.mockAgent;
+  assert.equal(calls.startViewProposal.length, 0);
+  await ui.click("Make into a view");
+  assert.match(ui.text(), /Reading what you highlighted/);
+  assert.equal(viewTable(), undefined);
+  assert.ok(ui.findButton("Save view").disabled);
+  assert.deepEqual(previews, []);
+  assert.equal(calls.prompt.length, 1);
+  assert.doesNotMatch(calls.prompt[0].prompt, /Team/);
+  assert.equal(calls.prompt[0].contexts.length, 1);
+  const [context] = calls.prompt[0].contexts;
+  assert.equal(context.captureId, "cap-1");
+  assert.equal(context.selections[0].selectedText, "Team");
+  assert.match(context.excerpt, /<li class="plan"><h3>Free.*Team.*Pro/);
+  assert.deepEqual(context.similar, [{ captureId: "cap-9", url: "https://acme.example/old" }]);
+  assert.doesNotMatch(JSON.stringify(context), /SELECT/);
+
+  await viewReply(ui, "One row for each plan.\n\n```sql\n-- plans\nSELECT BETTER;\n```");
+  assert.match(ui.text(), /557 rows.*3 on this page · 554 on 51 other pages/);
+  assert.match(viewTable(), /titlesaved pageTeam.*Free.*Basic/);
+  assert.ok(!ui.findButton("Improve with AI"));
+  assert.equal(viewName(), "plans");
+  await nameView(ui, "Price plans");
+  await ui.click("Save view");
+  assert.deepEqual(
+    [saved[0].name, saved[0].sql, saved[0].description, saved[0].create_only],
+    ["price_plans", "SELECT BETTER", "One row for each plan.", true],
+  );
+  const button = document.querySelector('input[aria-label="View name"] + button');
+  assert.equal(button.textContent.trim(), "Saved");
+  assert.equal(viewName(), "price_plans");
+  assert.ok(document.querySelector('input[aria-label="View name"]').readOnly);
+  await act(async () => button.click());
+  assert.equal(ui.getResearch().active.view, "browse");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1300)));
+  assert.equal(button.textContent.trim(), "Open in SQL");
+  assert.ok(document.contains(button));
+  assert.equal(saved.length, 1);
+  await act(async () => button.click());
+  assert.match(ui.getResearch().active.sql.sql, /views\.price_plans/);
+  await ui.click("Browse");
+  assert.equal(calls.closeSession.length, 1);
+  await ui.click("Continue in chat");
+  assert.deepEqual(ui.getResearch().active.agent.contexts.map((chip) => chip.label).slice(1), ["views.price_plans"]);
+  await ui.click("Browse");
+
+  await highlight(0);
+  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.ok(!ui.findButton("Make into a view"));
+  assert.deepEqual(tinted("owc-kept"), ["Team"]);
+  const tray = document.querySelector('section[aria-label="New view"]');
+  const reader = document.querySelector(".owc-reader");
+  await ui.click("Rows");
+  assert.ok(tray.hidden && reader.closest("[hidden]"));
+  await ui.click("Content");
+  assert.ok(document.contains(tray) && document.contains(reader) && !tray.hidden);
+  await ui.click("Close view");
+  assert.ok(!document.contains(tray));
+  assert.deepEqual(tinted("owc-kept"), []);
+});
+
+test("without an answer from the AI, what OWC worked out is shown and can be saved", async (t) => {
+  const { ui, saved } = await highlightPrices(t, (sql) =>
+    sql.includes("count(*) AS total")
+      ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
+      : { columns: ["title", "url"], rows: [["Team", "x"]] },
+  );
+  await ui.click("Make into a view");
+  assert.ok(!ui.findButton("Continue in chat"));
+  await ui.click("Cancel");
+  assert.equal(ui.mockAgent.calls.closeSession.length, 1);
+  assert.match(ui.text(), /4 rows/);
+  await nameView(ui, "plans");
+  await ui.click("Continue in chat");
+  const { agent, view } = ui.getResearch().active;
+  assert.equal(view, "agent");
+  assert.equal(agent.draft, "Change this view: ");
+  assert.equal(agent.contexts[0].selections[0].selectedText, "Team");
+  assert.equal(agent.contexts[1].label, "plans");
+  assert.match(agent.contexts[1].sql, /li\.plan h3/);
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  await ui.click("Browse");
+  assert.match(ui.text(), /4 rows/);
+  await ui.click("Improve with AI");
+  await nameView(ui, "mine");
+  await viewReply(ui, "The pages differ too much.");
+  assert.match(ui.text(), /differ too much.*4 rows|4 rows.*differ too much/);
+  assert.equal(viewName(), "mine");
+  await ui.click("Save view");
+  assert.match(saved[0].sql, /li\.plan h3/);
+  assert.ok(!ui.findButton("Improve with AI"));
+});
+
+test("a view that misses its own page, or is still loading, cannot be saved", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { ui } = await highlightPrices(t, async (sql) => {
+    if (sql.includes("BETTER")) await held;
+    return sql.includes("count(*) AS total")
+      ? { columns: ["total", "pages", "here"], rows: [sql.includes("BETTER") ? [9, 3, 3] : [4, 1, 0]] }
+      : { columns: ["title", "url"], rows: [["Team", "x"]] };
+  });
+  await ui.click("Make into a view");
+  await ui.click("Cancel");
+  await nameView(ui, "plans");
+  assert.match(ui.text(), /No view yet/);
+  assert.ok(ui.findButton("Save view").disabled);
+  await ui.click("Find with AI");
+  await viewReply(ui, "Plans.\n\n```sql\nSELECT BETTER\n```");
+  assert.ok(ui.findButton("Save view").disabled);
+  release();
+  await flush();
+  assert.match(ui.text(), /9 rows/);
+  assert.equal(ui.findButton("Save view").disabled, false);
+  await ui.click("Close view");
+  assert.equal(ui.mockAgent.calls.closeSession.length, 2);
+});
+
+const planRows = (sql) =>
+  sql.includes("count(*) AS total")
+    ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
+    : { columns: ["title", "url"], rows: sql.includes("url <>") ? [] : [["Team", "x"]] };
+
+test("a view the AI got wrong leaves what OWC found, says why and can be tried again", async (t) => {
+  const { ui } = await highlightPrices(t, (sql) => {
+    if (sql.includes("BROKEN")) throw "no such column: prices";
+    if (sql.includes("ELSEWHERE") && sql.includes("count(*) AS total")) return { columns: ["total", "pages", "here"], rows: [[9, 3, 0]] };
+    return planRows(sql);
+  });
+  await ui.click("Make into a view");
+  await viewReply(ui, "Plans.\n\n```sql\n-- plans\nSELECT BROKEN\n```");
+  assert.match(ui.text(), /did not run\. no such column: prices/);
+  assert.match(viewTable(), /Team/);
+  assert.equal(viewName(), "");
+  await ui.click("Improve with AI");
+  await viewReply(ui, "Plans.\n\n```sql\nSELECT ELSEWHERE\n```");
+  assert.match(ui.text(), /has no rows for this page/);
+  assert.match(viewTable(), /Team/);
+  assert.ok(ui.findButton("Improve with AI"));
+});
+
+test("a view the AI did not check says so, takes an unused name, and a failed save says why", async (t) => {
+  const { ui } = await highlightPrices(t, planRows, {
+    views: [{ name: "plans", sql: "SELECT 1", description: "", columns: [] }],
+    saveView: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      throw "views.plans_2 already exists";
+    },
+  });
+  await ui.click("Make into a view");
+  await viewReply(ui, "Plans.\n\n```sql\n-- plans\nSELECT BETTER\n```", { checked: false });
+  assert.match(ui.text(), /did not check other saved pages/);
+  assert.equal(viewName(), "plans_2");
+  await ui.click("Save view");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  assert.ok(ui.findButton("Saving"));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  assert.ok(ui.findButton("Save view"));
+  assert.match(ui.text(), /views\.plans_2 already exists/);
+  assert.equal(ui.findButton("Close view").disabled, false);
+});
+
+test("a view that already exists is shown as saved", async (t) => {
+  const { ui } = await highlightPrices(t, planRows, {
+    views: [{ name: "plans", sql: "SELECT 1", description: "", columns: [] }],
+  });
+  await ui.click("Make into a view");
+  await viewReply(ui, "Every plan.\n\n```sql\nSELECT * FROM views.plans\n```");
+  assert.match(ui.text(), /Already saved/);
+  assert.equal(viewName(), "plans");
+  assert.match(viewTable(), /Team/);
+  assert.ok(!ui.findButton("Save view"));
+  await ui.click("Continue in chat");
+  assert.equal(ui.getResearch().active.agent.contexts[1].label, "views.plans");
+});
+
+test("the highlighted record comes first however many the page has", async (t) => {
+  const { ui } = await highlightPrices(t, (sql) => {
+    if (sql.includes("count(*) AS total")) return { columns: ["total", "pages", "here"], rows: [[40, 1, 40]] };
+    if (sql.includes("url <>")) return { columns: ["title", "url"], rows: [] };
+    return { columns: ["title", "url"], rows: Array.from({ length: 40 }, (_, n) => [n === 39 ? "Team" : `Team ${n}`, "x"]) };
+  });
+  await ui.click("Make into a view");
+  await viewReply(ui, "Plans.\n\n```sql\nSELECT BETTER\n```");
+  const rows = [...document.querySelectorAll('table[aria-label="Everything like the highlight"] tbody tr')];
+  assert.equal(rows.length, 25);
+  assert.match(rows[0].textContent, /^Team/);
+  assert.equal(rows[0].getAttribute("aria-selected"), "true");
+});
+
+test("Escape cancels a view only while it can be seen, and a cancelled one never reaches the AI", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { ui } = await highlightPrices(t, planRows, { similar: held });
+  const escape = () =>
+    act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await ui.click("Make into a view");
+  await ui.click("SQL");
+  await escape();
+  assert.equal(ui.mockAgent.calls.closeSession.length, 0);
+  await ui.click("Browse");
+  await escape();
+  assert.equal(ui.mockAgent.calls.closeSession.length, 1);
+  release();
+  await flush();
+  assert.equal(ui.mockAgent.calls.prompt.length, 0);
+  assert.match(ui.text(), /4 rows/);
+});
+
+test("the AI can make a view where OWC finds nothing alike by itself", async (t) => {
+  const { ui } = await highlightPrices(t, (sql) =>
+    sql.includes("count(*) AS total")
+      ? { columns: ["total", "pages", "here"], rows: [[7, 7, 1]] }
+      : { columns: ["remark", "url"], rows: [["A closing remark.", "x"]] },
+  );
+  await act(async () => {
+    document.getSelection().selectAllChildren(document.querySelector(".owc-reader > p"));
+    document.dispatchEvent(new window.Event("selectionchange"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  await ui.click("Make into a view");
+  await ui.click("Cancel");
+  assert.match(ui.text(), /found nothing built like your highlight by itself/);
+  await ui.click("Find with AI");
+  await viewReply(ui, "Remarks.\n\n```sql\nSELECT BETTER\n```");
+  assert.match(ui.text(), /7 rows/);
+});
+
+test("a page that could not be parsed never reaches the AI", async (t) => {
+  const { ui } = await highlightPrices(
+    t,
+    (sql) => (sql.includes("count(*) AS total") ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] } : { columns: ["title", "url"], rows: [] }),
+    { parseError: "document_malformed" },
+  );
+  await ui.click("Make into a view");
+  await flush();
+  assert.match(ui.text(), /could not be parsed \(document_malformed\)/);
+  assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
+  assert.ok(!ui.findButton("Find with AI"));
+});
+
+test("Ask attaches each highlight to the chat, and Escape puts everything away", async (t) => {
+  const { ui, highlight } = await highlightPrices(t, () => ({ columns: [], rows: [] }));
+  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.ok(!ui.findButton("Make into a view"));
+  await highlight(0);
+  await ui.click("Ask");
+  await ui.click("Browse");
+  await highlight(2);
+  await ui.click("Ask");
+  const { contexts } = ui.getResearch().active.agent;
+  assert.deepEqual(contexts.map((chip) => chip.selections[0].selectedText), ["Free", "Pro"]);
+  assert.equal(ui.mockAgent.calls.prompt.length, 0);
+});
+
+test("Browse PageView and Browse RowsView hand off context to Agent, and + Context attaches open tabs", async (t) => {
+  const { hit, controlImpl } = pricingPage();
   const ui = await mountAgentWorkspace(t, { controlImpl });
 
   await act(async () => {
@@ -1415,7 +1773,7 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
 
   const fold = document.querySelector("[data-work-fold]");
   assert.ok(fold !== null);
-  assert.match(fold.textContent, /Worked for .* · 1 SQL/);
+  assert.match(fold.textContent, /Ran 1 SQL query and 1 other step · Worked for /);
   assert.match(fold.textContent, /Partial coverage/);
   assert.ok(document.getElementById(`agent-sql-${agentTabId}-1`) === null);
   assert.ok(document.getElementById(`agent-sql-${agentTabId}-2`) !== null);
@@ -2134,7 +2492,8 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
   assert.ok(eyeBtn !== null);
   assert.equal(eyeBtn.getAttribute("aria-pressed"), "true");
   assert.match(eyeBtn.title, /ready to query or indexing stalls for 30 seconds/);
-  assert.match(island.textContent, /12 collected · 10 ready to query/);
+  assert.match(island.textContent, /12 collected, 10 ready/);
+  assert.doesNotMatch(island.textContent, /Collecting|to query/);
   assert.equal(ui.mockAgent.calls.prompt.length, 1);
 
   currentStatus = makeCrawlStatus({ state: "finished", captures: 20, ready_captures: 18 });
@@ -2502,7 +2861,7 @@ test("one approval covers a list of crawls, which share a card, an outputs entry
     ),
   });
   await emit({ type: "toolCallUpdate", id: "list-call", name: "mcp__owc__crawl", status: "completed", outputText });
-  assert.equal(document.querySelector('section[aria-label="Crawl approval"]'), null);
+  assert.ok(!document.querySelector('section[aria-label="Crawl approval"]'));
   const card = document.querySelector('section[aria-label="7 crawls"]');
   assert.match(card.textContent, /Approved/);
   assert.match(card.textContent, /1 of 7 ended/);
@@ -3505,7 +3864,7 @@ test("the SQL editor takes focus each time the SQL view opens", async (t) => {
 
 test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft in history", async (t) => {
   const { ui, ran, emit, reply, panel, sqlState, failure } = await mountFailedSql(t);
-  assert.equal(ui.findButton("Ask Agent"), null);
+  assert.ok(!ui.findButton("Ask Agent"));
 
   await ui.click("Fix SQL");
   const [attempt] = ui.mockAgent.calls.startSqlFix;
@@ -3516,7 +3875,7 @@ test("Fix SQL proposes checked SQL beside the editor and Apply keeps the draft i
   assert.match(sent.error, /GROUP BY/);
   await emit({ type: "textDelta", text: "someone else" }, { sessionId: "agent-9", tabId: "other" });
   assert.ok(document.querySelector('[aria-busy="true"]'));
-  assert.equal(ui.findButton("Fix SQL"), null);
+  assert.ok(!ui.findButton("Fix SQL"));
 
   await reply(FIXED_SQL);
   assert.equal(ui.getResearch().active.view, "sql");
@@ -3552,10 +3911,10 @@ test("a SQL fix says when it was not checked, when there is no fix, and cannot o
 
   const edited = `${BROKEN_SQL} WHERE site = 'a.example'`;
   await act(async () => ui.getResearch().setSqlText(researchId, edited));
-  assert.equal(ui.findButton("Apply"), null);
+  assert.ok(!ui.findButton("Apply"));
   assert.ok(failure());
-  assert.equal(ui.findButton("Fix SQL"), null);
-  assert.equal(ui.findButton("Edit SQL"), null);
+  assert.ok(!ui.findButton("Fix SQL"));
+  assert.ok(!ui.findButton("Edit SQL"));
   await ui.click("Copy");
   assert.deepEqual(ui.copiedTexts, [FIXED_SQL]);
   await ui.click("Run");
@@ -3569,7 +3928,7 @@ test("a SQL fix says when it was not checked, when there is no fix, and cannot o
   await emit({ type: "textDelta", text: "That site is not captured yet." });
   await emit({ type: "turnDone", stopReason: "end_turn" });
   assert.match(ui.text(), /not captured yet/);
-  assert.equal(ui.findButton("Apply"), null);
+  assert.ok(!ui.findButton("Apply"));
   assert.equal(sqlState().sql, edited);
 });
 
@@ -3651,7 +4010,7 @@ test("a SQL fix counts as checked only for that exact SQL, and only the closing 
 
   await ui.click("Fix SQL");
   await reply(FIXED_SQL, { after: "\n\nThat is only an example." });
-  assert.equal(ui.findButton("Apply"), null);
+  assert.ok(!ui.findButton("Apply"));
   assert.match(ui.text(), /only an example/);
 });
 
