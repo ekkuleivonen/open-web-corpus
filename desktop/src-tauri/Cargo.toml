@@ -23,7 +23,6 @@ all = { level = "warn", priority = -1 }
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-blake3 = "1"
 serde_json = "1"
 semver = "1"
 owc-ai = { path = "../../crates/ai" }

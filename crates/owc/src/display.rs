@@ -369,6 +369,12 @@ mod tests {
     }
 
     #[test]
+    fn prose_without_spaces_wraps() {
+        let text = "オープンウェブの検索結果は、利用者の端末に表示される短い文章です。";
+        assert!(wrap_prose(text, 40).lines().count() >= 2);
+    }
+
+    #[test]
     fn plain_theme_emits_no_ansi_escape_sequences() {
         let plain = Theme::plain();
         for rendered in [
