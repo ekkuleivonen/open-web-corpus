@@ -1,6 +1,5 @@
 import { type RefObject, useEffect, useState } from "react";
-import type { Pick } from "./record";
-import { readHighlight } from "./selection";
+import { type Pick, readHighlight } from "./selection";
 
 const SETTLE_MS = 100;
 const PAINT = "owc-picked";
@@ -34,13 +33,12 @@ export function useHighlight(content: RefObject<HTMLElement | null>, keep: RefOb
   useEffect(() => {
     let timer = 0;
     let dragging = false;
-    const inPanel = (node: Element | null) => Boolean(node?.closest("[data-add-to-view]"));
+    const inPanel = (node: Element | null) => Boolean(node?.closest("[data-highlight-panel]"));
     const read = () => {
-      if (dragging || !content.current || inPanel(document.activeElement)) return;
+      if (dragging || keep.current || !content.current || inPanel(document.activeElement)) return;
       const highlight = document.getSelection();
       const selections = readHighlight(content.current, highlight);
       if (selections.length === 0) {
-        if (keep.current) return;
         setPick(null);
         setRange(null);
         return;

@@ -1,22 +1,37 @@
 import { X } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { type Anchor, placePanel } from "./record";
+
+const MARGIN = 8;
+const STATUS_BAR = 24;
+
+export type Anchor = { top: number; bottom: number; left: number };
+
+export function placePanel(
+  anchor: Anchor,
+  panel: { width: number; height: number },
+  viewport: { width: number; height: number },
+): { top: number; left: number } {
+  const lastTop = Math.max(MARGIN, viewport.height - panel.height - STATUS_BAR - MARGIN);
+  const lastLeft = Math.max(MARGIN, viewport.width - panel.width - MARGIN);
+  const below = anchor.bottom + MARGIN;
+  const above = anchor.top - MARGIN - panel.height;
+  return {
+    top: below <= lastTop ? Math.max(MARGIN, below) : above >= MARGIN ? above : lastTop,
+    left: Math.min(Math.max(MARGIN, anchor.left), lastLeft),
+  };
+}
 
 export function Panel({
   title,
   anchor,
   width,
-  closeLabel = "Close",
-  escapeAnywhere = false,
   onClose,
   children,
 }: {
-  title: string;
-  anchor: Anchor | null;
+  title?: string;
+  anchor: Anchor;
   width: number;
-  closeLabel?: string;
-  escapeAnywhere?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -41,7 +56,6 @@ export function Panel({
 
   const escape = useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== "Escape" || !box.current || box.current.closest("[hidden]")) return;
-    if (!escapeAnywhere && !box.current.contains(event.target as Node)) return;
     event.preventDefault();
     event.stopPropagation();
     onClose();
@@ -56,52 +70,23 @@ export function Panel({
   return (
     <section
       ref={box}
-      aria-label={title}
-      data-add-to-view=""
+      aria-label={title ?? "Highlight"}
+      data-highlight-panel=""
       onMouseDown={(event) => {
-        if (!(event.target as Element).closest("textarea, select, .select-text")) event.preventDefault();
+        if (!(event.target as Element).closest("input, .select-text")) event.preventDefault();
       }}
       style={{ ...place, width }}
-      className="fixed z-40 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] space-y-2.5 overflow-y-auto rounded-xl border bg-popover p-3 text-xs text-popover-foreground shadow-lg"
+      className={`${title ? "p-3" : "p-1"} fixed z-40 max-h-[calc(100vh-16px)] max-w-[calc(100vw-16px)] space-y-2.5 overflow-y-auto rounded-xl border bg-popover text-xs text-popover-foreground shadow-lg`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="min-w-0 truncate text-[12.5px] font-semibold">{title}</h2>
-        <Button type="button" variant="ghost" size="icon-xs" aria-label={closeLabel} title={closeLabel} onClick={onClose}>
-          <X />
-        </Button>
-      </div>
+      {title && (
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="min-w-0 truncate text-[12.5px] font-semibold">{title}</h2>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label="Close" title="Close" onClick={onClose}>
+            <X />
+          </Button>
+        </div>
+      )}
       {children}
     </section>
-  );
-}
-
-export function CommentBox({
-  label,
-  placeholder,
-  value,
-  onChange,
-  onSubmit,
-}: {
-  label: string;
-  placeholder: string;
-  value: string;
-  onChange: (value: string) => void;
-  onSubmit: () => void;
-}) {
-  return (
-    <textarea
-      rows={2}
-      aria-label={label}
-      placeholder={placeholder}
-      value={value}
-      onChange={(event) => onChange(event.target.value)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          onSubmit();
-        }
-      }}
-      className="block w-full resize-none rounded-md border bg-card px-2.5 py-1.5 leading-relaxed outline-none placeholder:text-muted-foreground focus-visible:border-input"
-    />
   );
 }

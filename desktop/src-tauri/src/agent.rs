@@ -328,63 +328,84 @@ pub async fn agent_harnesses(
     .map_err(|error| format!("detecting AI harnesses: {error}"))
 }
 
-#[derive(Clone, Copy)]
-enum AgentTask {
-    Chat,
-    SqlFix,
-    ViewAuthor,
-}
-
-impl AgentTask {
-    fn mcp_args(self, socket_path: &Path) -> Vec<String> {
-        let mut args = vec!["mcp".to_owned()];
-        match self {
-            Self::Chat => {}
-            Self::SqlFix => args.push("--read-only".to_owned()),
-            Self::ViewAuthor => {
-                args.extend(["--tools".to_owned(), "sql,save_view".to_owned()]);
-            }
-        }
-        args.extend(["--socket".to_owned(), socket_path.display().to_string()]);
-        args
-    }
-
-    fn policy(self, owc_exe: PathBuf, mcp_args: Vec<String>) -> SessionPolicy {
-        match self {
-            Self::Chat => {
-                SessionPolicy::owc(owc_exe, mcp_args, ToolPolicy::AskUser, ToolPolicy::AskUser)
-            }
-            Self::SqlFix => SessionPolicy::sql_fix(owc_exe, mcp_args),
-            Self::ViewAuthor => SessionPolicy::view_author(owc_exe, mcp_args),
-        }
-    }
-
-    fn prompt_spec(self, policy: &SessionPolicy) -> PromptSpec<'_> {
-        match self {
-            Self::Chat => PromptSpec::chat(policy).with_crawl_watch(true),
-            Self::SqlFix => PromptSpec::sql_fix(policy),
-            Self::ViewAuthor => PromptSpec::view_author(policy),
-        }
-    }
-}
-
-async fn start_task(
+#[tauri::command]
+pub async fn agent_start_session(
     app: AppHandle,
-    agents: &AgentSessions,
-    session: Session,
+    connections: State<'_, Connections>,
+    agents: State<'_, AgentSessions>,
     tab_id: String,
+    generation: u64,
     network_id: String,
     harness_override: Option<String>,
-    task: AgentTask,
 ) -> Result<String, String> {
+    let session = connections.session(generation)?;
     session.verify_network(&network_id).await?;
     let views = session
         .call(false, Some(&network_id), |client| client.list_views())
         .await
         .ok();
     let proxy = ControlProxy::start(session.clone(), network_id)?;
-    let policy = task.policy(crate::bundled_owc()?, task.mcp_args(proxy.socket_path()));
-    let mut prompt_spec = task.prompt_spec(&policy);
+    let policy = SessionPolicy::owc(
+        crate::bundled_owc()?,
+        vec![
+            "mcp".to_owned(),
+            "--socket".to_owned(),
+            proxy.socket_path().display().to_string(),
+        ],
+        ToolPolicy::AskUser,
+        ToolPolicy::AskUser,
+    );
+    let mut prompt_spec = PromptSpec::chat(&policy).with_crawl_watch(true);
+    if let Some(ref views) = views {
+        prompt_spec = prompt_spec.with_views(views);
+    }
+    let config = SessionConfig {
+        data_dir: session.local_data_dir(),
+        agent_override: harness_override,
+        instructions: compose_instructions(&prompt_spec),
+        policy,
+    };
+    agents
+        .start_with_emitter(
+            tab_id,
+            proxy,
+            session.closed_watcher(),
+            config,
+            move |envelope| {
+                let _ = app.emit(AGENT_EVENT, envelope);
+            },
+        )
+        .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn start_sql_only(
+    app: AppHandle,
+    connections: &Connections,
+    agents: &AgentSessions,
+    tab_id: String,
+    generation: u64,
+    network_id: String,
+    harness_override: Option<String>,
+    prompt_spec: for<'a> fn(&'a SessionPolicy) -> PromptSpec<'a>,
+) -> Result<String, String> {
+    let session = connections.session(generation)?;
+    session.verify_network(&network_id).await?;
+    let views = session
+        .call(false, Some(&network_id), |client| client.list_views())
+        .await
+        .ok();
+    let proxy = ControlProxy::start(session.clone(), network_id)?;
+    let policy = SessionPolicy::sql_only(
+        crate::bundled_owc()?,
+        vec![
+            "mcp".to_owned(),
+            "--read-only".to_owned(),
+            "--socket".to_owned(),
+            proxy.socket_path().display().to_string(),
+        ],
+    );
+    let mut prompt_spec = prompt_spec(&policy);
     if let Some(ref views) = views {
         prompt_spec = prompt_spec.with_views(views);
     }
@@ -408,29 +429,6 @@ async fn start_task(
 }
 
 #[tauri::command]
-pub async fn agent_start_session(
-    app: AppHandle,
-    connections: State<'_, Connections>,
-    agents: State<'_, AgentSessions>,
-    tab_id: String,
-    generation: u64,
-    network_id: String,
-    harness_override: Option<String>,
-) -> Result<String, String> {
-    let session = connections.session(generation)?;
-    start_task(
-        app,
-        &agents,
-        session,
-        tab_id,
-        network_id,
-        harness_override,
-        AgentTask::Chat,
-    )
-    .await
-}
-
-#[tauri::command]
 pub async fn agent_start_sql_fix(
     app: AppHandle,
     connections: State<'_, Connections>,
@@ -440,21 +438,21 @@ pub async fn agent_start_sql_fix(
     network_id: String,
     harness_override: Option<String>,
 ) -> Result<String, String> {
-    let session = connections.session(generation)?;
-    start_task(
+    start_sql_only(
         app,
+        &connections,
         &agents,
-        session,
         tab_id,
+        generation,
         network_id,
         harness_override,
-        AgentTask::SqlFix,
+        PromptSpec::sql_fix,
     )
     .await
 }
 
 #[tauri::command]
-pub async fn agent_start_view_author(
+pub async fn agent_start_view_proposal(
     app: AppHandle,
     connections: State<'_, Connections>,
     agents: State<'_, AgentSessions>,
@@ -463,15 +461,15 @@ pub async fn agent_start_view_author(
     network_id: String,
     harness_override: Option<String>,
 ) -> Result<String, String> {
-    let session = connections.session(generation)?;
-    start_task(
+    start_sql_only(
         app,
+        &connections,
         &agents,
-        session,
         tab_id,
+        generation,
         network_id,
         harness_override,
-        AgentTask::ViewAuthor,
+        PromptSpec::view_proposal,
     )
     .await
 }
@@ -1107,37 +1105,6 @@ while True:
         drop(closed_tx);
     }
 
-    #[test]
-    fn view_author_offers_only_sql_and_save_view_to_the_harness_and_the_server() {
-        let args = AgentTask::ViewAuthor.mcp_args(Path::new("/tmp/control.sock"));
-        assert_eq!(
-            args,
-            [
-                "mcp",
-                "--tools",
-                "sql,save_view",
-                "--socket",
-                "/tmp/control.sock"
-            ]
-        );
-        let policy = AgentTask::ViewAuthor.policy(PathBuf::from("/bin/true"), args);
-        assert_eq!(policy.evaluate_tool("mcp__owc__sql"), ToolPolicy::AllowAll);
-        assert_eq!(
-            policy.evaluate_tool("mcp__owc__save_view"),
-            ToolPolicy::AskUser
-        );
-        for tool in ["crawl", "delete_view", "status", "visualize"] {
-            assert_eq!(
-                policy.evaluate_tool(&format!("mcp__owc__{tool}")),
-                ToolPolicy::DenyAll,
-                "{tool}"
-            );
-        }
-        for tool in ["Bash", "Read", "Write", "WebSearch"] {
-            assert_eq!(policy.evaluate_tool(tool), ToolPolicy::DenyAll, "{tool}");
-        }
-    }
-
     #[tokio::test]
     async fn sql_fix_refuses_changes_without_asking_and_closes_mid_turn() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
@@ -1149,7 +1116,7 @@ while True:
         })
         .unwrap();
         let socket_path = proxy.socket_path().to_path_buf();
-        let policy = SessionPolicy::sql_fix(PathBuf::from("/bin/true"), vec!["mcp".to_owned()]);
+        let policy = SessionPolicy::sql_only(PathBuf::from("/bin/true"), vec!["mcp".to_owned()]);
         assert_eq!(policy.evaluate_tool("mcp__owc__sql"), ToolPolicy::AllowAll);
         for tool in [
             "mcp__owc__crawl",

@@ -1,4 +1,7 @@
 import type { SelectedElement, Selection } from "@/features/agent/bridge";
+import type { Anchor } from "./panel";
+
+export type Pick = { selections: Selection[]; anchor: Anchor };
 
 const MAX_SELECTIONS = 101;
 const MAX_TEXT_LENGTH = 5000;

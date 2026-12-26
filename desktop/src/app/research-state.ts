@@ -2,7 +2,6 @@ import type { AgentEvent, CrawlWakeupPromptContext } from "@/features/agent/brid
 import {
   type AgentContextChip,
   type AgentTab,
-  type AgentTask,
   type CrawlApprovalDecision,
   type SelectedModel,
   type VisualResolvedSummary,
@@ -133,8 +132,6 @@ export type ResearchAction =
       initialSql?: string;
       contexts?: AgentContextChip[];
       draft?: string;
-      task?: AgentTask;
-      background?: boolean;
     }
   | { type: "close-research"; id: string; replacementId: string }
   | { type: "open-operational"; view: OperationalView }
@@ -284,7 +281,6 @@ export function createResearch(
     initialSql?: string;
     contexts?: AgentContextChip[];
     draft?: string;
-    task?: AgentTask;
   },
 ): Research {
   const view: ResearchView =
@@ -302,7 +298,6 @@ export function createResearch(
     agent: createAgentTab(id, {
       contexts: options?.contexts,
       draft: options?.draft,
-      task: options?.task,
     }),
   };
 }
@@ -383,10 +378,6 @@ export function researchTitle(research: Research): string {
   if (research.name) return research.name;
 
   const firstUser = research.agent.items.find((item) => item.kind === "user");
-  if (research.agent.task === "viewAuthor") {
-    const contexts = firstUser?.kind === "user" ? firstUser.contexts : research.agent.contexts;
-    return ["Add to view", contexts[0]?.label.replace("Highlight · ", "")].filter(Boolean).join(" · ");
-  }
   if (firstUser && firstUser.kind === "user" && firstUser.text.trim().length > 0) {
     return firstUser.text.replace(/\s+/g, " ").trim();
   }
@@ -491,12 +482,11 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
         initialSql: action.initialSql,
         contexts: action.contexts,
         draft: action.draft,
-        task: action.task,
       });
       return {
         researches: [...state.researches, next],
-        activeResearchId: action.background ? state.activeResearchId : next.id,
-        operationalView: action.background ? state.operationalView : null,
+        activeResearchId: next.id,
+        operationalView: null,
       };
     }
     case "close-research": {

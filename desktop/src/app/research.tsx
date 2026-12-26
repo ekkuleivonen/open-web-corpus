@@ -47,7 +47,6 @@ import {
   goForward as stepForward,
   isMissingHolderError,
 } from "@/features/browse/history";
-import { recordPhase } from "@/features/browse/record";
 import { control, type CrawlStatus, type Scope } from "@/lib/control";
 import { formatSql } from "@/lib/sql";
 import {
@@ -99,7 +98,6 @@ export type ResearchContextValue = {
     newResearch?: boolean;
     send?: boolean;
   }) => string;
-  startViewAuthor: (request: { contexts: AgentContextChip[]; prompt: string }) => string;
   setBrowseDraft: (researchId: string, draft: string) => void;
   submitBrowse: (researchId: string, input: string) => void;
   openBrowseUrl: (researchId: string, url: string) => void;
@@ -130,7 +128,7 @@ export type ResearchContextValue = {
     requestId: string,
     allow: boolean,
     expectedSessionId?: string | null,
-  ) => Promise<boolean>;
+  ) => Promise<void>;
   updateAgentVisualSummary: (researchId: string, itemId: string, summary: VisualResolvedSummary) => void;
   toggleAgentCrawlWatch: (researchId: string, itemId: string) => void;
   focusOmnibox: () => void;
@@ -679,14 +677,20 @@ export function ResearchProvider({
   }): string {
     const promptText = options?.draft?.trim() ?? "";
     const shouldSend = Boolean(options?.send && promptText);
-    const current = activeResearch(stateRef.current);
-    const inNewResearch = options?.newResearch || current.agent.task !== "chat";
-    const draft = shouldSend ? undefined : options?.draft;
-    const id = inNewResearch
-      ? newResearch({ view: "agent", contexts: options?.contexts, draft })
-      : current.id;
-    if (!inNewResearch) {
-      dispatch({ type: "open-agent-in-research", id, contexts: options?.contexts, draft });
+    const id = options?.newResearch
+      ? newResearch({
+          view: "agent",
+          contexts: options.contexts,
+          draft: shouldSend ? undefined : options.draft,
+        })
+      : activeResearch(stateRef.current).id;
+    if (!options?.newResearch) {
+      dispatch({
+        type: "open-agent-in-research",
+        id,
+        contexts: options?.contexts,
+        draft: shouldSend ? undefined : options?.draft,
+      });
     }
     if (shouldSend) {
       pendingAgentSendsRef.current.push({
@@ -695,13 +699,6 @@ export function ResearchProvider({
         scopeEpoch: scopeEpochRef.current,
       });
     }
-    return id;
-  }
-
-  function startViewAuthor({ contexts, prompt }: { contexts: AgentContextChip[]; prompt: string }): string {
-    const id = nextId();
-    dispatch({ type: "new-research", id, view: "agent", contexts, task: "viewAuthor", background: true });
-    pendingAgentSendsRef.current.push({ id, text: prompt, scopeEpoch: scopeEpochRef.current });
     return id;
   }
 
@@ -905,8 +902,7 @@ export function ResearchProvider({
     let sessionId = existingSessionId;
     if (!sessionId) {
       try {
-        const start = agent?.task === "viewAuthor" ? agentBridge.startViewAuthor : agentBridge.startSession;
-        const started = await start({
+        const started = await agentBridge.startSession({
           tabId: researchId,
           generation: scope.generation,
           networkId: scope.networkId,
@@ -1056,9 +1052,6 @@ export function ResearchProvider({
     }
     for (const item of state.researches) {
       dispatchNextQueuedPrompt(item.id);
-      const { task, sessionStatus, queuedPrompts } = item.agent;
-      if (task !== "viewAuthor" || sessionStatus !== "ready" || queuedPrompts.length > 0) continue;
-      if (recordPhase(item.agent).kind === "saved") closeAgentSessionForResearch(item.id);
     }
   }, [state.researches]);
 
@@ -1084,12 +1077,12 @@ export function ResearchProvider({
     requestId: string,
     allow: boolean,
     expectedSessionId?: string | null,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const found = stateRef.current.researches.find((item) => item.id === researchId);
-    if (!found) return false;
+    if (!found) return;
     const sessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
-    if (!sessionId) return false;
-    if (expectedSessionId !== undefined && expectedSessionId !== null && expectedSessionId !== sessionId) return false;
+    if (!sessionId) return;
+    if (expectedSessionId !== undefined && expectedSessionId !== null && expectedSessionId !== sessionId) return;
     const matching = found.agent.items.find(
       (item): item is Extract<typeof item, { kind: "crawl-approval" | "view-approval" }> =>
         (item.kind === "crawl-approval" || item.kind === "view-approval") &&
@@ -1097,7 +1090,7 @@ export function ResearchProvider({
         item.decision === "pending" &&
         (item.sessionId == null || item.sessionId === sessionId),
     );
-    if (!matching) return false;
+    if (!matching) return;
     const matchSessionId = matching.sessionId ?? null;
     dispatch({
       type: "agent-permission-state",
@@ -1110,7 +1103,7 @@ export function ResearchProvider({
       await agentBridge.respondPermission(sessionId, requestId, allow);
       const latest = stateRef.current.researches.find((item) => item.id === researchId);
       const latestSessionId = latest?.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
-      if (latestSessionId !== sessionId) return false;
+      if (latestSessionId !== sessionId) return;
       dispatch({
         type: "agent-permission-state",
         id: researchId,
@@ -1118,11 +1111,10 @@ export function ResearchProvider({
         sessionId: matchSessionId,
         decision: allow ? "approved" : "declined",
       });
-      return true;
     } catch (error: unknown) {
       const latest = stateRef.current.researches.find((item) => item.id === researchId);
       const latestSessionId = latest?.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
-      if (latestSessionId !== sessionId) return false;
+      if (latestSessionId !== sessionId) return;
       dispatch({
         type: "agent-permission-state",
         id: researchId,
@@ -1131,7 +1123,6 @@ export function ResearchProvider({
         decision: "pending",
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
     }
   }
 
@@ -1332,7 +1323,6 @@ export function ResearchProvider({
     openBrowse,
     openSql,
     openAgent,
-    startViewAuthor,
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,

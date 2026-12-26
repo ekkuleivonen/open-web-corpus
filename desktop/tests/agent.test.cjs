@@ -80,7 +80,7 @@ function createMockAgentBridge(initialHarnesses) {
     models: [],
     startSession: [],
     startSqlFix: [],
-    startViewAuthor: [],
+    startViewProposal: [],
     sendSqlFix: [],
     prompt: [],
     choices: [],
@@ -115,10 +115,10 @@ function createMockAgentBridge(initialHarnesses) {
       calls.startSqlFix.push({ ...args, sessionId });
       return sessionId;
     },
-    startViewAuthor: async (args) => {
+    startViewProposal: async (args) => {
       sessionSeq += 1;
       const sessionId = `agent-${sessionSeq}`;
-      calls.startViewAuthor.push({ ...args, sessionId });
+      calls.startViewProposal.push({ ...args, sessionId });
       return sessionId;
     },
     sendSqlFix: async (sessionId, request) => {
@@ -247,10 +247,10 @@ function loadAgentWorkspaceModules(imports = {}) {
     "sql",
     "html-reader",
     "selection",
-    "record",
-    "use-highlight",
     "panel",
-    "add-to-view",
+    "use-highlight",
+    "view-proposal",
+    "highlight-menu",
     "timeline",
     "content-view",
     "links-layout",
@@ -262,7 +262,6 @@ function loadAgentWorkspaceModules(imports = {}) {
     "results-list",
     "uncaptured-view",
     "page-view",
-    "record-panel",
     "browse-screen",
   ]) {
     const mod = load(`@/features/browse/${name}`);
@@ -935,188 +934,168 @@ function pricingPage() {
   return { hit, controlImpl };
 }
 
-test("Add to view finds a record in the background, previews rows from the peer, takes a change and saves on approval", async (t) => {
+async function openPricing(t, change = {}) {
   const { hit, controlImpl } = pricingPage();
-  const ran = [];
   const base = controlImpl.sql;
+  const answer = { indexingUncertain: false, coverage: "1/1 indexers answered", elapsedMs: 1 };
+  const saved = [];
+  Object.assign(controlImpl, change.control);
+  controlImpl.saveView = async (_, request) => {
+    saved.push(request);
+    return { ...request, columns: [] };
+  };
   controlImpl.sql = async (sql, ...rest) => {
-    ran.push(sql);
-    if (!sql.includes("PROPOSED")) return base(sql, ...rest);
-    const answer = { indexingUncertain: false, coverage: "1/1 indexers answered", elapsedMs: 1 };
-    return sql.includes("count(*)")
-      ? { ...answer, columns: ["total", "pages"], rows: [[557, 52]] }
-      : { ...answer, columns: ["url", "plan"], rows: [[hit.url, "Enterprise"]] };
+    const rows = await change.sql?.(sql);
+    return rows ? { ...answer, ...rows } : base(sql, ...rest);
   };
   const ui = await mountAgentWorkspace(t, { controlImpl });
   window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 20, left: 30 });
   await act(async () => ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url));
   await flush();
-  const highlight = () =>
-    act(async () => {
+  const highlight = async () => {
+    await act(async () => {
       document.getSelection().selectAllChildren(document.querySelector(".owc-reader h1"));
       document.dispatchEvent(new window.Event("selectionchange"));
       await new Promise((resolve) => setTimeout(resolve, 150));
     });
-  await highlight();
-  assert.equal(ui.mockAgent.calls.startViewAuthor.length, 0);
-  assert.equal(ui.mockAgent.calls.prompt.length, 0);
-
-  const comment = document.querySelector('textarea[aria-label="What you want from this record"]');
-  await act(async () => ui.setInputValue(comment, "only the plan"));
-  await ui.click("Find record");
-  assert.equal(ui.getResearch().active.view, "browse");
-  assert.equal(ui.getResearch().researches.length, 2);
-  assert.equal(ui.mockAgent.calls.startSession.length, 0);
-  const { sessionId, tabId } = ui.mockAgent.calls.startViewAuthor[0];
-  const [sent] = ui.mockAgent.calls.prompt;
-  assert.match(sent.prompt, /only the plan/);
-  assert.doesNotMatch(sent.prompt, /Plans/);
-  assert.equal(sent.contexts.length, 1);
-  assert.equal(sent.contexts[0].captureId, "cap-1");
-  assert.equal(sent.contexts[0].selections[0].selectedText, "Plans");
-  assert.match(ui.text(), /Finding the record/);
-  await highlight();
-  assert.equal(ui.findButton("Find record"), null);
-
-  const emit = (event) => act(async () => ui.mockAgent.emit({ sessionId, tabId, event }));
-  const propose = (requestId) =>
-    emit({
-      type: "permissionRequest",
-      requestId,
-      toolName: "mcp__owc__save_view",
-      rawInput: { name: "plans", sql: "SELECT PROPOSED" },
+  };
+  const reply = async (text) => {
+    const { sessionId, tabId } = ui.mockAgent.calls.startViewProposal.at(-1);
+    await act(async () => {
+      ui.mockAgent.emit({ sessionId, tabId, event: { type: "textDelta", text } });
+      ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } });
     });
-  await propose("p1");
-  await flush();
-  const preview = document.querySelector('table[aria-label="Record preview"]');
-  assert.match(preview.textContent, /urlplan.*Enterprise/);
-  assert.match(ui.text(), /557 rows from 52 pages/);
-  assert.ok(ran.some((sql) => sql.includes("SELECT PROPOSED") && sql.includes("LIMIT 5")));
-  assert.equal(ui.mockAgent.calls.respondPermission.length, 0);
-
-  const change = document.querySelector('textarea[aria-label="What to change"]');
-  await act(async () => ui.setInputValue(change, "add the price"));
-  await act(async () =>
-    [...change.closest("section").querySelectorAll("button")].find((button) => button.textContent === "Send").click(),
-  );
-  await flush();
-  assert.deepEqual(ui.mockAgent.calls.respondPermission, [{ sessionId, requestId: "p1", allow: false }]);
-  assert.equal(ui.mockAgent.calls.prompt.length, 1);
-  await emit({ type: "turnDone", stopReason: "cancelled" });
-  await flush();
-  assert.equal(ui.mockAgent.calls.prompt[1].prompt, "add the price");
-
-  await propose("p2");
-  await flush();
-  await ui.click("Save view");
-  assert.deepEqual(ui.mockAgent.calls.respondPermission[1], { sessionId, requestId: "p2", allow: true });
-  await emit({ type: "toolCallUpdate", id: "v1", name: "mcp__owc__save_view", status: "completed", outputText: "{}" });
-  await flush();
-  assert.match(ui.text(), /Saved views\.plans/);
-  assert.deepEqual(ui.mockAgent.calls.closeSession, []);
-  await ui.click("Close");
-  await emit({ type: "turnDone", stopReason: "end_turn" });
-  await flush();
-  assert.deepEqual(ui.mockAgent.calls.closeSession, [sessionId]);
-
+    await flush();
+  };
   await highlight();
-  await ui.click("Find record");
-  assert.equal(ui.getResearch().researches.length, 3);
-  await ui.click("Stop");
-  assert.equal(ui.getResearch().researches.length, 2);
-  assert.equal(ui.mockAgent.calls.closeSession.length, 2);
+  return { ui, hit, saved, highlight, reply };
+}
 
-  await act(async () => ui.getResearch().selectResearch(tabId));
-  await act(async () => ui.getResearch().openAgent({ draft: "Crawl more" }));
-  assert.equal(ui.getResearch().active.agent.task, "chat");
+test("New view previews the SQL the harness returns and saves it only when the user creates it", async (t) => {
+  let found = 0;
+  const { ui, hit, saved, highlight, reply } = await openPricing(t, {
+    sql: (sql) => {
+      if (!sql.includes("PROPOSED")) return null;
+      if (sql.includes("count(*)")) return { columns: ["total", "pages"], rows: [[found, 52]] };
+      return { columns: ["url", "plan"], rows: found ? [[hit.url, "Enterprise"]] : [] };
+    },
+  });
+  const { calls } = ui.mockAgent;
+  assert.ok(ui.findButton("New view") && ui.findButton("Add to chat"));
+  assert.ok(ui.findButton("Add to view").disabled);
+  assert.equal(calls.startViewProposal.length, 0);
+
+  await ui.click("New view");
+  assert.match(ui.text(), /Reading the page/);
+  assert.equal(calls.prompt.length, 1);
+  assert.doesNotMatch(calls.prompt[0].prompt, /Plans/);
+  assert.equal(calls.prompt[0].contexts[0].captureId, "cap-1");
+  assert.equal(calls.prompt[0].contexts[0].selections[0].selectedText, "Plans");
+  await highlight();
+  await reply("One row for each plan.\n\n```sql\n-- plans\nSELECT PROPOSED 1;\n```");
+  assert.deepEqual(calls.closeSession, [calls.startViewProposal[0].sessionId]);
+  assert.ok(ui.findButton("Create view").disabled);
+  await ui.click("Close");
+  assert.equal(ui.findButton("Create view"), null);
+
+  found = 557;
+  await highlight();
+  await ui.click("New view");
+  await reply("One row for each plan.\n\n```sql\n-- plans\nSELECT PROPOSED 2;\n```");
+  assert.match(document.querySelector('table[aria-label="View preview"]').textContent, /urlplan.*Enterprise/);
+  assert.match(ui.text(), /557 rows from 52 pages/);
+  assert.deepEqual(saved, []);
+  const name = document.querySelector('input[aria-label="View name"]');
+  assert.equal(name.value, "plans");
+  await act(async () => ui.setInputValue(name, "price_plans"));
+  await ui.click("Create view");
+  assert.deepEqual(saved, [
+    {
+      name: "price_plans",
+      sql: "SELECT PROPOSED 2",
+      description: "One row for each plan.",
+      column_descriptions: {},
+      dry_run: false,
+      create_only: true,
+    },
+  ]);
+  assert.match(ui.text(), /Saved views\.price_plans/);
+  assert.equal(ui.getResearch().researches.length, 1);
 });
 
-test("an update waits for every check, says what it loses, and a failed decline brings the preview back", async (t) => {
-  const { hit, controlImpl } = pricingPage();
-  const base = controlImpl.sql;
-  const answer = { indexingUncertain: false, coverage: "1/1 indexers answered", elapsedMs: 1 };
+test("Add to view sends the chosen view, waits for the comparison and says what an update loses", async (t) => {
+  const plans = {
+    name: "plans",
+    sql: "SELECT OLD",
+    description: "Plans",
+    columns: [{ name: "plan", description: "Its name" }, { name: "price", description: null }],
+    uses: [],
+    used_by: [],
+    error: null,
+  };
   let compare;
   const comparing = new Promise((resolve) => {
     compare = resolve;
   });
-  let found = 2;
-  controlImpl.listViews = async () => [
-    { name: "plans", sql: "SELECT OLD", description: "", columns: [{ name: "plan" }, { name: "price" }], uses: [], used_by: [], error: null },
-  ];
-  controlImpl.sql = async (sql, ...rest) => {
-    if (sql.includes("EXCEPT")) {
-      assert.match(sql, /SELECT "plan" FROM views\.plans/);
-      return comparing;
-    }
-    if (sql.includes("FROM views.plans")) return { ...answer, columns: ["total"], rows: [[2]] };
-    if (!sql.includes("PROPOSED")) return base(sql, ...rest);
-    if (sql.includes("count(*)")) return { ...answer, columns: ["total", "pages"], rows: [[found, null]] };
-    return { ...answer, columns: ["plan", "url"], rows: found ? [["Enterprise", hit.url]] : [] };
-  };
-  const ui = await mountAgentWorkspace(t, { controlImpl });
-  window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 20, left: 30 });
-  await act(async () => ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url));
+  const { ui, saved, reply } = await openPricing(t, {
+    control: { listViews: async () => [plans] },
+    sql: (sql) => {
+      if (sql.includes("EXCEPT")) return comparing;
+      if (!sql.includes("PROPOSED")) return null;
+      if (sql.includes("count(*)")) return { columns: ["total", "pages"], rows: [[2, null]] };
+      return { columns: ["plan", "url"], rows: [["Enterprise", "x"]] };
+    },
+  });
   await flush();
-  const highlight = () =>
-    act(async () => {
-      document.getSelection().selectAllChildren(document.querySelector(".owc-reader h1"));
-      document.dispatchEvent(new window.Event("selectionchange"));
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
-  await highlight();
-  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  assert.equal(ui.findButton("Find record"), null);
-  await highlight();
-  await ui.click("Find record");
-  const { sessionId, tabId } = ui.mockAgent.calls.startViewAuthor[0];
-  const propose = (requestId, sql) =>
-    act(async () =>
-      ui.mockAgent.emit({
-        sessionId,
-        tabId,
-        event: {
-          type: "permissionRequest",
-          requestId,
-          toolName: "mcp__owc__save_view",
-          rawInput: { name: "plans", sql, replace: true },
-        },
-      }),
-    );
-  await propose("p1", "SELECT PROPOSED 1");
-  await flush();
-  assert.ok(ui.findButton("Checking…").disabled);
-  await act(async () => compare({ ...answer, columns: ["lost"], rows: [[1]] }));
-  await flush();
-  assert.equal(ui.findButton("Update view").disabled, false);
-  assert.match(ui.text(), /Adds url\. Loses price\. 1 different row from before would change or disappear/);
-
-  ui.mockAgent.bridge.respondPermission = async () => {
-    throw new Error("Lost the harness");
-  };
-  const change = document.querySelector('textarea[aria-label="What to change"]');
-  await act(async () => ui.setInputValue(change, "keep the price"));
-  await ui.click("Send");
-  assert.match(ui.text(), /Lost the harness/);
-  assert.equal(document.querySelector('textarea[aria-label="What to change"]').value, "keep the price");
-  assert.equal(ui.mockAgent.calls.prompt.length, 1);
-
-  const answered = [];
-  ui.mockAgent.bridge.respondPermission = async (_, requestId, allow) => answered.push([requestId, allow]);
-  await act(async () =>
-    [...document.querySelectorAll("button")].filter((button) => button.textContent === "Send").at(-1).click(),
-  );
-  await flush();
-  found = 0;
-  await propose("p2", "SELECT PROPOSED 2");
-  await flush();
-  assert.deepEqual(answered, [["p1", false], ["p2", false]]);
-  await act(async () => ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } }));
-  await flush();
-  assert.equal(ui.mockAgent.calls.prompt[1].prompt, "keep the price");
-  await propose("p3", "SELECT PROPOSED 3");
-  await flush();
-  assert.match(ui.text(), /It finds no rows, so there is nothing to save/);
+  await ui.click("Add to view");
+  await ui.click("plans");
+  const [sent] = ui.mockAgent.calls.prompt;
+  assert.match(sent.prompt, /views\.plans/);
+  assert.deepEqual(sent.contexts.map((context) => context.kind), ["browse", "view"]);
+  assert.equal(sent.contexts[1].sql, "SELECT OLD");
+  await reply("Adds the page.\n\n```sql\nSELECT PROPOSED 1\n```");
+  assert.equal(document.querySelector('input[aria-label="View name"]'), null);
+  assert.match(ui.text(), /adds url/);
   assert.ok(ui.findButton("Update view").disabled);
+  compare({ columns: ["lost"], rows: [[1]] });
+  await flush();
+  assert.match(ui.text(), /Loses price\. 1 different row from before would change or disappear/);
+  await ui.click("Update view");
+  assert.deepEqual(saved, [
+    {
+      name: "plans",
+      sql: "SELECT PROPOSED 1",
+      description: "Plans",
+      column_descriptions: { plan: "Its name" },
+      dry_run: false,
+      create_only: false,
+    },
+  ]);
+});
+
+test("Add to chat, a proposal that failed and closing early all leave nothing behind", async (t) => {
+  const { ui, highlight, reply } = await openPricing(t);
+  const { calls } = ui.mockAgent;
+  await ui.click("New view");
+  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.equal(calls.closeSession.length, 1);
+  assert.equal(ui.findButton("New view"), null);
+
+  await highlight();
+  await ui.click("New view");
+  await reply("This page has no parsed rows.");
+  assert.match(ui.text(), /This page has no parsed rows/);
+  await ui.click("Continue in chat");
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.equal(ui.getResearch().active.agent.contexts.length, 1);
+  assert.equal(ui.getResearch().active.agent.contexts[0].selections[0].selectedText, "Plans");
+  assert.equal(calls.prompt.length, 2);
+
+  await ui.click("Browse");
+  await highlight();
+  await ui.click("Add to chat");
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.equal(calls.prompt.length, 2);
 });
 
 test("a row picked in Rows is never sent with another capture", async (t) => {
@@ -1137,20 +1116,20 @@ test("a row picked in Rows is never sent with another capture", async (t) => {
   const pick = async () => {
     const cell = [...document.querySelectorAll("td")].find((td) => td.textContent.includes("Enterprise £99"));
     await act(async () => cell.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, button: 0 })));
-    await ui.click("Add to view");
-    assert.ok(ui.findButton("Find record"));
+    await ui.click("Add to…");
+    assert.ok(ui.findButton("New view"));
   };
   await pick();
   const captures = document.querySelectorAll('aside[aria-label="Capture timeline"] li button');
   await act(async () => captures[1].click());
   await flush();
-  assert.equal(ui.findButton("Find record"), null);
+  assert.equal(ui.findButton("New view"), null);
   await pick();
   await ui.click("Content");
   await ui.click("Rows");
-  assert.equal(ui.findButton("Find record"), null);
+  assert.equal(ui.findButton("New view"), null);
   await pick();
-  await ui.click("Find record");
+  await ui.click("New view");
   assert.equal(ui.mockAgent.calls.prompt[0].contexts[0].captureId, "cap-0");
 });
 

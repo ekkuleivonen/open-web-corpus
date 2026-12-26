@@ -315,7 +315,7 @@ export function QueryScreen({ researchId, sqlState }: QueryScreenProps = {}) {
                   ) : (
                     fixTarget && (
                       <>
-                        <Button size="xs" variant="outline" onClick={() => void sqlFix.start(fixTarget, run.message)}>
+                        <Button size="xs" variant="outline" onClick={() => sqlFix.start(fixTarget, run.message)}>
                           <TextPen />
                           Fix SQL
                         </Button>

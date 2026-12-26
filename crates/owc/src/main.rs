@@ -193,14 +193,6 @@ enum Command {
         no_views: bool,
         #[arg(
             long,
-            value_name = "TOOL",
-            value_delimiter = ',',
-            value_parser = clap::builder::PossibleValuesParser::new(owc::mcp::TOOL_NAMES),
-            help = "Serve only these tools, separated by commas"
-        )]
-        tools: Vec<String>,
-        #[arg(
-            long,
             help = "Connect directly to a control Unix socket instead of a local data directory"
         )]
         socket: Option<PathBuf>,
@@ -640,7 +632,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
         read_only,
         no_crawl,
         no_views,
-        tools,
         socket: Some(socket),
     } = cli.command
     {
@@ -649,7 +640,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             cli.data,
             !read_only && !no_crawl,
             !read_only && !no_views,
-            &tools,
         )
         .await?;
         return Ok(ExitCode::SUCCESS);
@@ -1008,7 +998,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
             read_only,
             no_crawl,
             no_views,
-            tools,
             ..
         } => {
             owc::mcp::serve_stdio(
@@ -1016,7 +1005,6 @@ async fn run_command(cli: Owc) -> Result<ExitCode, String> {
                 data_flag,
                 !read_only && !no_crawl,
                 !read_only && !no_views,
-                &tools,
             )
             .await?;
             Ok(None)

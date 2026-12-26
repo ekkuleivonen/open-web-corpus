@@ -91,10 +91,10 @@ function loadWorkspaceModules(imports = {}) {
     "sql",
     "html-reader",
     "selection",
-    "record",
-    "use-highlight",
     "panel",
-    "add-to-view",
+    "use-highlight",
+    "view-proposal",
+    "highlight-menu",
     "timeline",
     "content-view",
     "links-layout",
@@ -106,7 +106,6 @@ function loadWorkspaceModules(imports = {}) {
     "results-list",
     "uncaptured-view",
     "page-view",
-    "record-panel",
     "browse-screen",
   ]) {
     const mod = load(`@/features/browse/${name}`);

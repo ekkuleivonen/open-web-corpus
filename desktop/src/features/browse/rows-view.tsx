@@ -15,7 +15,7 @@ import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatSqlCoverage } from "./history";
-import type { Pick } from "./record";
+import type { Pick } from "./selection";
 import {
   ROWS_PAGE_SIZE,
   type RowsTable,
@@ -559,7 +559,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0, onPick }: RowsV
                     }}
                   >
                     <Layers />
-                    Add to view
+                    Add to…
                   </Button>
                 )}
                 <Button

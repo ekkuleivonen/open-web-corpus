@@ -123,7 +123,7 @@ export type AgentBridge = {
   models: (harness: string) => Promise<ModelInfo[]>;
   startSession: (args: StartSessionArgs) => Promise<string>;
   startSqlFix: (args: StartSessionArgs) => Promise<string>;
-  startViewAuthor: (args: StartSessionArgs) => Promise<string>;
+  startViewProposal: (args: StartSessionArgs) => Promise<string>;
   sendSqlFix: (sessionId: string, request: SqlFixRequest) => Promise<void>;
   prompt: (
     sessionId: string,
@@ -154,8 +154,8 @@ const defaultBridge: AgentBridge = {
       networkId: args.networkId,
       harnessOverride: args.harnessOverride,
     }),
-  startViewAuthor: (args) =>
-    invoke<string>("agent_start_view_author", {
+  startViewProposal: (args) =>
+    invoke<string>("agent_start_view_proposal", {
       tabId: args.tabId,
       generation: args.generation,
       networkId: args.networkId,
@@ -193,7 +193,7 @@ export const agentBridge: AgentBridge = {
   models: (harness) => (overrideBridge ?? defaultBridge).models(harness),
   startSession: (args) => (overrideBridge ?? defaultBridge).startSession(args),
   startSqlFix: (args) => (overrideBridge ?? defaultBridge).startSqlFix(args),
-  startViewAuthor: (args) => (overrideBridge ?? defaultBridge).startViewAuthor(args),
+  startViewProposal: (args) => (overrideBridge ?? defaultBridge).startViewProposal(args),
   sendSqlFix: (sessionId, request) => (overrideBridge ?? defaultBridge).sendSqlFix(sessionId, request),
   prompt: (sessionId, prompt, contexts, choice) =>
     (overrideBridge ?? defaultBridge).prompt(sessionId, prompt, contexts, choice),

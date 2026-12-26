@@ -215,12 +215,9 @@ export type SelectedModel = {
 
 export const DEFAULT_MODEL: SelectedModel = { model: null, modelName: null, level: null };
 
-export type AgentTask = "chat" | "viewAuthor";
-
 export type AgentTab = {
   id: string;
   kind: "agent";
-  task: AgentTask;
   fromStartPage: boolean;
   draft: string;
   contexts: AgentContextChip[];
@@ -399,14 +396,17 @@ export function rowFields(columns: readonly string[], values: readonly (Value | 
   return fields;
 }
 
-export function buildSelectionsContextChip(input: {
+export type SelectionsPage = {
   url: string;
   site: string;
   title?: string | null;
   captureId: string;
   observedAt: string;
-  selections: readonly Selection[];
-}): BrowseContextChip {
+};
+
+export function buildSelectionsContextChip(
+  input: SelectionsPage & { selections: readonly Selection[] },
+): BrowseContextChip {
   const page = buildBrowseContextChip(input);
   return {
     ...page,
@@ -515,13 +515,11 @@ export function createAgentTab(
     fromStartPage?: boolean;
     contexts?: AgentContextChip[];
     draft?: string;
-    task?: AgentTask;
   },
 ): AgentTab {
   return {
     id,
     kind: "agent",
-    task: options?.task ?? "chat",
     fromStartPage: options?.fromStartPage ?? false,
     draft: options?.draft ?? "",
     contexts: options?.contexts ? [...options.contexts] : [],

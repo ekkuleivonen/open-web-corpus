@@ -185,7 +185,7 @@ Each desktop **Agent** session detects your installed harness (Claude Code, Code
 - **Tool boundaries:** for Claude Code, OWC disables built-in shell and file tools (`--tools ""`), runs with `--permission-mode default` and `--setting-sources ""` so existing user allow rules cannot skip OWC’s approval prompts, isolates MCP to OWC (`--strict-mcp-config`), passes session instructions via a private file (`--append-system-prompt-file`), and handles tool approvals over stdio (`--permission-prompt-tool stdio`). For Codex, OWC starts `codex app-server` with `--disable apps --disable connectors --disable plugins --disable shell_tool`, disables web search and any user-configured non-OWC MCP servers for the thread, sets an ephemeral `read-only` sandbox with `untrusted` approval policy, forces explicit `prompt` approval mode on `crawl`, `save_view` and `delete_view`, and declines shell, file-edit and foreign-server approval requests. For Pi, OWC turns off its built-in tools, extensions, skills, context files, project settings and saved chats, and adds one extension of its own that asks OWC before every tool call. MCP servers in your own Pi settings still start, but the AI can’t use them. Other harnesses (including Antigravity or custom commands passed via `OWC_AI_AGENT`) are trusted local programs and may retain their own tools, though OWC still gates `crawl` and view mutations behind explicit approval.
 - **Provider independence:** OWC does not read or store your provider credentials; your installed harness handles sign-in and billing under your provider’s own terms.
 
-From the terminal, attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop) by configuring it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status`, `visualize` and (unless restricted) `crawl`, `save_view` and `delete_view` over standard input and output, plus the `owc://schema` resource (including active `views.*` documentation and columns, not raw SQL). Pass `--tools sql,save_view` to serve only the tools you name. Pass `--read-only` to disable `crawl`, `save_view` and `delete_view`, `--no-crawl` to disable only `crawl`, or `--no-views` to disable only `save_view` and `delete_view`. Pass `--socket /path/to/control.sock` to connect directly to a peer control Unix socket.
+From the terminal, attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop) by configuring it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status`, `visualize` and (unless restricted) `crawl`, `save_view` and `delete_view` over standard input and output, plus the `owc://schema` resource (including active `views.*` documentation and columns, not raw SQL). Pass `--read-only` to disable `crawl`, `save_view` and `delete_view`, `--no-crawl` to disable only `crawl`, or `--no-views` to disable only `save_view` and `delete_view`. Pass `--socket /path/to/control.sock` to connect directly to a peer control Unix socket.
 
 The MCP `status` tool shows the connected peer’s [crawl list](#find-a-saved-crawl). Pass the key returned by `crawl` to check a single crawl. For a complete result, wait for `finished` or `limit_reached`, equal counts and both `last_known` and `ready_last_known` set to false.
 
@@ -199,23 +199,21 @@ When SQL fails in the desktop **SQL** view, click **Fix SQL** beside the error. 
 
 The harness’s model provider receives the SQL, its error, your fleet’s view names and descriptions, and rows returned while it checks the fix. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**. The limit is 4 KiB of SQL.
 
-### Add to view
+### Views from a highlight
 
-Highlight a record on a saved page and get a [fleet view](schema.md#fleet-views) that returns such records from every matching page of the site. It works on a detail page, such as one product, and on a listing page, such as a catalogue with 20 books, where each book becomes a row.
+Highlight anything in **Browse → Content**, from one price to a whole book, and three choices appear beside it. In **Rows**, select a row and click **Add to…** for the same choices.
 
-1. In **Browse**, highlight anything in **Content**, from one price to a whole book. A panel, **Add to view**, opens beside it. In **Rows**, select a row and click **Add to view**.
-2. If you like, say what you want, such as “only title and price”. Choose **New view** or one of your views to add to.
-3. Click **Find record**. You can keep browsing while your AI harness works.
-4. The [record preview](glossary.md#reading-and-desktop) shows the columns, the first rows and how many there are. The app runs the proposed SQL itself to get them.
-5. Click **Save view**, or say what to change and get a new preview. **Open in Agent** shows the SQL and the whole chat.
+- **New view.** Your AI harness works out what kind of [record](glossary.md#reading-and-desktop) you highlighted and suggests a [fleet view](schema.md#fleet-views) that returns such records from every matching page of the site. On a listing page, such as a catalogue with 20 books, each book becomes a row. On a detail page, each page does.
+- **Add to view.** Choose one of your views. The harness suggests the same view with what you highlighted added.
+- **Add to chat.** Attaches the highlight to this research’s **Agent** chat.
 
-- **Highlighting alone sends nothing.** The harness starts when you click **Find record**.
-- **Nothing is saved until you approve.** Closing the panel before that stops the work and closes its chat.
-- **Adding to a view replaces its definition** on all your computers. The preview says so, compares the number of rows with before and names any column the view would lose.
-- **No view when it can’t work.** If the capture could not be parsed, the highlight matches no parsed rows or the pages differ too much, the panel says why and proposes nothing. It is an AI’s judgement, so check the rows.
-- **Limited tools.** OWC serves this chat only `sql` and `save_view`. It cannot request a crawl or delete a view. The [tool boundaries](#ask-with-an-ai-harness) of each harness are the same as for **Agent**, so Antigravity and custom commands may still have tools of their own.
+For a view, the app runs the suggested SQL and shows the first rows and the count beside the highlight. Click **Create view** or **Update view** to save it for your fleet. If it isn’t what you want, **Continue in chat** takes the highlight and the SQL to **Agent**.
 
-The harness’s model provider receives the highlighted text, your comment, the page’s address and title, your fleet’s view names and descriptions, the SQL of a view you add to, and the rows returned while it works.
+- **Highlighting alone sends nothing.** The harness starts when you choose **New view** or **Add to view**, and stops if you close the panel or leave the page.
+- **The harness cannot save.** Its session can only run read-only SQL through OWC. An update says which columns it adds or loses and how many of the old rows would change.
+- **No view when it can’t work.** If the page could not be parsed or the pages differ too much, the panel says why. It is an AI’s suggestion, so check the rows.
+
+The harness’s model provider receives the highlighted text, the page’s address and title, your fleet’s view names and descriptions, the SQL of a view you add to, and the rows returned while it works. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**, and it uses the harness’s default model.
 
 ## Read headings while a crawl runs
 
@@ -578,7 +576,7 @@ In the desktop app, each **Research**’s **Browse** view starts on the **Start 
 - **Content.** Reads the selected capture offline: HTML and XML render in a sanitised reader where links navigate inside Browse (scripts, forms and external subresources are stripped), JSON renders as a collapsible tree, CSV and TSV render as a grid without assuming a header row, and unparsed formats show the kept text. Redirects, flagged captures and parse errors are called out clearly before showing any kept text.
 - **Links.** Shows a site link graph centred on the current page, with incoming sites on the left and outgoing sites on the right. Captured sites appear solid and uncaptured outgoing sites appear dashed. Select any site orb to inspect its links and anchor text and click a URL to open it in Browse.
 - **Rows.** Displays the indexed `dom`, `json` or `csv` rows for the selected capture in a paginated table (100 rows at a time). On HTML and XML pages that contain embedded JSON scripts, switch between `dom` and embedded `json` from the header bar. When parsing failed, Rows shows `documents.parse_error` and why no parser rows were built. Choose **Open in SQL** to switch to the current **Research**’s **SQL** view (keeping any earlier custom SQL under **Recent**), or **Ask Agent** from the page header or an inspected row to attach that page or element to the current **Research**’s **Agent** view. Hold Ctrl or Cmd while clicking either button to open a new **Research** instead.
-- **Add to view.** Highlight something in **Content**, or inspect a row in **Rows**, to [turn it into a fleet view](#add-to-view).
+- **Highlight.** Highlight something in **Content**, or select a row in **Rows**, to [turn it into a view or add it to a chat](#views-from-a-highlight).
 - **Page actions (`···`).** Open **Original source** to read or copy the kept document text from `documents`, or **Capture details** to inspect recorded metadata including HTTP status, media type, response time, byte length, SHA-256, flags, parse error, capture ID, fetcher peer and fleet.
 
 Every Browse lookup runs standard read-only OWC SQL through the peer’s normal ranking and surfaces its [coverage and limits](schema.md#coverage-and-remote-work). When indexing is still catching up, a holder did not answer or a computer is still handing over pages, Browse shows a coverage warning rather than treating empty results as proof of absence. On an error, partial rows are discarded and **Try again** retries the lookup.
