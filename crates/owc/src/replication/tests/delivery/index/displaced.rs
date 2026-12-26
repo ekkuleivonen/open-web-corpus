@@ -788,9 +788,13 @@ async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> 
     drop(probe);
     let change = Change::prepare_in(network).await?;
     change.apply().await?;
-    let site = change.sites[0].clone();
+    let half_of =
+        |site: &str, n: i64| owc_ranking::segment_of_address(&format!("https://{site}/{n}"), 2);
+    let mut divided = change.sites.iter();
+    let divided = divided.find(|site| half_of(site, 1) != half_of(site, 2));
+    let site = divided.unwrap().clone();
     let moved = [format!("{site}/1")];
-    let half = |n: &i64| owc_ranking::segment_of_address(&format!("https://{site}/{n}"), 2);
+    let half = |n: &i64| half_of(&site, *n);
     let sql = "SELECT count(*), count(DISTINCT capture_id) FROM captures";
     let ask = || async {
         let run = start(&change.nodes[0].peer, sql).await?;
