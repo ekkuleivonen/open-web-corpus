@@ -1,5 +1,5 @@
 use super::*;
-use crate::replication::{Ordering, Reply, Request, disk};
+use crate::replication::{Ordering, Reply, Request, disk, sql::LISTED};
 use owc_store::{ReadView, Segment, Store};
 
 const ASK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
@@ -131,8 +131,13 @@ impl Replication {
                 sites = displaced.tables.keys().cloned().collect();
             }
             let sites = sites.into_iter();
+            let mut bytes = 0;
             sites
                 .filter_map(|site| displaced.count(s, &site).map(|count| (site, count)))
+                .take_while(|(site, _)| {
+                    bytes += site.len() + 20;
+                    bytes <= LISTED
+                })
                 .collect()
         })
     }

@@ -743,6 +743,24 @@ async fn a_warning_that_came_with_the_rows_survives_a_retry() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_with_very_many_segments_for_others_still_answers() -> Result<()> {
+    let change = Change::prepare().await?;
+    let service = &change.nodes[4].peer.service;
+    let names = (0..21_000).map(|n| (format!("site-number-{n}.test"), (1, [(); 0])));
+    let names: BTreeMap<_, _> = names.collect();
+    disk::save(&service.dir.join("displaced.json"), &names)?;
+    service.resume_displaced()?;
+    let (rows, status) = change.rows(0).await?;
+    assert_eq!(rows, change.expected());
+    assert!(status.moving_warning().is_some(), "{status}");
+    assert!(
+        matches!(status, owc_control::QueryStatus::Holders { answered, expected, .. } if answered == expected),
+        "{status}"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> Result<()> {
     let probe = Change::prepare().await?;
     let bytes = probe.sites.iter().map(|site| {

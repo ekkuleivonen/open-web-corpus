@@ -4,7 +4,7 @@ use owc_ranking::{Job, Purpose};
 use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles, WordCounts};
 use tokio::sync::OwnedSemaphorePermit;
 
-const LISTED: usize = MAX_METADATA / 2;
+pub(in crate::replication) const LISTED: usize = MAX_METADATA / 2;
 type Copies = BTreeMap<String, BTreeMap<String, u32>>;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]

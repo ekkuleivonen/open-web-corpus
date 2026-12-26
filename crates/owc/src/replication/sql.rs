@@ -2,7 +2,7 @@ use super::routes::CONTACTS;
 use std::sync::Weak;
 mod grpc;
 mod sites;
-pub(super) use sites::{Count, Counted, Progress};
+pub(super) use sites::{Count, Counted, LISTED, Progress};
 mod stats;
 mod wire;
 
