@@ -10,7 +10,7 @@ Sites see your connection’s address. Blocks and challenges can affect everyone
 
 ## Use the command line
 
-Use `owc --help` and `owc <command> --help` to check your installed version. See [getting started](getting-started.md) for differences in v0.1.0.
+Use `owc --help` and `owc <command> --help` to check your installed version.
 
 | I want to… | Command |
 |---|---|
@@ -249,7 +249,7 @@ Each peer belongs to one [fleet](glossary.md) in one network. For example, your 
 
 In the desktop app, open the menu at the bottom right and choose **Add a computer…**. Type an address such as `alice@my-server`, pick a computer from your SSH settings, or paste a whole `ssh -p 2201 alice@my-server` command. In a terminal, run `owc fleet add user@computer`, or `ssh://user@computer:2201` for another port.
 
-It works with any Linux computer with glibc (x86-64 or ARM64) that you can sign in to over SSH. **Only add a computer you trust:** it receives your fleet secret.
+It works with a Linux computer (x86-64 or ARM64) with glibc 2.35 or newer, as in Ubuntu 22.04 or Debian 12, that you can sign in to over SSH. **Only add a computer you trust:** it receives your fleet secret.
 
 1. The first time, the app shows the computer’s SSH key and asks you to trust it, then asks for a password if one is needed. It uses the password once, to add your SSH key there with `ssh-copy-id`. If you have no SSH key, it makes one. In a terminal, set up key login yourself first.
 2. OWC looks at the computer without changing anything. It installs or updates OWC there only after you choose **Add**.

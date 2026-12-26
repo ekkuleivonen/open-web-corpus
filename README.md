@@ -20,7 +20,7 @@ curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
 
 Run the same command again to upgrade. If a peer is running, the installer stops it, upgrades it and starts it again.
 
-Follow [Getting started](docs/getting-started.md) to build OWC, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
+Follow [Getting started](docs/getting-started.md) to install `owc`, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 
 ```sql
 SELECT site, host, pages, captures, last_observed_at
