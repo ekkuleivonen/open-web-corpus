@@ -24,6 +24,7 @@ use chromiumoxide::cdp::browser_protocol::page::{
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
 };
+use chromiumoxide::error::CdpError;
 use chromiumoxide::page::Page;
 use futures::StreamExt;
 use serde::Deserialize;
@@ -1140,35 +1141,18 @@ async fn run_page_render(
         }
     }));
 
-    let nav_result = tokio::select! {
+    let loaded = tokio::select! {
         biased;
-        _ = proxy.wait_capped() => None,
-        outcome = tokio::time::timeout(policy.navigation_timeout, page.goto(url)) => Some(outcome),
+        _ = proxy.wait_capped() => Ok(()),
+        outcome = tokio::time::timeout(policy.navigation_timeout, page.goto(url)) => {
+            outcome.unwrap_or(Err(CdpError::Timeout)).map(drop)
+        }
     };
-    if let Some(nav_result) = nav_result {
-        match nav_result {
-            Ok(Ok(_)) => {}
-            Ok(Err(chromiumoxide::error::CdpError::ChromeMessage(msg))) => {
-                let mut state = tracker.lock().await;
-                if state.navigation_error.is_none() {
-                    state.navigation_error = Some(msg);
-                }
-            }
-            Ok(Err(err)) => {
-                let mut state = tracker.lock().await;
-                if state.navigation_error.is_none() {
-                    state.navigation_error = Some(err.to_string());
-                }
-            }
-            Err(_) => {
-                let mut state = tracker.lock().await;
-                if !state.dom_content_loaded
-                    && state.http_status.is_none()
-                    && state.navigation_error.is_none()
-                {
-                    state.navigation_error = Some("ERR_TIMED_OUT".to_owned());
-                }
-            }
+    if let Err(error) = loaded {
+        let mut state = tracker.lock().await;
+        if state.navigation_error.is_none() {
+            let arrived = state.dom_content_loaded || state.http_status.is_some();
+            state.navigation_error = navigation_failure(error, arrived);
         }
     }
 
@@ -1400,9 +1384,31 @@ async fn run_page_render(
     })
 }
 
+fn navigation_failure(error: CdpError, arrived: bool) -> Option<String> {
+    match error {
+        CdpError::Timeout if arrived => None,
+        CdpError::Timeout => Some("ERR_TIMED_OUT".to_owned()),
+        error => Some(error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_that_loads_too_slowly_fails_only_when_nothing_arrived() {
+        assert_eq!(navigation_failure(CdpError::Timeout, true), None);
+        assert_eq!(
+            navigation_failure(CdpError::Timeout, false).as_deref(),
+            Some("ERR_TIMED_OUT")
+        );
+        assert_eq!(
+            navigation_failure(CdpError::ChromeMessage("net::ERR_FAILED".to_owned()), true)
+                .as_deref(),
+            Some("net::ERR_FAILED")
+        );
+    }
 
     #[tokio::test]
     async fn the_browsers_own_transfers_do_not_count_towards_a_page() -> Result<()> {
