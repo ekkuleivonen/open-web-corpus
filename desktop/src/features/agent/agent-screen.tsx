@@ -790,9 +790,11 @@ export function AgentScreen({
                     </div>
                     <div className="space-y-1">
                       <h1 className="text-sm font-semibold text-foreground">
-                        {tab.contexts.length > 0
-                          ? "Ask Agent about your attached context"
-                          : "Investigate the corpus with Agent"}
+                        {tab.task === "viewAuthor"
+                          ? "Extract to View"
+                          : tab.contexts.length > 0
+                            ? "Ask Agent about your attached context"
+                            : "Investigate the corpus with Agent"}
                       </h1>
                       <p className="text-xs text-muted-foreground">
                         {tab.contexts.length > 0
@@ -825,7 +827,7 @@ export function AgentScreen({
                               </button>
                             ))}
                       </div>
-                    ) : tab.contexts.some((chip) => chip.kind === "browse") ? (
+                    ) : tab.task === "chat" && tab.contexts.some((chip) => chip.kind === "browse") ? (
                       <div className="flex flex-wrap justify-center gap-1.5 pt-1">
                         {PAGE_CONTEXT_STARTERS.map((starter) => (
                           <button
@@ -1098,6 +1100,12 @@ export function AgentScreen({
                   </pre>
                 )}
               </div>
+            )}
+
+            {tab.task === "viewAuthor" && (
+              <p role="status" className="mx-auto mb-2 w-full max-w-3xl px-3 text-xs text-muted-foreground">
+                Extract to View: OWC lets this chat run SQL and, if you approve, save a view. For anything else, start a new research.
+              </p>
             )}
 
             {tab.modelNotice && (

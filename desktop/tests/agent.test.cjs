@@ -80,6 +80,7 @@ function createMockAgentBridge(initialHarnesses) {
     models: [],
     startSession: [],
     startSqlFix: [],
+    startViewAuthor: [],
     sendSqlFix: [],
     prompt: [],
     choices: [],
@@ -112,6 +113,12 @@ function createMockAgentBridge(initialHarnesses) {
       sessionSeq += 1;
       const sessionId = `agent-${sessionSeq}`;
       calls.startSqlFix.push({ ...args, sessionId });
+      return sessionId;
+    },
+    startViewAuthor: async (args) => {
+      sessionSeq += 1;
+      const sessionId = `agent-${sessionSeq}`;
+      calls.startViewAuthor.push({ ...args, sessionId });
       return sessionId;
     },
     sendSqlFix: async (sessionId, request) => {
@@ -239,6 +246,8 @@ function loadAgentWorkspaceModules(imports = {}) {
     "fetch-now",
     "sql",
     "html-reader",
+    "selection",
+    "selection-bar",
     "timeline",
     "content-view",
     "links-layout",
@@ -802,7 +811,7 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
   assert.equal(mockAgent.calls.harnessRefresh.at(-1), false);
 });
 
-test("Browse PageView and Browse RowsView hand off context to Agent, and + Context attaches open tabs", async (t) => {
+function pricingPage() {
   const hit = {
     url: "https://acme.example/pricing",
     site: "acme.example",
@@ -919,6 +928,64 @@ test("Browse PageView and Browse RowsView hand off context to Agent, and + Conte
     },
   };
 
+  return { hit, controlImpl };
+}
+
+test("Extract to View sends a highlight and ticked rows to a view author session, and leaves a chat in use alone", async (t) => {
+  const { hit, controlImpl } = pricingPage();
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+  await act(async () => ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url));
+  await flush();
+  assert.equal(ui.findButton("Extract to View"), null);
+
+  await act(async () => {
+    const highlight = document.getSelection();
+    highlight.selectAllChildren(document.querySelector(".owc-reader h1"));
+    document.dispatchEvent(new window.Event("selectionchange"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  await ui.click("Add selection");
+  await act(async () => document.getSelection().removeAllRanges());
+
+  await ui.click("Rows");
+  const tick = document.querySelector('input[aria-label="Select dom row 4 to extract"]');
+  await act(async () => tick.click());
+  assert.equal(document.querySelector('section[aria-label="Selected row"]'), null);
+  await ui.click("Extract to View");
+
+  assert.equal(ui.getResearch().researches.length, 1);
+  assert.equal(ui.getResearch().active.view, "agent");
+  assert.equal(ui.mockAgent.calls.startSession.length, 0);
+  assert.equal(ui.mockAgent.calls.startViewAuthor.length, 1);
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  assert.doesNotMatch(ui.mockAgent.calls.prompt[0].prompt, /Plans|Enterprise/);
+  const [context] = ui.mockAgent.calls.prompt[0].contexts;
+  assert.equal(context.url, hit.url);
+  assert.equal(context.captureId, "cap-1");
+  assert.deepEqual(context.selections, [
+    {
+      kind: "text",
+      selectedText: "Plans",
+      element: { tag: "h1", id: null, classes: [] },
+      ancestorPath: [],
+      commonAncestor: { tag: "h1", id: null, classes: [] },
+    },
+    {
+      kind: "row",
+      table: "dom",
+      fields: { node_index: "4", depth: "2", kind: "element", name: "h1", attributes: "{}", text: "Enterprise £99" },
+    },
+  ]);
+
+  await ui.click("Browse");
+  await ui.click("Extract to View");
+  assert.equal(ui.getResearch().researches.length, 2);
+  assert.equal(ui.mockAgent.calls.startViewAuthor.length, 2);
+  assert.notEqual(ui.mockAgent.calls.startViewAuthor[1].tabId, ui.mockAgent.calls.startViewAuthor[0].tabId);
+});
+
+test("Browse PageView and Browse RowsView hand off context to Agent, and + Context attaches open tabs", async (t) => {
+  const { hit, controlImpl } = pricingPage();
   const ui = await mountAgentWorkspace(t, { controlImpl });
 
   await act(async () => {

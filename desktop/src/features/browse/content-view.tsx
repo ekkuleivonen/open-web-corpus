@@ -9,6 +9,7 @@ import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { formatHttpStatus, formatSqlCoverage } from "./history";
 import { prepareReadableHtml } from "./html-reader";
+import { csvSelection, jsonSelection, selectionKey } from "./selection";
 import {
   type TimelineCapture,
   documentContentSql,
@@ -120,12 +121,13 @@ type ExpansionControl = {
 
 type JsonNodeProps = {
   label?: string;
+  path: readonly (string | number)[];
   value: unknown;
   depth: number;
   controlState: ExpansionControl;
 };
 
-function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
+function JsonNode({ label, path, value, depth, controlState }: JsonNodeProps) {
   const isArray = Array.isArray(value);
   const isObject = value !== null && typeof value === "object" && !isArray;
   const isBranch = isArray || isObject;
@@ -165,7 +167,7 @@ function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
             <span className="text-muted-foreground">:</span>
           </span>
         )}
-        <span className={colour}>{rendered}</span>
+        <span className={colour} data-selection={selectionKey(jsonSelection(path, value))}>{rendered}</span>
       </div>
     );
   }
@@ -209,6 +211,7 @@ function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
               <JsonNode
                 key={key}
                 label={isArray ? `[${key}]` : JSON.stringify(key)}
+                path={[...path, isArray ? Number(key) : key]}
                 value={child}
                 depth={depth + 1}
                 controlState={controlState}
@@ -255,7 +258,10 @@ export function JsonViewer({ text }: { text: string }) {
         <p role="status" className="text-xs text-warning-foreground">
           Malformed JSON ({parsed.error}) — showing kept text.
         </p>
-        <pre className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
+        <pre
+          data-highlight="text"
+          className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text"
+        >
           {text}
         </pre>
       </div>
@@ -282,8 +288,8 @@ export function JsonViewer({ text }: { text: string }) {
           Collapse all
         </Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        <JsonNode value={parsed.value} depth={0} controlState={controlState} />
+      <div data-highlight="values" className="min-h-0 flex-1 overflow-auto p-4">
+        <JsonNode path={[]} value={parsed.value} depth={0} controlState={controlState} />
       </div>
     </div>
   );
@@ -369,7 +375,7 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div data-highlight="values" className="min-h-0 flex-1 overflow-auto">
         <table className="w-max min-w-full border-separate border-spacing-0 text-left font-mono text-xs">
           <thead className="sticky top-0 z-10 bg-panel">
             <tr>
@@ -406,6 +412,9 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
                   return (
                     <td
                       key={colIndex}
+                      data-selection={selectionKey(
+                        csvSelection(start + rowOffset + (useHeader ? 1 : 0), colIndex, value),
+                      )}
                       className={`max-w-[32rem] border-r border-b px-3 py-1.5 align-top whitespace-nowrap select-text ${
                         numeric ? "text-right tabular-nums" : ""
                       }`}
@@ -449,7 +458,10 @@ function HtmlReaderView({
   if (!readableHtml.trim() && text.trim()) {
     return (
       <div className="min-h-0 flex-1 overflow-auto p-6">
-        <pre className="mx-auto max-w-[68ch] overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
+        <pre
+          data-highlight="text"
+          className="mx-auto max-w-[68ch] overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text"
+        >
           {text}
         </pre>
       </div>
@@ -460,6 +472,7 @@ function HtmlReaderView({
     <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
       <div
         className="owc-reader"
+        data-highlight="text"
         onClick={handleClick}
         dangerouslySetInnerHTML={{ __html: readableHtml }}
       />
@@ -559,7 +572,10 @@ function DocumentBody({
               <p className="text-xs text-muted-foreground">
                 Unparsed format{capture.mediaType ? ` (${capture.mediaType})` : ""} — showing kept text.
               </p>
-              <pre className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
+              <pre
+                data-highlight="text"
+                className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text"
+              >
                 {doc.text}
               </pre>
             </div>

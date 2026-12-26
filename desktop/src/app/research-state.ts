@@ -2,6 +2,7 @@ import type { AgentEvent, CrawlWakeupPromptContext } from "@/features/agent/brid
 import {
   type AgentContextChip,
   type AgentTab,
+  type AgentTask,
   type CrawlApprovalDecision,
   type SelectedModel,
   type VisualResolvedSummary,
@@ -132,6 +133,7 @@ export type ResearchAction =
       initialSql?: string;
       contexts?: AgentContextChip[];
       draft?: string;
+      task?: AgentTask;
     }
   | { type: "close-research"; id: string; replacementId: string }
   | { type: "open-operational"; view: OperationalView }
@@ -139,7 +141,7 @@ export type ResearchAction =
   | { type: "open-sql-in-research"; id: string; sql: string; view?: string }
   | { type: "restore-sql-history"; id: string; sql: string; view?: string }
   | { type: "sql-set-view"; id: string; view?: string }
-  | { type: "open-agent-in-research"; id: string; contexts?: AgentContextChip[]; draft?: string }
+  | { type: "open-agent-in-research"; id: string; contexts?: AgentContextChip[]; draft?: string; task?: AgentTask }
   | { type: "browse-set-draft"; id: string; draft: string }
   | { type: "browse-start-submit"; id: string; input: string }
   | { type: "browse-start-loading"; id: string }
@@ -281,6 +283,7 @@ export function createResearch(
     initialSql?: string;
     contexts?: AgentContextChip[];
     draft?: string;
+    task?: AgentTask;
   },
 ): Research {
   const view: ResearchView =
@@ -298,6 +301,7 @@ export function createResearch(
     agent: createAgentTab(id, {
       contexts: options?.contexts,
       draft: options?.draft,
+      task: options?.task,
     }),
   };
 }
@@ -482,6 +486,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
         initialSql: action.initialSql,
         contexts: action.contexts,
         draft: action.draft,
+        task: action.task,
       });
       return {
         researches: [...state.researches, next],
@@ -575,6 +580,7 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
     case "open-agent-in-research": {
       const next = updateResearch(state, action.id, (item) => {
         let agent = item.agent.unreadWakeup ? { ...item.agent, unreadWakeup: false } : item.agent;
+        if (action.task) agent = { ...agent, task: action.task };
         for (const context of action.contexts ?? []) {
           agent = addAgentContext(agent, context);
         }

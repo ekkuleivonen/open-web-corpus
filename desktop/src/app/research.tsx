@@ -24,10 +24,12 @@ import {
 import {
   type AgentContextChip,
   type AgentCrawlStatusItem,
+  type AgentTask,
   DEFAULT_MODEL,
   type SelectedModel,
   type VisualResolvedSummary,
   chooseHarness,
+  isUnusedAgentTab,
   isViewMutationTool,
   loadModel,
   nextQueuedTurn,
@@ -83,6 +85,7 @@ export type ResearchContextValue = {
     initialSql?: string;
     contexts?: AgentContextChip[];
     draft?: string;
+    task?: AgentTask;
     autoFetch?: boolean;
   }) => string;
   closeResearch: (id: string) => void;
@@ -97,6 +100,7 @@ export type ResearchContextValue = {
     draft?: string;
     newResearch?: boolean;
     send?: boolean;
+    task?: AgentTask;
   }) => string;
   setBrowseDraft: (researchId: string, draft: string) => void;
   submitBrowse: (researchId: string, input: string) => void;
@@ -581,6 +585,7 @@ export function ResearchProvider({
     initialSql?: string;
     contexts?: AgentContextChip[];
     draft?: string;
+    task?: AgentTask;
     autoFetch?: boolean;
   }): string {
     const id = nextId();
@@ -593,6 +598,7 @@ export function ResearchProvider({
       initialSql: options?.initialSql,
       contexts: options?.contexts,
       draft: options?.draft,
+      task: options?.task,
     });
     if (trimmed) {
       runBrowseLookup(id, trimmed, { autoFetch: options?.autoFetch ?? false });
@@ -674,22 +680,24 @@ export function ResearchProvider({
     draft?: string;
     newResearch?: boolean;
     send?: boolean;
+    task?: AgentTask;
   }): string {
     const promptText = options?.draft?.trim() ?? "";
     const shouldSend = Boolean(options?.send && promptText);
-    const id = options?.newResearch
-      ? newResearch({
-          view: "agent",
-          contexts: options.contexts,
-          draft: shouldSend ? undefined : options.draft,
-        })
-      : activeResearch(stateRef.current).id;
-    if (!options?.newResearch) {
+    const current = activeResearch(stateRef.current);
+    const inNewResearch =
+      options?.newResearch || (options?.task !== undefined && !isUnusedAgentTab(current.agent));
+    const draft = shouldSend ? undefined : options?.draft;
+    const id = inNewResearch
+      ? newResearch({ view: "agent", contexts: options?.contexts, draft, task: options?.task })
+      : current.id;
+    if (!inNewResearch) {
       dispatch({
         type: "open-agent-in-research",
         id,
         contexts: options?.contexts,
-        draft: shouldSend ? undefined : options?.draft,
+        draft,
+        task: options?.task,
       });
     }
     if (shouldSend) {
@@ -902,7 +910,8 @@ export function ResearchProvider({
     let sessionId = existingSessionId;
     if (!sessionId) {
       try {
-        const started = await agentBridge.startSession({
+        const start = agent?.task === "viewAuthor" ? agentBridge.startViewAuthor : agentBridge.startSession;
+        const started = await start({
           tabId: researchId,
           generation: scope.generation,
           networkId: scope.networkId,

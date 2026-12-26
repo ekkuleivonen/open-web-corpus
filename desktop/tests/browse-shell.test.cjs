@@ -86,6 +86,8 @@ function loadBrowseModules(imports = {}) {
     "fetch-now",
     "sql",
     "html-reader",
+    "selection",
+    "selection-bar",
     "timeline",
     "content-view",
     "links-layout",
