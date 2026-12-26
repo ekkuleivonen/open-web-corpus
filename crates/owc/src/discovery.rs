@@ -245,12 +245,18 @@ impl Discovery {
         self.solo
     }
 
+    pub fn is_removed(&self) -> bool {
+        let fleets = &self.replication.fleets;
+        fleets.removed(fleets.own.peer)
+    }
+
     pub(crate) fn endpoint(&self) -> &Endpoint {
         self.router.endpoint()
     }
 
     pub fn invite(&self) -> String {
-        self.network.invite(self.router.endpoint())
+        let contacts = self.replication.contacts();
+        self.network.invite(self.router.endpoint(), contacts)
     }
 
     pub fn newer_fleet_version(&self, current: &str) -> Option<String> {
@@ -258,6 +264,7 @@ impl Discovery {
     }
 
     pub fn status(&self, active_crawls: u32) -> StatusInfo {
+        let fleets = &self.replication.fleets;
         let mut fleet_ids = BTreeMap::new();
         let mut removed = Vec::new();
         for (peer, fleet, is_removed) in self.replication.fleets.known_peers() {
@@ -273,6 +280,10 @@ impl Discovery {
             fleet_ids,
             removed,
             board_peers: self.replication.board_peers(),
+            contacts: self.network.bootstrap.is_some().then(|| {
+                let contacts = self.network.contacts();
+                contacts.filter(|addr| !fleets.removed(addr.id)).count() as u32
+            }),
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
             pid: Some(std::process::id()),
@@ -531,6 +542,13 @@ impl Discovery {
                 _ = sleep_until(refresh) => {
                     refresh = next_refresh();
                     self.refresh_contacts(dir).await;
+                    if self.neighbours().connected.is_empty() {
+                        let contacts = self.contacts.lock().await;
+                        let routes = contacts.routes(&self.network, fleets);
+                        let ids = routes.map(|addr| addr.id).collect();
+                        drop(contacts);
+                        sender.join_peers(ids).await?;
+                    }
                 }
             }
             let mut own = self

@@ -32,6 +32,8 @@ Peers in the other tests of who holds what get a record of always being on. With
 
 `make world-test TEST=test_connections_and_disks` gives five equal peers connections and disk levels. A direct peer gets more data and work than a relayed one, a slow disk gets fewer tables and more archive, and restarting moves nothing. One peer starts with 1.1 GB of older data, so it tests its real disk, first at rest and then while a large file is written.
 
+`make world-test TEST=test_invitation_contacts` checks who a new peer can reach while the computer that made its invitation is off. Iroh normally looks up a peer’s address from its ID through n0’s DNS server. `world.start_lookup()` runs a small DNS server on `server` instead and points every peer at it. `world.publish(peer)` writes the record that Iroh would have published, with the peer’s address in the test world. There is no relay, so this works for open peers only. The program itself runs with its normal settings.
+
 `make world-test TEST=test_uptime` checks the hours a peer records about itself. It stops a peer, moves the wall clocks on five hours and starts it again. The faked clock does not move the clock that measures running time, so the test cuts the network for some real seconds and checks that they count as off. Last, the peer starts a new network and a new record.
 
 The crawl tests run `owc crawl 'http://big.test/*' --limit 5` on the laptop alone and with an open peer. The server sees five requests in each case. Each address has its own fetch ranking. The dispatcher can also rank first for a fetch.

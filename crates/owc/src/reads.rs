@@ -763,6 +763,9 @@ fn describe_status(
             "  Neighbours: {}",
             theme.muted("no neighbours yet (looking for other peers)")
         ));
+        if let Some(waiting) = info.waiting() {
+            peers_lines.push(format!("  {waiting} Paste it with `owc join`."));
+        }
     } else {
         peers_lines.push(format!("  Neighbours ({}):", info.neighbours.len()));
         let limit = if full {
@@ -1010,6 +1013,7 @@ pub async fn status(
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "boardPeers": status.as_ref().map(|s| s.board_peers),
+        "contacts": status.as_ref().and_then(|s| s.contacts),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
         "connections": status.as_ref().map(|s| &s.connections),
         "uptime": status.as_ref().and_then(|s| s.uptime).map(uptime_json),
@@ -1344,6 +1348,7 @@ mod tests {
             fleet_ids,
             removed: Vec::new(),
             board_peers: peer_count as u32,
+            contacts: None,
             software_version: Some(env!("CARGO_PKG_VERSION").into()),
             fetch_memory: None,
             browser: Some(BrowserCheck {

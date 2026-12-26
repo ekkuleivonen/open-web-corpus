@@ -30,7 +30,7 @@ In `status`, look for three different IDs (network, fleet and peer — add `--fu
 
 If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 
-Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`. Each folder holds one peer in one network. Creating or joining again in the same folder fails. The network name is a label, not an invitation.
+Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`. Each folder holds one peer in one network. Creating a network again in the same folder fails. A newer invitation to the same network only adds [contacts](glossary.md) to the peer. The network name is a label, not an invitation.
 
 ## Capture a few pages
 

@@ -30,7 +30,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**. The desktop app calls the computers in your fleet **your computers**.
 
-**Invitation** — A signed message that lets a new peer join a network. It includes the network name, if any, and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
+**Invitation** — A signed message that lets a new peer join a network. It includes the network name, if any, the contact details of the peer that made it and the peer IDs of its other **contacts**. It can be checked offline. Signing doesn’t hide its contents.
+
+**Contact** — A peer that an invitation names, so that a new peer can find the network. The peer that made the invitation, the **inviter**, is always one. The **ranking** picks up to three more, the most reliable first, and the invitation gives only their peer IDs. Being a contact gives a peer no say in who may join.
 
 **Network invitation** — A reusable invitation to join a network with your own fleet. It doesn’t contain the sender’s fleet secret. Anyone with a copy can join and invite others.
 
@@ -88,7 +90,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **No-answer note** — A line in a peer’s own report saying that another peer gave it no answer, and giving that peer’s renewal number. The **ranking** then names that peer last when choosing who to ask first. When every reply matters, it can leave the peer out and count it as unanswered. It doesn’t change who keeps data. The note stops counting when that peer starts again, clears the note or renews its report on schedule.
 
-**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one. For fetching, peers known to be in a data centre come after the others that can fetch.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive, dispatch and the **contacts** of an invitation, second place goes to a peer from another fleet when there is one. For fetching, peers known to be in a data centre come after the others that can fetch.
 
 ## Keeping sites
 

@@ -153,11 +153,11 @@ async fn neighbours_are_direct_or_relayed_by_the_addresses_that_work() {
 }
 
 #[derive(Debug)]
-struct Dials(Arc<Mutex<Vec<EndpointId>>>);
+struct Dials(Arc<Mutex<Vec<(Instant, EndpointId)>>>);
 
 impl EndpointHooks for Dials {
     async fn before_connect(&self, addr: &EndpointAddr, _: &[u8]) -> BeforeConnectOutcome {
-        self.0.lock().unwrap().push(addr.id);
+        self.0.lock().unwrap().push((Instant::now(), addr.id));
         BeforeConnectOutcome::Reject
     }
 }
@@ -200,7 +200,7 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
     assert!(peer.status(0).neighbours.is_empty());
     let attempts = dials.lock().unwrap();
     let mut counts = BTreeMap::new();
-    for id in attempts.iter() {
+    for (_, id) in attempts.iter() {
         *counts.entry(*id).or_insert(0) += 1;
     }
     println!(
@@ -210,7 +210,55 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
     );
     assert_eq!(counts.len(), 5);
     for i in [0, 96, 97, 98, 99] {
-        assert!((2..=8).contains(&counts[&peers[i].id]));
+        assert!((2..=12).contains(&counts[&peers[i].id]));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_peer_alone_tries_all_its_contacts_every_minute_or_so() {
+    use crate::network::Membership;
+
+    for (invitations, least) in [(1, 2), (3, 1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let network = Network::new(None).unwrap();
+        let topic = network.topic;
+        network.initialise(dir).unwrap();
+        let mut saved = Membership::load(dir).unwrap().0;
+        for _ in 0..invitations {
+            let inviter = Endpoint::bind(presets::Minimal).await.unwrap();
+            let mut network = Network::new(None).unwrap();
+            network.topic = topic;
+            let ranked = [(); 3].map(|()| SecretKey::generate().public());
+            let invitation = network.invite(&inviter, ranked.to_vec());
+            let newer = Network::join(&invitation).unwrap().network;
+            assert!(saved.add_contacts(&newer));
+            inviter.close().await;
+        }
+        let ids: BTreeSet<_> = saved.network.contacts().map(|addr| addr.id).collect();
+        assert_eq!(ids.len(), 4 * invitations);
+        let dials = Arc::default();
+        let builder = Endpoint::builder(presets::Minimal).hooks(Dials(Arc::clone(&dials)));
+        let peer = Discovery::with_builder(dir, saved.network, builder)
+            .await
+            .unwrap();
+        let started = Instant::now();
+        let running = timeout(Duration::from_secs(350), peer.exchange(dir)).await;
+        assert!(running.is_err());
+        let attempts = dials.lock().unwrap();
+        for id in ids {
+            let mut stretches = [0; 5];
+            for (at, _) in attempts.iter().filter(|(_, dialled)| *dialled == id) {
+                let stretch = (*at - started).as_secs() / 70;
+                stretches[stretch.min(4) as usize] += 1;
+            }
+            let [first, later @ ..] = stretches;
+            assert!((least..=10).contains(&first), "{stretches:?}");
+            assert!(
+                later.iter().all(|n| (least..=6).contains(n)),
+                "{stretches:?}"
+            );
+        }
     }
 }
 

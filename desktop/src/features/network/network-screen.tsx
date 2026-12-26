@@ -45,7 +45,8 @@ export function NetworkScreen() {
               <Heading>{peer.solo ? "Join a network" : "Join another network"}</Heading>
               {!peer.solo && (
                 <p className="text-muted-foreground">
-                  Your computers leave {network} and bring the pages they fetched.
+                  Your computers leave {network} and bring the pages they fetched. A newer invitation to {network} only
+                  adds contacts.
                 </p>
               )}
             </JoinNetwork>
@@ -60,6 +61,7 @@ export function NetworkScreen() {
       name={network}
       fleetId={peer.fleetId}
       removed={peer.removed}
+      waiting={peer.waiting}
     />
   );
 }
@@ -69,11 +71,13 @@ function Network({
   name,
   fleetId,
   removed,
+  waiting,
 }: {
   scope: Scope;
   name: string;
   fleetId: string;
   removed: string[];
+  waiting: string | null;
 }) {
   const query = useQuery({
     queryKey: ["peer-reports", scope],
@@ -115,7 +119,7 @@ function Network({
     </>}>
       {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
         : !query.data || !filteredReports ? <EmptyState>Reading peer reports…</EmptyState>
-        : <Overview view={{ ...query.data, reports: filteredReports }} fleetId={fleetId} />}
+        : <Overview view={{ ...query.data, reports: filteredReports }} fleetId={fleetId} waiting={waiting} paste={() => joiningIn.set(scope.generation)} />}
     </Screen>
   );
 }
@@ -166,12 +170,12 @@ function GrowNetworkCard() {
   );
 }
 
-function Overview({ view, fleetId }: { view: NetworkView; fleetId: string }) {
+function Overview({ view, fleetId, waiting, paste }: { view: NetworkView; fleetId: string; waiting: string | null; paste: () => void }) {
   const [metric, map] = useState<Metric>("peers");
   const [continents, group] = useState(false);
   const [place, choose] = useState("");
   const { reports } = view;
-  const isSolo = !view.neighbours && reports.length <= 1;
+  const isSolo = !waiting && !view.neighbours && reports.length <= 1;
   const groups = byPlace(reports, continents);
   const missing = groups.get(unknown)?.length ?? 0;
   const countryCount = new Set(reports.flatMap((r) => r.contribution.ip_country ?? [])).size;
@@ -185,7 +189,7 @@ function Overview({ view, fleetId }: { view: NetworkView; fleetId: string }) {
           {reports.length ? statement(reports) : "No peer reports yet"}
         </h2>
         <p className={note} role="status">
-          {!view.neighbours && "Looking for other peers. "}
+          {!waiting && !view.neighbours && "Looking for other peers. "}
           {view.catching_up && "Catching up or at the report limit. "}
           These figures are self-reported and may be incomplete. Reporting doesn’t mean a peer is online or ready to fetch.
         </p>
@@ -255,6 +259,15 @@ function Overview({ view, fleetId }: { view: NetworkView; fleetId: string }) {
   return (
     <div className="min-h-0 flex-1 overflow-auto text-[13px] tabular-nums select-text">
       <div className="@container space-y-4 px-5 py-4">
+        {waiting && (
+          <section role="status" className="space-y-2 rounded-xl border bg-panel/60 p-5">
+            <p>{waiting}</p>
+            <Button size="xs" variant="outline" onClick={paste}>
+              <Mail />
+              Paste an invitation
+            </Button>
+          </section>
+        )}
         {isSolo ? (
           <>
             <GrowNetworkCard />

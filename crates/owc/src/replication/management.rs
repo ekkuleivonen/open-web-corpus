@@ -274,7 +274,6 @@ impl Replication {
             .recommended
             .get(&peer)
             .map(|c| c.addr.clone())
-            .or_else(|| self.inviter.clone().filter(|addr| addr.id == peer))
             .unwrap_or_else(|| peer.into())
     }
 

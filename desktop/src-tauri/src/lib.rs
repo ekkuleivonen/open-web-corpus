@@ -50,6 +50,7 @@ struct PeerStatus {
     peer_id: String,
     active_crawls: u32,
     board_peers: u32,
+    waiting: Option<&'static str>,
     browser: Option<owc_control::BrowserCheck>,
     fetch_memory: Option<owc_control::FetchMemory>,
     software_version: Option<String>,
@@ -60,6 +61,7 @@ struct PeerStatus {
 impl From<StatusInfo> for PeerStatus {
     fn from(info: StatusInfo) -> PeerStatus {
         let solo = info.is_solo();
+        let waiting = info.waiting();
         PeerStatus {
             network_id: info.network_id,
             fleet_id: info.fleet_id,
@@ -70,6 +72,7 @@ impl From<StatusInfo> for PeerStatus {
             peer_id: info.peer_id,
             active_crawls: info.active_crawls,
             board_peers: info.board_peers,
+            waiting,
             browser: info.browser,
             fetch_memory: info.fetch_memory,
             software_version: info.software_version,

@@ -263,23 +263,37 @@ If the connection drops, add the computer again to finish.
 
 ### Invite another person
 
-Run `owc network invite` and send the output to Alice. This reusable network invitation **never includes your fleet secret**. It contains the network secret, the name if set and the inviting peer’s ID and contact details, which can include IP addresses. Check who sent it. A signature detects damage but doesn’t make the invitation private or tell you whom to trust.
+Run `owc network invite` and send the output to Alice. This reusable network invitation **never includes your fleet secret**. It contains the network secret, the name if set, the inviting peer’s ID and contact details, which can include IP addresses, and the peer IDs of up to three other [contacts](glossary.md). It gives no IP addresses for those. Check who sent it. A signature detects damage but doesn’t make the invitation private or tell you whom to trust.
 
 You can share a network invitation privately or publish it as-is on a static website. Anyone with a copy can join and invite others. Taking it down doesn’t revoke copies. Publishing it doesn’t make untrusted participation safe. **Never publish a fleet invitation or backup.**
 
 With a matching build, Alice runs `owc join`, pastes the complete invitation at the hidden prompt and presses Return. A valid invitation prints `✓ Invitation read` without echoing what was pasted. For a file she can use `owc join --stdin < news.invitation` and still review in the terminal. Either way, she should see **Nordic news** and a new fleet before she confirms. She should save her own fleet secret. A network ID or a damaged invitation is rejected before a peer is created. Ask for another invitation and try again.
 
-Verification and setup don’t need a connection to the inviter. Setup waits up to 15 seconds for a neighbour. **Still looking for other peers in the background** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
+You can close your computer once you’ve sent the invitation. Verification and setup don’t need a connection to the inviter. The [ranking](glossary.md) picks the other contacts, the most reliable first, and Alice’s peer tries all of them and yours at once. One that answers is enough. Every invitation has its own ranking, so two invitations can name different contacts. It doesn’t expire. It works for as long as one of its contacts is still in the network and can be reached.
+
+Setup waits up to 15 seconds for a neighbour. **None of the contacts in your invitation has answered yet** means setup succeeded, but all of them are off or can’t be reached. The peer keeps trying and connects by itself when one is back. `owc status` and **Network** in the app say so until then. If all of the contacts have since been removed from the network, they say that Alice needs a new invitation. Alice can wait, or [add contacts from a newer invitation](#add-contacts-from-a-newer-invitation).
+
+A new peer finds the other contacts’ addresses from their IDs through n0’s lookup service. With `OWC_DIRECT_ONLY=1` it can’t, so it can only start from the inviter.
+
+### Add contacts from a newer invitation
+
+Any member can make an invitation, but a peer that knows it was removed can’t. If your peer is already in that network, run `owc join` and paste it, or choose **Paste an invitation** on **Network** in the app. OWC asks first, then adds its contacts to the ones your peer has and restarts the peer. For unattended use, add `--yes`. The peer keeps its ID, fleet, pages and saved views. If it has all the contacts already, OWC says so and leaves it running.
+
+A peer saves up to 16 contacts, as many as four invitations can name, with the newest address of each. When the list is full, the oldest go. While it is alone, it tries all of them about once a minute.
+
+A fleet invitation works too if it is from your own fleet. If you had stopped the peer, this starts it, unless you add `--no-start`.
+
+An invitation to another network [moves your computers there](#move-to-another-network) instead.
 
 ### Reconnect after a restart
 
 Start the peer with its usual data folder. If `owc peer stop` says the store is still closing, wait before restarting it. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh contributions. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute. A peer that still has neighbours also looks for peers it has stopped hearing from. Each time it renews its [report](glossary.md), it asks up to four known peers whose reports are overdue or off the board, and connects to the first that answers. In this release that can take up to about 18 hours. Without internet discovery it can reach only peers whose address it has learned since it started. To learn them, a peer asks each new neighbour for the addresses of peers that neighbour knows. A peer left with no neighbours relies on Iroh Gossip’s retries or on another peer finding it.
 
-Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses about once a minute. A joining peer also keeps its inviter’s contact details. When a peer learns of a removal, it drops that peer ID from its recent contacts and skips it even if it was the inviter. These are hints about where to connect, not contributions or permission to work. Addresses can go out of date.
+Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses about once a minute. A joining peer also keeps the contacts of its invitation in `peer/network.json`. When a peer learns of a removal, it drops that peer ID from its recent neighbours and skips it even if it was a contact. These are hints about where to connect, not contributions or permission to work. Addresses can go out of date.
 
 Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
 
-If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation doesn’t update the contacts of a stopped peer, and `owc join` refuses on a computer whose peer is already in that network.
+If no known route works, wait for a former neighbour or a contact to come back, or [add contacts from a newer invitation](#add-contacts-from-a-newer-invitation).
 
 ### Recognise, remove or recover peers
 
@@ -346,6 +360,8 @@ The share counts over the last 7 days and over the last 30, and the lower one de
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
 
 Connecting can reveal network addresses to peers and services. Members can pass on your signed [peer report](glossary.md), including your fleet, contribution, IP country when known, software version, whether your peer mostly connects directly or through a relay, and whether its data folder is on a slow disk. Your report says whether you keep any original captures and whether you have any tables. Others can see when either changes. It gives your [reliability step](#see-how-much-of-the-time-a-peer-is-on), which says roughly how much of the time the computer is on, though not at which hours. It gives your peer’s estimate of how much the whole network holds, which says nothing about you. It also holds a **sketch**, 256 bytes that show roughly how much original data your peer keeps. The sketch names no site, but someone who suspects that your peer keeps a certain site can use it to test the guess. Others also learn which jobs your peer is not ready for. They can see when it is copying data, building tables or offering too little memory to fetch one page. These fields give no site names or page counts. Others can also see when your public address is known to belong to a [data centre](#data-centre-addresses). That can show that you use a rented server, or a VPN that runs in a data centre, and roughly when that changes. Your report says nothing about homes, and a missing answer only means not known. It never contains your address or the name or number of its network. Each [no-answer note](glossary.md) gives the short ID and renewal number of a peer that gave yours no answer. Your report includes as many notes as fit. It also says when your computer has handed over its last site while leaving.
+
+Anyone who has an invitation learns the peer IDs of its [contacts](glossary.md): the inviter and up to three of the network’s most reliable peers. That suggests these computers are often on. If the invitation is public, so are the IDs. It gives an IP address for the inviter only, but someone who joins with it can learn the others’ addresses by connecting to them, like any member.
 
 A dispatcher sees the pattern, starting address and limit. A fetcher learns the address it fetches. Holders can read the signed captures, including the fetcher’s identity.
 
@@ -437,7 +453,7 @@ On first launch, the desktop app starts this computer’s peer in [solo mode](gl
 - **Moves when it’s back** and **Resets when it’s back** finish by themselves while the app is open.
 - **Not added yet** is a computer an older version of the app had saved. Choose it to add it.
 
-**Join a network** in the status bar, or **Join another network…** on **Network**, takes an invitation from someone in that network. Paste, drop or open it. **Invite someone** on **Network** makes an invitation. While nobody else is in your network, it’s in the status bar too. In solo mode, you choose a network name before OWC creates the invitation.
+**Join a network** in the status bar, or **Join another network…** on **Network**, takes an invitation from someone in that network. Paste, drop or open it. An invitation to the network you’re in only [adds contacts](#add-contacts-from-a-newer-invitation). **Invite someone** on **Network** makes an invitation. While nobody else is in your network, it’s in the status bar too. In solo mode, you choose a network name before OWC creates the invitation.
 
 If this computer’s peer is missing, stopped, older or newer than the app, the app says so and offers the one step that fixes it.
 
@@ -569,6 +585,8 @@ Every Browse lookup runs standard read-only OWC SQL through the peer’s normal 
 Each release sets the request limit per site, the lifetime of a peer report, the sealing age and the segment size target. Upgrading brings these values to every network.
 
 If you created the network with the defaults in 0.1.29, peers still see each other’s reports during the upgrade. They share work again once their versions match. Existing invitations still work.
+
+Invitations made by earlier releases also work in 0.1.32, with the inviter as their only contact. An invitation made by 0.1.32 that names other contacts doesn’t work in earlier releases, which say it is invalid. Update OWC there first. Existing peers keep the contact they have. Paste a newer invitation to give them more.
 
 If you chose different values, upgrade all peers together. Peers on the old release won’t connect to those on the new one. Ask an upgraded peer for a fresh invitation.
 
