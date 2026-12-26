@@ -63,7 +63,11 @@ impl Replication {
         site: &str,
         holder: EndpointId,
         file: ArchiveChunk,
+        kept: bool,
     ) -> Result<()> {
+        if !kept {
+            return Ok(());
+        }
         let own = self.endpoint.id();
         let view = self.keep.view.subscribe();
         let store = self.archive_writer()?;

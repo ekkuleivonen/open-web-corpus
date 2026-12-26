@@ -162,7 +162,7 @@ enum Reply {
     Ready(Option<ArchiveChunk>),
     Seal,
     More,
-    Saved(ArchiveChunk),
+    Saved(ArchiveChunk, bool),
     Refused,
 }
 
@@ -549,11 +549,11 @@ impl Replication {
         if attached && self.keep.archivers(site).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
-                Reply::Saved(saved) if saved == file && sealed => {
-                    self.delivered(site, id, file, generation).await?;
+                Reply::Saved(saved, kept) if saved == file && sealed => {
+                    self.delivered(site, id, file, generation, kept).await?;
                     return Ok(true);
                 }
-                Reply::Saved(saved) if saved.id == file.id && !sealed => {
+                Reply::Saved(saved, _) if saved.id == file.id && !sealed => {
                     self.seal_for_holder(site, id, Some(file.id)).await?;
                     return Ok(false);
                 }
@@ -588,8 +588,11 @@ impl Replication {
                 return Ok(false);
             }
             if offset == file.end {
-                ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
-                self.delivered(site, id, file, generation).await?;
+                let Reply::Saved(saved, kept) = reply else {
+                    anyhow::bail!("holder refused file");
+                };
+                ensure!(saved == file);
+                self.delivered(site, id, file, generation, kept).await?;
                 return Ok(true);
             }
             ensure!(matches!(reply, Reply::More));
@@ -602,8 +605,9 @@ impl Replication {
         id: EndpointId,
         file: ArchiveChunk,
         generation: Option<u32>,
+        kept: bool,
     ) -> Result<()> {
-        self.saved(site, id, file).await?;
+        self.saved(site, id, file, kept).await?;
         if let Some(count) = generation
             && !self.keep.archivers(site).contains(&self.endpoint.id())
         {
@@ -645,8 +649,14 @@ impl Replication {
             && !self.fleets.removed(id)
     }
 
+    fn keeps(&self, site: &str) -> Result<bool> {
+        let archives = self.keep.archivers(site).contains(&self.endpoint.id());
+        Ok(archives && !self.archive_writer()?.with_store(|s| s.transient(site)))
+    }
+
     async fn position(&self, id: EndpointId, site: String, file: u64) -> Result<Reply> {
         ensure!(self.receives_from(id, &site));
+        let archives = self.keep.archivers(&site).contains(&self.endpoint.id());
         let writer = self.archive_writer()?;
         blocking(move || {
             writer.with_store(|s| {
@@ -656,7 +666,7 @@ impl Replication {
                         .into_iter()
                         .find(|f| f.id == file)
                 {
-                    return Ok(Reply::Saved(seal));
+                    return Ok(Reply::Saved(seal, archives && !s.transient(&site)));
                 }
                 Ok(Reply::Ready(open))
             })
@@ -800,7 +810,7 @@ impl Replication {
                         .archive_writer()?
                         .with_store(|s| s.open_chunk(site) == Some(file))
             );
-            return Ok(Reply::Saved(file));
+            return Ok(Reply::Saved(file, self.keeps(site)?));
         }
         let (offset, space, mut staged) = if let Some(mut part) = partial.remove(site) {
             ensure!(part.file == file && part.offset == offset && part.sealed == sealed);
@@ -891,6 +901,6 @@ impl Replication {
             Ok::<_, anyhow::Error>(())
         })
         .await??;
-        Ok(Reply::Saved(file))
+        Ok(Reply::Saved(file, self.keeps(site)?))
     }
 }

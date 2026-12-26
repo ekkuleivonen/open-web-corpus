@@ -52,10 +52,18 @@ pub(super) enum FrontierRequest {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct Follower {
+    pub known: super::Hash,
+    pub open: Option<owc_store::ArchiveChunk>,
+    pub count: u32,
+    pub keeps: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) enum Session {
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<owc_store::ArchiveChunk>, u32),
+    Follow(String, Follower),
     Split(super::keep::Delivery),
     Requests,
     Sql(super::sql::Job),
@@ -950,10 +958,7 @@ impl Replication {
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
             Session::Split(delivery) => self.accept_split(conn, tx, delivery).await,
-            Session::Follow(site, known, prefix, count) => {
-                self.serve_follow(conn, tx, site, known, prefix, count)
-                    .await
-            }
+            Session::Follow(site, follower) => self.serve_follow(conn, tx, site, follower).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }

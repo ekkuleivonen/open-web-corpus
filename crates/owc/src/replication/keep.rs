@@ -6,7 +6,7 @@ mod split;
 use super::{
     Replication, Reply, Request, Reservation, SealedChunk, Session,
     capture::Receipt,
-    protocol::{FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
+    protocol::{Follower, FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
     segments,
     transfer::receive_blob,
 };
@@ -1416,6 +1416,26 @@ impl Keep {
             .is_some_and(|s| s.confirmed.contains_key(&holder))
     }
 
+    pub(super) fn passed_on(
+        &self,
+        peer: &Replication,
+        site: &str,
+        holder: EndpointId,
+        count: u32,
+        files: &[ArchiveChunk],
+    ) -> Result<()> {
+        let own = peer.endpoint.id();
+        let writer = peer.archive_writer()?;
+        if !self.archivers(site).contains(&own)
+            && downstream(&self.indexers(site), own, holder)
+            && !files.is_empty()
+            && !writer.with_store(|s| s.damaged(site))
+        {
+            self.forwarded(&writer, site, count, holder, files);
+        }
+        Ok(())
+    }
+
     pub(super) async fn confirm(
         &self,
         peer: &Replication,
@@ -1433,9 +1453,7 @@ impl Keep {
         if writer.with_store(|s| s.damaged(site)) {
             return Ok(());
         }
-        if downstream(&self.indexers(site), own, holder) {
-            self.forwarded(&writer, site, count, holder, &files);
-        }
+        self.passed_on(peer, site, holder, count, &files)?;
         if !holders.contains(&holder) || writer.with_store(|s| s.transient(site)) {
             return Ok(());
         }
@@ -1615,10 +1633,14 @@ impl Replication {
         conn: Connection,
         mut tx: SendStream,
         site: String,
-        inventory_hash: Hash,
-        mut prefix: Option<ArchiveChunk>,
-        remote_count: u32,
+        follower: Follower,
     ) -> Result<()> {
+        let Follower {
+            known: inventory_hash,
+            open: mut prefix,
+            count: remote_count,
+            keeps,
+        } = follower;
         let keep = &self.keep;
         let holders = keep.archivers(&site);
         ensure!(
@@ -1654,7 +1676,9 @@ impl Replication {
                 inputs.is_none() || inventory(advertised) == inventory(&sealed),
                 "index retired compacted inputs"
             );
-            return self.send_replacement(conn, tx, &site, count, sealed).await;
+            return self
+                .send_replacement(conn, tx, &site, count, sealed, keeps)
+                .await;
         }
         let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
@@ -1750,7 +1774,7 @@ impl Replication {
             let mut ack = [0; 48];
             timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
             ensure!(ack == header[1..]);
-            self.saved(&site, conn.remote_id(), file).await?;
+            self.saved(&site, conn.remote_id(), file, keeps).await?;
             known.insert(chunk(file).hash);
         }
         let advertised = inputs.as_deref().unwrap_or(&files);
@@ -1765,6 +1789,9 @@ impl Replication {
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if !keeps {
+            return keep.passed_on(self, &site, conn.remote_id(), count, &files);
+        }
         if self.leaving.load(super::Ordering::Acquire)
             && holders.contains(&conn.remote_id())
             && self.archive_writer()?.with_store(|s| s.damaged(&site))
@@ -1802,13 +1829,22 @@ impl Replication {
             ensure!(keep.view.borrow().index_input(site, writer, own));
         }
         let (sealed, mut open, count) = self.archive_writer()?.with_store(|s| {
+            if !indexing && s.transient(site) {
+                s.select_storage(site, true)?;
+            }
             Ok::<_, io::Error>((
                 inputs(s, site, !indexing)?,
                 s.open_chunk(site),
                 s.compacted_count(site)?,
             ))
         })?;
-        let request = Session::Follow(site.to_owned(), inventory(&sealed), open, count);
+        let follower = Follower {
+            known: inventory(&sealed),
+            open,
+            count,
+            keeps: !indexing,
+        };
+        let request = Session::Follow(site.to_owned(), follower);
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
         let mut remote = [0; 4];
         timeout(HANDSHAKE, rx.read_exact(&mut remote)).await??;
@@ -1816,7 +1852,8 @@ impl Replication {
         ensure!(remote.is_power_of_two() && remote >= count);
         if remote > count {
             let _copying = self.copying_segment(site);
-            self.pull_replacement(conn, rx, site, remote, count).await?;
+            self.pull_replacement(conn, rx, site, remote, count, indexing)
+                .await?;
             return Ok(true);
         }
         let mut ready = [0];
