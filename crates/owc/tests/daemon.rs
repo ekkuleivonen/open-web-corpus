@@ -1259,6 +1259,11 @@ async fn omnibox_query_handles_navigation_search_filters_cli_and_errors() {
         .unwrap();
     assert_eq!(text.mode, owc_control::QueryMode::Search);
     assert_eq!(text.results.len(), 3);
+    for hit in &text.results {
+        assert!(hit.snippet.as_ref().unwrap().contains("Attic"), "{hit:?}");
+        assert!(hit.observed_at.starts_with("1970-01-01"), "{hit:?}");
+        assert_eq!(hit.captures, 1);
+    }
 
     let limited = Client::connect(&data)
         .await

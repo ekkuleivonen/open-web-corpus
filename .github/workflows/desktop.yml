@@ -3,9 +3,9 @@ name: desktop
 on:
   push:
     branches: [main]
-    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/crawl/**", "crates/update/**", "site/public/headless-install.sh", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/crawl/**", "crates/update/**", "crates/owc/src/replication/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
   pull_request:
-    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/crawl/**", "crates/update/**", "site/public/headless-install.sh", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
+    paths: ["Cargo.toml", "desktop/**", "crates/ai/**", "crates/control/**", "crates/crawl/**", "crates/update/**", "crates/owc/src/replication/tests/sealed/distributed/browse.sql", "site/public/headless-install.sh", "site/public/index.html", "site/public/preview/**", "Makefile", "scripts/check_version.py", "scripts/check_menu.py", "scripts/check_comments.py", ".github/workflows/desktop.yml"]
 
 concurrency:
   group: desktop-${{ github.ref }}

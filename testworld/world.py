@@ -228,6 +228,9 @@ class World:
 
     @property
     def project(self):
+        saved = self.folder / "world.json"
+        if saved.exists():
+            return json.loads(saved.read_text()).get("project", f"owc-world-{self.name}")
         return f"owc-world-{WORKTREE}-{self.name}"
 
     @property
@@ -404,6 +407,7 @@ class World:
             raise
         (self.folder / "world.json").write_text(json.dumps({
             "number": self.number,
+            "project": self.project,
             "peers": self.peers,
             "home_peers": self.home_peers,
             "open_peers": self.open_peers,

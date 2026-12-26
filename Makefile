@@ -1,4 +1,5 @@
 PYTHON ?= python3
+unexport CARGO_TARGET_DIR
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 

@@ -553,8 +553,10 @@ test("VisualCard renders evidence table with clickable Browse actions and handle
 test("VisualCard reports SQL errors and shows rows it cannot draw as a table", async (t) => {
   const { render, resize } = setupDom(t);
   let failSql = true;
+  let answer;
   const control = {
     sql: async () => {
+      await new Promise((resolve) => (answer = resolve));
       if (failSql) throw new Error("Peer temporarily unreachable");
       return {
         indexingUncertain: false,
@@ -586,12 +588,15 @@ test("VisualCard reports SQL errors and shows rows it cannot draw as a table", a
     }),
   );
 
+  assert.ok(document.querySelector("[role='status']"));
+  await act(async () => answer());
   assert.match(document.querySelector("[role='alert']")?.textContent ?? "", /Peer temporarily unreachable/);
 
   failSql = false;
   const retryBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Retry");
   assert.ok(retryBtn);
   await act(async () => retryBtn.click());
+  await act(async () => answer());
 
   await resize(500);
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*-1/);

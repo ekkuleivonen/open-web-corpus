@@ -13,7 +13,15 @@ RUST = re.compile(
     r"""b?r(?P<hashes>\#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"|'(?:\\[^']+|[^'\\])'|(?P<comment>//[^\n]*|/\*.*?\*/)""",
     re.DOTALL,
 )
-BLOCKS = {".css": r"/\*", ".html": r"<!--(?!\[)", ".svg": r"<!--", ".xml": r"<!--", ".sql": r"^\s*--|/\*"}
+TEXT = r"""'[^']*'|"[^"]*"|"""
+BLOCKS = {
+    ".css": TEXT + r"(?P<comment>/\*)",
+    ".html": r"(?P<comment><!--(?!\[))",
+    ".svg": r"(?P<comment><!--)",
+    ".xml": r"(?P<comment><!--)",
+    ".sql": TEXT + r"(?P<comment>--|/\*)",
+}
+HASH = r"""^(?:[^'"#\n]|"[^"\n]*"|'[^'\n]*'|(?<=\S)#)*?(?P<comment>(?<!\S)#(?!!/))"""
 HASHES = (".toml", ".yml", ".yaml", ".sh")
 
 
@@ -41,7 +49,11 @@ def python(text: str) -> list[int]:
 
 
 def matching(text: str, pattern: str) -> list[int]:
-    return [text.count("\n", 0, found.start()) + 1 for found in re.finditer(pattern, text, re.MULTILINE)]
+    return [
+        text.count("\n", 0, found.start("comment")) + 1
+        for found in re.finditer(pattern, text, re.MULTILINE)
+        if found["comment"]
+    ]
 
 
 def comments(name: str, text: str) -> list[int]:
@@ -53,12 +65,12 @@ def comments(name: str, text: str) -> list[int]:
     if path.suffix in BLOCKS:
         return matching(text, BLOCKS[path.suffix])
     if path.suffix in HASHES or path.name in ("Makefile", "Dockerfile", ".gitignore"):
-        return matching(text, r"^[ \t]*#(?!!/)")
+        return matching(text, HASH)
     return []
 
 
 def main() -> int:
-    listed = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
     found = [
         f"{name}:{line}"
         for name in listed.split("\0")

@@ -2579,10 +2579,11 @@ test("a crawl request with no readable address cannot be approved, and a refused
   assert.match(ui.text(), /not 21\. No crawl was started/);
 });
 
-async function waitingAgent(t, initial, stallTimeoutMs = 60) {
+async function waitingAgent(t, initial) {
   let status = initial;
+  const watch = { pollMs: 15, stallTimeoutMs: 60 };
   const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs },
+    crawlWatchOptions: watch,
     controlImpl: {
       crawlStatus: async () => {
         if (status instanceof Error) throw status;
@@ -2607,12 +2608,12 @@ async function waitingAgent(t, initial, stallTimeoutMs = 60) {
   const update = async (next = status) => {
     status = next;
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, stallTimeoutMs * 1.5));
+      await new Promise((resolve) => setTimeout(resolve, 90));
     });
     await flush();
   };
   await emit(accepted);
-  return { ui, emit, accepted, update, prompts: ui.mockAgent.calls.prompt };
+  return { ui, emit, accepted, update, watch, prompts: ui.mockAgent.calls.prompt };
 }
 
 test("two crawls settling together wake the Agent for one turn", async (t) => {
@@ -2730,11 +2731,12 @@ for (const event of [
 }
 
 test("turning Resume when done back on after a stall starts one more wait", async (t) => {
-  const { ui, emit, update, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }), 600);
+  const { ui, emit, update, watch, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
   await emit({ type: "turnDone", stopReason: "end_turn" });
   await update();
   assert.equal(prompts.length, 2);
   await emit({ type: "turnDone", stopReason: "end_turn" });
+  watch.stallTimeoutMs = 60_000;
   await ui.click("Resume when done");
   await update(makeCrawlStatus({ state: "finished", ready_captures: 12 }));
   assert.equal(prompts.length, 3);

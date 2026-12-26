@@ -220,6 +220,14 @@ class InstallScriptTest(unittest.TestCase):
         self.assertEqual(self.calls(), ["0.1.20 --version"])
         self.assertTrue(running.exists())
 
+    def test_a_bad_first_download_installs_nothing(self):
+        log, running = self.home / "calls", self.home / "running"
+        for new_owc, bad_checksum in [(fake_owc("0.1.20", log, running), True), (b"#!/bin/sh\nexit 23\n", False)]:
+            with self.subTest(bad_checksum=bad_checksum):
+                result, owc = self.upgrade(new_owc, bad_checksum=bad_checksum)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(owc.exists())
+
     def test_a_bad_download_leaves_the_peer_running_on_the_old_version(self):
         log, running = self.home / "calls", self.home / "running"
         running.touch()
