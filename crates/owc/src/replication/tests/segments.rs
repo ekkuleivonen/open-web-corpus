@@ -497,8 +497,7 @@ async fn a_question_never_takes_a_site_as_whole_when_nobody_who_answers_knows_it
 }
 
 #[tokio::test]
-async fn two_archivers_back_from_before_a_split_do_not_hide_the_count_the_third_saved() -> Result<()>
-{
+async fn two_archivers_back_from_before_the_count_do_not_hide_what_the_third_saved() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let peers: [Peer; 4] = ranked(&net, &lookup).await;
@@ -678,7 +677,7 @@ async fn all_six_root_archivers_keep_the_signed_count_and_three_take_it_over() -
 }
 
 #[tokio::test]
-async fn a_split_only_displaced_archivers_know_is_found_when_copies_fall_from_six_to_three()
+async fn a_count_only_displaced_archivers_know_is_found_when_copies_fall_from_six_to_three()
 -> Result<()> {
     let site = "site-817.test";
     let net = Network::new(None).unwrap();

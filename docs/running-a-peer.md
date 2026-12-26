@@ -134,7 +134,9 @@ Try `owc sql "SELECT count(*) FROM captures"` for all sites. Your peer checks it
 
 An empty peer can receive pages as soon as it joins. Once it reports its first tables, it takes part. While it copies segments and builds their tables, ready holders answer first. When other computers take over a site’s tables, the old ones keep theirs and go on answering until all the new ones can. If the answering peers disagree about which computers index the sites, the answer warns you. Try again after their boards agree.
 
-**Some computers that keep this site didn’t answer, so some pages may be missing.** Your peer could read one segment but could not confirm whether the site had split. This can happen when two root archivers fail to answer, or when a new root archiver has nothing yet and a displaced archiver fails to answer. The answer counts as incomplete, though it may have everything. In a network of laptops that keeps more than three copies you will see this often, because two of them are usually off.
+**Too many pages match to check them all, so some results may show an older version of a page.** On a site with several segments, a search looks for newer versions of the best 1,000 matches. Search for less common words to have every match checked.
+
+**Some computers that keep this site didn’t answer, so some pages may be missing.** Your peer could read one segment but could not confirm whether the site has more. This can happen when two root archivers fail to answer, or when a new root archiver has nothing yet and a displaced archiver fails to answer. The answer counts as incomplete, though it may have everything. In a network of laptops that keeps more than three copies you will see this often, because two of them are usually off.
 
 **Some computers are still moving data, so some pages may be missing.** Computers are copying pages or tables, or passing them on to others, for example after a new computer joined. You usually get all the rows, but OWC can’t promise it until the move is over. A question about everything shows this while any computer asked is moving data. A question about one site shows it only if the computers that keep that site are. Ask again later for a complete answer.
 
@@ -602,7 +604,7 @@ A site starts as one segment. The archive and index use the same segments, with 
 
 This release aims for **256 MiB of sealed archive bytes per segment**. In our sample that meant about 0.9–1.1 GiB of tables. This is a target, not a disk limit.
 
-A later increase in the target won’t merge existing segments. When a segment reaches the target and its addresses can be divided, the count doubles: **1 → 2 → 4** and so on. A hash of the address keeps roughly half the addresses in each old segment and moves the rest to a new one. All versions of a page stay together. The old holders keep the moving captures until the new archive chain confirms them. On a network of one, the site stays together because there is no second archiver to confirm the split.
+When the newest segment reaches the target, the next one begins and new captures go there. Nothing already saved moves, so a page’s earlier versions can be in different segments. A crawl notices a new segment within about 30 seconds, so a segment can pass the target. A computer on its own begins new segments too. A later change of the target leaves existing segments as they are.
 
 The three chains can overlap. On one computer all four jobs run locally. With two peers each chain has two places. With three or more, the Dispatch chain has three places, and the Archive and Index chains have three to six. The peers can differ. If a peer cannot take a job, the next peer in that ranking gets a chance. A failure in one job doesn’t change the other rankings.
 

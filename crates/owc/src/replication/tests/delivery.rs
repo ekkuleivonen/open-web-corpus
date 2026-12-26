@@ -241,10 +241,10 @@ async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Resu
     let extra = prepare_in(&store, &url, 2, 1);
     let segment = format!("{}/1", sites[0]);
     store.with_store(|s| s.archive_group_in(&segment, &[extra]))?;
-    let split = keep.handover(&a.service)?;
-    assert_eq!(split.one_copy, 20);
-    assert_eq!(split.without_copy, 23);
-    assert!(split.without_copy_sites.contains(&sites[0]));
+    let progress = keep.handover(&a.service)?;
+    assert_eq!(progress.one_copy, 20);
+    assert_eq!(progress.without_copy, 23);
+    assert!(progress.without_copy_sites.contains(&sites[0]));
     Ok(())
 }
 

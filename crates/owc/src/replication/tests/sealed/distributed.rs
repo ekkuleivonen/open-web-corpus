@@ -809,7 +809,7 @@ async fn four_segments() -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>)> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn split_site_queries_and_status_count_each_segment_once_after_index_failure() -> Result<()> {
+async fn queries_and_status_count_each_segment_once_after_index_failure() -> Result<()> {
     use owc_ranking::segment_key;
     let (peers, _stores) = four_segments().await?;
     let peer = |id| peers.iter().find(|p| p.id() == id).unwrap();

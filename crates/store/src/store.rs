@@ -518,7 +518,6 @@ impl Store {
         index::finish(dir).map_err(|e| at_path(&dir.join("dropping-input"), e))?;
         takeover::finish(dir).map_err(|e| at_path(&dir.join("takeover"), e))?;
         replace::finish(dir).map_err(|e| at_path(&dir.join("compacting"), e))?;
-        remove_dir(&dir.join("split-inputs.tmp"))?;
         let mut broken_rows = BTreeMap::new();
         let segments = scan(dir, |segment, _, error| {
             broken_rows.insert(segment.clone(), Some(error.to_string()));

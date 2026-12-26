@@ -1132,7 +1132,7 @@ impl Keep {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
             if sites.len() == 0 {
-                sites = peer.split_sites().await.into_iter();
+                sites = peer.counted_sites().await.into_iter();
             }
             if let Some(site) = sites.next() {
                 peer.repair_segments(&site, None).await;

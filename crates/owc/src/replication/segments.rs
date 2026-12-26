@@ -256,10 +256,7 @@ impl Replication {
     }
 
     pub(super) async fn raise_segment_count(&self, site: &str, min_count: u32) -> Result<u32> {
-        ensure!(
-            is_valid_segment_count(min_count),
-            "segment count must be a power of two"
-        );
+        ensure!(is_valid_segment_count(min_count), "invalid segment count");
         let record = self.route_segments(site, Action::Raise(min_count)).await?;
         Ok(record.count)
     }
@@ -456,7 +453,7 @@ impl Replication {
         Ok(record)
     }
 
-    pub(super) async fn split_sites(&self) -> Vec<String> {
+    pub(super) async fn counted_sites(&self) -> Vec<String> {
         let lock = self.segment_writes.clone();
         blocking(move || lock.lock().unwrap().keys().cloned().collect())
             .await
@@ -562,7 +559,7 @@ impl Replication {
     }
 
     pub(super) async fn reconcile_segments(&self, only: Option<EndpointId>) {
-        stream::iter(self.split_sites().await)
+        stream::iter(self.counted_sites().await)
             .for_each_concurrent(
                 8,
                 |site| async move { self.repair_segments(&site, only).await },
