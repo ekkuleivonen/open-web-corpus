@@ -241,44 +241,113 @@ async fn a_search_that_matches_too_many_pages_answers_and_says_it_may_show_older
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_version_that_arrives_during_a_search_is_never_shown_twice_as_complete() -> Result<()> {
-    let ([a, b, reader], stores) = peers().await?;
-    let holders = [&a, &b];
-    share(&[&a, &b, &reader], &holders);
-    for peer in [&a, &b, &reader] {
-        for other in [&a, &b, &reader] {
+async fn grown_pair() -> Result<([Peer; 3], Vec<Arc<CrawlStore>>)> {
+    let (peers, stores) = peers().await?;
+    let [a, b, reader] = &peers;
+    share(&[a, b, reader], &[a, b]);
+    for peer in &peers {
+        for other in &peers {
             let fleets = &peer.service.fleets;
             fleets.admit(other.id(), other.service.fleets.own)?;
         }
     }
-    let add_version = |key: &str, page: usize, at: i64| {
-        let page = format!("https://site.test/{page}");
-        for (peer, store) in holders.into_iter().zip(&stores) {
-            add_to(store, &Segment::from_key(key), &page, at, "words")?;
-            owc_store::build_missing_rows(peer.dir.path(), &Default::default())?;
-            build_text(peer, store)?;
-        }
-        anyhow::Ok(())
-    };
-    let named = " WHERE site = 'site.test'";
-    for (page, site) in ["", "", named].into_iter().enumerate() {
-        add_version("site.test", page, 1)?;
-        a.service.raise_segment_count("site.test", 2).await?;
+    add_version(&peers, &stores, "site.test", "site.test", 1)?;
+    a.service.raise_segment_count("site.test", 2).await?;
+    add_version(&peers, &stores, "site.test/1", "site.test", 2)?;
+    Ok((peers, stores))
+}
+
+fn add_version(
+    peers: &[Peer],
+    stores: &[Arc<CrawlStore>],
+    key: &str,
+    page: &str,
+    at: i64,
+) -> Result<()> {
+    for (peer, store) in peers.iter().zip(stores).take(2) {
+        let page = format!("https://{page}/");
+        add_to(store, &Segment::from_key(key), &page, at, "words")?;
+        owc_store::build_missing_rows(peer.dir.path(), &Default::default())?;
+        build_text(peer, store)?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_site_that_begins_its_second_segment_during_a_search_gets_the_warning() -> Result<()> {
+    let (peers, stores) = grown_pair().await?;
+    let [a, _, reader] = &peers;
+    add_version(&peers, &stores, "other.test", "other.test", 1)?;
+    a.service.raise_segment_count("other.test", 2).await?;
+    let gate = reader.service.reply_gate.lock().await;
+    let searching = start(reader, "SELECT url FROM search('words')");
+    tokio::pin!(searching);
+    let early = timeout(Duration::from_secs(1), &mut searching).await;
+    assert!(early.is_err());
+    add_version(&peers, &stores, "other.test/1", "other.test", 2)?;
+    drop(gate);
+    let run = searching.await?;
+    let status = run.status.clone();
+    let found = collect(run).await?.0.len();
+    assert!(found == 2 || !status.is_complete(), "{found}: {status}");
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_next_indexer_answers_when_one_fails_during_the_version_check() -> Result<()> {
+    for site in ["", " WHERE site = 'site.test'"] {
+        let (peers, _stores) = grown_pair().await?;
+        let reader = &peers[2];
         let sql = format!("SELECT url FROM search('words'){site}");
         let gate = reader.service.reply_gate.lock().await;
-        let searching = start(&reader, &sql);
+        let searching = start(reader, &sql);
         tokio::pin!(searching);
+        let early = timeout(Duration::from_secs(1), &mut searching).await;
+        assert!(early.is_err());
+        let first = reader.service.keep.indexers("site.test/1")[0];
+        let failing = peers.iter().find(|peer| peer.id() == first).unwrap();
+        failing.router.shutdown().await?;
+        drop(gate);
+        assert_eq!(collect(searching.await?).await?.0.len(), 1, "{sql}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_version_that_arrives_during_a_search_is_never_shown_twice_as_complete() -> Result<()> {
+    let (peers, stores) = grown_pair().await?;
+    let reader = &peers[2];
+    let named = " WHERE site IN ('site.test', 'page-1.test')";
+    for (n, site) in ["", named].into_iter().enumerate() {
+        let page = format!("page-{n}.test");
+        let later = format!("{page}/1");
+        add_version(&peers, &stores, &page, &page, 1)?;
+        peers[0].service.raise_segment_count(&page, 2).await?;
+        add_version(&peers, &stores, &later, &format!("{page}/other"), 1)?;
+        let sql = format!("SELECT url FROM search('words'){site}");
+        let gate = reader.service.reply_gate.lock().await;
+        let searching = start(reader, &sql);
+        tokio::pin!(searching);
+        let early = timeout(Duration::from_secs(1), &mut searching).await;
+        assert!(early.is_err());
+        let next = reader.service.reply_gate.lock();
+        tokio::pin!(next);
+        assert!(futures::poll!(&mut next).is_pending());
+        drop(gate);
+        let gate = tokio::select! {
+            gate = next => gate,
+            _ = &mut searching => unreachable!(),
+        };
         let early = timeout(Duration::from_secs(2), &mut searching).await;
         assert!(early.is_err());
-        add_version("site.test/1", page, 2)?;
+        add_version(&peers, &stores, &later, &page, 2)?;
         drop(gate);
         let run = searching.await?;
         assert!(run.status.version_warning().is_some(), "{}", run.status);
-        assert_eq!(collect(run).await?.0.len(), page + 2);
-        let run = start(&reader, &sql).await?;
+        assert_eq!(collect(run).await?.0.len(), 4);
+        let run = start(reader, &sql).await?;
         assert!(run.status.is_complete(), "{}", run.status);
-        assert_eq!(collect(run).await?.0.len(), page + 1);
+        assert_eq!(collect(run).await?.0.len(), 3);
     }
     Ok(())
 }

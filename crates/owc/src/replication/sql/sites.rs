@@ -21,7 +21,7 @@ pub(in crate::replication) struct Progress {
     #[serde(default)]
     moving: bool,
     #[serde(default)]
-    grown: bool,
+    pub(super) later: usize,
 }
 
 impl Progress {
@@ -34,7 +34,6 @@ impl Progress {
             answered,
             different_indexers,
             moving,
-            unchecked_versions,
             ..
         } = status
         else {
@@ -42,7 +41,6 @@ impl Progress {
         };
         *handing_over += u64::from(self.handing_over);
         *moving |= self.moving;
-        *unchecked_versions |= self.grown;
         *different_indexers |= self.different_indexers && answered == expected;
         if let Some(site) = &self.damaged {
             ensure!(
@@ -73,7 +71,7 @@ pub(in crate::replication) struct Count {
 #[derive(Serialize, Deserialize)]
 pub(in crate::replication) struct Counted {
     words: Vec<WordCounts>,
-    grown: BTreeSet<String>,
+    later: BTreeSet<String>,
 }
 
 fn quoted(texts: impl IntoIterator<Item = impl AsRef<str>>) -> String {
@@ -205,12 +203,12 @@ impl Replication {
             && matches!(&work, Work::All { indexers, .. } if !view.same_indexers(indexers));
         let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
-        let grown = sites.iter().any(|key| key.contains('/'));
+        let later = sites.iter().filter(|key| key.contains('/')).count();
         let (mut segments, mut progress) = self.read_sites(sites, named, searches, guard).await?;
         progress.handing_over = handing_over;
         progress.different_indexers = different_indexers;
         progress.moving = self.moving();
-        progress.grown = grown;
+        progress.later = later;
         ensure!(!named || segments.len() == expected, "missing site files");
         if retry || progress.damaged.is_some() {
             for of in segments
@@ -241,8 +239,8 @@ impl Replication {
         working: Option<OwnedSemaphorePermit>,
     ) -> Result<Counted> {
         let sites = self.assigned_sites(count.work).await?;
-        let later = sites.iter().filter_map(|key| key.split_once('/'));
-        let grown = later.map(|(site, _)| site.to_owned()).collect();
+        let later = sites.iter().filter(|key| key.contains('/'));
+        let later = later.cloned().collect();
         let segments: Vec<_> = sites.iter().map(|key| Segment::from_key(key)).collect();
         let guard = guard.clone();
         let (asking, asked) = tokio::sync::oneshot::channel::<()>();
@@ -252,7 +250,7 @@ impl Replication {
         })
         .await??;
         drop(asked);
-        Ok(Counted { words, grown })
+        Ok(Counted { words, later })
     }
 
     async fn add_word_counts(
@@ -266,16 +264,25 @@ impl Replication {
         if searches.is_empty() {
             return Ok((question, false));
         }
-        report.archived = report.assigned.is_none().then(BTreeSet::new);
-        let (totals, grown) = self
+        let (totals, later) = self
             .ask_word_counts(&searches, assigned, guard, report)
             .await?;
+        let checking = report.assigned.is_none();
+        report.checked = checking.then(|| (later.len(), BTreeSet::new()));
+        let roots = later
+            .iter()
+            .map(|key| owc_ranking::root_site(key).to_owned());
+        let grown = roots.collect::<BTreeSet<_>>();
+        #[cfg(test)]
+        if checking {
+            drop(self.reply_gate.lock().await);
+        }
         let mut counts = Vec::new();
         for (text, words) in searches.iter().zip(totals) {
-            let older = if grown.is_empty() || report.assigned.is_some() {
-                BTreeSet::new()
-            } else {
+            let older = if checking && !grown.is_empty() {
                 self.older_versions(text, &grown, assigned, report).await?
+            } else {
+                BTreeSet::new()
             };
             counts.push((words, older));
         }
@@ -324,15 +331,27 @@ impl Replication {
         let limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
         let mut report = self.sql.report("older versions", limits);
         report.assigned = Some(assigned.clone());
-        let run = Box::pin(self.attempt(sql, &readers, limits, report));
-        let mut run = run.await.map_err(anyhow::Error::msg)?;
+        let mut run = Box::pin(self.attempt(sql, &readers, limits, report)).await?;
         asking.moving |= !run.status.is_complete();
-        if let QueryStatus::Holders { captures, .. } = &run.status {
-            let archived = asking.archived.get_or_insert_default();
+        if let QueryStatus::Holders { captures, .. } = &run.status
+            && let Some((_, archived)) = &mut asking.checked
+        {
             archived.insert(captures.archived);
         }
         let mut pairs = BTreeMap::<_, BTreeSet<_>>::new();
-        while let Some(rows) = run.next_rows().await.map_err(anyhow::Error::msg)? {
+        loop {
+            let rows = match run.next_rows().await {
+                Ok(Some(rows)) => rows,
+                Ok(None) => break,
+                Err(error) => {
+                    let failed = run.failed(self.endpoint.id()).pop();
+                    let error = anyhow::anyhow!(error);
+                    return Err(match failed {
+                        Some(id) => error.context(id),
+                        None => error,
+                    });
+                }
+            };
             for row in rows {
                 if let [Value::Text(url), Value::Text(id)] = row.as_slice() {
                     pairs.entry(url.clone()).or_default().insert(id.clone());
@@ -382,7 +401,7 @@ impl Replication {
             })
             .buffer_unordered(CONTACTS);
         let mut totals = vec![WordCounts::default(); searches.len()];
-        let mut grown = BTreeSet::new();
+        let mut later = BTreeSet::new();
         let mut failures: Vec<anyhow::Error> = Vec::new();
         while let Some(reply) = replies.next().await {
             match reply {
@@ -394,7 +413,7 @@ impl Replication {
                     for (total, words) in totals.iter_mut().zip(&counted.words) {
                         total.add(words).context("invalid word counts")?;
                     }
-                    grown.extend(counted.grown);
+                    later.extend(counted.later);
                 }
                 Err(error) if error.is::<EndpointId>() => failures.push(error),
                 Err(error) => return Err(error),
@@ -406,7 +425,7 @@ impl Replication {
             report.unavailable.extend(others);
             return Err(last);
         }
-        Ok((totals, grown))
+        Ok((totals, later))
     }
 
     async fn assigned_sites(&self, work: Work) -> Result<BTreeSet<String>> {
@@ -533,6 +552,7 @@ impl Replication {
         }
         let own = self.endpoint.id();
         self.expire_reports();
+        (report.later, report.checked) = (0, None);
         let board = self.keep.board();
         let (mut assigned, missing, expected, unconfirmed_segments) =
             match question.site_targets().await {
@@ -572,7 +592,7 @@ impl Replication {
             .add_word_counts(question, &assigned, &readers.enter(), report)
             .await?;
         #[cfg(test)]
-        if report.archived.is_some() {
+        if report.checked.is_some() {
             drop(self.reply_gate.lock().await);
         }
         let searches = !question.searches().is_empty();
@@ -601,6 +621,7 @@ impl Replication {
             let inputs = self.site_inputs(local, searches, &guard).await;
             let (files, progress) = inputs.context(own)?;
             progress.add_to(&mut status)?;
+            report.later += progress.later;
             segments = files;
         }
         if assigned.is_empty() && !leaves_out {
