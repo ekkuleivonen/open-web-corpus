@@ -179,6 +179,17 @@ impl Keep {
         site: String,
     ) -> Result<()> {
         let writer = peer.archive_writer()?;
+        loop {
+            wait_for_readers(&writer).await?;
+            match self.cleanup_if_read(peer, site.clone()).await {
+                Err(error) if has_new_reader(&error) => {}
+                done => return done,
+            }
+        }
+    }
+
+    async fn cleanup_if_read(&self, peer: &Replication, site: String) -> Result<()> {
+        let writer = peer.archive_writer()?;
         let own = peer.endpoint.id();
         let view = self.view.subscribe();
         let keeps_tables = peer.keeps_tables(&site);
@@ -195,7 +206,7 @@ impl Keep {
             .await?;
         let announcements = self.announcements.clone();
         let removed = blocking(move || {
-            let freed = free_space(&writer, &used, || {
+            let freed = {
                 let board = view.borrow();
                 let archives = holders(&board, &site);
                 if archives.is_empty() || archives != archivers || board.has_changed() {
@@ -203,7 +214,7 @@ impl Keep {
                 }
                 let indexes = board.indexes(&site);
                 let archive = archives.contains(&own);
-                let result = writer.with_store(|s| {
+                writer.with_store(|s| {
                     announcements.unforwarded.lock().unwrap().remove(&site);
                     if archive {
                         s.select_storage(&site, true)?;
@@ -260,14 +271,10 @@ impl Keep {
                         announcements.archive.push(&site, Change::Sealed, None);
                     }
                     Ok(0)
-                });
-                result.map(Some)
-            })?;
-            Ok::<_, io::Error>(
-                freed
-                    .is_some_and(|bytes| bytes > 0)
-                    .then_some((site, forwarded)),
-            )
+                })?
+            };
+            account(&used, (freed, 0));
+            Ok::<_, io::Error>((freed > 0).then_some((site, forwarded)))
         })
         .await??;
         if let Some((site, confirmed)) = removed

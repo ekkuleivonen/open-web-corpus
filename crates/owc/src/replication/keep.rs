@@ -328,6 +328,16 @@ fn free_space(
     }
 }
 
+async fn wait_for_readers(writer: &Arc<owc_crawl::CrawlStore>) -> Result<()> {
+    let writer = writer.clone();
+    Ok(blocking(move || writer.readers().wait_until_free()).await?)
+}
+
+fn has_new_reader(error: &anyhow::Error) -> bool {
+    let error = error.downcast_ref::<io::Error>();
+    error.is_some_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
 fn inputs(s: &owc_store::Store, site: &str, archive: bool) -> io::Result<Vec<ArchiveChunk>> {
     if archive {
         s.sealed_chunks(site)
@@ -1545,10 +1555,30 @@ impl Keep {
             }
             segment.confirmed.clear();
         }
-        let asked: Vec<_> = hashes.iter().copied().collect();
-        let mut lacking = holders.clone();
-        for (id, read) in peer.read_by(&holders, site, &asked).await {
-            lacking.retain(|other| *other != id || read != hashes);
+        loop {
+            wait_for_readers(&writer).await?;
+            let done = self.let_go_if_read(peer, &writer, site, &holders, &files);
+            match done.await {
+                Err(error) if has_new_reader(&error) => {}
+                done => break done?,
+            }
+        }
+        peer.report_changed.notify_one();
+        Ok(())
+    }
+
+    async fn let_go_if_read(
+        &self,
+        peer: &Replication,
+        writer: &Arc<owc_crawl::CrawlStore>,
+        site: &str,
+        holders: &[EndpointId],
+        files: &[ArchiveChunk],
+    ) -> Result<()> {
+        let hashes: Vec<_> = files.iter().map(|file| chunk(*file).hash).collect();
+        let mut lacking = holders.to_vec();
+        for (id, read) in peer.read_by(holders, site, &hashes).await {
+            lacking.retain(|other| *other != id || !hashes.iter().all(|hash| read.contains(hash)));
         }
         if !lacking.is_empty() {
             let mut unconfirmed = self.unconfirmed.lock().unwrap();
@@ -1557,32 +1587,30 @@ impl Keep {
             }
             return Ok(());
         }
-        let site = site.to_owned();
-        let used = peer.used.clone();
+        let own = peer.endpoint.id();
+        let (site, holders, files) = (site.to_owned(), holders.to_vec(), files.to_vec());
+        let (writer, used) = (writer.clone(), peer.used.clone());
         let view = self.view.subscribe();
         let keeps_tables = peer.keeps_tables(&site);
         let announcements = self.announcements.clone();
         blocking(move || {
-            free_space(&writer, &used, || {
-                let current = view.borrow();
-                if current.has_changed() || self::holders(&current, &site) != holders {
-                    return Ok(None);
-                }
-                writer.with_store(|s| {
-                    if keeps_tables || current.indexes(&site).contains(&own) {
-                        s.retain_index(&site, &files)?;
-                        if s.transient(&site) {
-                            announcements.index.push(&site, Change::Sealed, None);
-                        }
-                        Ok(Some(0))
-                    } else {
-                        s.let_go(&site, &files).map(Some)
+            let current = view.borrow();
+            if current.has_changed() || self::holders(&current, &site) != holders {
+                return Ok(());
+            }
+            writer.with_store(|s| {
+                if keeps_tables || current.indexes(&site).contains(&own) {
+                    s.retain_index(&site, &files)?;
+                    if s.transient(&site) {
+                        announcements.index.push(&site, Change::Sealed, None);
                     }
-                })
+                } else {
+                    account(&used, (s.let_go(&site, &files)?, 0));
+                }
+                Ok::<_, io::Error>(())
             })
         })
         .await??;
-        peer.report_changed.notify_one();
         Ok(())
     }
 }

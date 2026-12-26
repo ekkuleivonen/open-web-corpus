@@ -547,3 +547,38 @@ async fn a_missing_chunk_is_forgotten_when_its_source_has_nothing_left_for_other
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn copies_are_asked_about_only_after_the_last_reader_has_finished() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let files = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+    let (displaced, archive) = (&copies.peers[6].service, &copies.stores[6]);
+    archive.with_store(|s| s.receive_sealed(SITE, files[0], &copies.good[0]))?;
+    let (indexer, input) = (&copies.peers[5].service, &copies.stores[5]);
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    owc_store::build_missing_rows(copies.peers[5].dir.path(), &Default::default())?;
+    let readers = [archive, input].map(|store| store.readers().enter());
+    let confirmed = async {
+        for peer in &copies.peers[..3] {
+            let confirmed = displaced
+                .keep
+                .confirm(displaced, SITE, peer.id(), files.clone());
+            confirmed.await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let damaged = async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        for at in 0..3 {
+            copies.damage(at)?;
+        }
+        drop(readers);
+        Ok::<_, anyhow::Error>(())
+    };
+    let dropped = indexer.keep.cleanup_index(indexer, SITE.into());
+    tokio::try_join!(confirmed, dropped, damaged)?;
+    for store in [archive, input] {
+        assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?.len(), 1);
+    }
+    Ok(())
+}
