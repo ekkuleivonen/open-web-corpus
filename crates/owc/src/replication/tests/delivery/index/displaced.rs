@@ -670,7 +670,7 @@ async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> 
         node.peer.service.keep.resume_copying(dir);
     }
     until(|| (3..6).all(|n| change.held(n, &change.sites) == 0)).await?;
-    assert!(built.elapsed() >= Duration::from_secs(6));
+    assert!(built.elapsed() >= Duration::from_secs(12));
     let (count, status) = ask().await?;
     assert_eq!(count, Value::Integer(2 * SITES as i64 + 2), "{status}");
     Ok(())

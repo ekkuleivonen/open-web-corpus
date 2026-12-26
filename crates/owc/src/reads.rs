@@ -1585,7 +1585,7 @@ mod tests {
             "{four}"
         );
         assert!(four.contains("Not ready for Archive, Index"), "{four}");
-        for facts in ["AI", "A–", "–I", "??"] {
+        for facts in ["AID", "A–", "–I", "??"] {
             assert!(four.contains(&format!(" {facts} ")), "{four}");
         }
         let json = super::board(sample_board(4, 1), None, true, false, false, false, &plain);

@@ -350,7 +350,9 @@ async fn a_question_skips_empty_peers_and_counts_an_indexer_that_stops() -> Resu
     }
     let run = start(&reader, sql).await?;
     assert_eq!(run.workers(), [first.id()]);
-    assert!(run.status.is_complete(), "{}", run.status);
+    let all = "1 of 1 peers answered";
+    assert!(run.status.to_string().starts_with(all), "{}", run.status);
+    assert!(run.status.indexer_warning().is_none());
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     post_to(second, first)?;
     let run = start(&reader, sql).await?;
@@ -358,7 +360,9 @@ async fn a_question_skips_empty_peers_and_counts_an_indexer_that_stops() -> Resu
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     share_report(second, &reader)?;
     let run = start(&reader, sql).await?;
-    assert!(run.status.is_complete(), "{}", run.status);
+    let all = "2 of 2 peers answered";
+    assert!(run.status.to_string().starts_with(all), "{}", run.status);
+    assert!(run.status.indexer_warning().is_none());
     assert_eq!(run.workers().len(), 2);
     assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     timeout(Duration::from_secs(30), async {

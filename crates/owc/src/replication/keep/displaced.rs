@@ -3,7 +3,7 @@ use crate::replication::{Ordering, Reply, Request, disk};
 use owc_store::{ReadView, Segment, Store};
 
 const ASK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const AFTER_SPLIT: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 24 * 60 * 60 });
+const AFTER_SPLIT: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 24 * 60 * 60 });
 const FILE: &str = "displaced.json";
 
 struct Tables {
