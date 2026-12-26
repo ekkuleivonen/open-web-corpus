@@ -184,11 +184,11 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **SQL fix** — A proposed correction to SQL that failed in the desktop **SQL** view, made by a local **AI harness** that cannot use OWC to request a crawl or change a fleet **view**. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made, though a large result is checked only on its first rows. Distinct from **Agent**.
 
-**Selection** — What you point at in a capture in **Browse**: the text you highlighted in **Content**, the JSON values or CSV cells you highlighted, or a row you inspected in **Rows**. It says where in the page the thing sits, as far as Browse can tell.
+**Selection** — What you highlighted in **Content** in **Browse**: text, JSON values or CSV cells. It says where in the page the thing sits, as far as Browse can tell.
 
-**View proposal** — SQL that a local **AI harness** suggests for a fleet **view**, new or existing, from a **selection**. The harness can run SQL but cannot save. The desktop app runs the proposal and shows its first rows, and you decide whether to create or update the view.
+**Twins** — The other things on a page built the same way as your **selection**, such as the 19 other books in a list of 20. Browse finds them from the page’s structure, without AI, and marks each with a small square. For a page about one thing, its twins are on other pages of the site.
 
-**Record** — What one row of such a view describes, such as one book. A **listing page** holds many records and a **detail page** holds one.
+**View proposal** — SQL that a local **AI harness** suggests for a fleet **view** when you choose **Improve with AI** or **Find with AI** on a table made from **twins**. The harness can only read. You decide whether to keep the table.
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 

@@ -77,6 +77,7 @@ export function TableTray({
   const save = useSaveView(scope);
   useEffect(() => () => stop.current?.(), []);
   useTwinMarks(pick, save.isSuccess);
+  useEffect(() => pick.twins?.source?.scrollIntoView({ block: "center" }), [pick.twins]);
 
   const run = (sql: string) => ({
     queryKey: ["browse", "table", scope.generation, scope.networkId, sql],
@@ -257,7 +258,7 @@ export function TableTray({
           <table aria-label="Everything like the highlight" className="w-full border-separate border-spacing-0 text-left">
             <thead className="sticky top-0 z-10 bg-table-header">
               <tr>
-                <th aria-hidden="true" className="w-8 border-b" />
+                <th aria-hidden="true" className="w-9 min-w-9 border-b" />
                 {(rows.data?.columns ?? columns.map((column) => column.name)).map((column) => (
                   <th key={column} className="h-7 border-b pr-6 font-mono text-[10.5px] font-medium whitespace-nowrap text-muted-foreground">
                     {column === "url" ? "saved page" : column}
@@ -271,7 +272,7 @@ export function TableTray({
                 const onPage = address === page.url;
                 return (
                   <tr key={index} className={index === 0 && onPage && !byAi ? "bg-info/10" : "hover:bg-foreground/4"}>
-                    <td className="border-b border-border/60 pl-4">
+                    <td className="w-9 min-w-9 border-b border-border/60 pl-4">
                       <span
                         aria-hidden="true"
                         className={`block size-[7px] rounded-[1.5px] ${save.isSuccess ? "bg-success" : onPage ? "bg-info" : "bg-foreground/15"}`}

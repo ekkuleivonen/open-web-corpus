@@ -47,6 +47,12 @@ test("one value and a whole item find the same twins, and the highlight becomes 
   assert.doesNotMatch(highlight(t, catalogue, "Dune").twins.sql("s"), /123456/);
 });
 
+test("words around a value stay out of its column, and a word marked inside a value stays in", (t) => {
+  const quotes = [1, 2, 3].map((n) => `<div class="quote"><span class="text">Said <b>${n}</b></span><span>by <small class="author">Writer ${n}</small> (about)</span></div>`);
+  const { twins } = highlight(t, quotes.join(""), "Said", "Writer 1");
+  assert.deepEqual(twins.columns, [{ name: "text", value: "Said 1" }, { name: "author", value: "Writer 1" }]);
+});
+
 test("a table groups its own rows, a fact table means the same fact on other pages, and prose offers nothing", (t) => {
   const rows = [1, 2, 3].map((n) => `<tr><td>City ${n}</td><td>${n}00</td></tr>`).join("");
   const table = `<table><tr><th>City</th><th>People (2026)</th></tr>${rows}</table><table>${rows.replaceAll("City", "Town")}</table>`;

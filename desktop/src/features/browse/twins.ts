@@ -7,6 +7,7 @@ export type Twins = {
   count: number | null;
   elements: Element[];
   picked: Element | null;
+  source: Element | null;
   columns: Column[];
   sql: (site: string) => string;
 };
@@ -166,9 +167,16 @@ function matching(selectors: readonly string[]): string {
   return `css(d.node_index, ${quote(selectors.join(", "))})`;
 }
 
+function mostlyWraps(element: Element, highlighted: readonly Element[]): boolean {
+  const inside = highlighted.filter((other) => other !== element && element.contains(other));
+  const own = [...element.childNodes].map((node) => (node.nodeType === 3 ? clean(node.textContent).length : 0));
+  return inside.some((other) => clean(other.textContent).length > Math.max(0, ...own));
+}
+
 function htmlTwins(highlighted: readonly Element[], root: Element): Twins | null {
-  const leaves = highlighted
-    .filter((leaf) => clean(leaf.textContent).length <= MAX_VALUE && !highlighted.some((other) => other !== leaf && other.contains(leaf)))
+  const parts = highlighted.filter((leaf) => !mostlyWraps(leaf, highlighted));
+  const leaves = parts
+    .filter((leaf) => clean(leaf.textContent).length <= MAX_VALUE && !parts.some((other) => other !== leaf && other.contains(leaf)))
     .slice(0, MAX_COLUMNS);
   if (leaves.length === 0) return null;
   const found = recordOf(highlighted[0], highlighted[highlighted.length - 1], root);
@@ -222,6 +230,7 @@ function htmlTwins(highlighted: readonly Element[], root: Element): Twins | null
     count: found ? twins.length : null,
     elements: twins,
     picked: found?.record ?? null,
+    source: found?.record ?? leaves[0],
     columns: fields.map(({ name, value }) => ({ name, value })),
     sql,
   };
@@ -252,7 +261,7 @@ function jsonTwins(values: readonly Extract<Selection, { kind: "json" }>[]): Twi
     `SELECT\n${columns
       .map(({ name, path }) => `  max(coalesce(j.string_value, j.raw)) FILTER (WHERE j.path = ${quote(path)}) AS ${quoteIdentifier(name)}`)
       .join(",\n")},\n  p.url\nFROM pages p JOIN json j USING (capture_id)\nWHERE p.site = ${quote(site)} AND j.node_index IS NULL\n  AND j.path IN (${columns.map(({ path }) => quote(path)).join(", ")})\nGROUP BY p.url${each}`;
-  return { count: null, elements: [], picked: null, columns: columns.map(({ name, value }) => ({ name, value })), sql };
+  return { count: null, elements: [], picked: null, source: null, columns: columns.map(({ name, value }) => ({ name, value })), sql };
 }
 
 function csvTwins(values: readonly Extract<Selection, { kind: "csv" }>[], width: number): Twins | null {
@@ -261,7 +270,7 @@ function csvTwins(values: readonly Extract<Selection, { kind: "csv" }>[], width:
   const columns = [...cells].sort(([a], [b]) => a - b).map(([index, value]) => ({ index, name: `col_${index + 1}`, value: clean(value) }));
   const sql = (site: string) =>
     `SELECT\n${columns.map(({ index, name }) => `  c.cells[${index + 1}] AS ${name}`).join(",\n")},\n  p.url\nFROM pages p JOIN csv c USING (capture_id)\nWHERE p.site = ${quote(site)} AND array_length(c.cells) = ${width}`;
-  return { count: null, elements: [], picked: null, columns: columns.map(({ name, value }) => ({ name, value })), sql };
+  return { count: null, elements: [], picked: null, source: null, columns: columns.map(({ name, value }) => ({ name, value })), sql };
 }
 
 export function findTwins(leaves: readonly Element[], root: Element, selections: readonly Selection[]): Twins | null {

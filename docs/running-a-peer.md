@@ -199,21 +199,20 @@ When SQL fails in the desktop **SQL** view, click **Fix SQL** beside the error. 
 
 The harness’s model provider receives the SQL, its error, your fleet’s view names and descriptions, and rows returned while it checks the fix. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**. The limit is 4 KiB of SQL.
 
-### Views from a highlight
+### Make a table from a highlight
 
-Highlight anything in **Browse → Content**, from one price to a whole book, and three choices appear beside it. In **Rows**, select a row and click **Add to…** for the same choices.
+Highlight one thing in **Browse → Content**, such as a book’s title and price. Small squares mark its [twins](glossary.md#reading-and-desktop), the other things on the page built the same way, and a tooltip offers two choices.
 
-- **New view.** Your AI harness works out what kind of [record](glossary.md#reading-and-desktop) you highlighted and suggests a [fleet view](schema.md#fleet-views) that returns such records from every matching page of the site. On a listing page, such as a catalogue with 20 books, each book becomes a row. On a detail page, each page does.
-- **Add to view.** Choose one of your views. The harness suggests the same view with what you highlighted added.
-- **Add to chat.** Attaches the highlight to this research’s **Agent** chat.
+- **Table of all 20** opens a table under the page, with your highlight first. What you highlighted becomes the columns. OWC looks through every saved page of the site, not only this one, using ordinary SQL and no AI. On a page about one thing, such as a single product, it says **Table of all like this** and gives one row for each page of that kind.
+- **Ask** attaches the highlight to this research’s **Agent** chat.
 
-For a view, the app runs the suggested SQL and shows the first rows and the count beside the highlight. Click **Create view** or **Update view** to save it for your fleet. If it isn’t what you want, **Continue in chat** takes the highlight and the SQL to **Agent**.
+Type a name and click **Keep table** to save it as a [fleet view](schema.md#fleet-views). New saved pages appear in it by themselves.
 
-- **Highlighting alone sends nothing.** The harness starts when you choose **New view** or **Add to view**, and stops if you close the panel or leave the page.
-- **The harness cannot save.** Its session can only run read-only SQL through OWC. An update says which columns it adds or loses and how many of the old rows would change.
-- **No view when it can’t work.** If the page could not be parsed or the pages differ too much, the panel says why. It is an AI’s suggestion, so check the rows.
+- **If the table is wrong,** or OWC finds none, choose **Improve with AI** or **Find with AI**. Your AI harness starts from the SQL OWC worked out, checks several other pages and suggests a better table. It can only read, so it cannot save anything. Closing the table or leaving the page stops it.
+- **No table for plain writing.** Paragraphs, plain text files and pages that could not be parsed have nothing to line up, so only **Ask** is offered or the table says why it is empty.
+- **Busy front pages** often hold many separate lists. OWC marks the one your highlight belongs to. Check the squares before you click.
 
-The harness’s model provider receives the highlighted text, the page’s address and title, your fleet’s view names and descriptions, the SQL of a view you add to, and the rows returned while it works. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**, and it uses the harness’s default model.
+Highlighting alone sends nothing anywhere. A table sends its SQL to the peers that answer it, like any other query. The AI step also sends the highlighted values, the page’s address and title, the SQL, your fleet’s view names and descriptions, and the rows it reads to your harness’s model provider. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**, and it uses the harness’s default model.
 
 ## Read headings while a crawl runs
 
@@ -576,7 +575,7 @@ In the desktop app, each **Research**’s **Browse** view starts on the **Start 
 - **Content.** Reads the selected capture offline: HTML and XML render in a sanitised reader where links navigate inside Browse (scripts, forms and external subresources are stripped), JSON renders as a collapsible tree, CSV and TSV render as a grid without assuming a header row, and unparsed formats show the kept text. Redirects, flagged captures and parse errors are called out clearly before showing any kept text.
 - **Links.** Shows a site link graph centred on the current page, with incoming sites on the left and outgoing sites on the right. Captured sites appear solid and uncaptured outgoing sites appear dashed. Select any site orb to inspect its links and anchor text and click a URL to open it in Browse.
 - **Rows.** Displays the indexed `dom`, `json` or `csv` rows for the selected capture in a paginated table (100 rows at a time). On HTML and XML pages that contain embedded JSON scripts, switch between `dom` and embedded `json` from the header bar. When parsing failed, Rows shows `documents.parse_error` and why no parser rows were built. Choose **Open in SQL** to switch to the current **Research**’s **SQL** view (keeping any earlier custom SQL under **Recent**), or **Ask Agent** from the page header or an inspected row to attach that page or element to the current **Research**’s **Agent** view. Hold Ctrl or Cmd while clicking either button to open a new **Research** instead.
-- **Highlight.** Highlight something in **Content**, or select a row in **Rows**, to [turn it into a view or add it to a chat](#views-from-a-highlight).
+- **Highlight.** Highlight something in **Content** to [make a table of everything like it](#make-a-table-from-a-highlight) or ask about it.
 - **Page actions (`···`).** Open **Original source** to read or copy the kept document text from `documents`, or **Capture details** to inspect recorded metadata including HTTP status, media type, response time, byte length, SHA-256, flags, parse error, capture ID, fetcher peer and fleet.
 
 Every Browse lookup runs standard read-only OWC SQL through the peer’s normal ranking and surfaces its [coverage and limits](schema.md#coverage-and-remote-work). When indexing is still catching up, a holder did not answer or a computer is still handing over pages, Browse shows a coverage warning rather than treating empty results as proof of absence. On an error, partial rows are discarded and **Try again** retries the lookup.
