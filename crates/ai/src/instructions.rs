@@ -94,13 +94,6 @@ impl<'a> PromptSpec<'a> {
         }
     }
 
-    pub fn view_proposal(policy: &'a SessionPolicy) -> Self {
-        Self {
-            task: TaskProfile::ViewProposal,
-            ..Self::sql_fix(policy)
-        }
-    }
-
     pub fn with_crawl_watch(mut self, crawl_watch: bool) -> Self {
         if let TaskProfile::Chat {
             crawl_watch: ref mut flag,
@@ -436,8 +429,10 @@ mod tests {
         assert!(!inline.contains("Prefer `visualize`"));
         assert!(!inline.contains("before proposing crawls"));
 
-        let proposal =
-            compose_instructions(&PromptSpec::view_proposal(&sql_only).with_views(&views));
+        let proposal = compose_instructions(&PromptSpec {
+            task: TaskProfile::ViewProposal,
+            ..PromptSpec::sql_fix(&sql_only).with_views(&views)
+        });
         let task = proposal.find("Task context (view proposal):").unwrap();
         assert!(proposal.find("Enabled tools and capabilities:").unwrap() < task);
         assert!(task < proposal.find("### views.ok_pages").unwrap());

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use owc_ai::{
     AgentSession, ContextItem, HarnessInfo, ModelChoice, ModelInfo, PromptSpec, PromptTurn,
-    SessionConfig, SessionEvent, SessionPolicy, SqlFixRequest, ToolPolicy, compose_instructions,
-    detect_harnesses,
+    SessionConfig, SessionEvent, SessionPolicy, SqlFixRequest, TaskProfile, ToolPolicy,
+    compose_instructions, detect_harnesses,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -387,7 +387,7 @@ async fn start_sql_only(
     generation: u64,
     network_id: String,
     harness_override: Option<String>,
-    prompt_spec: for<'a> fn(&'a SessionPolicy) -> PromptSpec<'a>,
+    task: TaskProfile,
 ) -> Result<String, String> {
     let session = connections.session(generation)?;
     session.verify_network(&network_id).await?;
@@ -405,7 +405,10 @@ async fn start_sql_only(
             proxy.socket_path().display().to_string(),
         ],
     );
-    let mut prompt_spec = prompt_spec(&policy);
+    let mut prompt_spec = PromptSpec {
+        task,
+        ..PromptSpec::sql_fix(&policy)
+    };
     if let Some(ref views) = views {
         prompt_spec = prompt_spec.with_views(views);
     }
@@ -446,7 +449,7 @@ pub async fn agent_start_sql_fix(
         generation,
         network_id,
         harness_override,
-        PromptSpec::sql_fix,
+        TaskProfile::SqlFix,
     )
     .await
 }
@@ -469,7 +472,7 @@ pub async fn agent_start_view_proposal(
         generation,
         network_id,
         harness_override,
-        PromptSpec::view_proposal,
+        TaskProfile::ViewProposal,
     )
     .await
 }
