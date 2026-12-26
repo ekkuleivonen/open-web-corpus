@@ -557,3 +557,22 @@ async fn a_site_grown_by_one_peer_stays_whole_when_two_join_and_the_first_leaves
     };
     running(&peers, work).await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_moved_in_with_a_later_segment_is_counted_before_it_is_confirmed() -> Result<()> {
+    let (peers, stores) = grown(1 << 30).await?;
+    let work = async {
+        for segment in [2, 0, 1] {
+            let url = format!("https://example.com/{segment}");
+            let page = delivery::prepare_in(&stores[5], &url, 1, segment);
+            peers[5].service.deliver_capture(&page).await?;
+            assert_eq!(peers[4].service.segment_count_to_read(SITE).await?, 3);
+        }
+        copy(&peers, &stores).await?;
+        let sql = "SELECT count(*) FROM captures WHERE site = 'example.com'";
+        let (rows, status) = ask(&peers[4], sql).await?;
+        assert_eq!(rows, [[Value::Integer(3)]], "{status}");
+        Ok(())
+    };
+    running(&peers, work).await
+}

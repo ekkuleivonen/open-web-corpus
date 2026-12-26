@@ -420,11 +420,9 @@ impl Replication {
         let expected = ranks.clone();
         let key = key.to_owned();
         let record = self
-            .save_segments(site, &ranks, incoming, move |board, current, _| {
+            .save_segments(site, &ranks, incoming, move |board, _, _| {
                 ensure!(
-                    expected.contains(&sender)
-                        || (matches!(current, Stored::Valid(old) if segment < old.count)
-                            && keep::holders(board, &key).contains(&sender)),
+                    expected.contains(&sender) || keep::holders(board, &key).contains(&sender),
                     "not an archiver of this site"
                 );
                 Ok(())

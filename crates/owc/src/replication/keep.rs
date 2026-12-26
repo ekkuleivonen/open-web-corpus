@@ -874,6 +874,7 @@ impl Keep {
         let site = capture.segment()?.site;
         let own = peer.endpoint.id();
         ensure!(self.archivers(&site).contains(&own));
+        peer.count_segment(&site).await?;
         let receipts = self.receipts(&site);
         match self.enqueue(capture, site, permit).await? {
             Receipt::Saved((file, end)) => {

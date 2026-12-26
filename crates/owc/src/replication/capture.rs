@@ -3,7 +3,7 @@ use super::{
     protocol::{HANDSHAKE, blocking},
 };
 use crate::discovery::Discovery;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use iroh::{EndpointAddr, EndpointId};
 use owc_crawl::archival::{Archival, Pending};
 use owc_store::SignedCapture;
@@ -65,6 +65,14 @@ impl Replication {
         let entry = counts.entry(site.into()).or_insert((count, Instant::now()));
         *entry = (entry.0.max(count), Instant::now());
         entry.0
+    }
+
+    pub(super) async fn count_segment(&self, key: &str) -> Result<()> {
+        let (site, number) = owc_ranking::split_segment_key(key).context("invalid segment")?;
+        if number > 0 && self.delivery_count(site).await? <= number {
+            self.remember_count(site, self.raise_segment_count(key, number + 1).await?);
+        }
+        Ok(())
     }
 
     pub(super) async fn delivery_count(&self, site: &str) -> Result<u32> {

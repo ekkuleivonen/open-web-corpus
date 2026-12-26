@@ -38,7 +38,6 @@ impl FormerPeer {
         record.network_id = self.fleet.network_id.into();
         record.fleet_signature = self.fleet.signature.to_bytes().into();
         record.follows = follows.map(Into::into);
-        record.segment = None;
         record
     }
 
