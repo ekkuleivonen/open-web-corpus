@@ -411,7 +411,7 @@ export function buildSelectionsContextChip(input: {
   return {
     ...page,
     id: `selections:${input.url}:${input.captureId}`,
-    label: `${count(input.selections.length, "selection")} · ${page.label}`,
+    label: `Highlight · ${page.label}`,
     selections: [...input.selections],
   };
 }
@@ -544,17 +544,6 @@ export function createAgentTab(
     nextVisualNumber: 1,
     nextItemSeq: 1,
   };
-}
-
-export function isUnusedAgentTab(tab: AgentTab): boolean {
-  return (
-    tab.items.length === 0 &&
-    tab.contexts.length === 0 &&
-    tab.queuedPrompts.length === 0 &&
-    tab.draft.trim() === "" &&
-    tab.sessionId === null &&
-    tab.sessionStatus !== "starting"
-  );
 }
 
 export function isBlankAgentStartPage(tab: AgentTab): boolean {

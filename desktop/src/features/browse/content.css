@@ -1,3 +1,7 @@
+::highlight(owc-picked) {
+    background-color: color-mix(in srgb, var(--info-foreground) 28%, transparent);
+}
+
 .owc-reader {
     max-width: 68ch;
     width: 100%;

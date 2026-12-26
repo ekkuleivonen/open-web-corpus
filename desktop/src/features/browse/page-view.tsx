@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useId, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
@@ -10,13 +10,16 @@ import { Button } from "@/components/ui/button";
 import { buildBrowseContextChip } from "@/features/agent/state";
 import type { OmniboxHit, QueryResult, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
+import { AddToView, type RecordRequest } from "./add-to-view";
 import { CaptureMenu } from "./capture-menu";
 import { ContentView } from "./content-view";
 import type { BrowseFetchOptions } from "./fetch-now";
 import { type CoverageSummary, type PageTab, displayTitle, formatHttpStatus } from "./history";
 import { LinksView } from "./links-view";
+import type { Pick } from "./record";
 import { RowsView } from "./rows-view";
 import { type TimelineCapture, defaultCapture } from "./sql";
+import { useHighlight } from "./use-highlight";
 import { TimelineRail, timelineQueryKey, useTimeline } from "./timeline";
 
 export type { PageTab };
@@ -49,6 +52,14 @@ export type PageTabProps = {
   onOpenUrl: (url: string, newResearch?: boolean) => void;
 };
 
+export type RecordPage = {
+  url: string;
+  site: string;
+  title: string | null;
+  captureId: string;
+  observedAt: string;
+};
+
 export type PageViewProps = {
   scope: Scope;
   hit: OmniboxHit;
@@ -58,6 +69,7 @@ export type PageViewProps = {
   onTabChange: (tab: PageTab) => void;
   onOpenUrl: (url: string, newResearch?: boolean) => void;
   onRefresh: () => void;
+  onFindRecord?: (page: RecordPage, request: RecordRequest) => void;
   renderTimeline?: (props: {
     scope: Scope;
     hit: OmniboxHit;
@@ -68,6 +80,45 @@ export type PageViewProps = {
   renderTab?: (props: PageTabProps) => ReactNode;
 };
 
+function PickedOnPage({
+  scope,
+  site,
+  content,
+  row,
+  onFind,
+  onRowDone,
+}: {
+  scope: Scope;
+  site: string;
+  content: RefObject<HTMLElement | null>;
+  row: Pick | null;
+  onFind: (request: RecordRequest) => void;
+  onRowDone: () => void;
+}) {
+  const keep = useRef(false);
+  const { pick, drop } = useHighlight(content, keep);
+  const current = pick ?? row;
+  if (!current) return null;
+  const close = () => {
+    keep.current = false;
+    drop();
+    onRowDone();
+  };
+  return (
+    <AddToView
+      scope={scope}
+      site={site}
+      pick={current}
+      keep={keep}
+      onClose={close}
+      onFind={(request) => {
+        close();
+        onFind(request);
+      }}
+    />
+  );
+}
+
 export function PageView({
   scope,
   hit,
@@ -77,6 +128,7 @@ export function PageView({
   onTabChange,
   onOpenUrl,
   onRefresh,
+  onFindRecord,
   renderTimeline,
   renderTab,
 }: PageViewProps) {
@@ -89,6 +141,8 @@ export function PageView({
     key: targetKey,
     captureId: null,
   });
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [row, setRow] = useState<Pick | null>(null);
   const tabRefs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
 
   const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
@@ -290,6 +344,7 @@ export function PageView({
         </div>
 
         <div
+          ref={contentRef}
           id={`${idPrefix}-page-panel-${tab}`}
           role="tabpanel"
           aria-labelledby={`${idPrefix}-page-tab-${tab}`}
@@ -339,9 +394,32 @@ export function PageView({
               hit={hit}
               capture={selectedCapture}
               refreshTick={refreshTick}
+              onPick={onFindRecord ? setRow : undefined}
             />
           )}
         </div>
+        {onFindRecord && selectedCapture && (
+          <PickedOnPage
+            key={`${targetKey}:${selectedCapture.id}:${tab}`}
+            scope={scope}
+            site={hit.site}
+            content={contentRef}
+            row={tab === "rows" ? row : null}
+            onRowDone={() => setRow(null)}
+            onFind={(request) =>
+              onFindRecord(
+                {
+                  url: hit.url,
+                  site: hit.site,
+                  title: hit.title,
+                  captureId: selectedCapture.id,
+                  observedAt: selectedCapture.observedAt,
+                },
+                request,
+              )
+            }
+          />
+        )}
       </section>
     </div>
   );

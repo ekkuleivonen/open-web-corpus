@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight, Globe, Search, X } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { ResearchProvider, useOptionalResearch, useResearch } from "@/app/research";
 import {
   type BrowseState,
@@ -22,11 +22,15 @@ import {
 import { StartPageMark } from "@/components/start-page-mark";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { buildSelectionsContextChip, buildViewContextChip } from "@/features/agent/state";
 import { type Scope } from "@/lib/control";
 import { isMac, shortcut } from "@/lib/native";
 import { detectUrlCandidate, formatCoverage } from "./history";
 import { OmniboxInput } from "./omnibox";
-import { PageView } from "./page-view";
+import type { RecordRequest } from "./add-to-view";
+import { PageView, type RecordPage } from "./page-view";
+import { type Anchor, recordPhase, recordPrompt } from "./record";
+import { RecordPanel } from "./record-panel";
 import { ResultsList } from "./results-list";
 import { UncapturedView } from "./uncaptured-view";
 
@@ -178,6 +182,8 @@ function BrowseContent({
 }) {
   const {
     scope,
+    researches,
+    startViewAuthor,
     openBrowse,
     openSql,
     openOperational,
@@ -193,6 +199,32 @@ function BrowseContent({
     fillBrowseStarter,
     registerBrowseInput,
   } = useResearch();
+
+  const [record, setRecord] = useState<{ id: string; anchor: Anchor | null } | null>(null);
+  const recordResearch = researches.find((item) => item.id === record?.id);
+  const recordOpen = recordResearch !== undefined && recordPhase(recordResearch.agent).kind !== "saved";
+  const pageUrl = browse.view.kind === "page" ? browse.view.hit.url : null;
+
+  useEffect(() => {
+    const dock = () => setRecord((current) => (current?.anchor ? { ...current, anchor: null } : current));
+    const scrolled = (event: Event) => {
+      if (!(event.target as Element).closest?.("[data-add-to-view]")) dock();
+    };
+    window.addEventListener("scroll", scrolled, true);
+    return () => {
+      window.removeEventListener("scroll", scrolled, true);
+      dock();
+    };
+  }, [pageUrl, browse.tab]);
+
+  function findRecord(page: RecordPage, { selections, comment, view, anchor }: RecordRequest) {
+    const contexts = [buildSelectionsContextChip({ ...page, selections })];
+    const id = startViewAuthor({
+      contexts: view ? [...contexts, buildViewContextChip(view)] : contexts,
+      prompt: recordPrompt(view?.name ?? null, comment),
+    });
+    setRecord({ id, anchor });
+  }
 
   const blank = isBlankBrowse(browse);
   const canForwardFromStart = blank && canBrowseForward(browse);
@@ -473,9 +505,19 @@ function BrowseContent({
             onTabChange={(next) => selectBrowsePageTab(researchId, next)}
             onOpenUrl={handleOpenUrl}
             onRefresh={() => reloadBrowse(researchId)}
+            onFindRecord={recordOpen ? undefined : findRecord}
           />
         )}
       </div>
+      {recordResearch && (
+        <RecordPanel
+          key={recordResearch.id}
+          scope={scope}
+          research={recordResearch}
+          anchor={record?.anchor ?? null}
+          onHide={() => setRecord(null)}
+        />
+      )}
     </div>
   );
 }

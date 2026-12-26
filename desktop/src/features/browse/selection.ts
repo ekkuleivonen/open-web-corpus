@@ -1,13 +1,23 @@
 import type { SelectedElement, Selection } from "@/features/agent/bridge";
 
-export const MAX_SELECTIONS = 20;
+const MAX_SELECTIONS = 100;
 const MAX_TEXT_LENGTH = 2000;
+const CONTROL_ESCAPES: Record<string, string> = {
+  "\\b": "\\u0008",
+  "\\f": "\\u000c",
+  "\\n": "\\u000a",
+  "\\r": "\\u000d",
+  "\\t": "\\u0009",
+};
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 
-export function jsonPosition(path: readonly (string | number)[]): { path: string; arrayIndices: number[] } {
+function jsonPosition(path: readonly (string | number)[]): { path: string; arrayIndices: number[] } {
   return {
-    path: JSON.stringify(path.map((step) => (typeof step === "number" ? null : step))),
+    path: JSON.stringify(path.map((step) => (typeof step === "number" ? null : step))).replace(
+      /\\[bfnrt]|\\\\/g,
+      (escape) => CONTROL_ESCAPES[escape] ?? escape,
+    ),
     arrayIndices: path.filter((step) => typeof step === "number"),
   };
 }
@@ -23,11 +33,6 @@ export function selectionLabel(selection: Selection): string {
   const { table, fields } = selection;
   const index = fields.node_index ?? fields.value_index ?? fields.row_index ?? "";
   return `${table} #${index} ${fields.text ?? fields.raw ?? ""}`.trim();
-}
-
-export function addSelections(current: readonly Selection[], added: readonly Selection[]): Selection[] {
-  const merged = new Map([...current, ...added].map((selection) => [selectionKey(selection), selection]));
-  return [...merged.values()].slice(0, MAX_SELECTIONS);
 }
 
 function clip(text: string): string {
@@ -69,10 +74,19 @@ function selectedText(range: Range, node: Text): string {
   return node.data.slice(start, end);
 }
 
+function isShown(node: Text): boolean {
+  if (node.parentElement?.closest("[hidden]")) return false;
+  for (let fold = node.parentElement?.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
+    const summary = fold.querySelector(":scope > summary");
+    if (!fold.open && !summary?.contains(node)) return false;
+  }
+  return true;
+}
+
 function readText(range: Range, root: Element): Selection[] {
   const nodes = textNodes(range).filter((node) => {
     const summary = node.parentElement?.closest("summary");
-    return !(summary && isFold(summary.parentElement)) && selectedText(range, node).trim() !== "";
+    return isShown(node) && !(summary && isFold(summary.parentElement)) && selectedText(range, node).trim() !== "";
   });
   if (nodes.length === 0) return [];
   const text = nodes.map((node) => selectedText(range, node)).join(" ").replace(/\s+/g, " ").trim();

@@ -83,7 +83,7 @@ export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] 
         field += ch;
         i += 1;
       }
-    } else if (ch === '"' && field.length === 0) {
+    } else if (ch === '"' && field.length === 0 && delimiter === ",") {
       inQuotes = true;
       i += 1;
     } else if (ch === delimiter) {

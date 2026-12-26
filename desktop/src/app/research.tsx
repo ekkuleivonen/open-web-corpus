@@ -24,12 +24,10 @@ import {
 import {
   type AgentContextChip,
   type AgentCrawlStatusItem,
-  type AgentTask,
   DEFAULT_MODEL,
   type SelectedModel,
   type VisualResolvedSummary,
   chooseHarness,
-  isUnusedAgentTab,
   isViewMutationTool,
   loadModel,
   nextQueuedTurn,
@@ -85,7 +83,6 @@ export type ResearchContextValue = {
     initialSql?: string;
     contexts?: AgentContextChip[];
     draft?: string;
-    task?: AgentTask;
     autoFetch?: boolean;
   }) => string;
   closeResearch: (id: string) => void;
@@ -100,8 +97,9 @@ export type ResearchContextValue = {
     draft?: string;
     newResearch?: boolean;
     send?: boolean;
-    task?: AgentTask;
   }) => string;
+  startViewAuthor: (request: { contexts: AgentContextChip[]; prompt: string }) => string;
+  endAgentSession: (researchId: string) => void;
   setBrowseDraft: (researchId: string, draft: string) => void;
   submitBrowse: (researchId: string, input: string) => void;
   openBrowseUrl: (researchId: string, url: string) => void;
@@ -585,7 +583,6 @@ export function ResearchProvider({
     initialSql?: string;
     contexts?: AgentContextChip[];
     draft?: string;
-    task?: AgentTask;
     autoFetch?: boolean;
   }): string {
     const id = nextId();
@@ -598,7 +595,6 @@ export function ResearchProvider({
       initialSql: options?.initialSql,
       contexts: options?.contexts,
       draft: options?.draft,
-      task: options?.task,
     });
     if (trimmed) {
       runBrowseLookup(id, trimmed, { autoFetch: options?.autoFetch ?? false });
@@ -680,25 +676,17 @@ export function ResearchProvider({
     draft?: string;
     newResearch?: boolean;
     send?: boolean;
-    task?: AgentTask;
   }): string {
     const promptText = options?.draft?.trim() ?? "";
     const shouldSend = Boolean(options?.send && promptText);
     const current = activeResearch(stateRef.current);
-    const inNewResearch =
-      options?.newResearch || (options?.task !== undefined && !isUnusedAgentTab(current.agent));
+    const inNewResearch = options?.newResearch || current.agent.task !== "chat";
     const draft = shouldSend ? undefined : options?.draft;
     const id = inNewResearch
-      ? newResearch({ view: "agent", contexts: options?.contexts, draft, task: options?.task })
+      ? newResearch({ view: "agent", contexts: options?.contexts, draft })
       : current.id;
     if (!inNewResearch) {
-      dispatch({
-        type: "open-agent-in-research",
-        id,
-        contexts: options?.contexts,
-        draft,
-        task: options?.task,
-      });
+      dispatch({ type: "open-agent-in-research", id, contexts: options?.contexts, draft });
     }
     if (shouldSend) {
       pendingAgentSendsRef.current.push({
@@ -707,6 +695,13 @@ export function ResearchProvider({
         scopeEpoch: scopeEpochRef.current,
       });
     }
+    return id;
+  }
+
+  function startViewAuthor({ contexts, prompt }: { contexts: AgentContextChip[]; prompt: string }): string {
+    const id = nextId();
+    dispatch({ type: "new-research", id, view: "agent", contexts, task: "viewAuthor", background: true });
+    pendingAgentSendsRef.current.push({ id, text: prompt, scopeEpoch: scopeEpochRef.current });
     return id;
   }
 
@@ -1332,6 +1327,8 @@ export function ResearchProvider({
     openBrowse,
     openSql,
     openAgent,
+    startViewAuthor,
+    endAgentSession: closeAgentSessionForResearch,
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,

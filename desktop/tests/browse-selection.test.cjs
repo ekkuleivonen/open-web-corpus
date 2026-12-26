@@ -42,7 +42,8 @@ test("an HTML highlight names the page's own elements and leaves out what the re
     "https://books.example/",
     window,
   );
-  const ui = page(t, `<div data-highlight="text">${reader}</div><footer>Elsewhere</footer>`);
+  const shown = reader.replace('<details class="owc-folded">', '<details class="owc-folded" open>');
+  const ui = page(t, `<div data-highlight="text">${shown}</div><footer>Elsewhere</footer>`);
 
   const card = { tag: "article", id: null, classes: ["product_pod"] };
   const above = [
@@ -92,8 +93,18 @@ test("JSON and CSV highlights give the paths and row numbers SQL uses", (t) => {
   ]);
 });
 
-test("adding a selection twice keeps one, and the list stops at its limit", () => {
-  const cells = Array.from({ length: 30 }, (_, index) => selection.csvSelection(index, 0, "x"));
-  assert.equal(selection.addSelections([cells[0]], [selection.csvSelection(0, 0, "x")]).length, 1);
-  assert.deepEqual(selection.addSelections(cells.slice(0, 19), cells.slice(19)), cells.slice(0, selection.MAX_SELECTIONS));
+test("a highlight leaves out what the reader keeps closed or hidden", (t) => {
+  const ui = page(
+    t,
+    `<div data-highlight="text"><p>Dune</p>
+      <details class="owc-folded"><summary>Aside</summary><aside>Folded</aside></details>
+      <details><summary>More</summary><p>Closed</p></details>
+      <p hidden>Hidden</p><p>£9</p></div>`,
+  );
+  assert.equal(ui.highlight("Dune", "£9")[0].selectedText, "Dune More £9");
+});
+
+test("JSON paths are written the way the parser writes them", () => {
+  const { jsonSelection } = selection;
+  assert.equal(jsonSelection(["a\nb\t", 0, "c\\n", 'q"'], 1).path, '["a\\u000ab\\u0009",null,"c\\\\n","q\\""]');
 });

@@ -1,5 +1,5 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Download, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, Download, Layers, SquareTerminal, X } from "lucide-react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
@@ -8,13 +8,14 @@ import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { buildRowContextChip } from "@/features/agent/state";
+import { buildRowContextChip, rowFields } from "@/features/agent/state";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
 import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatSqlCoverage } from "./history";
+import type { Pick } from "./record";
 import {
   ROWS_PAGE_SIZE,
   type RowsTable,
@@ -132,9 +133,10 @@ export type RowsViewProps = {
   hit: OmniboxHit;
   capture: TimelineCapture;
   refreshTick?: number;
+  onPick?: (pick: Pick) => void;
 };
 
-export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps) {
+export function RowsView({ scope, hit, capture, refreshTick = 0, onPick }: RowsViewProps) {
   const research = useOptionalResearch();
   const openQuery = useOpenQuery("/browse", scope);
   const baseTable = rowsTableForFormat(capture.format);
@@ -539,6 +541,23 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
                     Ask Agent
                   </Button>
                 )}
+                {onPick && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={(event) => {
+                      const fields = rowFields(columnSpecs.map((spec) => spec.name), selectedRow.values);
+                      onPick({
+                        selections: [{ kind: "row", table: activeTable, fields }],
+                        anchor: event.currentTarget.getBoundingClientRect(),
+                      });
+                    }}
+                  >
+                    <Layers />
+                    Add to view
+                  </Button>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -557,7 +576,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
                   <X />
                 </Button>
               </div>
-              <dl className={`grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-xs ${research ? "pr-32" : "pr-8"}`}>
+              <dl className={`grid grid-cols-[max-content_1fr] gap-x-6 gap-y-1.5 text-xs ${research ? "pr-56" : "pr-8"}`}>
                 {columnSpecs.map((spec, colIndex) => (
                   <div key={spec.name} className="contents">
                     <dt className="font-mono text-muted-foreground">{spec.name}</dt>
@@ -573,7 +592,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-1.5 text-xs text-muted-foreground">
             <span>
               {filterText.trim()
-                ? `${count(rows.length, "match")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
+                ? `${count(rows.length, "match", "matches")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
                 : `Rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`}
               {activeCount !== null ? ` of ${formatNumber(activeCount)}` : ""}
               <span className="ml-2 text-[11px] text-muted-foreground/80">· Select a row to inspect</span>

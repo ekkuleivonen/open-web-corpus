@@ -184,9 +184,13 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **SQL fix** — A proposed correction to SQL that failed in the desktop **SQL** view, made by a local **AI harness** that cannot use OWC to request a crawl or change a fleet **view**. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made, though a large result is checked only on its first rows. Distinct from **Agent**.
 
-**Selection** — One thing you picked from a capture in **Browse**: text you highlighted in **Content**, a JSON value, a CSV cell or a row in **Rows**. It says where in the page the thing sits, as far as Browse can tell. A **highlight** becomes a selection when you add it or extract it.
+**Selection** — What you point at in a capture in **Browse** to add to a view: the text you highlighted in **Content**, the JSON values or CSV cells you highlighted, or a row you inspected in **Rows**. It says where in the page the thing sits, as far as Browse can tell.
 
-**Extract to View** — Asking your **AI harness** to turn up to 20 **selections** from one capture into a fleet **view** that returns the same fields from every matching page of the site. A **record** is what one row of that view describes, such as one book. A **listing page** holds many records and a **detail page** holds one. The harness works as a **view author**: in its own chat, where OWC lets it run SQL and, when you approve, save a view, and nothing else.
+**Add to view** — Asking your **AI harness** to turn a **selection** into a fleet **view**, new or existing, that returns the same kind of **record** from every matching page of the site. The harness works as a **view author**: in its own chat, where OWC lets it run SQL and, when you approve, save a view, and nothing else.
+
+**Record** — What one row of such a view describes, such as one book. A **listing page** holds many records and a **detail page** holds one.
+
+**Record preview** — The first rows of a view that a **view author** proposes, with its columns and row count. The desktop app runs the proposed SQL itself. Saving there is your approval.
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 

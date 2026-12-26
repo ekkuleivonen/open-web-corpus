@@ -87,7 +87,10 @@ function loadBrowseModules(imports = {}) {
     "sql",
     "html-reader",
     "selection",
-    "selection-bar",
+    "record",
+    "use-highlight",
+    "panel",
+    "add-to-view",
     "timeline",
     "content-view",
     "links-layout",
@@ -99,6 +102,7 @@ function loadBrowseModules(imports = {}) {
     "results-list",
     "uncaptured-view",
     "page-view",
+    "record-panel",
     "browse-screen",
   ]) {
     const mod = load(`@/features/browse/${name}`);

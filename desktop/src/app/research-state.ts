@@ -134,6 +134,7 @@ export type ResearchAction =
       contexts?: AgentContextChip[];
       draft?: string;
       task?: AgentTask;
+      background?: boolean;
     }
   | { type: "close-research"; id: string; replacementId: string }
   | { type: "open-operational"; view: OperationalView }
@@ -141,7 +142,7 @@ export type ResearchAction =
   | { type: "open-sql-in-research"; id: string; sql: string; view?: string }
   | { type: "restore-sql-history"; id: string; sql: string; view?: string }
   | { type: "sql-set-view"; id: string; view?: string }
-  | { type: "open-agent-in-research"; id: string; contexts?: AgentContextChip[]; draft?: string; task?: AgentTask }
+  | { type: "open-agent-in-research"; id: string; contexts?: AgentContextChip[]; draft?: string }
   | { type: "browse-set-draft"; id: string; draft: string }
   | { type: "browse-start-submit"; id: string; input: string }
   | { type: "browse-start-loading"; id: string }
@@ -382,6 +383,10 @@ export function researchTitle(research: Research): string {
   if (research.name) return research.name;
 
   const firstUser = research.agent.items.find((item) => item.kind === "user");
+  if (research.agent.task === "viewAuthor") {
+    const contexts = firstUser?.kind === "user" ? firstUser.contexts : research.agent.contexts;
+    return ["Add to view", contexts[0]?.label.replace("Highlight · ", "")].filter(Boolean).join(" · ");
+  }
   if (firstUser && firstUser.kind === "user" && firstUser.text.trim().length > 0) {
     return firstUser.text.replace(/\s+/g, " ").trim();
   }
@@ -490,8 +495,8 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
       });
       return {
         researches: [...state.researches, next],
-        activeResearchId: next.id,
-        operationalView: null,
+        activeResearchId: action.background ? state.activeResearchId : next.id,
+        operationalView: action.background ? state.operationalView : null,
       };
     }
     case "close-research": {
@@ -580,7 +585,6 @@ export function researchReducer(state: ResearchWorkspaceState, action: ResearchA
     case "open-agent-in-research": {
       const next = updateResearch(state, action.id, (item) => {
         let agent = item.agent.unreadWakeup ? { ...item.agent, unreadWakeup: false } : item.agent;
-        if (action.task) agent = { ...agent, task: action.task };
         for (const context of action.contexts ?? []) {
           agent = addAgentContext(agent, context);
         }
