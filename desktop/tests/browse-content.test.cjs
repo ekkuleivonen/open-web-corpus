@@ -342,6 +342,24 @@ test("each layout rule applies only where the page's own markup is clear", () =>
     beside('<div><img alt="Dune"></div>', "<h1>Dune</h1>"),
   ]) assert.deepEqual(marked(plain, "pair"), [], plain);
 
+  assert.deepEqual(marked(beside('<div><img alt="Sale" width="1200" height="200"></div>'), "pair"), []);
+  assert.deepEqual(marked(beside('<div><img alt="Dune" width="600" height="400"></div>'), "pair"), ["pair"]);
+
+  const shapes = (n) => '<path d="M0 0h9" style="fill:none;stroke:rgb(0,0,0);background:url(//evil.example)"></path>'.repeat(n);
+  const svg = (id, inside, box = "0 0 900 700") => `<svg id="${id}" viewBox="${box}">${inside}</svg>`;
+  const diagrams = `${svg("railroad", `${shapes(3)}<rect fill="#ffffff"></rect><text>SELECT</text>`)}${svg("chart", shapes(20))}
+    ${svg("logo", shapes(7))}${svg("icon", shapes(30), "0 0 24 24")}<a href="/">${svg("linked", `${shapes(30)}<text>Acme</text>`)}</a>`;
+  assert.deepEqual(marked(diagrams, "diagram"), ["railroad", "chart"]);
+  const railroad = read(diagrams).querySelector("#railroad");
+  assert.equal(railroad.style.width, "900px");
+  assert.equal(railroad.querySelectorAll("[data-owc-ground]").length, 1);
+  assert.deepEqual([...railroad.querySelector("path").attributes].map(({ name, value }) => [name, value]), [["d", "M0 0h9"], ["fill", "none"], ["stroke", "currentColor"]]);
+
+  const direction = (html) => readPage(html, "https://acme.example/", window).dir;
+  assert.equal(direction('<html lang="he"><body><p>שלום לכולם</p><p>OK</p></body></html>'), "rtl");
+  assert.equal(direction("<p>The Hebrew word שלום means peace</p>"), "");
+  assert.equal(direction('<html dir="ltr"><body>שלום</body></html>'), "ltr");
+
   const list = (items) => `<ul id="list">${items.map((item) => `<li>${item}</li>`).join("")}</ul>`;
   const book = (name, image = `<img alt="${name} cover">`) => `<a href="/${name}">${image}${name}</a><p>£9</p>`;
   assert.deepEqual(marked(list([book("Dune"), book("Emma"), book("Ulysses")]), "cards"), ["list"]);

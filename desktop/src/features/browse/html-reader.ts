@@ -77,6 +77,13 @@ const MOST_CARD_PICTURES = 3;
 const FEWEST_MENU_LINKS = 5;
 const COUNTS = ["one", "two", "three", "four", "five"];
 const DRAWN = "path, circle, rect, line, ellipse, polygon, polyline, text";
+const WIDEST_MAIN_PICTURE = 2.5;
+const SMALLEST_DIAGRAM = 100;
+const FEWEST_DIAGRAM_SHAPES = 20;
+const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}]/gu;
+const DIRECTION_SAMPLE = 20_000;
+const SVG = "http://www.w3.org/2000/svg";
+const SVG_STYLES = /(?:^|;)\s*(fill|stroke|stroke-width|stroke-dasharray|stroke-linejoin|text-anchor)\s*:\s*([\w\s#.,()%-]+?)\s*(?=;|$)/gi;
 const PAINTS = ["fill", "stroke", "stop-color"];
 const KEPT_PAINT = /^(?:none|transparent|inherit|url\(#[^)]*\))$/i;
 
@@ -168,15 +175,42 @@ function fillField(field: Element) {
   }
 }
 
-function isColourful(paint: string): boolean {
+function keepSvgStyle(element: Element) {
+  if (element.namespaceURI !== SVG) return;
+  for (const [, name, value] of (element.getAttribute("style") ?? "").matchAll(SVG_STYLES)) {
+    if (!/url/i.test(value)) element.setAttribute(name.toLowerCase(), value);
+  }
+}
+
+function channelsOf(paint: string): number[] {
+  if (/^white$/i.test(paint)) return [255, 255, 255];
   const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(paint)?.[1];
   const channels = hex
     ? (hex.length === 3 ? [...hex].map((digit) => digit + digit) : hex.match(/../g)!).map((pair) => parseInt(pair, 16))
     : (/^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i.exec(paint)?.slice(1).map(Number) ?? []);
+  return channels;
+}
+
+function isColourful(paint: string): boolean {
+  const channels = channelsOf(paint);
   return channels.length === 3 && Math.max(...channels) - Math.min(...channels) > 40;
 }
 
+function sizeDiagram(svg: Element) {
+  const [, , width, height] = (svg.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
+  const labelled = [...svg.querySelectorAll("text")].some(words);
+  if (!(width >= SMALLEST_DIAGRAM && height >= SMALLEST_DIAGRAM) || svg.closest("a, button") || svg.parentElement?.closest("svg")) return;
+  if (!labelled && svg.querySelectorAll(DRAWN).length < FEWEST_DIAGRAM_SHAPES) return;
+  svg.setAttribute("data-owc-diagram", "");
+  if (!pixels(svg, "height")) (svg as SVGElement).style.width = `${Math.round(width)}px`;
+  for (const shape of svg.querySelectorAll("[fill]")) {
+    const channels = channelsOf(shape.getAttribute("fill")!.trim());
+    if (channels.length === 3 && Math.min(...channels) > 200 && !shape.matches("text, tspan")) shape.setAttribute("data-owc-ground", "");
+  }
+}
+
 function repaintIcons(root: Element) {
+  for (const svg of root.querySelectorAll("svg")) sizeDiagram(svg);
   for (const element of root.querySelectorAll("svg, svg *")) {
     for (const name of PAINTS) {
       const paint = element.getAttribute(name)?.trim();
@@ -252,6 +286,12 @@ function pictures(element: Element): Element[] {
   });
 }
 
+function mainPicture(element: Element): Element | undefined {
+  const [first] = pictures(element);
+  const [width, height] = first ? [pixels(first, "width"), pixels(first, "height")] : [];
+  return width && height && width / height > WIDEST_MAIN_PICTURE ? undefined : first;
+}
+
 function pairPictureWithTitle(root: Element) {
   const title = [...root.querySelectorAll("h1")].find((heading) => words(heading) && !heading.closest(HIDDEN));
   if (!title || (title.closest("header") && !title.closest("main, article"))) return;
@@ -263,14 +303,14 @@ function pairPictureWithTitle(root: Element) {
         other?.matches("div, figure, section, picture, img") &&
         !other.querySelector("h1, h2, h3, p, table, nav") &&
         words(other).length <= MOST_WORDS_BY_PICTURE &&
-        pictures(other).length > 0,
+        mainPicture(other) !== undefined,
     );
     if (beside && words(details).length > words(title).length + SHORTEST_DETAIL) {
       const first = beside === details.previousElementSibling ? beside : details;
       details.parentElement!.setAttribute("data-owc-pair", "");
       first.setAttribute("data-owc-side", "start");
       (first === beside ? details : beside).setAttribute("data-owc-side", "end");
-      pictures(beside)[0].setAttribute("data-owc-main", "");
+      mainPicture(beside)!.setAttribute("data-owc-main", "");
       return;
     }
     side = details.parentElement;
@@ -362,6 +402,7 @@ export function asWritten(copy: Element) {
     const ways = element.getAttribute("data-owc-hidden") ?? "";
     if (ways.includes("hidden")) element.setAttribute("hidden", "");
     if (ways.includes("dialog")) element.removeAttribute("open");
+    element.removeAttribute("style");
     for (const name of element.getAttributeNames()) if (name.startsWith("data-owc-")) element.removeAttribute(name);
   }
 }
@@ -384,6 +425,12 @@ export function openingPlace(root: Element): Element | null {
   return top(title) - top(place) > FARTHEST_TITLE_PIXELS ? title : place;
 }
 
+function directionOf(root: Element): string {
+  const sample = words(root).slice(0, DIRECTION_SAMPLE);
+  const letters = sample.match(/\p{L}/gu)?.length ?? 0;
+  return (sample.match(RIGHT_TO_LEFT)?.length ?? 0) * 2 > letters ? "rtl" : "";
+}
+
 export type ReadPage = { nodes: ChildNode[]; lang: string; dir: string; hidden: number; embedded: number };
 
 export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window = window): ReadPage {
@@ -393,6 +440,7 @@ export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window 
   purify.addHook("uponSanitizeElement", (node, { tagName }) => {
     if (node.nodeType !== ELEMENT_NODE) return;
     const element = node as Element;
+    keepSvgStyle(element);
     if (HIDING_STYLE.test(element.getAttribute("style") ?? "")) styled.add(element);
     if (tagName === "template" && element.hasAttribute("shadowrootmode") && holdsWords(element as HTMLTemplateElement)) embedded += 1;
   });
@@ -428,5 +476,5 @@ export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window 
     if (inert.localName === "button") nameButton(inert);
     if (["input", "select", "textarea"].includes(inert.localName)) fillField(inert);
   }
-  return { nodes: [...body.childNodes], lang: page.lang || body.lang, dir: page.dir || body.dir, hidden, embedded };
+  return { nodes: [...body.childNodes], lang: page.lang || body.lang, dir: page.dir || body.dir || directionOf(body), hidden, embedded };
 }
