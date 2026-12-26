@@ -712,6 +712,37 @@ async fn the_warning_survives_when_the_peer_that_gave_it_stops() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_warning_that_came_with_the_rows_survives_a_retry() -> Result<()> {
+    let change = Change::prepare().await?;
+    *change.deaf.lock().unwrap() = 0..1;
+    let copying: Vec<_> = change.nodes[3..6]
+        .iter()
+        .map(|node| node.peer.service.start_copying("other.test", false, true))
+        .collect();
+    let mut run = start(&change.nodes[0].peer, &change.named()).await?;
+    assert!(run.status.moving_warning().is_some(), "{}", run.status);
+    drop(copying);
+    change.settle()?;
+    let reader = run.workers()[0];
+    let reader = change.nodes.iter().position(|node| node.id() == reader);
+    let reader = reader.unwrap();
+    change.stop(reader..reader + 1).await?;
+    let error = run.next_rows().await.unwrap_err();
+    let run = run
+        .restart(
+            &change.nodes[0].peer.service,
+            &change.named(),
+            &Default::default(),
+            QueryLimits::of_this_machine().unwrap(),
+            error,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(run.status.moving_warning().is_some(), "{}", run.status);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> Result<()> {
     let probe = Change::prepare().await?;
     let bytes = probe.sites.iter().map(|site| {

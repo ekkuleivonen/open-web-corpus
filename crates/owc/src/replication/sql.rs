@@ -273,6 +273,7 @@ impl Replication {
         .await
         {
             Ok(Ok((answer, remotes, status))) => {
+                report.moving = status.moving_warning().is_some();
                 report.costs.push(answer.cost.clone());
                 Ok(Running {
                     status,
