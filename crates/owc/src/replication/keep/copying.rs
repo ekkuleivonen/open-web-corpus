@@ -3,7 +3,6 @@ use crate::replication::disk;
 use owc_store::{ReadView, Segment};
 use std::path::Path;
 
-const QUIET: Duration = Duration::from_secs(3 * RETRY_OFFERS.as_secs());
 const FILE: &str = "copying.json";
 
 #[derive(Default)]
@@ -144,10 +143,11 @@ impl Replication {
             return;
         }
         let previous = copying.jobs();
-        if copying.archive.is_some_and(|at| at.elapsed() >= QUIET) {
+        let quiet = 3 * self.keep.round();
+        if copying.archive.is_some_and(|at| at.elapsed() >= quiet) {
             copying.archive = None;
         }
-        if copying.tables.is_empty() && copying.index.is_some_and(|at| at.elapsed() >= QUIET) {
+        if copying.tables.is_empty() && copying.index.is_some_and(|at| at.elapsed() >= quiet) {
             copying.index = None;
         }
         copying.save(&self.dir, previous);

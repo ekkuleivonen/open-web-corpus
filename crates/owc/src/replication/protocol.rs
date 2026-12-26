@@ -202,6 +202,8 @@ pub(super) struct Requests {
     #[cfg(test)]
     pub(super) other_version: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    pub(super) off: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     pub(super) board_digest_only: std::sync::atomic::AtomicBool,
     places: Mutex<BTreeMap<(EndpointId, Place), Weak<Semaphore>>>,
     pub(super) openings: Semaphore,
@@ -218,6 +220,21 @@ pub(super) struct Requests {
 }
 
 impl Requests {
+    fn check_on(&self) -> Result<()> {
+        #[cfg(test)]
+        ensure!(!self.off.load(super::Ordering::Relaxed), "switched off");
+        Ok(())
+    }
+
+    pub(super) async fn switched_off(&self) {
+        #[cfg(test)]
+        while !self.off.load(super::Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        #[cfg(not(test))]
+        std::future::pending().await
+    }
+
     pub(super) fn version(&self) -> &'static [u8] {
         #[cfg(test)]
         if self.other_version.load(super::Ordering::Relaxed) {
@@ -257,6 +274,8 @@ impl Requests {
             places: Mutex::default(),
             #[cfg(test)]
             other_version: Default::default(),
+            #[cfg(test)]
+            off: Default::default(),
             #[cfg(test)]
             board_digest_only: Default::default(),
             openings: Semaphore::new(routes::FANOUT),
@@ -442,6 +461,7 @@ impl Replication {
         peer: EndpointAddr,
         deadline: Instant,
     ) -> Result<ConnectionRef> {
+        self.requests.check_on()?;
         let id = peer.id;
         let counter = self.renewal_number(id);
         let fresh = self.requests.hint(peer);
@@ -582,6 +602,7 @@ impl Replication {
         peer: EndpointAddr,
         kind: Place,
     ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
+        self.requests.check_on()?;
         let id = peer.id;
         self.requests.hint(peer);
         let mut backoff = Duration::from_millis(5);
@@ -681,6 +702,7 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, SendStream, RecvStream)> {
+        self.requests.check_on()?;
         let _opening = if matches!(request, Session::Feed | Session::Follow(..)) {
             Some(self.requests.opening(peer.id, Place::Opening).await)
         } else {
@@ -964,9 +986,11 @@ impl Replication {
 
 impl ProtocolHandler for Replication {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        self.respond(connection)
-            .await
-            .map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))
+        let answered = tokio::select! {
+            answered = self.respond(connection) => answered,
+            _ = self.requests.switched_off() => Ok(()),
+        };
+        answered.map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))
     }
 
     async fn shutdown(&self) {

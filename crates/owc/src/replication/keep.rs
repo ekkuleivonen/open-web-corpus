@@ -363,6 +363,8 @@ pub(super) struct Keep {
     #[cfg(test)]
     pub(super) offers: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
+    pub(super) hurry: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     break_after_chunk: Mutex<Option<oneshot::Sender<()>>>,
     #[cfg(test)]
     pub(super) received: std::sync::atomic::AtomicU64,
@@ -472,6 +474,8 @@ impl Keep {
             followed: Default::default(),
             #[cfg(test)]
             offers: Default::default(),
+            #[cfg(test)]
+            hurry: Default::default(),
             #[cfg(test)]
             break_after_chunk: Default::default(),
             #[cfg(test)]
@@ -585,6 +589,14 @@ impl Keep {
             self.warned.lock().unwrap().clear();
             self.dispatch_changed.notify_one();
         }
+    }
+
+    fn round(&self) -> Duration {
+        #[cfg(test)]
+        if self.hurry.load(super::Ordering::Relaxed) {
+            return Duration::from_secs(1);
+        }
+        RETRY_OFFERS
     }
 
     pub(super) fn reconnected(&self) {
@@ -1103,8 +1115,12 @@ impl Keep {
         if !ranks.contains(&own) {
             return;
         }
+        let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
         let (mut told, mut lacking) = (false, false);
-        for other in order.into_iter().filter(|other| *other != own) {
+        for other in order {
+            if other == own || silent.contains(&other) {
+                continue;
+            }
             let same = match peer.follow(site, other, false).await {
                 Ok(same) => same,
                 Err(error) => {
@@ -1132,7 +1148,7 @@ impl Keep {
     async fn repair_segment_counts(&self, peer: &Replication) {
         let mut sites = Vec::new().into_iter();
         loop {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::time::sleep(self.round()).await;
             if sites.len() == 0 {
                 sites = peer.counted_sites().await.into_iter();
             }
@@ -1145,7 +1161,7 @@ impl Keep {
     async fn slow_round(&self, peer: &Replication) {
         let mut segments = Vec::new().into_iter();
         loop {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::time::sleep(self.round()).await;
             for site in self.lacking() {
                 if self.archivers(&site).contains(&peer.endpoint.id()) {
                     self.repair(peer, &site).await;
@@ -1945,8 +1961,7 @@ impl Replication {
             let blob = header[0] == 2;
             ensure!(
                 !self.archive_writer()?.with_store(|s| {
-                    (!blob || s.following(site))
-                        && s.open_chunk(site).is_some_and(|f| f.id != file.id)
+                    !blob && s.open_chunk(site).is_some_and(|f| f.id != file.id)
                 }),
                 "finish the open chunk before catch-up"
             );

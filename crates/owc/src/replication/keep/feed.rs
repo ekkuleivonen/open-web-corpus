@@ -335,6 +335,7 @@ impl Replication {
             result = self.send_sites(id, &feed, &turns) => result,
             _ = conn.closed() => Ok(()),
             _ = reply.closed() => Ok(()),
+            _ = self.requests.switched_off() => Ok(()),
         }
     }
 

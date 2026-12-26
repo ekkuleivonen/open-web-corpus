@@ -281,7 +281,8 @@ impl Keep {
 
     fn feeds_index(&self, peer: &Replication, site: &str, archives: &[EndpointId]) -> bool {
         let own = peer.endpoint.id();
-        archives.first() == Some(&own)
+        let (reachable, _) = self.try_now(Job::Archive, site, Purpose::Handover);
+        reachable.first() == Some(&own)
             || archives.contains(&own)
                 && peer.archive_writer().is_ok_and(|w| {
                     w.with_store(|s| {
@@ -376,7 +377,10 @@ impl Keep {
                     break;
                 }
             }
-        } else if !archives.contains(&own) && indexes.contains(&own) && only.is_none() {
+        } else if !archives.contains(&own)
+            && indexes.contains(&own)
+            && only.is_none_or(|id| archives.contains(&id))
+        {
             self.catch_up(peer, site, None).await;
         }
     }
@@ -396,16 +400,21 @@ impl Keep {
             ))
         };
         let archivers = self.archivers(site);
-        let (mut reached, mut lacking) = (false, false);
+        let (mut reached, mut compared) = (false, false);
+        let mut lacking = [false; 2];
+        let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
         for id in sources {
-            if Some(id) != failed && (!reached || archivers.contains(&id)) {
-                match peer.follow(site, id, false).await {
-                    Ok(_) => reached = true,
-                    Err(error) => lacking |= error.is::<super::copying::Lacking>(),
-                }
+            let archiver = archivers.contains(&id);
+            if Some(id) == failed || (reached && (!archiver || silent.contains(&id))) {
+                continue;
             }
+            let followed = peer.follow(site, id, false).await;
+            reached |= followed.is_ok();
+            compared |= archiver && followed.is_ok();
+            lacking[usize::from(archiver)] |=
+                followed.is_err_and(|error| error.is::<super::copying::Lacking>());
         }
-        peer.note_lacking(site, lacking);
+        peer.note_lacking(site, lacking[1] || (lacking[0] && !compared));
         self.offer_unknown_inputs(peer, site).await;
     }
 

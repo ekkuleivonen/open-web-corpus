@@ -306,6 +306,8 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
     };
     let earlier = &indexes[..rank];
     let archives = job_order(board, Job::Archive, key);
+    let later = indexes[rank + 1..].iter().copied();
+    let later = later.filter(|p| !archives.contains(p)).collect::<Vec<_>>();
     let sources = earlier
         .iter()
         .rev()
@@ -315,6 +317,7 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
                 .into_iter()
                 .filter(|p| p.id != *own && !earlier.contains(p)),
         )
+        .chain(later)
         .collect();
     ready_first(ask_first(sources), |p| {
         if earlier.contains(&p) {
