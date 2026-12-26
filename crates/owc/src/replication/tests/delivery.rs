@@ -294,6 +294,64 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
 }
 
 #[tokio::test]
+async fn a_new_plan_step_or_number_of_copies_moves_an_archive_only_after_every_holder_confirms()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let store = a.attach()?;
+    let keep = &a.service.keep;
+    let mut ids = vec![a.id()];
+    ids.extend((0..3).map(|_| SecretKey::generate().public()));
+    let board = |own_step, other_step, total| {
+        let mut board = offers(&ids);
+        for offer in &mut board {
+            offer.storage = 1 << 41;
+            offer.cpu_millicores = 8000;
+            offer.memory_bytes = 32 << 30;
+            offer.reliability_step = Some(other_step);
+            offer.total_step = total;
+        }
+        board[0].reliability_step = Some(own_step);
+        board
+    };
+    let total = Some(262);
+    for (n, before, copies, after) in [
+        (0, board(1, 3, None), 3, board(1, 3, total)),
+        (1, board(3, 3, total), 3, board(1, 3, total)),
+        (2, board(1, 1, total), 4, board(1, 3, total)),
+    ] {
+        keep.refresh(before.clone());
+        let site = (0..100)
+            .map(|site| format!("plan-{n}-{site}.com"))
+            .find(|site| keep.archivers(site).contains(&a.id()))
+            .unwrap();
+        assert_eq!(keep.archivers(&site).len(), copies);
+        let capture = prepare_capture(&store, &format!("https://{site}/"), 1);
+        store.with_store(|s| s.archive_group(&[capture]))?;
+        store.with_store(|s| s.seal())?;
+        let files = store.with_store(|s| s.sealed_chunks(&site))?;
+        assert_eq!(files.len(), 1);
+        keep.refresh(after.clone());
+        let holders = keep.archivers(&site);
+        assert!(holders.len() == 3 && !holders.contains(&a.id()));
+        for holder in &holders[..2] {
+            keep.confirm(&a.service, &site, *holder, 1, files.clone())
+                .await?;
+        }
+        keep.refresh(before);
+        keep.refresh(after);
+        for holder in [2, 0, 1] {
+            assert_eq!(store.with_store(|s| s.sealed_chunks(&site))?, files);
+            keep.confirm(&a.service, &site, holders[holder], 1, files.clone())
+                .await?;
+        }
+        assert!(store.with_store(|s| s.sealed_chunks(&site))?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_named_holder_recovers_from_a_fellow_holder_after_the_writer_is_gone() -> Result<()> {
     recover_from_holder(false).await
 }
@@ -543,7 +601,6 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
             linked: url.parse()?,
             crawl: String::new(),
             follows: None,
-            attempt: 1,
             render_hint: None,
         }),
         1,
@@ -948,6 +1005,82 @@ async fn a_warm_connection_does_not_hide_an_unanswered_crawl_or_offer() -> Resul
 }
 
 #[tokio::test]
+async fn an_open_chunk_copied_on_join_also_delays_the_new_holder() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let source = a.attach()?;
+    let copy = b.attach()?;
+    let capture = prepare_capture(&source, TERMS, 1);
+    source.with_store(|s| s.archive_group(&[capture]))?;
+    let check = async {
+        while !copy.with_store(|s| s.has_site("example.com")) {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(b.service.keep.copying(), [true, true]);
+        Ok(())
+    };
+    tokio::select! { _ = a.service.run() => unreachable!(), _ = b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
+}
+
+#[tokio::test]
+async fn a_new_holder_waits_for_offers_and_tables_across_a_restart() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let board = [a.id(), b.id()];
+    let a = with_board(a, &board, &net, &lookup).await?;
+    let b = with_board(b, &board, &net, &lookup).await?;
+    let (source, sites) = sealed_sites(&a, 2)?;
+    source.with_store(|s| s.seal())?;
+    let copy = b.attach()?;
+    let check = |peer: &Peer, expected: &[&str]| {
+        peer.service.post_for_test();
+        let reports = peer.service.network_view().reports;
+        let own = reports
+            .iter()
+            .find(|r| r.peer_id == peer.id().to_string())
+            .unwrap();
+        assert_eq!(own.not_ready, expected);
+    };
+    for site in &sites {
+        a.service
+            .keep
+            .offer_sealed(&a.service, b.id(), site)
+            .await?;
+        check(&b, &["Archive", "Index"]);
+        b.service.keep.refresh(offers(&board));
+    }
+    assert_eq!(copy.with_store(|s| s.verify())?, 2);
+    a.router.shutdown().await?;
+    drop(copy);
+    let b = b.restart(&net, &lookup).await;
+    let copy = b.attach()?;
+    b.service.keep.refresh(offers(&board));
+    check(&b, &["Archive", "Index"]);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    check(&b, &["Index"]);
+    assert_eq!(copy.with_store(|s| s.verify())?, 2);
+    let _builder = RowsBuilder::start_with(
+        b.dir.path().into(),
+        copy.readers().clone(),
+        Default::default(),
+        |e| panic!("{e}"),
+    );
+    ready(&b.service, 2).await?;
+    assert!(copy.with_store(|s| sites.iter().all(|name| s.indexed(name))));
+    check(&b, &[]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_sealed_offer_can_arrive_before_the_replacement_holders_board() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -1099,7 +1232,8 @@ async fn a_holder_confirms_again_if_the_board_changes_before_its_offer_finishes(
     let _replacement = b.attach()?;
     let keep = &a.service.keep;
     keep.refresh(offers(&[b.id(), SecretKey::generate().public()]));
-    keep.tell(&a.service, site, false, Some(b.id()), None).await;
+    keep.tell(&a.service, site, keep::Change::Sealed, Some(b.id()), None)
+        .await;
     let mut repeat = std::pin::pin!(keep.repeat_offers(&a.service, routes::MAX_ROOTS));
     tokio::select! {
         _ = &mut repeat => unreachable!(),
@@ -1119,7 +1253,8 @@ async fn a_holder_confirms_again_if_the_board_changes_before_its_offer_finishes(
     keep.refresh(offers(&[b.id()]));
     assert!(!keep.confirmed_by(site, b.id()));
     assert!(source.with_store(|s| s.has_site(site)));
-    keep.tell(&a.service, site, false, None, None).await;
+    keep.tell(&a.service, site, keep::Change::Sealed, None, None)
+        .await;
     tokio::select! {
         _ = repeat => unreachable!(),
         result = timeout(protocol::HANDSHAKE, async {
@@ -1476,6 +1611,14 @@ async fn two_sites_and_the_next_file_share_one_feed() -> Result<()> {
         );
         assert_eq!(keep.offers.load(Ordering::Relaxed), 0);
         assert_eq!(b.service.keep.offers.load(Ordering::Relaxed), 3);
+        b.service.post_for_test();
+        assert!(
+            b.service
+                .network_view()
+                .reports
+                .iter()
+                .all(|p| p.not_ready.is_empty())
+        );
         Ok(())
     };
     tokio::select! { _ = a.service.run() => unreachable!(), _ = b.service.run()=>unreachable!(), result=timeout(Duration::from_secs(10),check)=>result? }
@@ -1540,11 +1683,11 @@ async fn share_feed(delay_winning_dial: bool) -> Result<()> {
         if delay_winning_dial {
             a.service
                 .keep
-                .tell(&a.service, &one, true, None, None)
+                .tell(&a.service, &one, keep::Change::Live, None, None)
                 .await;
             b.service
                 .keep
-                .tell(&b.service, &two, true, None, None)
+                .tell(&b.service, &two, keep::Change::Live, None, None)
                 .await;
             let (low, high) = if a.id() < b.id() { (&a, &b) } else { (&b, &a) };
             tokio::join!(high.service.keep.dial_feeds(&high.service), async {
@@ -2326,5 +2469,27 @@ async fn different_archivers_can_confirm_different_files_of_the_same_segment() -
     assert!(
         matches!(leaving.request(Delete).await, Decision::Deleting(h,_) if h.one_copy_sites == sites)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_slow_copy_keeps_the_report_between_offers_then_expires_if_the_sender_stops() -> Result<()>
+{
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let service = &peer.service;
+    let store = peer.attach()?;
+    service.keep.refresh(offers(&[peer.id()]));
+    tokio::time::pause();
+    let transfer = service.copying_segment("example.com").unwrap();
+    tokio::time::advance(Duration::from_secs(40)).await;
+    service.check_copies(&store);
+    assert_eq!(service.keep.copying(), [true, true]);
+    drop(transfer);
+    tokio::time::advance(Duration::from_secs(25)).await;
+    service.check_copies(&store);
+    assert_eq!(service.keep.copying(), [true, true]);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    service.check_copies(&store);
+    assert_eq!(service.keep.copying(), [false, false]);
     Ok(())
 }

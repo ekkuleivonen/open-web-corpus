@@ -13,7 +13,8 @@ use owc::format::start_command_hint;
 use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{
-    BrowserCheck, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, ViewInfo,
+    BrowserCheck, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, TimeOn, Uptime,
+    ViewInfo,
 };
 use serde_json::{Map, Value, json};
 
@@ -59,6 +60,7 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
                 "handingOver": reply.status.handing_over(),
                 "unconfirmedSegments": reply.status.segment_warning().is_some(),
                 "differentIndexers": reply.status.indexer_warning().is_some(),
+                "movingData": reply.status.moving_warning().is_some(),
                 "complete": !indexing_uncertain,
                 "answered": answered,
                 "expected": expected,
@@ -144,7 +146,16 @@ pub fn board(
                     "bytesStored": report.usage.stored_bytes,
                     "softwareVersion": report.software_version,
                     "rendersPages": report.renders_pages,
+                    "holdsArchive": report.holds_archive,
+                    "holdsIndex": report.holds_index,
+                    "displaced": report.displaced,
+                    "notReady": report.not_ready,
+                    "reliabilityStep": report.reliability_step,
+                    "totalStep": report.total_step,
+                    "totalBytes": report.total_step.map(owc_ranking::total_bytes),
                     "connection": report.connection,
+                    "dataCentre": report.data_centre,
+                    "slowDisk": report.slow_disk,
                 })
             })
             .collect();
@@ -240,19 +251,20 @@ fn render_board(
             .set_content_arrangement(ContentArrangement::Disabled);
         table.set_header([
             "Peer",
-            "Cores",
+            "CPU",
             "Memory",
             "Storage",
             "Stored",
             "Version",
-            "Browser",
             "Connection",
-            "Posted",
+            "Holds",
+            "On",
+            "Age",
         ]);
 
         for report in shown {
             let id = display_id(&report.peer_id, full);
-            let peer_cell = if report.peer_id == view.connected_peer {
+            let mut peer_cell = if report.peer_id == view.connected_peer {
                 format!("{id} *")
             } else if own_fleet.is_some_and(|fleet| fleet == report.fleet_id) {
                 format!("{id} +")
@@ -281,11 +293,35 @@ fn render_board(
                 .as_deref()
                 .map(|v| v.escape_default().to_string())
                 .unwrap_or_else(|| "—".into());
-            let browser = if report.renders_pages { "yes" } else { "no" };
+            if !report.renders_pages {
+                peer_cell.push('!');
+            }
+            if report.data_centre == Some(true) {
+                peer_cell.push('#');
+            }
+            if report.slow_disk == Some(true) {
+                peer_cell.push('~');
+            }
             let connection = report
                 .connection
                 .map_or("—", |connection| connection.as_str());
-            let posted = format_relative_age(report.published, now);
+            let held = |value, letter| match value {
+                Some(true) => letter,
+                Some(false) => '–',
+                None => '?',
+            };
+            let archive = held(report.holds_archive, 'A');
+            let index = held(report.holds_index, 'I');
+            let displaced = if report.displaced == Some(true) {
+                "D"
+            } else {
+                ""
+            };
+            let age = format_relative_age(report.published, now);
+            let posted = match age.as_str() {
+                "just now" => "now".into(),
+                age => age.trim_end_matches(" ago").to_owned(),
+            };
             table.add_row([
                 peer_cell,
                 cores,
@@ -293,16 +329,19 @@ fn render_board(
                 storage,
                 stored,
                 version,
-                browser.to_owned(),
                 connection.to_owned(),
+                format!("{archive}{index}{displaced}"),
+                report
+                    .reliability_step
+                    .map_or("?".into(), |step| step.to_string()),
                 posted,
             ]);
         }
 
         for (index, column) in table.column_iter_mut().enumerate() {
-            let right = if index == 8 { 0 } else { 1 };
+            let right = if index == 9 { 0 } else { 1 };
             column.set_padding((0, right));
-            if matches!(index, 1 | 2 | 3 | 4 | 8) {
+            if matches!(index, 1 | 2 | 3 | 4 | 8 | 9) {
                 column.set_cell_alignment(CellAlignment::Right);
             }
         }
@@ -316,6 +355,28 @@ fn render_board(
             *header = theme.heading(header.as_str());
         }
         sections.push(table_lines.join("\n"));
+        for report in shown {
+            if !report.not_ready.is_empty() {
+                sections.push(format!(
+                    "{}  Not ready for {}",
+                    display_id(&report.peer_id, full),
+                    report.not_ready.join(", ")
+                ));
+            }
+        }
+        sections.push(theme.muted(
+            "! cannot render pages · Holds: A archive, I index, – none, ? unknown\n\
+                 On: reliability step from 0 to 3, 3 for a peer that is nearly always on",
+        ));
+        if shown.iter().any(|report| report.data_centre == Some(true)) {
+            sections.push(theme.muted("# known to be in a data centre"));
+        }
+        if shown.iter().any(|report| report.displaced == Some(true)) {
+            sections.push(theme.muted("D: still has sites for others, so data is moving"));
+        }
+        if shown.iter().any(|report| report.slow_disk == Some(true)) {
+            sections.push(theme.muted("~ slow disk, so it gets fewer tables"));
+        }
 
         if !show_all {
             let notice = wrap_prose(
@@ -374,6 +435,15 @@ fn render_board(
             format_bytes(total_stored),
         );
         sections.push(wrap_prose(&summary, width));
+        let own = sorted
+            .iter()
+            .find(|report| report.peer_id == view.connected_peer);
+        if let Some(total) = own.and_then(|report| report.total_step) {
+            sections.push(format!(
+                "This peer’s estimate of one copy of everything: {}",
+                format_bytes(owc_ranking::total_bytes(total))
+            ));
+        }
     }
 
     let (sync_plain, sync_styled) = if caught_up {
@@ -484,6 +554,37 @@ fn version_line(peer_version: Option<&str>) -> String {
     }
 }
 
+fn uptime_line(uptime: Option<Uptime>) -> String {
+    let Some(uptime) = uptime else {
+        return "not known yet".into();
+    };
+    let percent =
+        |time: TimeOn| time.on_seconds * 100 / (time.on_seconds + time.off_seconds).max(1);
+    let since = chrono::DateTime::from_timestamp(uptime.since_seconds as i64, 0)
+        .unwrap_or_default()
+        .date_naive();
+    format!(
+        "{}% over 7 days, {}% over 30 days, recorded since {since}",
+        percent(uptime.last_7_days),
+        percent(uptime.last_30_days),
+    )
+}
+
+fn uptime_json(uptime: Uptime) -> Value {
+    let time = |time: TimeOn| {
+        json!({
+            "share": time.share(),
+            "onSeconds": time.on_seconds,
+            "offSeconds": time.off_seconds,
+        })
+    };
+    json!({
+        "sinceSeconds": uptime.since_seconds,
+        "last7Days": time(uptime.last_7_days),
+        "last30Days": time(uptime.last_30_days),
+    })
+}
+
 fn describe_status(
     info: &StatusInfo,
     update: Option<&owc_update::ReleaseInfo>,
@@ -540,6 +641,9 @@ fn describe_status(
         format!("  Fetching:      {}", fetching),
         format!("  Active crawls: {}", info.active_crawls),
     ]);
+    if !info.is_solo() {
+        peer_lines.push(format!("  Uptime:        {}", uptime_line(info.uptime)));
+    }
     for (site, file) in &info.damaged_files {
         peer_lines.push(theme.warn(if site.is_empty() {
             format!("  Damaged file: {file}")
@@ -908,6 +1012,7 @@ pub async fn status(
         "boardPeers": status.as_ref().map(|s| s.board_peers),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
         "connections": status.as_ref().map(|s| &s.connections),
+        "uptime": status.as_ref().and_then(|s| s.uptime).map(uptime_json),
     });
     Ok(StatusOutput::Running(result.to_string()))
 }
@@ -1256,6 +1361,7 @@ mod tests {
             moving: None,
             damaged_files: vec![],
             connections,
+            uptime: None,
         }
     }
 
@@ -1294,7 +1400,19 @@ mod tests {
                 },
                 software_version: Some("0.1.19".into()),
                 renders_pages: renders,
+                holds_archive: [Some(true), Some(true), Some(false), None][i % 4],
+                holds_index: [Some(true), Some(false), Some(true), None][i % 4],
+                not_ready: if i == 0 {
+                    vec!["Archive".into(), "Index".into()]
+                } else {
+                    vec![]
+                },
                 connection: Connection::ALL.get(i % 4).copied(),
+                reliability_step: [Some(3), Some(0), Some(1), None][i % 4],
+                total_step: [Some(262), None][i % 2],
+                data_centre: (i == 3).then_some(true),
+                displaced: [Some(true), Some(false), None, None][i % 4],
+                slow_disk: Some(false),
             });
         }
         NetworkView {
@@ -1329,6 +1447,36 @@ mod tests {
         let text = describe_status(&info, None, false, &Theme::plain());
         assert!(text.contains("Complete:      yes"));
         assert!(text.contains("waiting for memory"));
+    }
+
+    #[test]
+    fn status_shows_uptime_in_one_line_and_never_rounds_it_up() {
+        let mut info = sample_status(1, 0, 0);
+        let line = |info: &StatusInfo| {
+            let text = describe_status(info, None, false, &Theme::plain());
+            let lines: Vec<_> = text.lines().filter(|l| l.contains("Uptime:")).collect();
+            assert!(lines.len() < 2, "{text}");
+            lines.first().map(|line| line.trim().to_owned())
+        };
+        assert_eq!(line(&info).unwrap(), "Uptime:        not known yet");
+        let time = |on_seconds, off_seconds| owc_control::TimeOn {
+            on_seconds,
+            off_seconds,
+        };
+        let mut uptime = owc_control::Uptime {
+            since_seconds: 1_800_000_000,
+            last_7_days: time(604_799, 1),
+            last_30_days: time(3, 1),
+        };
+        info.uptime = Some(uptime);
+        let shown = "Uptime:        99% over 7 days, 75% over 30 days, recorded since 2027-01-15";
+        assert_eq!(line(&info).unwrap(), shown);
+        assert_eq!(super::uptime_json(uptime)["last30Days"]["share"], 0.75);
+        uptime.last_30_days = time(29, 71);
+        info.uptime = Some(uptime);
+        assert!(line(&info).unwrap().contains(", 29% over 30 days"));
+        info.solo = Some(true);
+        assert_eq!(line(&info), None);
     }
 
     #[test]
@@ -1431,7 +1579,43 @@ mod tests {
         );
 
         let four = render_board(&sample_board(4, 1), false, false, true, 80, now, &plain);
-        assert!(four.contains("Cores"), "{four}");
+        assert!(four.contains("Holds"), "{four}");
+        assert!(
+            four.contains("Connection ") && !four.contains(" Link "),
+            "{four}"
+        );
+        assert!(four.contains("Not ready for Archive, Index"), "{four}");
+        for facts in ["AID", "A–", "–I", "??"] {
+            assert!(four.contains(&format!(" {facts} ")), "{four}");
+        }
+        let json = super::board(sample_board(4, 1), None, true, false, false, false, &plain);
+        let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            json["board"][0]["notReady"],
+            serde_json::json!(["Archive", "Index"])
+        );
+        assert_eq!(json["board"][1]["notReady"], serde_json::json!([]));
+        assert_eq!(json["board"][1]["holdsArchive"], true);
+        assert_eq!(json["board"][1]["holdsIndex"], false);
+        assert_eq!(json["board"][0]["displaced"], true);
+        assert!(json["board"][3]["holdsIndex"].is_null());
+        assert_eq!(json["board"][0]["reliabilityStep"], 3);
+        assert_eq!(json["board"][0]["totalStep"], 262);
+        assert_eq!(json["board"][0]["totalBytes"], 433_243_677_190u64);
+        for field in ["reliabilityStep", "totalStep", "totalBytes"] {
+            assert!(json["board"][3][field].is_null());
+        }
+        assert!(four.contains("Holds On"), "{four}");
+        assert!(
+            four.contains("This peer’s estimate of one copy of everything: 403.5 GiB"),
+            "{four}"
+        );
+        assert!(four.contains(" CPU "), "{four}");
+        assert_eq!(json["board"][3]["dataCentre"], true);
+        assert!(json["board"][0]["dataCentre"].is_null());
+        assert_eq!(four.matches("# known to be in a data centre").count(), 1);
+        assert_eq!(four.matches('#').count(), 2, "{four}");
+        assert!(!two.contains('#'), "{two}");
         assert!(four.contains(" 0.5 "), "{four}");
         for connection in ["direct", "mixed", "relayed", "—"] {
             assert!(four.contains(&format!(" {connection} ")), "{four}");
@@ -1446,6 +1630,22 @@ mod tests {
                 "board line exceeded 80 columns ({}): {line}",
                 line.chars().count()
             );
+        }
+
+        let mut marked = sample_board(4, 1);
+        for report in &mut marked.reports {
+            report.renders_pages = false;
+            report.data_centre = Some(true);
+            report.slow_disk = Some(true);
+            report.contribution.cpu_millicores = Some(19_500);
+            report.connection = Some(Connection::Relayed);
+        }
+        let marked = render_board(&marked, false, false, true, 80, now, &plain);
+        assert!(marked.contains(" *!#~ "), "{marked}");
+        assert!(marked.contains("~ slow disk"), "{marked}");
+        assert!(!four.contains("slow disk"), "{four}");
+        for line in marked.lines() {
+            assert!(line.chars().count() <= 80, "{marked}");
         }
 
         let many_view = sample_board(120, 1);
@@ -1485,6 +1685,7 @@ mod tests {
             handing_over: 2,
             unconfirmed_segments: false,
             different_indexers: false,
+            moving: false,
             damaged: None,
             answered: 1,
             expected: 2,

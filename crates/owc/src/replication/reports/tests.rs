@@ -40,6 +40,28 @@ impl Replication {
         self.post_with_storage(self.settings.storage_baseline());
     }
 
+    pub(in crate::replication) fn post_facts(&self, contribution: Contribution) -> bool {
+        let holds = self.holds_data().map(|holds| holds.map(Some));
+        let copying = self.keep.copying();
+        let own = self.endpoint.id();
+        let same = self
+            .peer_reports
+            .lock()
+            .unwrap()
+            .latest
+            .get(&own)
+            .is_some_and(|report| {
+                let jobs = report.not_ready();
+                report.contribution.disk_bytes == contribution.disk_bytes
+                    && Some(HOLDS.map(|held| report.flag(held))) == holds
+                    && [jobs.contains(&Job::Archive), jobs.contains(&Job::Index)] == copying
+            });
+        if !same {
+            self.publish(self.report_time(), contribution, Usage::default());
+        }
+        !same
+    }
+
     pub(in crate::replication) fn post_with_storage(&self, disk_bytes: Option<u64>) {
         self.publish(
             self.report_time(),
@@ -113,6 +135,17 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     };
     let mut forwarded = batch.pop().unwrap();
     forwarded.verify(network, at, FRESH)?;
+    assert_eq!(forwarded.flag(HOLDS_ARCHIVE), None);
+    assert_eq!(forwarded.flag(HOLDS_INDEX), None);
+    assert!(forwarded.not_ready().is_empty());
+    assert!(!forwarded.data_centre());
+    forwarded
+        .fields
+        .insert("not_ready".into(), "Index,Fetch,Future,Index".into());
+    assert_eq!(
+        forwarded.not_ready(),
+        [owc_ranking::Job::Index, owc_ranking::Job::Fetch]
+    );
     assert_eq!(forwarded.fields["future"], "kept");
     forwarded.fields.insert("future".into(), "changed".into());
     assert!(forwarded.verify(network, at, FRESH).is_err());
@@ -429,6 +462,24 @@ async fn wait(mut ready: impl FnMut() -> bool) {
 }
 
 #[tokio::test]
+async fn a_contribution_too_small_for_one_page_only_delays_fetch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    for (memory, expected) in [(512 << 20, vec!["Fetch"]), (1 << 30, vec![])] {
+        let contribution = Contribution {
+            cpu_millicores: Some(1000),
+            memory_bytes: Some(memory),
+            disk_bytes: Some(1 << 30),
+            ..Default::default()
+        };
+        service.publish(service.report_time(), contribution, Usage::default());
+        assert_eq!(service.network_view().reports[0].not_ready, expected);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_late_joiner_gets_the_stopped_authors_report_and_rechecks_after_waking() -> Result<()> {
     let dirs = [
         tempfile::tempdir()?,
@@ -649,6 +700,75 @@ async fn edits_and_a_late_ip_country_replace_the_startup_report_before_the_next_
     assert_eq!(service.network_view().reports[0].published, start);
     assert!(service.traffic.lock().unwrap().is_empty());
     task.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_reports_a_data_centre_once_while_its_address_comes_and_goes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let network = Network::join(&local.invite()).unwrap().network;
+    let run = |peer: &Arc<Discovery>| {
+        let peer = peer.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                result = peer.exchange(peer.replication.dir()) => result.unwrap(),
+                _ = peer.reporting() => unreachable!(),
+            }
+        })
+    };
+    let service = &local.replication;
+    let task = run(&local);
+    let reported = || {
+        let reports = service.network_view().reports;
+        reports.first().and_then(|report| report.data_centre)
+    };
+    let count = || service.peer_reports.lock().unwrap().posts;
+    let posts = async || {
+        loop {
+            let before = count();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if count() == before {
+                return before;
+            }
+        }
+    };
+    let holds = |ip| service.endpoint.addr().ip_addrs().any(|addr| *addr == ip);
+    wait(|| !service.network_view().reports.is_empty()).await;
+    assert_eq!(reported(), None);
+    let google = "8.8.8.8:1234".parse()?;
+    let comcast = "73.0.0.1:1234".parse()?;
+    service.endpoint.add_external_addr(google).await;
+    wait(|| reported() == Some(true)).await;
+    wait(|| local.country().as_deref() == Some("US")).await;
+    let bytes = serde_json::to_string(&service.peer_reports.lock().unwrap().latest)?;
+    assert!(!bytes.contains("8.8.8"));
+    let before = posts().await;
+    for _ in 0..3 {
+        service.endpoint.add_external_addr(comcast).await;
+        wait(|| holds(comcast)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        service.endpoint.remove_external_addr(&comcast).await;
+        wait(|| !holds(comcast)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!((posts().await, reported()), (before, Some(true)));
+    service.endpoint.add_external_addr(comcast).await;
+    wait(|| reported().is_none()).await;
+    assert_eq!(posts().await, before + 1);
+    service.endpoint.remove_external_addr(&comcast).await;
+    wait(|| reported() == Some(true)).await;
+    assert_eq!(posts().await, before + 2);
+    assert_eq!(local.country().as_deref(), Some("US"));
+    task.abort();
+    let _ = task.await;
+    local.shutdown().await;
+    drop(local);
+
+    let again = peer(dir.path(), network).await;
+    again.replication.post_for_test();
+    let own = again.replication.network_view().reports.remove(0);
+    assert_eq!(own.data_centre, None);
     Ok(())
 }
 
@@ -1617,7 +1737,16 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         service.fleets.admit(id, binding)?;
         service.neighbours.lock().unwrap().connected(id);
         let offer = Offer {
+            holds_archive: None,
+            holds_index: None,
+            not_ready: Vec::new(),
+            reliability_step: None,
+            total_step: None,
             no_answer: false,
+            data_centre: false,
+            displaced: false,
+            connection: None,
+            slow_disk: false,
             id: id.to_string(),
             fleet: binding.binding.fleet_id.to_string(),
             storage: disk << 30,
@@ -1634,6 +1763,7 @@ async fn all_four_rankings_use_the_hardware_and_fleets_in_signed_reports() -> Re
         service.receive_reports(id, vec![make(&key, fleet, 105, contribution)], false, 105)?;
         board.push(offer);
     }
+    let board = owc_ranking::Board::from(board);
     let keep = &service.keep;
     assert_eq!(keep.board().peers_for_everything().0.len(), 4);
     let laptop = SecretKey::from_bytes(&[2; 32]).public();
@@ -1720,101 +1850,68 @@ async fn newer_fleet_version_only_follows_active_peers_in_own_fleet() -> Result<
 }
 
 #[tokio::test]
-async fn a_report_says_how_nine_in_ten_checks_reached_the_neighbours() -> Result<()> {
+async fn a_report_gives_the_disk_level_only_at_a_renewal() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
-    let id = SecretKey::from_bytes(&[1; 32]).public();
-    let relay: iroh::RelayUrl = "https://relay.example".parse()?;
-    let relayed = iroh::EndpointAddr::new(id).with_relay_url(relay.clone());
-    let direct = relayed.clone().with_ip_addr("127.0.0.1:1".parse()?);
-    let check = |direct_checks: usize, relayed_checks: usize| {
-        let mut active = vec![direct.clone(); direct_checks];
-        active.extend(vec![relayed.clone(); relayed_checks]);
-        active.push(iroh::EndpointAddr::new(id));
-        service.check_connections(&active);
-    };
     let posted = || {
-        let view = service.network_view();
-        (
-            service.peer_reports.lock().unwrap().counter,
-            view.reports[0].connection,
-        )
+        let ranked = service.keep.board().board[0].slow_disk;
+        (service.network_view().reports[0].slow_disk, ranked)
+    };
+    let level = |slow| {
+        let saved =
+            serde_json::json!({"file_system": 1, "slow": slow, "tested": 1, "disagreed": 0});
+        *service.disk_level.lock().unwrap() = serde_json::from_value(saved).unwrap();
     };
     service.post_for_test();
-    assert_eq!(posted().1, None);
-    check(9, 0);
-    service.post_for_test();
-    assert_eq!(posted().1, None);
-    let first_known = || std::mem::take(&mut service.peer_reports.lock().unwrap().connection_known);
-    assert!(!first_known());
-    check(0, 1);
-    let before = posted();
-    assert_eq!(before.1, None);
-    assert!(first_known());
-    service.post_for_test();
-    assert!(posted().0 > before.0);
-    assert_eq!(posted().1, Some(Connection::Direct));
-    for (direct_checks, relayed_checks, expected) in [
-        (0, 9, Connection::Direct),
-        (0, 1, Connection::Relayed),
-        (89, 11, Connection::Mixed),
-        (11, 89, Connection::Mixed),
-        (10, 90, Connection::Relayed),
-        (90, 10, Connection::Direct),
-    ] {
-        check(direct_checks, relayed_checks);
-        assert!(!first_known());
+    assert_eq!(posted(), (None, false));
+    for (slow, before) in [(true, (None, false)), (false, (Some(true), true))] {
+        level(slow);
+        let (at, usage) = (service.report_time().seconds, Usage::default());
+        let mut reports = service.peer_reports.lock().unwrap();
+        let contribution = reports.latest[&service.endpoint.id()].contribution.clone();
+        service.post(&mut reports, at, contribution, usage, Post::Update, None);
+        drop(reports);
+        assert_eq!(posted(), before);
         service.post_for_test();
-        assert_eq!(
-            posted().1,
-            Some(expected),
-            "{direct_checks} {relayed_checks}"
-        );
+        assert_eq!(posted(), (Some(slow), slow));
     }
     Ok(())
 }
 
-#[test]
-fn a_connection_is_repeated_between_reports_but_not_after_hours_without_checks() {
-    let id = SecretKey::from_bytes(&[1; 32]).public();
-    let direct = iroh::EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse().unwrap());
-    let mut checks = connection::Checks::default();
-    checks.add(&vec![direct.clone(); 10]);
-    assert!(checks.first_known());
-    assert_eq!(checks.take(0, PERIOD), Some(Connection::Direct));
-    assert_eq!(
-        checks.take(PERIOD / 2 - 1, PERIOD),
-        Some(Connection::Direct)
-    );
-    assert_eq!(checks.take(PERIOD / 2, PERIOD), None);
-    checks.add(&vec![direct; 10]);
-    assert!(!checks.first_known());
-}
-
 #[tokio::test]
-async fn posting_the_first_known_connection_repeats_the_offer_so_no_ranking_changes() -> Result<()>
-{
+async fn a_report_gives_the_steady_connection_only_at_a_renewal_and_only_from_the_record()
+-> Result<()> {
+    use crate::replication::uptime::Uptime;
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;
     let service = &local.replication;
-    let start = PERIOD + service.report_offset() % PERIOD + 60;
-    service.peer_reports.lock().unwrap().time = Some(start);
-    let own = || service.network_view().reports[0].clone();
-    let id = SecretKey::from_bytes(&[1; 32]).public();
-    let direct = iroh::EndpointAddr::new(id).with_ip_addr("127.0.0.1:1".parse()?);
-    let check = async {
-        wait(|| !service.network_view().reports.is_empty()).await;
-        let before = own();
-        let less = before.contribution.memory_bytes.map(|bytes| bytes / 2);
-        service.own_contribution.lock().unwrap().memory_bytes = less;
-        service.check_connections(&vec![direct; 10]);
-        wait(|| own().connection == Some(Connection::Direct)).await;
-        assert_eq!(own().contribution, before.contribution);
-        service.revise_report();
-        wait(|| own().contribution.memory_bytes == less).await;
+    let own = service.endpoint.id();
+    let posted = || service.network_view().reports[0].connection;
+    let ranked = || service.keep.board().board[0].connection;
+    let update = || {
+        let (at, usage) = (service.report_time().seconds, Usage::default());
+        let mut reports = service.peer_reports.lock().unwrap();
+        let contribution = reports.latest[&own].contribution.clone();
+        service.post(&mut reports, at, contribution, usage, Post::Update, None);
     };
-    tokio::select! { _ = local.reporting() => unreachable!(), () = check => Ok(()) }
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (None, None));
+    *service.uptime.lock().unwrap() = Uptime::with_connection(dir.path(), Connection::Direct);
+    update();
+    assert_eq!(posted(), None);
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (Some(Connection::Direct), Some(2)));
+    *service.uptime.lock().unwrap() = Uptime::with_connection(dir.path(), Connection::Relayed);
+    update();
+    assert_eq!(posted(), Some(Connection::Direct));
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (Some(Connection::Relayed), Some(0)));
+    let clock = crate::browser::Clock::default();
+    *service.uptime.lock().unwrap() = Uptime::open(&dir.path().join("lost"), &clock, None);
+    service.post_for_test();
+    assert_eq!((posted(), ranked()), (None, None));
+    Ok(())
 }
 
 #[tokio::test]
@@ -1873,9 +1970,23 @@ fn clearing_a_no_answer_note_waits_longer_each_time_until_an_hour_passes() {
 fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> {
     use owc_control::reports::{CpuUsage, MemoryUsage};
     let key = SecretKey::from_bytes(&[4; 32]);
-    let author = SignedFleetBinding::new(&key, &FleetSecret::generate([255; 32]));
+    let fleet_key = SecretKey::from_bytes(&[5; 32]);
+    let network = [255; 32];
+    let proof = fleet_key.sign(&[b"owc:fleet-secret:".as_slice(), &network].concat());
+    let secret = [network, fleet_key.to_bytes()].concat();
+    let fleet = FleetSecret::decode(&[secret.as_slice(), &proof.to_bytes()].concat())?;
+    let author = SignedFleetBinding::new(&key, &fleet);
     let mut fields = fields(true, Some(Connection::Relayed));
+    fields.insert("not_ready".into(), "Archive,Index,Dispatch,Fetch".into());
+    fields.insert(HOLDS_INDEX.into(), "yes".into());
+    fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
+    fields.insert(DATA_CENTRE.into(), "yes".into());
+    fields.insert(SLOW_DISK.into(), "yes".into());
     fields.insert(RENEWAL.into(), u64::MAX.to_string());
+    fields.insert(RELIABILITY_STEP.into(), "3".into());
+    fields.insert(TOTAL_STEP.into(), "447".into());
+    let sketch = STANDARD_NO_PAD.encode([u8::MAX; owc_ranking::PLACES]);
+    fields.insert(SKETCH.into(), sketch);
     let notes = (1..=40)
         .map(|n| {
             let peer = SecretKey::from_bytes(&[n; 32]).public();
@@ -1911,13 +2022,23 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
         },
         fields,
     );
-    let size = serde_json::to_vec(&report)?.len();
     let count = report.no_answer_notes().count();
-    println!("{count} no-answer notes in {size} bytes");
-    assert!(size <= 2048, "{size} bytes");
-    assert!(count >= 12);
+    assert!(count >= 11);
+    assert!(serde_json::to_vec(&report)?.len() <= MAX_REPORT);
     assert_eq!(report.fields[NO_ANSWER], notes[..count].join(","));
-    report.verify([255; 32], u64::MAX, FRESH)?;
+    report.verify(network, u64::MAX, FRESH)?;
+    let mut more = report;
+    more.fields
+        .insert(NO_ANSWER.into(), notes[..=count].join(","));
+    more.signature = key.sign(&message(
+        &more.author,
+        more.counter,
+        more.published,
+        &more.contribution,
+        &more.usage,
+        &more.fields,
+    ));
+    assert!(serde_json::to_vec(&more)?.len() > MAX_REPORT);
     Ok(())
 }
 
@@ -2145,5 +2266,445 @@ async fn board_saves_are_grouped_and_a_failed_save_is_retried() -> Result<()> {
             .iter()
             .any(|r| r.author.peer == id && r.counter == at)
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_first_and_last_archive_and_tables_change_the_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let reporting = local.reporting();
+    let holds = |archive: &str, index: &str| {
+        let reports = service.peer_reports.lock().unwrap();
+        let fields = &reports.latest[&service.endpoint.id()].fields;
+        fields.get("holds_archive").map(String::as_str) == Some(archive)
+            && fields.get("holds_index").map(String::as_str) == Some(index)
+    };
+    assert!(holds("no", "no"));
+    let changes = async {
+        let site = "example.com";
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new("https://example.com/", 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])?;
+            s.seal()
+        })?;
+        wait(|| holds("yes", "no")).await;
+        service.save_board(false);
+        let board: Vec<Signed> = disk::read(&dir.path().join(BOARD))?;
+        assert_eq!(board[0].flag(HOLDS_ARCHIVE), Some(true));
+        let last = service.own_peer_report();
+        store.with_store(|s| {
+            for n in 2..12 {
+                let record = owc_store::CaptureRecord::new("https://example.com/", n, "terms");
+                let capture = s.prepare(record, None, None)?;
+                s.archive_group(&[capture])?;
+            }
+            s.seal()
+        })?;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert_eq!(last, service.own_peer_report());
+        let _builder = owc_store::RowsBuilder::start_with(
+            dir.path().into(),
+            store.readers().clone(),
+            Default::default(),
+            |error| panic!("{error}"),
+        );
+        wait(|| holds("yes", "yes")).await;
+        let posted = Instant::now();
+        store.with_store(|s| s.retain_index(site, &s.sealed_chunks(site)?))?;
+        service.report_changed.notify_one();
+        wait(|| holds("no", "yes")).await;
+        assert!(posted.elapsed() >= Duration::from_millis(500));
+        store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
+        wait(|| holds("no", "no")).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(9), changes) => result?,
+    }
+}
+
+#[tokio::test]
+async fn only_a_renewal_changes_the_step_the_total_and_the_sketch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let own = service.endpoint.id();
+    let numbers = || {
+        let reports = service.peer_reports.lock().unwrap();
+        let report = &reports.latest[&own];
+        (
+            report.number::<u8>(RELIABILITY_STEP),
+            report
+                .number::<u16>(TOTAL_STEP)
+                .map(owc_ranking::total_bytes),
+            report.sketch(),
+        )
+    };
+    let post = |post, stored_bytes| {
+        let contribution = Contribution {
+            cpu_millicores: Some(1000),
+            memory_bytes: Some(2 << 30),
+            disk_bytes: Some(1 << 30),
+            ..Default::default()
+        };
+        let usage = Usage {
+            stored_bytes,
+            ..Default::default()
+        };
+        service.publish_report(service.report_time(), contribution, usage, post, None);
+    };
+    let sketch = |sizes: &[(&str, u64)]| {
+        let mut sketch = [0; owc_ranking::PLACES];
+        for (key, bytes) in sizes {
+            owc_ranking::add_segment(&mut sketch, key, *bytes);
+        }
+        sketch
+    };
+    let renewal = |sizes: &[(&str, u64)]| Post::Renewal {
+        sketch: Some(Box::new(sketch(sizes))),
+    };
+    let (a, b, c) = (
+        ("a.com", 1_000_000),
+        ("b.com", 3_000_000),
+        ("c.com", 9_000_000),
+    );
+    let near = |total: Option<u64>, bytes: u64| {
+        assert!(
+            (bytes * 3 / 4..=bytes * 5 / 4).contains(&total.unwrap()),
+            "{total:?}"
+        );
+    };
+    service.post_for_test();
+    assert_eq!(numbers(), (Some(1), None, None));
+    post(renewal(&[a]), 500);
+    assert_eq!(
+        numbers(),
+        (Some(1), None, Some(sketch(&[a]))),
+        "nothing to compare"
+    );
+
+    let key = SecretKey::generate();
+    let fleet = FleetSecret::load(dir.path())?;
+    let binding = SignedFleetBinding::new(&key, &fleet);
+    service.fleets.admit(key.public(), binding)?;
+    let mut other = make(&key, &fleet, now(), Contribution::default());
+    other.contribution.disk_bytes = Some(1 << 30);
+    other.usage.stored_bytes = 100_000;
+    let held = STANDARD_NO_PAD.encode(sketch(&[a, b]));
+    other.fields.insert(SKETCH.into(), held);
+    {
+        let mut reports = service.peer_reports.lock().unwrap();
+        reports.last_match = Some((key.public(), now(), blake3::hash(b"board")));
+        reports.latest.insert(key.public(), other.clone());
+    }
+    let clock = crate::browser::Clock::default();
+    let steady = crate::replication::uptime::Uptime::open(dir.path(), &clock, Some([24; 30]));
+    *service.uptime.lock().unwrap() = steady;
+    post(Post::Update, 900_000);
+    post(
+        Post::NoAnswer(no_answer_note(key.public(), other.counter)),
+        1,
+    );
+    assert_eq!(numbers(), (Some(1), None, Some(sketch(&[a]))));
+    post(renewal(&[c]), 1);
+    let (step, total, held) = numbers();
+    assert_eq!((step, held), (Some(3), Some(sketch(&[c]))));
+    near(total, 5 * 13_000_000);
+
+    let latest = |change: fn(&mut BTreeMap<EndpointId, Signed>, EndpointId)| {
+        change(
+            &mut service.peer_reports.lock().unwrap().latest,
+            key.public(),
+        );
+    };
+    latest(|latest, id| latest.get_mut(&id).unwrap().contribution.disk_bytes = Some(0));
+    post(renewal(&[c]), 1);
+    near(numbers().1, 5 * 13_000_000);
+    latest(|latest, id| drop(latest.remove(&id)));
+    post(renewal(&[c]), 1);
+    let left = numbers().1;
+    near(left, 5 * 9_000_000);
+
+    service.save_board(true);
+    *service.peer_reports.lock().unwrap() = Reports::default();
+    service.load_board();
+    service.post_for_test();
+    assert_eq!(numbers(), (Some(3), left, Some(sketch(&[c]))));
+    post(renewal(&[a, b, c]), 1);
+    near(numbers().1, 5 * 13_000_000);
+    assert!(numbers().1 > left, "a start votes from the saved board");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_total_that_leaves_the_plan_alone_wakes_nobody() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let keep = &local.replication.keep;
+    let board = |totals: [u16; 3], step| {
+        let offers = totals.into_iter().zip(1..).map(|(total, n)| {
+            let key = SecretKey::from_bytes(&[n; 32]);
+            owc_ranking::Offer {
+                id: key.public().to_string(),
+                fleet: "fleet".into(),
+                storage: 100 << 30,
+                cpu_millicores: 1000,
+                memory_bytes: 2 << 30,
+                renders_pages: true,
+                reliability_step: Some(step),
+                total_step: Some(total),
+                holds_archive: None,
+                holds_index: None,
+                not_ready: Vec::new(),
+                no_answer: false,
+                data_centre: false,
+                displaced: false,
+                connection: None,
+                slow_disk: false,
+            }
+        });
+        keep.refresh(offers.collect());
+    };
+    let mut changes = keep.board_view();
+    board([268, 268, 268], 1);
+    changes.borrow_and_update();
+    board([268, 268, 400], 1);
+    board([0, 268, 400], 1);
+    assert!(!changes.has_changed()?);
+    board([0, 0, 400], 1);
+    assert!(changes.has_changed()?);
+    changes.borrow_and_update();
+    board([0, 0, 400], 2);
+    assert!(!changes.has_changed()?, "the order is the same");
+    board([0, 0, 400], 3);
+    assert!(changes.has_changed()?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_start_posts_a_sketch_of_what_the_peer_holds_or_held_in_the_last_three_days() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    service.post_with_storage(Some(1 << 30));
+    let sites: Vec<_> = (0..20).map(|n| format!("site-{n}.com")).collect();
+    for site in &sites {
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new(&format!("https://{site}/"), 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])
+        })?;
+    }
+    let sketch = |sites: &[(String, u64)]| {
+        let mut sketch = Box::new([0; owc_ranking::PLACES]);
+        for (site, bytes) in sites {
+            owc_ranking::add_segment(&mut sketch, site, *bytes);
+        }
+        Some(sketch)
+    };
+    store.with_store(|s| s.seal())?;
+    let held: Vec<_> = sites
+        .iter()
+        .map(|site| Ok((site.clone(), store.with_store(|s| s.archive_bytes(site))?)))
+        .collect::<Result<_>>()?;
+    let at = now();
+    let set_time = |time| service.peer_reports.lock().unwrap().time = Some(time);
+    set_time(at);
+    service.post_for_test();
+    let posted = || service.peer_reports.lock().unwrap().latest[&service.endpoint.id()].sketch();
+    assert_eq!(posted(), sketch(&held).map(|sketch| *sketch));
+    let site = &sites[0];
+    store.with_store(|s| s.let_go(site, &s.sealed_chunks(site)?))?;
+    set_time(at + 100);
+    let file = dir.path().join(HELD);
+    std::fs::remove_file(&file)?;
+    std::fs::create_dir_all(file.join("blocked"))?;
+    assert_eq!(service.archive_sketch(), sketch(&held));
+    assert_eq!(service.archive_sketch(), sketch(&held), "nothing was saved");
+    std::fs::remove_dir_all(&file)?;
+    assert_eq!(service.archive_sketch(), sketch(&held));
+    assert!(std::fs::read_to_string(&file)?.contains(site));
+    set_time(at + 99 + FRESH);
+    assert_eq!(service.archive_sketch(), sketch(&held));
+    set_time(at + 100 + FRESH);
+    assert_eq!(service.archive_sketch(), sketch(&held[1..]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_peer_posts_its_first_total_once_as_soon_as_its_board_matches() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let own = service.endpoint.id();
+    let state = || {
+        let reports = service.peer_reports.lock().unwrap();
+        let total = reports.latest[&own].number::<u16>(TOTAL_STEP);
+        (reports.posts, total)
+    };
+    let reporting = local.reporting();
+    let changes = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let (posts, total) = state();
+        assert_eq!(total, None);
+        let key = SecretKey::generate();
+        let fleet = FleetSecret::load(dir.path())?;
+        let binding = SignedFleetBinding::new(&key, &fleet);
+        service.fleets.admit(key.public(), binding)?;
+        let mut holder = make(&key, &fleet, now(), Contribution::default());
+        holder.contribution.disk_bytes = Some(1 << 30);
+        holder.fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
+        let put = |holder: &Signed| {
+            let mut reports = service.peer_reports.lock().unwrap();
+            reports.last_match = Some((key.public(), now(), blake3::hash(b"board")));
+            reports.latest.insert(key.public(), holder.clone());
+        };
+        let mut sketch = [0; owc_ranking::PLACES];
+        owc_ranking::add_segment(&mut sketch, "example.com", 1 << 20);
+        let sketch = STANDARD_NO_PAD.encode(sketch);
+        holder.fields.insert(SKETCH.into(), sketch);
+        put(&holder);
+        wait(|| state().1.is_some()).await;
+        assert_eq!(state().0, posts + 1);
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(state().0, posts + 1);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(15), changes) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_peer_that_returns_with_a_lower_step_posts_it_once_at_once() -> Result<()> {
+    use crate::replication::uptime::Uptime;
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let own = service.endpoint.id();
+    let state = || {
+        let reports = service.peer_reports.lock().unwrap();
+        let step = reports.latest[&own].number::<u8>(RELIABILITY_STEP);
+        (reports.posts, step)
+    };
+    let uptime = |days| -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        *service.uptime.lock().unwrap() = Uptime::confirmed_days(dir.path(), days);
+        Ok(())
+    };
+    uptime([24; 30])?;
+    let reporting = local.reporting();
+    let changes = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let posts = state().0;
+        assert_eq!(state().1, Some(3));
+        uptime([24; 30])?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state(), (posts, Some(3)));
+        uptime([0; 30])?;
+        wait(|| state().1 == Some(0)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state(), (posts + 1, Some(0)));
+        uptime([24; 30])?;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(state(), (posts + 1, Some(0)));
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(20), changes) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_peer_forgets_old_segments_once_its_clock_is_checked_without_a_report() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = unchecked_peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let file = dir.path().join(HELD);
+    let left = now() - FRESH - 10;
+    let held = format!(r#"[{{}},{{"gone.com":[1000,{left}]}}]"#);
+    std::fs::write(&file, held)?;
+    let remembers = || std::fs::read_to_string(&file).unwrap().contains("gone.com");
+    let posts = || service.peer_reports.lock().unwrap().posts;
+    let reporting = local.reporting();
+    let changes = async {
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let before = posts();
+        assert!(remembers());
+        service.clock.lock().unwrap().checked(0);
+        wait(|| !remembers()).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(posts(), before);
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = tokio::time::timeout(Duration::from_secs(30), changes) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_segment_that_cannot_be_read_counts_as_last_known_beside_the_rest() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let local = peer(dir.path(), Network::new(None).unwrap()).await;
+    let service = &local.replication;
+    let store = Arc::new(owc_crawl::CrawlStore::new(
+        owc_store::Store::open(dir.path())?,
+        owc_store::Readers::new(),
+    ));
+    service.writer.set(Arc::downgrade(&store)).unwrap();
+    let sites = ["missing.com", "damaged.com", "fine.com"];
+    for site in sites {
+        store.with_store(|s| {
+            s.select_storage(site, true)?;
+            let record = owc_store::CaptureRecord::new(&format!("https://{site}/"), 1, "terms");
+            let capture = s.prepare(record, None, None)?;
+            s.archive_group(&[capture])?;
+            s.seal_site(site)
+        })?;
+    }
+    let whole = service.archive_sketch().unwrap();
+    let file = |site| Ok::<_, anyhow::Error>(store.with_store(|s| s.sealed_files(site))?.remove(0));
+    std::fs::remove_file(file("missing.com")?)?;
+    let damaged = file("damaged.com")?;
+    let bytes = std::fs::read(&damaged)?;
+    std::fs::write(&damaged, [&[bytes[0] ^ 1], &bytes[1..]].concat())?;
+    let stamp = owc_store::Stamp::read(&damaged)?;
+    store.with_store(|s| s.report_damage(&damaged, stamp));
+    assert!(store.with_store(|s| s.damaged("damaged.com")));
+    assert_eq!(service.archive_sketch().unwrap(), whole);
+    service.peer_reports.lock().unwrap().time = Some(now() + 2 * FRESH);
+    assert_eq!(service.archive_sketch().unwrap(), whole);
+
+    std::fs::remove_file(dir.path().join(HELD))?;
+    *service.held.lock().unwrap() = None;
+    let mut fine = Box::new([0; owc_ranking::PLACES]);
+    let bytes = store.with_store(|s| s.archive_bytes("fine.com"))?;
+    owc_ranking::add_segment(&mut fine, "fine.com", bytes);
+    assert_eq!(service.archive_sketch().unwrap(), fine);
     Ok(())
 }

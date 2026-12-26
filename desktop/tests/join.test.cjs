@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { act, createElement } = require("react");
+const { act, createElement, useState } = require("react");
 const { JSDOM } = require("jsdom");
 const loader = require("./loader.cjs");
 
@@ -40,11 +40,11 @@ function mount(t, { solo = true, computers = [], review = async () => assert.fai
     "@/features/network/contribution": { confirmedLimits: (_limits, { disk_bytes }) => ({ disk_bytes }) },
     "@/features/network/invitations": { InviteSomeone: () => null },
     "@/features/network/queries": {
-      useChangeConnection: () => ({
-        isPending: false,
-        reset() {},
-        mutate: (change, { onSuccess } = {}) => void change().then(onSuccess, () => {}),
-      }),
+      useChangeConnection: () => {
+        const [error, setError] = useState(null);
+        const mutate = (change, { onSuccess } = {}) => void change().then(onSuccess, setError);
+        return { isPending: false, error, reset() {}, mutate };
+      },
     },
     "@/features/peer/queries": { useStatus: () => ({ isSuccess: true, data: status, dataUpdatedAt: 0 }) },
     "@tanstack/react-query": { useQuery: () => ({}) },
@@ -117,8 +117,27 @@ test("joining says who can use the pages, and every computer that can follow is 
   assert.deepEqual([ui.finished, ui.marked], [[], []]);
   await ui.click("Join");
   assert.deepEqual(ui.marked, [["studio-id", "move"], ["garage-id", "move"]]);
-  assert.deepEqual(ui.finished[0].slice(1), ["abc", {}, false, 3]);
+  assert.deepEqual(ui.finished[0].slice(1), ["abc", {}, false, 3, false]);
   assert.equal(ui.joiningIn.get(), null);
+});
+
+test("pages only this computer has are deleted by a move only after a second yes", async (t) => {
+  const ui = mount(t, {
+    solo: false,
+    review: joining,
+    finish: () => {
+      throw "Pages from 1 site (news.test) have no confirmed copy elsewhere. Nothing was deleted. Add --discard to delete them.";
+    },
+  });
+  await act(async () => ui.joiningIn.set(3));
+  await ui.show("@/features/network/network-screen", "NetworkScreen");
+  await ui.paste(document.querySelector("input"), "invitation");
+  await ui.click("Join");
+  assert.match(ui.text(), /1 site \(news.test\).*Nothing was deleted/);
+  assert.doesNotMatch(ui.text(), /--discard/);
+  await ui.click("Wait");
+  await ui.click("Delete anyway");
+  assert.deepEqual(ui.finished.map((args) => args.at(-1)), [false, false, true]);
 });
 
 test("when joining fails, no computer is left waiting to move", async (t) => {

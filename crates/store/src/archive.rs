@@ -14,7 +14,7 @@ use minicbor::{Decode, Encode};
 use owc_body::{Gzip, MAX_BODY, is_gzip};
 use sha2::{Digest, Sha256};
 use url::{Position, Url};
-use warc::{RawRecordHeader, WarcHeader as H, WarcWriter};
+use warc::{RawRecordHeader, WarcHeader as H};
 
 use crate::Segment;
 use crate::chunk::IndexChunk;
@@ -141,17 +141,31 @@ pub(crate) enum Entry {
     Crawl,
 }
 
-struct FullWrites<W>(W);
-
-impl<W: Write> Write for FullWrites<W> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.write_all(bytes)?;
-        Ok(bytes.len())
+fn write_record(
+    mut out: impl Write,
+    header: &RawRecordHeader,
+    block: &[u8],
+    limit: u64,
+) -> io::Result<()> {
+    let fields = header.headers.iter();
+    let mut fields: Vec<_> = fields
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
+    fields.sort_unstable();
+    let mut head = format!("WARC/{}\r\n", header.version).into_bytes();
+    for (name, value) in fields {
+        head.extend_from_slice(name.as_bytes());
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(value);
+        head.extend_from_slice(b"\r\n");
     }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+    head.extend_from_slice(b"\r\n");
+    if (head.len() + block.len() + 4) as u64 > limit {
+        return Err(io::ErrorKind::FileTooLarge.into());
     }
+    out.write_all(&head)?;
+    out.write_all(block)?;
+    out.write_all(b"\r\n\r\n")
 }
 
 impl crate::SignedCapture {
@@ -307,11 +321,8 @@ impl Metadata {
         block: &[u8],
     ) -> io::Result<()> {
         let mut gzip = GzEncoder::new(out, Compression::fast());
-        let written = WarcWriter::new(FullWrites(&mut gzip))
-            .write_raw(self.header(record, kind, block.len()), &block)?;
-        if written as u64 > member_limit(kind) {
-            return Err(io::ErrorKind::FileTooLarge.into());
-        }
+        let header = self.header(record, kind, block.len());
+        write_record(&mut gzip, &header, block, member_limit(kind))?;
         gzip.finish()?;
         Ok(())
     }
@@ -534,6 +545,7 @@ fn document(
 
 #[derive(Clone)]
 pub(crate) struct Cursor {
+    pub file: u64,
     pub offset: u64,
     pub next: u64,
     pub hash: Sha256,
@@ -589,7 +601,8 @@ impl Records {
         let file = archive
             .file()
             .map_err(|e| Self::offset_error(segment, archive, e))?;
-        let size = file.metadata()?.len();
+        let meta = file.metadata()?;
+        let size = meta.len();
         let end = archive.length.unwrap_or(size);
         if size < end {
             return Err(Self::offset_error(
@@ -605,6 +618,7 @@ impl Records {
             source: None,
             end,
             cursor: Cursor {
+                file: std::os::unix::fs::MetadataExt::ino(&meta),
                 next: archive.name.first,
                 offset: 0,
                 hash: Sha256::new(),
@@ -1049,7 +1063,7 @@ mod tests {
         });
         let block = minicbor::to_vec(&crawl).unwrap();
         let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
-        WarcWriter::new(FullWrites(&mut gzip)).write_raw(crawl.header(&block), &block)?;
+        write_record(&mut gzip, &crawl.header(&block), &block, u64::MAX)?;
         let bytes = gzip.finish()?;
         let file = crate::ArchiveChunk {
             id: 42,

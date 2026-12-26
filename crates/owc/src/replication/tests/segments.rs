@@ -613,6 +613,10 @@ async fn a_new_root_archiver_needs_the_displaced_archivers_to_confirm_one_segmen
     page(&stores[0], SITE)?;
     page(&stores[1], SITE)?;
     let mut board = offers(&peers.each_ref().map(Peer::id));
+    for (i, peer) in board.iter_mut().enumerate() {
+        peer.holds_archive = Some(i < 2);
+    }
+    first.service.keep.refresh(board.clone());
     let check = async |expected| {
         let view = first.service.keep.board();
         let (record, confirmed) = first.service.read_segments(SITE, &view).await?;
@@ -636,5 +640,120 @@ async fn a_new_root_archiver_needs_the_displaced_archivers_to_confirm_one_segmen
     board[2].no_answer = true;
     first.service.keep.refresh(board);
     check(true).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn all_six_root_archivers_keep_the_signed_count_and_three_take_it_over() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let peers: [Peer; 6] = ranked(&net, &lookup).await;
+    let board = |steps: [u8; 6]| {
+        let mut board = offers(&peers.each_ref().map(Peer::id));
+        for (offer, step) in board.iter_mut().zip(steps) {
+            offer.storage = 1 << 40;
+            offer.reliability_step = Some(step);
+            offer.total_step = Some(200);
+        }
+        board
+    };
+    let refresh = |steps| {
+        for peer in &peers {
+            peer.service.keep.refresh(board(steps));
+        }
+        peers[0].service.keep.archivers(SITE)
+    };
+    let holders = refresh([1; 6]);
+    assert_eq!(holders.len(), 6);
+    peers[0].service.raise_segment_count(SITE, 8).await?;
+    for peer in &peers {
+        assert_eq!(local(peer).await?, 8);
+        assert_eq!(peer.service.segment_count_to_read(SITE).await?, 8);
+    }
+    let holders = refresh([3, 3, 3, 1, 1, 1]);
+    assert_eq!(holders.len(), 3);
+    for peer in &peers[3..] {
+        assert!(!holders.contains(&peer.id()));
+        peer.service.repair_segments(SITE, None).await;
+        assert!(!file(peer).exists());
+    }
+    for peer in &peers[..3] {
+        assert_eq!(local(peer).await?, 8);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_split_only_displaced_archivers_know_is_found_when_copies_fall_from_six_to_three()
+-> Result<()> {
+    let site = "site-817.test";
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let ids: Vec<_> = (1..=9)
+        .map(|n| SecretKey::from_bytes(&[n; 32]).public())
+        .collect();
+    let board = |peers: usize, displaced: &[usize]| {
+        let mut board = offers(&ids[..peers]);
+        for (n, offer) in board.iter_mut().enumerate() {
+            offer.fleet = "xxxyyyzzz"[n..=n].into();
+            offer.storage = (n as u64 + 1) * (100 << 30);
+            offer.cpu_millicores = 4000;
+            offer.memory_bytes = 8 << 30;
+            offer.reliability_step = Some(if n == 8 { 3 } else { 1 });
+            offer.total_step = Some(200);
+            offer.displaced = displaced.contains(&(n + 1));
+        }
+        board
+    };
+    let named = |peer: &Peer| -> Vec<_> {
+        let named = peer.service.keep.archivers(site).into_iter();
+        named
+            .map(|id| ids.iter().position(|other| *other == id).unwrap() + 1)
+            .collect()
+    };
+    let open = async |n: u8| {
+        let key = SecretKey::from_bytes(&[n; 32]);
+        let peer = Peer::open(&net, &lookup, tempfile::tempdir()?, key).await;
+        anyhow::Ok((peer.attach()?, peer))
+    };
+    let mut peers = BTreeMap::new();
+    for n in [6, 7] {
+        peers.insert(n, open(n).await?);
+    }
+    let admit_all = |peers: &BTreeMap<u8, (Arc<CrawlStore>, Peer)>, offers: &[_]| {
+        for (_, peer) in peers.values() {
+            for (_, other) in peers.values() {
+                let fleets = &peer.service.fleets;
+                fleets.admit(other.id(), other.service.fleets.own).unwrap();
+            }
+            peer.service.keep.refresh(offers.to_vec());
+        }
+    };
+    admit_all(&peers, &board(8, &[]));
+    assert_eq!(named(&peers[&6].1), [6, 7, 8, 4, 3, 2]);
+    assert_eq!(peers[&6].1.service.raise_segment_count(site, 2).await?, 2);
+
+    for n in [1, 2, 3, 4, 5, 8, 9] {
+        let (store, peer) = open(n).await?;
+        if [3, 4].contains(&n) {
+            page(&store, site)?;
+        }
+        peers.insert(n, (store, peer));
+    }
+    admit_all(&peers, &board(9, &[]));
+    assert_eq!(named(&peers[&1].1), [9, 4, 3]);
+    let read = async || {
+        let service = &peers[&1].1.service;
+        let (record, confirmed) = service.read_segments(site, &service.keep.board()).await?;
+        anyhow::Ok((record.count, confirmed))
+    };
+    assert_eq!(read().await?, (1, true));
+    admit_all(&peers, &board(9, &[6, 7]));
+    assert_eq!(read().await?, (2, true));
+    peers[&6].1.router.shutdown().await?;
+    peers[&7].1.router.shutdown().await?;
+    assert_eq!(read().await?, (1, false));
+    assert_eq!(peers[&9].1.service.raise_segment_count(site, 2).await?, 2);
+    assert_eq!(read().await?, (2, true));
     Ok(())
 }

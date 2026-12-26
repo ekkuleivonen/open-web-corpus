@@ -30,7 +30,7 @@ pub(super) struct Feed {
 
 #[derive(Default)]
 struct Sites {
-    queue: VecDeque<String>,
+    queue: VecDeque<(String, Change)>,
     attached: BTreeMap<String, State>,
 }
 
@@ -69,16 +69,16 @@ impl Feed {
         })
     }
 
-    fn queue(&self, site: &str, live: bool) -> bool {
+    fn queue(&self, site: &str, change: Change) -> bool {
         let mut sites = self.sites.lock().unwrap();
-        if !live && !sites.attached.contains_key(site) {
+        if change == Change::Sealed && !sites.attached.contains_key(site) {
             return false;
         }
         let state = sites.attached.entry(site.to_owned()).or_default();
         match state {
             State::Idle => {
                 *state = State::Queued;
-                sites.queue.push_back(site.to_owned());
+                sites.queue.push_back((site.to_owned(), change));
                 self.ready.notify_one();
             }
             State::Sending => *state = State::Changed,
@@ -99,18 +99,18 @@ impl Keep {
             .is_some_and(|f| f.active.load(Ordering::Acquire))
     }
 
-    pub(super) async fn queue_site(&self, id: EndpointId, site: &str, live: bool) -> bool {
+    pub(super) async fn queue_site(&self, id: EndpointId, site: &str, change: Change) -> bool {
         let feed = {
             let mut links = self.links.lock().unwrap();
             if let Some(feed) = links.get(&id).and_then(Weak::upgrade) {
-                return feed.queue(site, live);
+                return feed.queue(site, change);
             }
-            if !live {
+            if change == Change::Sealed {
                 return false;
             }
             links.retain(|_, link| link.strong_count() != 0);
             let feed = Feed::new(id, self);
-            feed.queue(site, true);
+            feed.queue(site, change);
             links.insert(id, Arc::downgrade(&feed));
             feed
         };
@@ -151,7 +151,7 @@ impl Keep {
 
 #[derive(Serialize, Deserialize)]
 enum Frame {
-    Site(String, Option<u64>, Hash),
+    Site(String, Option<u64>, Hash, bool),
     Position(String, u64),
     Data(String, ArchiveChunk, u64, bool),
     Reply(Reply),
@@ -162,7 +162,7 @@ enum Reply {
     Ready(Option<ArchiveChunk>),
     Seal,
     More,
-    Saved(ArchiveChunk),
+    Saved(ArchiveChunk, bool),
     Refused,
 }
 
@@ -255,6 +255,7 @@ impl Replication {
         };
         let read = async {
             let mut partial = BTreeMap::new();
+            let mut copies = BTreeMap::new();
             loop {
                 let mut length = [0; 2];
                 rx.read_exact(&mut length).await?;
@@ -269,8 +270,16 @@ impl Replication {
                             .map_err(|_| anyhow::anyhow!("unexpected feed reply"))?;
                         continue;
                     }
-                    Frame::Site(site, file, hash) => {
-                        self.attach_site(id, site, file, Some(hash)).await
+                    Frame::Site(site, file, hash, copying) => {
+                        let result = self.attach_site(id, site.clone(), file, Some(hash)).await;
+                        if copying
+                            && matches!(result, Ok(Reply::Ready(None)))
+                            && let Some(transfer) = self.copying_segment(&site)
+                        {
+                            ensure!(copies.len() < TRANSFERS);
+                            copies.insert(site, transfer);
+                        }
+                        result
                     }
                     Frame::Position(site, file) => self.position(id, site, file).await,
                     Frame::Data(site, file, offset, sealed) => {
@@ -306,6 +315,9 @@ impl Replication {
                             let _ = done.send(());
                             return Ok(());
                         }
+                        if !matches!(result, Ok(Reply::More)) {
+                            copies.remove(&site);
+                        }
                         if result.is_err() {
                             partial.remove(&site);
                         }
@@ -332,20 +344,20 @@ impl Replication {
         let mut view = self.keep.view.subscribe();
         loop {
             while active.len() < TRANSFERS {
-                let site = {
+                let (site, change) = {
                     let mut sites = feed.sites.lock().unwrap();
-                    let Some(site) = sites.queue.pop_front() else {
+                    let Some((site, change)) = sites.queue.pop_front() else {
                         break;
                     };
                     let Some(state) = sites.attached.get_mut(&site) else {
                         continue;
                     };
                     *state = State::Sending;
-                    site
+                    (site, change)
                 };
                 let cursor = cursors.remove(&site);
                 active.push(async move {
-                    let result = self.send_site(id, &site, cursor, turns).await;
+                    let result = self.send_site(id, &site, cursor, turns, change).await;
                     (site, result)
                 });
             }
@@ -368,7 +380,7 @@ impl Replication {
                     }
                     if changed {
                         *state = State::Queued;
-                        sites.queue.push_back(site);
+                        sites.queue.push_back((site, Change::Live));
                     } else if cursors.contains_key(&site) {
                         *state = State::Idle;
                     } else {
@@ -391,6 +403,7 @@ impl Replication {
         site: &str,
         cursor: Option<Cursor>,
         turns: &Turns,
+        change: Change,
     ) -> Result<Option<Cursor>> {
         ensure!(self.sends_to(id, site));
         let writer = self.archive_writer()?;
@@ -426,7 +439,13 @@ impl Replication {
             return Ok(None);
         }
         if first {
-            match exchange(turns, Frame::Site(site.into(), current, hash), Vec::new()).await? {
+            match exchange(
+                turns,
+                Frame::Site(site.into(), current, hash, change == Change::Copy),
+                Vec::new(),
+            )
+            .await?
+            {
                 Reply::Ready(file) => previous = file,
                 Reply::Seal => {
                     self.seal_for_holder(site, id, current).await?;
@@ -530,11 +549,11 @@ impl Replication {
         if attached && self.keep.archivers(site).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
-                Reply::Saved(saved) if saved == file && sealed => {
-                    self.delivered(site, id, file, generation).await?;
+                Reply::Saved(saved, kept) if saved == file && sealed => {
+                    self.delivered(site, id, file, generation, kept).await?;
                     return Ok(true);
                 }
-                Reply::Saved(saved) if saved.id == file.id && !sealed => {
+                Reply::Saved(saved, _) if saved.id == file.id && !sealed => {
                     self.seal_for_holder(site, id, Some(file.id)).await?;
                     return Ok(false);
                 }
@@ -569,8 +588,11 @@ impl Replication {
                 return Ok(false);
             }
             if offset == file.end {
-                ensure!(matches!(reply, Reply::Saved(saved) if saved == file));
-                self.delivered(site, id, file, generation).await?;
+                let Reply::Saved(saved, kept) = reply else {
+                    anyhow::bail!("holder refused file");
+                };
+                ensure!(saved == file);
+                self.delivered(site, id, file, generation, kept).await?;
                 return Ok(true);
             }
             ensure!(matches!(reply, Reply::More));
@@ -583,8 +605,9 @@ impl Replication {
         id: EndpointId,
         file: ArchiveChunk,
         generation: Option<u32>,
+        kept: bool,
     ) -> Result<()> {
-        self.saved(site, id, file).await?;
+        self.saved(site, id, file, kept).await?;
         if let Some(count) = generation
             && !self.keep.archivers(site).contains(&self.endpoint.id())
         {
@@ -626,8 +649,14 @@ impl Replication {
             && !self.fleets.removed(id)
     }
 
+    fn keeps(&self, site: &str) -> Result<bool> {
+        let archives = self.keep.archivers(site).contains(&self.endpoint.id());
+        Ok(archives && !self.archive_writer()?.with_store(|s| s.transient(site)))
+    }
+
     async fn position(&self, id: EndpointId, site: String, file: u64) -> Result<Reply> {
         ensure!(self.receives_from(id, &site));
+        let archives = self.keep.archivers(&site).contains(&self.endpoint.id());
         let writer = self.archive_writer()?;
         blocking(move || {
             writer.with_store(|s| {
@@ -637,7 +666,7 @@ impl Replication {
                         .into_iter()
                         .find(|f| f.id == file)
                 {
-                    return Ok(Reply::Saved(seal));
+                    return Ok(Reply::Saved(seal, archives && !s.transient(&site)));
                 }
                 Ok(Reply::Ready(open))
             })
@@ -781,7 +810,7 @@ impl Replication {
                         .archive_writer()?
                         .with_store(|s| s.open_chunk(site) == Some(file))
             );
-            return Ok(Reply::Saved(file));
+            return Ok(Reply::Saved(file, self.keeps(site)?));
         }
         let (offset, space, mut staged) = if let Some(mut part) = partial.remove(site) {
             ensure!(part.file == file && part.offset == offset && part.sealed == sealed);
@@ -872,6 +901,6 @@ impl Replication {
             Ok::<_, anyhow::Error>(())
         })
         .await??;
-        Ok(Reply::Saved(file))
+        Ok(Reply::Saved(file, self.keeps(site)?))
     }
 }

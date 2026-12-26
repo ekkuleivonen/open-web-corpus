@@ -217,7 +217,11 @@ async fn four_peers_in_dispatch_order() -> [Peer; 4] {
         Peer::new(&net, &lookup).await,
     ];
     let board = offers(&peers.each_ref().map(Peer::id));
-    let order = owc_ranking::ranking_for(&board, owc_ranking::Job::Dispatch, SITE.as_bytes());
+    let order = owc_ranking::ranking_for(
+        &board.clone().into(),
+        owc_ranking::Job::Dispatch,
+        SITE.as_bytes(),
+    );
     peers.sort_by_key(|p| order.iter().position(|id| *id == p.id().to_string()));
     peers
 }

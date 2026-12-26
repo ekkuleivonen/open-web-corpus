@@ -1576,6 +1576,13 @@ impl Store {
         Ok(())
     }
 
+    pub fn seal_open(&mut self, site: &str) -> io::Result<()> {
+        match self.open_chunk(site) {
+            Some(file) if self.following(site) => self.seal_followed(site, file).map(drop),
+            _ => self.seal_site(site),
+        }
+    }
+
     pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveChunk) -> io::Result<PathBuf> {
         if self.open_chunk(site) != Some(file) || !self.writers[&file.id].following() {
             return Err(corrupt("wrong archive end or hash".into()));
@@ -1616,6 +1623,15 @@ impl Store {
         }
         files.sort_by_key(|file| file.id);
         Ok(files)
+    }
+
+    pub fn archive_bytes(&self, site: &str) -> io::Result<u64> {
+        if self.transient(site) {
+            return Ok(0);
+        }
+        let open = self.open_chunk(site);
+        let files = self.sealed_chunks(site)?.into_iter().chain(open);
+        Ok(files.map(|file| file.end).sum())
     }
 
     pub fn hashes_to_keep(&self, site: &str) -> io::Result<Vec<[u8; 32]>> {
@@ -1660,6 +1676,19 @@ impl Store {
             sync_dir(location.parent().unwrap())?;
         }
         Ok(())
+    }
+
+    pub fn holds_archive(&self) -> bool {
+        self.archive_sites
+            .iter()
+            .any(|site| self.has_site(site) && !self.transient(site))
+    }
+
+    pub fn holds_index(&self) -> bool {
+        self.segments
+            .keys()
+            .chain(self.broken_rows.keys())
+            .any(|segment| self.indexed(&segment.site))
     }
 
     pub fn sites_held(&self) -> usize {

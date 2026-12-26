@@ -384,19 +384,20 @@ test("URL candidate detection and coverage formatting match navigation rules", (
   const warning = "1 computer is still handing over its pages, so some may be missing.";
   const segments = "Some computers that keep this site didn’t answer, so some pages may be missing.";
   const damaged = "A file for acme.example is damaged. Some pages may be missing. Unreadable text is NULL.";
-  const handingOver = formatSqlCoverage([`${damaged} ${segments} ${warning}`, `${segments} ${warning}`].map((warnings) => ({
+  const moving = "Some computers are still moving data, so some pages may be missing.";
+  const handingOver = formatSqlCoverage([`${damaged} ${segments} ${moving} ${warning}`, `${segments} ${warning}`].map((warnings) => ({
     coverage: `1 of 1 peers answered. Coverage: 1 of 1 archived capture. ${warnings}`,
     indexingUncertain: true,
   })));
   assert.equal(handingOver.uncertain, true);
-  for (const notice of [damaged, segments, warning]) {
+  for (const notice of [damaged, segments, moving, warning]) {
     assert.ok(handingOver.text.split(notice).length === 2, handingOver.text);
   }
   const partial = formatCoverage({
     mode: "search",
     targetUrl: null,
     results: [],
-    coverage: `2/3 indexers answered. ${damaged} ${segments} ${warning}`,
+    coverage: `2/3 indexers answered. ${damaged} ${segments} ${moving} ${warning}`,
     indexingUncertain: true,
     answered: 2,
     expected: 3,
@@ -406,7 +407,7 @@ test("URL candidate detection and coverage formatting match navigation rules", (
     elapsedMs: 12,
   });
   assert.equal(partial.uncertain, true);
-  for (const notice of [damaged, segments, warning]) {
+  for (const notice of [damaged, segments, moving, warning]) {
     assert.ok(partial.text.split(notice).length === 2, partial.text);
   }
   assert.match(partial.text, /2\/3 indexers answered.*97 of 100 archived captures.*3 captures awaiting indexing.*Missing sites: news\.example/);

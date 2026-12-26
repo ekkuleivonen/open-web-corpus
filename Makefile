@@ -3,7 +3,7 @@ unexport CARGO_TARGET_DIR
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 
-.PHONY: world-compare run-test-server browser test test-one lint version-check site-check menu-check comment-check slow-test simulate fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-test-peer desktop-test desktop-lint $(WORLD_COMMANDS)
+.PHONY: world-compare run-test-server browser test test-one lint version-check site-check menu-check comment-check slow-test simulate data-centres fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-test-peer desktop-test desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 HOST_TRIPLE := $(shell rustc -vV | sed -n 's/^host: //p')
@@ -56,7 +56,10 @@ slow-test: browser
 
 simulate:
 	cargo build --release -p owc-ranking
-	$(PYTHON) -m scripts.simulate $(if $(PEERS),--peers $(PEERS)) $(if $(SITES),--sites $(SITES)) $(if $(FILL),--fill)
+	$(PYTHON) -m scripts.simulate $(if $(PEERS),--peers $(PEERS)) $(if $(SITES),--sites $(SITES))
+
+data-centres:
+	$(PYTHON) -m scripts.data_centres $(if $(RELEASE),--release $(RELEASE))
 
 fingerprint-test:
 	cargo test -p owc-parse --test fingerprints --test limits

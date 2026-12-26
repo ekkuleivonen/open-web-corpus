@@ -2,6 +2,7 @@ mod capture;
 mod crawl;
 mod crawls;
 mod disk;
+mod disk_level;
 mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
@@ -19,6 +20,7 @@ mod sql;
 pub(crate) use sql::Running;
 mod status;
 mod transfer;
+pub(crate) mod uptime;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -74,6 +76,9 @@ pub(crate) struct Replication {
     pub active_crawls: management::ActiveCrawls,
     pub limits_changed: Notify,
     leaving: AtomicBool,
+    moving_away: AtomicBool,
+    own_files: Mutex<BTreeMap<Hash, bool>>,
+    data_centre: AtomicBool,
     pub(crate) deletion: Notify,
     pub(crate) settings: Settings,
     inspections: Arc<Semaphore>,
@@ -89,6 +94,9 @@ pub(crate) struct Replication {
     pub writer: OnceLock<Weak<CrawlStore>>,
     pub(crate) own_contribution: Mutex<owc_control::Contribution>,
     pub(crate) clock: Mutex<crate::browser::Clock>,
+    pub(crate) uptime: Mutex<uptime::Uptime>,
+    disk_level: Mutex<disk_level::DiskLevel>,
+    held: Mutex<Option<owc_ranking::Held>>,
     pub(crate) browser_recheck: Notify,
     pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
@@ -167,6 +175,12 @@ impl Replication {
         endpoint: Endpoint,
         fleets: Arc<fleet::Fleets>,
     ) -> Result<Self> {
+        let clock = crate::browser::Clock::default();
+        #[cfg(test)]
+        let policy = network.test_settings;
+        #[cfg(not(test))]
+        let policy = crate::release::settings().map_err(anyhow::Error::msg)?;
+        let uptime = uptime::Uptime::open(dir, &clock, policy.uptime_days);
         let segments = segments::inventory(dir)?;
         let (crawls, size) = crawls::Crawls::open(dir)?;
         let (fleet_views, views_size) =
@@ -200,7 +214,10 @@ impl Replication {
             board_matched: Notify::new(),
             report_changed: Notify::new(),
             peer_report_posted: Notify::new(),
-            clock: Mutex::default(),
+            clock: Mutex::new(clock),
+            uptime: Mutex::new(uptime),
+            disk_level: Mutex::new(disk_level::DiskLevel::open(dir)),
+            held: Mutex::default(),
             browser_recheck: Notify::new(),
             browser: tokio::sync::watch::Sender::new(owc_control::BrowserCheck {
                 version: owc_browser::pin().version.into(),
@@ -215,13 +232,13 @@ impl Replication {
             active_crawls: Default::default(),
             limits_changed: Notify::new(),
             leaving: AtomicBool::new(false),
+            moving_away: AtomicBool::new(false),
+            own_files: Mutex::default(),
+            data_centre: AtomicBool::default(),
             deletion: Notify::new(),
             settings: Settings::new(dir, storage_baseline),
             inspections: Arc::new(Semaphore::new(4)),
-            #[cfg(test)]
-            policy: network.test_settings,
-            #[cfg(not(test))]
-            policy: crate::release::settings().map_err(anyhow::Error::msg)?,
+            policy,
             secret: network.membership_key(),
             cache: OnceCell::new(),
             helper: OnceLock::new(),
@@ -255,6 +272,10 @@ impl Replication {
             #[cfg(test)]
             traffic: Mutex::default(),
         };
+        replication.keep.resume_copying(dir);
+        replication.resume_displaced().unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read which tables were dropped");
+        });
         replication.load_board();
         Ok(replication)
     }

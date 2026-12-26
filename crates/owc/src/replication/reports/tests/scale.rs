@@ -145,9 +145,12 @@ fn record(
 async fn round(peers: &mut [Peer], at: u64, publish: bool) {
     for p in &mut *peers {
         p.service().peer_reports.lock().unwrap().time = Some(at);
-        if p.published == 0
-            || publish && next(p.published, p.service().report_offset(), PERIOD) <= at
-        {
+        let own = Some(Posted {
+            at: p.published,
+            total: None,
+        });
+        let offset = p.service().report_offset();
+        if p.published == 0 || publish && owc_ranking::renews(own, false, at, offset, PERIOD) {
             p.publish(at);
         }
     }

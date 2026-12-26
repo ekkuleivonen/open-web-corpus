@@ -90,6 +90,10 @@ pub struct Handover {
     pub waiting: u64,
     #[n(5)]
     pub alone: bool,
+    #[n(6)]
+    #[cbor(default)]
+    #[serde(default)]
+    pub unreachable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
@@ -151,4 +155,6 @@ pub enum HandoverRequest {
     Delete,
     #[n(2)]
     Discard,
+    #[n(3)]
+    Move,
 }

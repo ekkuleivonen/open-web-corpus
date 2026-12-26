@@ -5,7 +5,7 @@ import { StateDot } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogFooter } from "@/components/ui/dialog";
 import { Problem, Row, Shell, Working } from "@/features/computers/parts";
-import { type Computer, openDialog, summary, tone } from "@/features/computers/list";
+import { type Computer, openDialog, refusal, refusals, summary, tone } from "@/features/computers/list";
 import { handoverProblem, handoverProgress, useStep } from "@/features/computers/steps";
 import { changes, Editor } from "@/features/network/contribution";
 import { replacingPeer, useChangeConnection } from "@/features/network/queries";
@@ -67,6 +67,11 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
       </Dialog>
     );
   const note = summary(computer);
+  const reason = refusal(computer);
+  const decide = (discard: boolean) => {
+    const { [computer.ssh!]: refused, ...others } = refusals.get();
+    refusals.set(discard ? { ...others, [computer.ssh!]: { ...refused, discard } } : others);
+  };
   return (
     <Shell title={computer.name} className="flex flex-col sm:max-w-xl" close={close}>
       <dl className="divide-y text-[13px]">
@@ -96,7 +101,7 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
         <BrowserStatusSection browser={status.peer.browser} generation={status.generation} />
       )}
       {computer.problem && computer.state !== "offline" && <Problem error={computer.problem} />}
-      <Problem error={save.error ?? repair.error} />
+      <Problem error={reason ?? save.error ?? repair.error} />
       {page === "logs" && details && (
         <div
           role="region"
@@ -123,6 +128,12 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
           >
             Logs
           </Button>
+        )}
+        {reason && (
+          <>
+            <Button variant="outline" onClick={() => decide(false)}>Wait</Button>
+            <Button variant="destructive" onClick={() => decide(true)}>Delete anyway</Button>
+          </>
         )}
         {computer.state === "update" && computer.ssh && (
           <Button variant="outline" disabled={repair.isPending} onClick={() => repair.mutate("update")}>

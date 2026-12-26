@@ -31,7 +31,7 @@ pub struct Usage {
     pub stored_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, Serialize, Deserialize)]
 #[cbor(index_only)]
 #[serde(rename_all = "lowercase")]
 pub enum Connection {
@@ -74,6 +74,22 @@ pub struct PeerReport {
     pub renders_pages: bool,
     #[n(7)]
     pub connection: Option<Connection>,
+    #[n(8)]
+    pub holds_archive: Option<bool>,
+    #[n(9)]
+    pub holds_index: Option<bool>,
+    #[n(10)]
+    pub not_ready: Vec<String>,
+    #[n(11)]
+    pub reliability_step: Option<u8>,
+    #[n(12)]
+    pub total_step: Option<u16>,
+    #[n(13)]
+    pub data_centre: Option<bool>,
+    #[n(14)]
+    pub slow_disk: Option<bool>,
+    #[n(15)]
+    pub displaced: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]

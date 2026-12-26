@@ -173,7 +173,16 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
     .await;
     let mut offers = offers(&board);
     offers.push(owc_ranking::Offer {
+        holds_archive: None,
+        holds_index: None,
+        not_ready: Vec::new(),
+        reliability_step: None,
+        total_step: None,
         no_answer: false,
+        data_centre: false,
+        displaced: false,
+        connection: None,
+        slow_disk: false,
         id: reader.id().to_string(),
         fleet: reader.id().to_string(),
         storage: 0,
@@ -242,46 +251,48 @@ async fn restarted_neighbours_still_expect_the_peer_that_stayed_off() -> Result<
     let c = Peer::new(&net, &lookup).await;
     post_to(&a, &b)?;
     post_to(&b, &a)?;
-    post_to(&c, &a)?;
-    post_to(&c, &b)?;
     let only = attach(&c)?;
     add_capture(&only, 1)?;
     build(&c, &only, RowsPolicy::default()).await?;
     assert_eq!(only.with_store(|s| s.verify())?, 1);
+    post_to(&c, &a)?;
+    post_to(&c, &b)?;
     c.router.shutdown().await?;
     let a = a.restart(&net, &lookup).await;
     let b = b.restart(&net, &lookup).await;
     let _a = attach(&a)?;
-    let _b = attach(&b)?;
+    let other = attach(&b)?;
+    wikipedia(&other, 2, 1)?;
+    build(&b, &other, RowsPolicy::default()).await?;
     post_to(&a, &b)?;
     post_to(&b, &a)?;
     let run = start(&a, "SELECT count(*) FROM captures").await?;
     assert!(
-        run.status.to_string().starts_with("2 of 3 peers answered"),
+        run.status.to_string().starts_with("1 of 2 peers answered"),
         "{}",
         run.status
     );
     assert!(!run.status.is_complete());
     let status = run.status.clone();
     let rows = collect(run).await?.0;
-    assert_eq!(rows, [vec![Value::Integer(0)]]);
+    assert_eq!(rows, [vec![Value::Integer(1)]]);
     let answer = owc_control::QueryAnswer {
         columns: vec!["count(*)".into()],
-        rows: vec![vec![owc_control::Value::Integer(0)]],
+        rows: vec![vec![owc_control::Value::Integer(1)]],
     };
     let terminal = crate::format::answer_table(&answer, Duration::ZERO, status.clone());
-    assert!(terminal.contains("2 of 3 peers answered"), "{terminal}");
+    assert!(terminal.contains("1 of 2 peers answered"), "{terminal}");
     let json: serde_json::Value = serde_json::from_str(&crate::format::answer_json(
         &answer,
         Duration::ZERO,
         &status,
     ))?;
     assert_eq!(json["status"]["complete"], false);
-    assert_eq!(json["status"]["expected"], 3);
+    assert_eq!(json["status"]["expected"], 2);
     let coverage = crate::mcp::coverage_to_json(&status);
     assert_eq!(coverage["complete"], false);
-    assert_eq!(coverage["expected"], 3);
-    assert_eq!(coverage["answered"], 2);
+    assert_eq!(coverage["expected"], 2);
+    assert_eq!(coverage["answered"], 1);
     Ok(())
 }
 
@@ -306,7 +317,7 @@ async fn an_empty_board_allows_metadata_but_never_reads_the_askers_captures() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops() -> Result<()> {
+async fn a_question_skips_empty_peers_and_counts_an_indexer_that_stops() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let reader = with_board(Peer::new(&net, &lookup).await, &[], &net, &lookup).await?;
@@ -318,23 +329,45 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
         peers.insert(peer.id(), (peer, store));
     }
     let order = reader.service.keep.indexers(SITE);
+    let sql = "SELECT count(*) FROM captures";
+    let run = start(&reader, sql).await?;
+    assert_eq!(run.workers().len(), 13);
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
     for id in &order[1..3] {
         let (peer, store) = &peers[id];
         add_capture(store, 1)?;
         build(peer, store, RowsPolicy::default()).await?;
     }
-    let sql = "SELECT count(*) FROM captures";
+    let first = &peers[&order[1]].0;
+    let second = &peers[&order[2]].0;
+    post_to(first, &reader)?;
+    for (peer, _) in peers.values() {
+        for holder in [first, second] {
+            if peer.id() != holder.id() {
+                share_report(peer, holder)?;
+            }
+        }
+    }
     let run = start(&reader, sql).await?;
-    assert_eq!(run.workers().len(), 13);
-    assert!(
-        run.status
-            .to_string()
-            .starts_with("13 of 13 peers answered")
-    );
-    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(0)]]);
+    assert_eq!(run.workers(), [first.id()]);
+    let all = "1 of 1 peers answered";
+    assert!(run.status.to_string().starts_with(all), "{}", run.status);
+    assert!(run.status.indexer_warning().is_none());
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
+    post_to(second, first)?;
+    let run = start(&reader, sql).await?;
+    assert!(run.status.indexer_warning().is_some());
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
+    share_report(second, &reader)?;
+    let run = start(&reader, sql).await?;
+    let all = "2 of 2 peers answered";
+    assert!(run.status.to_string().starts_with(all), "{}", run.status);
+    assert!(run.status.indexer_warning().is_none());
+    assert_eq!(run.workers().len(), 2);
+    assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
     timeout(Duration::from_secs(30), async {
         let mut run = start(&reader, sql).await?;
-        peers[&order[0]].0.router.shutdown().await?;
+        first.router.shutdown().await?;
         let error = run.next_rows().await.unwrap_err();
         let run = run
             .restart(
@@ -346,11 +379,8 @@ async fn wide_question_skips_a_missing_site_then_ranks_again_after_a_peer_stops(
             )
             .await
             .map_err(anyhow::Error::msg)?;
-        assert!(
-            run.status
-                .to_string()
-                .starts_with("12 of 13 peers answered")
-        );
+        assert!(run.status.to_string().starts_with("1 of 2 peers answered"));
+        assert!(!run.status.is_complete());
         assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(1)]]);
         Ok(())
     })
@@ -642,6 +672,33 @@ async fn indexed(peer: &Peer) -> Result<Arc<CrawlStore>> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_indexer_uses_the_askers_readiness_even_when_all_are_copying() -> Result<()> {
+    let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let store = indexed(&first).await?;
+    add_capture(&store, 2)?;
+    build(&first, &store, RowsPolicy::default()).await?;
+    let _stores = [indexed(&second).await?, indexed(&asker).await?];
+    let mut board = offers(&[first.id(), second.id(), asker.id()]);
+    for (n, peer) in [&first, &second, &asker].into_iter().enumerate() {
+        let mut local = board.clone();
+        local[n].not_ready.push(owc_ranking::Job::Index);
+        peer.service.keep.refresh(local);
+    }
+    assert_eq!(asker.service.keep.indexers(SITE)[0], first.id());
+    for (count, expected) in [(1, 1), (3, 2)] {
+        for offer in &mut board[..count] {
+            offer.not_ready = vec![owc_ranking::Job::Index];
+        }
+        asker.service.keep.refresh(board.clone());
+        let run = start(&asker, "SELECT count(*) FROM captures").await?;
+        assert_eq!(run.workers().len(), 2);
+        assert!(run.status.is_complete(), "{}", run.status);
+        assert_eq!(collect(run).await?.0, vec![vec![Value::Integer(expected)]]);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_named_site_uses_the_first_holder_even_with_fewer_free_workers() -> Result<()> {
     let [first, second, asker] = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     let _stores = [
@@ -917,6 +974,12 @@ async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_s
     let store = indexed(reader).await?;
     let _other = other.attach()?;
     let last_store = last.attach()?;
+    let mut board = offers(&peers.each_ref().map(Peer::id));
+    for offer in &mut board {
+        offer.holds_archive = Some(offer.id == reader.id().to_string());
+        offer.holds_index = Some(offer.id == reader.id().to_string());
+    }
+    reader.service.keep.refresh(board);
     reader.service.raise_segment_count(SITE, 2).await?;
     let run = start(reader, COUNT_SITE).await?;
     assert!(matches!(&run.status, QueryStatus::Holders { missing, .. } if missing.is_empty()));
@@ -953,7 +1016,16 @@ async fn omnibox_queries_route_named_sites_on_two_peers_and_fail_honestly_when_h
     let equal_offers: Vec<_> = board
         .iter()
         .map(|id| owc_ranking::Offer {
+            holds_archive: None,
+            holds_index: None,
+            not_ready: Vec::new(),
+            reliability_step: None,
+            total_step: None,
             no_answer: false,
+            data_centre: false,
+            displaced: false,
+            connection: None,
+            slow_disk: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,
@@ -1105,7 +1177,16 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
     let equal_offers: Vec<_> = [a.id(), b.id()]
         .iter()
         .map(|id| owc_ranking::Offer {
+            holds_archive: None,
+            holds_index: None,
+            not_ready: Vec::new(),
+            reliability_step: None,
+            total_step: None,
             no_answer: false,
+            data_centre: false,
+            displaced: false,
+            connection: None,
+            slow_disk: false,
             id: id.to_string(),
             fleet: id.to_string(),
             cpu_millicores: 1000,
@@ -1359,6 +1440,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         handing_over: 0,
         unconfirmed_segments: false,
         different_indexers: false,
+        moving: false,
         damaged: None,
     } = &prices_run.status
     else {
@@ -1440,6 +1522,7 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
     staying.with_store(|s| s.select_storage(SITE, true))?;
     staying.with_store(|s| s.archive_group(&[other]))?;
     staying.with_store(|s| s.seal())?;
+    build(&a, &leaving, RowsPolicy::default()).await?;
     build(&b, &staying, RowsPolicy::default()).await?;
     post_to(&b, &a)?;
     post_to(&a, &b)?;
@@ -1512,7 +1595,8 @@ async fn a_page_only_the_leaving_peer_has_makes_both_peers_answers_incomplete() 
 }
 
 #[tokio::test]
-async fn a_clock_lock_keeps_the_index_but_a_changed_indexer_can_leave_a_gap() -> Result<()> {
+async fn a_clock_lock_keeps_the_index_and_a_changed_board_warns_without_losing_the_answer()
+-> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let holder = Peer::new(&net, &lookup).await;
@@ -1535,7 +1619,7 @@ async fn a_clock_lock_keeps_the_index_but_a_changed_indexer_can_leave_a_gap() ->
     assert_eq!(run.status.handing_over(), 0);
     assert!(run.status.indexer_warning().is_some());
     assert!(run.status.segment_warning().is_none());
-    assert_eq!(collect(run).await?.0, [vec![Value::Integer(0)]]);
+    assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
     Ok(())
 }
 

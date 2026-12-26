@@ -52,10 +52,18 @@ pub(super) enum FrontierRequest {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct Follower {
+    pub known: super::Hash,
+    pub open: Option<owc_store::ArchiveChunk>,
+    pub count: u32,
+    pub keeps: bool,
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) enum Session {
     #[serde(skip)]
     Feed,
-    Follow(String, super::Hash, Option<owc_store::ArchiveChunk>, u32),
+    Follow(String, Follower),
     Split(super::keep::Delivery),
     Requests,
     Sql(super::sql::Job),
@@ -71,6 +79,8 @@ pub(super) enum Request {
     EmptySegment(String),
     Archived(String, Vec<super::Hash>),
     Staying(Vec<(String, Vec<super::Hash>)>),
+    IndexedChunks(Vec<(String, Vec<super::Hash>)>),
+    Displaced(Vec<String>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
@@ -90,6 +100,7 @@ pub(super) enum Reply {
     Staying(Vec<(String, Vec<super::Hash>)>),
     Available(Vec<String>),
     Partial(Vec<String>, Vec<String>),
+    Displaced(bool, Vec<(String, Option<u32>)>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
@@ -395,6 +406,8 @@ impl Request {
                 | Self::EmptySegment(_)
                 | Self::Archived(..)
                 | Self::Staying(_)
+                | Self::IndexedChunks(_)
+                | Self::Displaced(_)
         )
     }
 
@@ -863,7 +876,7 @@ impl Replication {
         Ok(reply)
     }
 
-    async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
+    pub(super) async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
             Request::Segments(key, action) => self.answer_segments(peer, &key, action).await?,
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
@@ -884,6 +897,8 @@ impl Replication {
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::Archived(site, hashes) => self.archived(site, hashes).await?,
             Request::Staying(sites) => self.staying(sites).await?,
+            Request::IndexedChunks(sites) => self.indexed_chunks(sites).await?,
+            Request::Displaced(sites) => self.has_for_others(sites),
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().contains(&peer));
@@ -950,10 +965,7 @@ impl Replication {
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
             Session::Split(delivery) => self.accept_split(conn, tx, delivery).await,
-            Session::Follow(site, known, prefix, count) => {
-                self.serve_follow(conn, tx, site, known, prefix, count)
-                    .await
-            }
+            Session::Follow(site, follower) => self.serve_follow(conn, tx, site, follower).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }

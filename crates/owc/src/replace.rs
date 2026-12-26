@@ -282,6 +282,7 @@ impl Found {
         data: &Path,
         steps: bool,
         discard: bool,
+        moving: bool,
     ) -> Result<Option<HandedOver>, String> {
         check_unchanged(data, self)?;
         let folder = peer_dir(data);
@@ -306,7 +307,8 @@ impl Found {
                 folder.display()
             ));
         }
-        if !discard && (self.older.is_some() || exists(&owc::moving::staged_dir(data))?) {
+        if !discard && !moving && (self.older.is_some() || exists(&owc::moving::staged_dir(data))?)
+        {
             return Err(kept(
                 "OWC cannot hand over older data or pages still moving between networks.".into(),
             ));
@@ -320,7 +322,7 @@ impl Found {
             return Err(kept(format!("OWC could not start this peer. {e}")));
         }
         check_unchanged(data, self)?;
-        Remove::local(&folder, peer, files, steps, discard)
+        Remove::local(&folder, peer, files, steps, discard, moving)
             .await
             .map(Some)
     }
@@ -381,6 +383,18 @@ pub async fn stop_and_lock(data: &Path, reviewed: &Found) -> Result<Option<File>
     Ok(lock)
 }
 
+pub(super) async fn lock_handed_over(
+    data: &Path,
+    found: &Found,
+    done: &mut HandedOver,
+) -> Result<(File, bool), String> {
+    check_unchanged(data, found)?;
+    let announced = done.delete_now().await?;
+    let lock = lock_stopped(&peer_dir(data)).await?;
+    check_unchanged(data, found)?;
+    Ok((lock, announced))
+}
+
 fn lock_older(data: &Path) -> Result<Vec<File>, String> {
     let older = data.join(OLDER);
     if !exists(&older)? {
@@ -437,10 +451,7 @@ pub async fn install(
         .map_err(|e| e.to_string())?;
     let (_lock, announced) = match reviewed {
         Some(found) if let Some(done) = handover => {
-            check_unchanged(data, found)?;
-            let announced = done.delete_now().await?;
-            let lock = lock_stopped(&peer).await?;
-            check_unchanged(data, found)?;
+            let (lock, announced) = lock_handed_over(data, found, done).await?;
             let Existing::Peer { peer: id, .. } = &found.existing else {
                 return Err(CHANGED.into());
             };
@@ -650,7 +661,7 @@ pub async fn delete(
         check_marker(&peer, id)?;
         delete_folder(data, &peer)?;
     } else {
-        let mut handover = existing.hand_over(data, steps, discard).await?;
+        let mut handover = existing.hand_over(data, steps, discard, false).await?;
         let _setup_lock = lock_setup(data)?;
         if steps {
             owc::display::write_stdout(&json!({ "step": "resetting" }).to_string());

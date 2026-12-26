@@ -1,6 +1,8 @@
+mod displaced;
+
 use super::super::sealed::distributed::{collect, start};
 use super::*;
-use owc_ranking::Offer;
+use owc_ranking::{Offer, segment_of_address};
 use std::sync::atomic::Ordering;
 
 const SITE: &str = "example.com";
@@ -22,13 +24,22 @@ impl Drop for Task {
 
 impl Node {
     fn new(peer: Peer, board: &[Offer<String>]) -> Result<Self> {
+        let policy = peer.service.rows_policy();
+        Self::with_rows(peer, board, policy)
+    }
+
+    fn with_rows(
+        peer: Peer,
+        board: &[Offer<String>],
+        policy: owc_store::RowsPolicy,
+    ) -> Result<Self> {
         let service = peer.service.clone();
         service.keep.refresh(board.to_vec());
         let store = peer.attach()?;
         let rows = RowsBuilder::start_with(
             peer.dir.path().into(),
             store.readers().clone(),
-            service.rows_policy(),
+            policy,
             |e| panic!("{e}"),
         );
         store.with_store(|s| s.tell_when_changed(rows.waker()));
@@ -190,6 +201,38 @@ async fn ranked_peers(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archiver_newly_assigned_its_own_tables_is_not_ready_for_index() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let (peers, board) = ranked_peers(&network, &lookup, SITE).await?;
+    let peer = &peers[0];
+    let service = &peer.service;
+    let store = peer.attach()?;
+    let capture = prepare_capture(&store, TERMS, 1);
+    store.with_store(|s| {
+        s.archive_group(&[capture])?;
+        s.seal_site(SITE)
+    })?;
+    service.keep.refresh(board);
+    assert!(!service.keep.indexers(SITE).contains(&peer.id()));
+    let running = service.run();
+    tokio::pin!(running);
+    assert!(futures::poll!(&mut running).is_pending());
+    service.keep.refresh(offers(&[peer.id()]));
+    let check = async {
+        while !service.keep.copying()[1] {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(service.keep.copying(), [false, true]);
+        Ok(())
+    };
+    tokio::select! {
+        _ = running => unreachable!(),
+        result = timeout(Duration::from_secs(5), check) => result?,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -317,7 +360,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
     for p in [i, j] {
         p.service
             .keep
-            .tell_index(&p.service, SITE, false, None)
+            .tell_index(&p.service, SITE, keep::Change::Sealed, None)
             .await;
     }
     assert_eq!(sources(j), [i.id()]);
@@ -757,7 +800,14 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
         let newcomer = Peer::new(&network, &lookup).await;
         let mut updated = board.clone();
         updated.push(Offer {
+            not_ready: Vec::new(),
+            reliability_step: None,
+            total_step: None,
             no_answer: false,
+            data_centre: false,
+            displaced: false,
+            connection: None,
+            slow_disk: false,
             id: newcomer.id().to_string(),
             fleet: newcomer.id().to_string(),
             ..template
@@ -766,12 +816,20 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
             .map(|n| format!("idx{round}-{n}.test"))
             .find(|site| {
                 let indexes = owc_ranking::choose(
-                    &owc_ranking::ranking_for(&updated, owc_ranking::Job::Index, site.as_bytes()),
+                    &owc_ranking::ranking_for(
+                        &updated.clone().into(),
+                        owc_ranking::Job::Index,
+                        site.as_bytes(),
+                    ),
                     |taken| taken.len() >= 3,
                     |_| true,
                 );
                 let archives = owc_ranking::choose(
-                    &owc_ranking::ranking_for(&updated, owc_ranking::Job::Archive, site.as_bytes()),
+                    &owc_ranking::ranking_for(
+                        &updated.clone().into(),
+                        owc_ranking::Job::Archive,
+                        site.as_bytes(),
+                    ),
                     |taken| taken.len() >= 3,
                     |_| true,
                 );
@@ -1108,5 +1166,192 @@ async fn archive_confirmation_batches_include_the_hash_beyond_the_message_limit(
         b.service.confirmed_hashes(a.id(), site, &hashes).await,
         [Hash::from(file.hash)].into()
     );
+    Ok(())
+}
+
+enum Input {
+    Deleted,
+    Temporary,
+    Split,
+}
+
+struct ChangeOfHolders {
+    site: String,
+    peers: Vec<Peer>,
+    displaced: usize,
+    indexer: usize,
+    before: Vec<Offer<String>>,
+    after: Vec<Offer<String>>,
+}
+
+async fn four_copies_to_three(net: &Network, lookup: &MemoryLookup) -> Result<ChangeOfHolders> {
+    let mut peers = Vec::new();
+    for n in 1..=6 {
+        let key = SecretKey::from_bytes(&[n; 32]);
+        peers.push(Peer::open(net, lookup, tempfile::tempdir()?, key).await);
+    }
+    let board = |third| {
+        let mut board = offers(&peers.iter().map(Peer::id).collect::<Vec<_>>());
+        for (n, offer) in board.iter_mut().enumerate() {
+            offer.fleet = if n < 3 { "x" } else { "y" }.into();
+            offer.storage = (n as u64 + 1) * (100 << 30);
+            offer.cpu_millicores = 4000;
+            offer.memory_bytes = 8 << 30;
+            offer.reliability_step = Some(if n == 2 { third } else { 2 });
+            offer.total_step = Some(200);
+        }
+        board
+    };
+    Ok(ChangeOfHolders {
+        site: "site-11746.test".into(),
+        before: board(2),
+        after: board(3),
+        displaced: 0,
+        indexer: 3,
+        peers,
+    })
+}
+
+async fn three_copies(net: &Network, lookup: &MemoryLookup) -> Result<ChangeOfHolders> {
+    let (peers, before) = ranked_peers(net, lookup, SITE).await?;
+    Ok(ChangeOfHolders {
+        site: SITE.into(),
+        before,
+        after: offers(&[1, 2, 5].map(|n: usize| peers[n].id())),
+        displaced: 0,
+        indexer: 5,
+        peers,
+    })
+}
+
+#[tokio::test]
+async fn an_indexer_with_an_old_board_never_confirms_an_original_it_does_not_keep() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let four = four_copies_to_three(&net, &lookup).await?;
+    let mut cases = vec![(four, Input::Deleted)];
+    for input in [Input::Deleted, Input::Temporary, Input::Split] {
+        cases.push((three_copies(&net, &MemoryLookup::new()).await?, input));
+    }
+    for (change, input) in cases {
+        let ChangeOfHolders { site, peers, .. } = &change;
+        let (displaced, indexer) = (&peers[change.displaced], &peers[change.indexer]);
+        for peer in peers {
+            peer.service.keep.refresh(change.before.clone());
+        }
+        let archive = displaced.attach()?;
+        let staying = (0..)
+            .map(|n| format!("https://{site}/{n}"))
+            .find(|url| segment_of_address(url, 2) == 0)
+            .unwrap();
+        let page = prepare_capture(&archive, &staying, 1);
+        archive.with_store(|s| s.archive_group(&[page]))?;
+        archive.with_store(|s| s.seal())?;
+        let (tables, _rows) = writer(&indexer.service, None)?;
+        indexer.service.follow(site, displaced.id(), false).await?;
+        ready(&indexer.service, 1).await?;
+        let keep = &indexer.service.keep;
+        match input {
+            Input::Deleted => {
+                keep.cleanup_index(&indexer.service, site.clone()).await?;
+                assert!(tables.with_store(|s| s.sealed_chunks(site))?.is_empty());
+            }
+            Input::Temporary => {
+                assert_eq!(tables.with_store(|s| s.sealed_chunks(site))?.len(), 1);
+            }
+            Input::Split => {
+                displaced.service.raise_segment_count(site, 2).await?;
+                let scratch = tempfile::tempdir()?;
+                let split = archive.with_store(|s| s.prepare_split(site, 2, scratch.path()))?;
+                archive.with_store(|s| s.compact_split(&split))?;
+            }
+        }
+        assert!(tables.with_store(|s| s.transient(site)));
+        let files = archive.with_store(|s| s.sealed_chunks(site))?;
+
+        displaced.service.keep.refresh(change.after.clone());
+        let current = displaced.service.keep.archivers(site);
+        assert_eq!(current.len(), 3);
+        assert!(current.contains(&indexer.id()) && !current.contains(&displaced.id()));
+        indexer.service.follow(site, displaced.id(), false).await?;
+        let mut stores = Vec::new();
+        for peer in peers {
+            if peer.id() != indexer.id() && current.contains(&peer.id()) {
+                stores.push(peer.attach()?);
+                peer.service.keep.refresh(change.after.clone());
+                peer.service.follow(site, displaced.id(), false).await?;
+                let keep = &displaced.service.keep;
+                ends::wait_for(&archive, |s| {
+                    !s.has_site(site) || keep.confirmed_by(site, peer.id())
+                })
+                .await?;
+            }
+        }
+        assert_eq!(archive.with_store(|s| s.sealed_chunks(site))?, files);
+        assert!(!displaced.service.keep.confirmed_by(site, indexer.id()));
+        assert!(displaced.service.keep.receipts(site).borrow().is_empty());
+
+        keep.refresh(change.after.clone());
+        indexer.service.follow(site, displaced.id(), false).await?;
+        assert_eq!(tables.with_store(|s| s.sealed_chunks(site))?, files);
+        assert!(!tables.with_store(|s| s.transient(site)));
+        ends::wait_for(&archive, |s| !s.has_site(site)).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_feed_counts_a_copy_only_when_the_receiver_keeps_it() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let (peers, before) = ranked_peers(&net, &MemoryLookup::new(), SITE).await?;
+    let (a, i) = (&peers[0], &peers[5]);
+    i.service.keep.refresh(before);
+    let after = offers(&[a.id(), i.id()]);
+    a.service.keep.refresh(after.clone());
+    let archive = a.attach()?;
+    let (tables, _rows) = writer(&i.service, None)?;
+    let receipts = a.service.keep.receipts(SITE);
+    let add = |n: i64| {
+        let page = prepare_capture(&archive, TERMS, n);
+        archive.with_store(|s| s.archive_group(&[page]))?;
+        a.service.keep.changed(SITE);
+        Ok::<_, anyhow::Error>(())
+    };
+    add(0)?;
+    archive.with_store(|s| s.seal())?;
+    i.service.follow(SITE, a.id(), false).await?;
+    assert_eq!(
+        archive.with_store(|s| s.sealed_chunks(SITE))?,
+        tables.with_store(|s| s.sealed_chunks(SITE))?
+    );
+    assert!(receipts.borrow().is_empty());
+    let passed = async {
+        for n in 1..=3 {
+            add(n)?;
+            let open = archive.with_store(|s| s.open_chunk(SITE));
+            timeout(Duration::from_secs(30), async {
+                while tables.with_store(|s| s.open_chunk(SITE)) != open {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await?;
+        }
+        assert!(tables.with_store(|s| s.transient(SITE)));
+        assert!(receipts.borrow().is_empty());
+        i.service.keep.refresh(after);
+        add(4)?;
+        let mut receipts = receipts.clone();
+        timeout(
+            Duration::from_secs(30),
+            receipts.wait_for(|receipts| receipts.contains_key(&i.id())),
+        )
+        .await??;
+        assert!(!tables.with_store(|s| s.transient(SITE)));
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = futures::future::join(a.service.run(), i.service.run()) => unreachable!(),
+        result = passed => result?,
+    }
     Ok(())
 }

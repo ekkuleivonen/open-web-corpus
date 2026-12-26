@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -174,6 +174,34 @@ pub struct StatusInfo {
     #[n(21)]
     #[cbor(default)]
     pub damaged_files: Vec<(String, String)>,
+    #[n(22)]
+    pub uptime: Option<Uptime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct Uptime {
+    #[n(0)]
+    pub since_seconds: u64,
+    #[n(1)]
+    pub last_7_days: TimeOn,
+    #[n(2)]
+    pub last_30_days: TimeOn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(map)]
+pub struct TimeOn {
+    #[n(0)]
+    pub on_seconds: u64,
+    #[n(1)]
+    pub off_seconds: u64,
+}
+
+impl TimeOn {
+    pub fn share(&self) -> f64 {
+        self.on_seconds as f64 / (self.on_seconds + self.off_seconds).max(1) as f64
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize)]
@@ -596,6 +624,9 @@ pub enum QueryStatus {
         #[n(8)]
         #[cbor(default)]
         different_indexers: bool,
+        #[n(9)]
+        #[cbor(default)]
+        moving: bool,
     },
 }
 
@@ -611,12 +642,14 @@ impl QueryStatus {
                 handing_over,
                 unconfirmed_segments,
                 different_indexers,
+                moving,
                 damaged,
                 ..
             } => {
                 damaged.is_none()
                     && !unconfirmed_segments
                     && !different_indexers
+                    && !moving
                     && *handing_over == 0
                     && answered >= expected
                     && missing.is_empty()
@@ -655,6 +688,11 @@ impl QueryStatus {
         .then_some(
             "Computers disagree about which peers index the sites, so some pages may be missing.",
         )
+    }
+
+    pub fn moving_warning(&self) -> Option<&'static str> {
+        matches!(self, Self::Holders { moving: true, .. })
+            .then_some("Some computers are still moving data, so some pages may be missing.")
     }
 
     pub fn segment_warning(&self) -> Option<&'static str> {
@@ -708,6 +746,9 @@ impl fmt::Display for QueryStatus {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.indexer_warning() {
+                    write!(f, " {warning}")?;
+                }
+                if let Some(warning) = self.moving_warning() {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.handover_warning() {

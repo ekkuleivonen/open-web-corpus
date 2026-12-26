@@ -95,6 +95,12 @@ impl Store {
         Ok(count)
     }
 
+    pub fn known_count(&self, site: &str) -> Option<u32> {
+        let count = self.compacted_count(site).ok()?;
+        split_segment_number(site, count).ok()?;
+        Some(count)
+    }
+
     pub fn prepare_split(&mut self, site: &str, count: u32, scratch: &Path) -> io::Result<Split> {
         self.seal_site(site)?;
         let original = self.sealed_chunks(site)?;
@@ -121,6 +127,10 @@ impl Store {
         let mut split = self.partition(site, current, original, scratch, Some(count), received)?;
         incoming.append(&mut split.staying);
         Ok(split)
+    }
+
+    fn has_every_input(&self, site: &str) -> io::Result<bool> {
+        Ok(self.known_inputs(site)?.len() == self.sealed_chunks(site)?.len())
     }
 
     fn partition(
@@ -199,7 +209,7 @@ impl Store {
                 }
             }
         }
-        if self.has_site(site) {
+        if self.has_site(site) && self.has_every_input(site)? {
             self.each_record(&segment, |row| {
                 if !seen.contains(&row.capture_id) {
                     return Err(corrupt("split source is missing a signed capture".into()));
@@ -355,7 +365,7 @@ impl Store {
                 Ok(())
             })?;
         }
-        if self.has_site(site) {
+        if self.has_site(site) && (transient || self.has_every_input(site)?) {
             self.each_record(&segment, |row| {
                 if segment_of_address(&row.record.url, count) == p && !ids.contains(&row.capture_id)
                 {
@@ -411,6 +421,8 @@ fn reopen_finishes_an_interrupted_install_but_ignores_uncommitted_staging() -> i
             )?;
         }
         let split = store.prepare_split(site, 2, scratch.path())?;
+        let again = store.prepare_split(site, 2, tempfile::tempdir()?.path())?;
+        assert_eq!(split.staying[0].0, again.staying[0].0);
         let readers = crate::Readers::new();
         store.track_publications(readers.clone());
         let guard = readers.enter();

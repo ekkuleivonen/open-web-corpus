@@ -163,6 +163,8 @@ class ComparisonWorld(World):
 
     def placement(self, way, ids, pages):
         self.crawls = way == 'holders'
+        if self.crawls:
+            self.test_settings['uptime_days'] = [24] * 30
         self.start()
         status = self.status_of(self.writer)
         if ('archives' in status) == self.crawls:
@@ -177,7 +179,10 @@ class ComparisonWorld(World):
             rows = json.loads(self.owc(peer, 'board', '--json'))['board']
             if not all(r.get('rendersPages', True) for r in rows):
                 return {}
-            return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes'), r.get('fleetId')) for r in rows}
+            return {r['peerId']: (r['storageOffered'], r.get('cpuMillicores'), r.get('memoryBytes'), r.get('fleetId'),
+                                   ''.join(f' {name}={r[field]}' for name, field in (('step', 'reliabilityStep'), ('total', 'totalStep'))
+                                           if r.get(field) is not None))
+                    for r in rows}
 
         names = {key: peer for peer, key in ids.items()}
         deadline = time.monotonic() + 90
@@ -191,17 +196,18 @@ class ComparisonWorld(World):
                     raise TimeoutError(f'Expected matching weights for {len(ids)} peers, board sizes: {[len(b) for b in boards]}')
                 time.sleep(0.5)
         self.weights = {names[key]: weight for key, weight in board.items()}
-        if any(cpu is not None or memory is not None for _, cpu, memory, _ in board.values()):
-            lines = ['job archive'] + [f'offer {key} {fleet} {storage or 0} {cpu or 0} {memory or 0} 1' if fleet
+        if any(cpu is not None or memory is not None for _, cpu, memory, _, _ in board.values()):
+            lines = ['job archive'] + [f'offer {key} {fleet} {storage or 0} {cpu or 0} {memory or 0} {"renders" if steps else 1}{steps}' if fleet
                                        else f'offer {key} {storage or 0} {cpu or 0} {memory or 0}'
-                                       for key, (storage, cpu, memory, fleet) in board.items()]
+                                       for key, (storage, cpu, memory, fleet, steps) in board.items()]
         else:
-            lines = [f'peer {key} {storage}' for key, (storage, _, _, _) in board.items()]
+            lines = [f'peer {key} {storage}' for key, (storage, *_) in board.items()]
         lines.extend(f'key {site}' for site in sorted(sites))
         output = run('docker', 'exec', '-i', self.container(self.writer), '/target/release/owc-ranking',
-                     input='\n'.join(lines) + '\ntake 3\n')
+                     input='\n'.join(lines) + '\n')
         holders = {site: [names[key] for key in keys] for site, *keys in (line.split() for line in output.splitlines()[1:])}
-        if holders.keys() != set(sites) or any(len(set(group)) != min(3, len(ids)) for group in holders.values()):
+        if holders.keys() != set(sites) or any(
+                len(set(group)) != len(group) or len(group) < min(3, len(ids)) for group in holders.values()):
             raise ValueError('The ranking did not name the expected number of holders for each site')
         return holders
 

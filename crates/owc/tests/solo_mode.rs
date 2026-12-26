@@ -1322,3 +1322,63 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
     assert_eq!(rows, [page("only")]);
     stop_peer(home).await;
 }
+
+#[tokio::test]
+async fn moving_away_never_deletes_the_only_copy_of_a_page_someone_else_fetched_unasked() {
+    let dirs: [tempfile::TempDir; 3] = std::array::from_fn(|_| short_dir());
+    let [home, mine, stranger] = dirs.each_ref().map(|dir| dir.path());
+    start_network(home, "Home").await;
+    start_network(mine, "Shared").await;
+    let public = succeed(
+        &["--data", mine.to_str().unwrap(), "network", "invite"],
+        b"",
+    )
+    .await;
+    join(stranger, &public).await;
+    share_a_page_each([mine, stranger]).await;
+    let invitation = fleet_invitation(home).await;
+    let move_away = async |discard: &[&str]| {
+        let mut child = Command::new(owc_bin())
+            .env("OWC_DIRECT_ONLY", "1")
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_STALLED", "1")
+            .args(["--data", mine.to_str().unwrap(), "join", "--stdin", "--yes"])
+            .args(discard)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(&invitation).await.unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().await.unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), said)
+    };
+    let kept = async |reason: &str| {
+        let (moved, said) = move_away(&[]).await;
+        assert!(!moved && said.contains(reason), "{said}");
+        for part in ["1 site (example.com)", "Nothing was deleted", "--discard"] {
+            assert!(said.contains(part), "{said}");
+        }
+        let rows = wait_rows(&peer_dir(mine), URLS, 2).await;
+        assert_eq!(rows, [page("one"), page("two")]);
+    };
+
+    stop_peer(stranger).await;
+    kept("could not reach another computer").await;
+    let stranger = stranger.to_str().unwrap();
+    succeed(&["--data", stranger, "peer", "start"], b"").await;
+    wait_complete(&peer_dir(Path::new(stranger))).await;
+    succeed(&["--data", stranger, "peer", "delete", "--yes"], b"").await;
+    kept("There is no other computer in this network").await;
+
+    let (moved, said) = move_away(&["--discard"]).await;
+    assert!(moved, "{said}");
+    wait_moved(mine).await;
+    let rows = wait_rows(&peer_dir(home), URLS, 1).await;
+    assert_eq!(rows, [page("one")]);
+    for data in [home, mine] {
+        stop_peer(data).await;
+    }
+}

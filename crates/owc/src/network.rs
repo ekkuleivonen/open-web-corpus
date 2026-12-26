@@ -9,6 +9,8 @@ use owc_keys::{FleetSecret, replace_private, save_private};
 use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
+use crate::replication::uptime;
+
 const FILE: &str = "network.json";
 pub const DELETING: &str = "deleting";
 
@@ -126,6 +128,7 @@ impl Membership {
         if let Some(label) = &name {
             check_network_name(label)?;
         }
+        uptime::begin(dir).map_err(|e| e.to_string())?;
         self.network.name = name;
         self.solo = false;
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
@@ -216,6 +219,9 @@ impl Network {
             ));
         }
         let peer = owc_keys::create(dir, &fleet)?.public();
+        if !solo {
+            uptime::begin(dir).map_err(io::Error::other)?;
+        }
         let saved = Membership {
             peer,
             fleet_id: fleet.key.public(),

@@ -87,7 +87,9 @@ impl Replication {
         let own = self.endpoint.id();
         let announcements = self.keep.announcements.clone();
         owc_store::RowsPolicy {
-            index_site: Box::new(move |site| peer.keep.indexers(site).contains(&own)),
+            index_site: Box::new(move |site| {
+                peer.keep.indexers(site).contains(&own) || peer.keeps_tables(site)
+            }),
             published: Box::new(move |site| announcements.cleanup.push(site)),
             ..Default::default()
         }
@@ -136,10 +138,12 @@ impl Keep {
         peer: &Replication,
         site: &str,
         forwarded: bool,
+        keeps_tables: bool,
     ) -> Result<BTreeSet<Hash>> {
         let own = peer.endpoint.id();
         if self.archivers(site).contains(&own)
-            || after(&self.indexers(site), own).is_none_or(|rest| !rest.is_empty() && !forwarded)
+            || after(&self.indexers(site), own)
+                .map_or(!keeps_tables, |rest| !rest.is_empty() && !forwarded)
         {
             return Ok(BTreeSet::new());
         }
@@ -177,6 +181,7 @@ impl Keep {
         let writer = peer.archive_writer()?;
         let own = peer.endpoint.id();
         let view = self.view.subscribe();
+        let keeps_tables = peer.keeps_tables(&site);
         let used = peer.used.clone();
         let mut forwarded = self
             .segments
@@ -186,14 +191,14 @@ impl Keep {
             .map(|p| p.forwarded.clone())
             .unwrap_or_default();
         let archived = self
-            .confirmed_inputs(peer, &site, !forwarded.is_empty())
+            .confirmed_inputs(peer, &site, !forwarded.is_empty(), keeps_tables)
             .await?;
         let announcements = self.announcements.clone();
         let removed = blocking(move || {
             let freed = free_space(&writer, &used, || {
                 let board = view.borrow();
                 let archives = holders(&board, &site);
-                if archives.is_empty() {
+                if archives.is_empty() || board.has_changed() {
                     return Ok(None);
                 }
                 let indexes = board.indexes(&site);
@@ -208,13 +213,12 @@ impl Keep {
                             return Ok(0);
                         }
                         if !s.transient(&site) {
-                            announcements.archive.push(&site, false, None);
+                            announcements.archive.push(&site, Change::Sealed, None);
                             return Ok(0);
                         }
                         let count = s.compacted_count(&site)?;
                         let confirmed = |file: &ArchiveChunk| {
-                            !board.has_changed()
-                                && archived.contains(&chunk(*file).hash)
+                            archived.contains(&chunk(*file).hash)
                                 && (rest.is_empty()
                                     || forwarded
                                         .get(&(count, file.hash))
@@ -237,22 +241,24 @@ impl Keep {
                         return Ok(bytes);
                     }
                     if s.transient(&site) {
-                        if s.following(&site)
-                            && let Some(file) = s.open_chunk(&site)
-                        {
-                            s.seal_followed(&site, file)?;
-                        } else {
-                            s.seal_site(&site)?;
+                        s.seal_open(&site)?;
+                        let mut freed = 0;
+                        if keeps_tables {
+                            freed =
+                                s.drop_inputs(&site, |file| archived.contains(&chunk(*file).hash))?;
                         }
-                        if s.sealed_chunks(&site)?.is_empty() {
+                        if !s.sealed_chunks(&site)?.is_empty() {
+                            s.select_storage(&site, true)?;
+                            announcements.archive.push(&site, Change::Sealed, None);
+                        } else if !keeps_tables {
                             return s.let_go(&site, &[]);
                         }
-                        s.select_storage(&site, true)?;
-                        announcements.archive.push(&site, false, None);
-                        return Ok(0);
+                        return Ok(freed);
                     }
-                    if s.has_tables(&site) {
+                    if !keeps_tables && s.has_tables(&site) {
                         s.discard_tables(&site)?;
+                    } else if keeps_tables && !archive {
+                        announcements.archive.push(&site, Change::Sealed, None);
                     }
                     Ok(0)
                 });
@@ -297,13 +303,13 @@ impl Keep {
         &self,
         peer: &Replication,
         site: &str,
-        live: bool,
+        change: Change,
         failed: Option<EndpointId>,
     ) {
         let own = peer.endpoint.id();
         let archives = self.archivers(site);
         let indexes = self.indexers(site);
-        if !live {
+        if change == Change::Sealed {
             self.announcements.cleanup.push(site);
         }
         let taking_over =
@@ -328,10 +334,10 @@ impl Keep {
                     if primary && downstream(&archives, id, own) {
                         continue;
                     }
-                    if archives.contains(&own) || live {
+                    if archives.contains(&own) || change != Change::Sealed {
                         break;
                     }
-                } else if self.queue_site(id, site, live).await {
+                } else if self.queue_site(id, site, change).await {
                     break;
                 }
                 if self
@@ -362,7 +368,9 @@ impl Keep {
         let archives = self.archivers(site);
         let indexes = self.indexers(site);
         self.announcements.cleanup.push(site);
-        self.announcements.index.push(site, live, None);
+        self.announcements
+            .index
+            .push(site, Change::existing(live), None);
         if self.feeds_index(peer, site, &archives) {
             for id in indexes {
                 if archives.contains(&id) {

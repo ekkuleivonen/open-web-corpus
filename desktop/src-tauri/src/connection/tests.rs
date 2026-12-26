@@ -30,6 +30,7 @@ fn status(peer: &str) -> Response {
         moving: None,
         damaged_files: vec![],
         connections: Default::default(),
+        uptime: None,
     })
 }
 
@@ -160,6 +161,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
                 handing_over: 1,
                 unconfirmed_segments: false,
                 different_indexers: false,
+                moving: false,
                 damaged: None,
                 expected: 1,
                 answered: 1,
@@ -177,6 +179,7 @@ async fn an_empty_answer_does_not_hide_unindexed_captures() {
                 handing_over: 0,
                 unconfirmed_segments: false,
                 different_indexers: false,
+                moving: false,
                 damaged: None,
                 expected: 1,
                 answered: 1,

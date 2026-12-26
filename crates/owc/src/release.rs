@@ -9,6 +9,10 @@ pub(crate) struct Settings {
     pub report_stay_up_seconds: NonZeroU32,
     pub max_age_seconds: NonZeroU32,
     pub segment_archive_bytes: NonZeroU64,
+    pub uptime_days: Option<[u8; 30]>,
+    pub data_centre: bool,
+    pub connection: Option<owc_control::reports::Connection>,
+    pub slow_disk: Option<bool>,
 }
 
 const RELEASE: Settings = Settings {
@@ -16,6 +20,10 @@ const RELEASE: Settings = Settings {
     report_stay_up_seconds: NonZeroU32::new(3 * 86400).unwrap(),
     max_age_seconds: owc_store::ArchivePolicy::MAX_AGE_SECONDS,
     segment_archive_bytes: NonZeroU64::new(256 << 20).unwrap(),
+    uptime_days: None,
+    data_centre: false,
+    connection: None,
+    slow_disk: None,
 };
 
 impl Default for Settings {

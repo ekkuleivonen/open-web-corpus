@@ -22,7 +22,7 @@ fn short_dir() -> tempfile::TempDir {
 
 #[tokio::test]
 async fn wire_fixtures_decode_as_specified() {
-    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1e, 0x01, 0x01];
+    let status_request_cbor: &[u8] = &[0xa2, 0x00, 0x18, 0x1f, 0x01, 0x01];
     let mut framed = (status_request_cbor.len() as u32).to_be_bytes().to_vec();
     framed.extend_from_slice(status_request_cbor);
     let mut reader = Cursor::new(framed);
@@ -141,6 +141,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             moving: None,
             damaged_files: vec![],
             connections: Default::default(),
+            uptime: None,
         })
     );
 
@@ -374,6 +375,7 @@ async fn an_empty_answer_only_succeeds_with_its_coverage() {
         handing_over: 0,
         unconfirmed_segments: false,
         different_indexers: false,
+        moving: false,
         damaged: None,
         answered: 1,
         expected: 1,
@@ -574,6 +576,7 @@ fn all_three_warnings_apply_once_to_an_otherwise_complete_answer() {
         handing_over: 1,
         unconfirmed_segments: true,
         different_indexers: false,
+        moving: false,
         damaged: Some("example.com".into()),
     };
     assert!(!status.is_complete());

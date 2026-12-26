@@ -15,7 +15,7 @@ use owc_crawl::{
     frontier::{MAX_REDIRECTS, Tally},
     work::CaptureReport,
 };
-use owc_ranking::{Job, place_of_address, segment_key, segment_of_place};
+use owc_ranking::{place_of_address, segment_key, segment_of_place};
 use owc_store::SavedCrawl;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -585,7 +585,7 @@ impl Replication {
             for (number, ids) in parts {
                 let key = segment_key(site, number);
                 let mut ready = None;
-                for id in self.keep.ask_first(Job::Index, key.as_bytes()) {
+                for id in self.keep.board().read_indexers(key.as_bytes()) {
                     if let Ok(count) = self.index_progress(id, &key, &ids).await {
                         ready = Some(count);
                         break;
