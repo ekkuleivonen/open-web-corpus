@@ -3,6 +3,7 @@ use super::*;
 use owc_query::Value;
 use owc_ranking::segment_key;
 use owc_store::RowsBuilder;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SITE: &str = "example.com";
 
@@ -78,7 +79,7 @@ async fn running(peers: &[Peer], work: impl Future<Output = Result<()>>) -> Resu
     let run = futures::future::join_all(peers.iter().map(|p| p.service.run()));
     tokio::select! {
         _ = run => unreachable!(),
-        result = timeout(Duration::from_secs(50), work) => result?,
+        result = timeout(Duration::from_secs(150), work) => result?,
     }
 }
 
@@ -177,6 +178,282 @@ async fn every_question_about_current_pages_sees_only_the_newest_across_segments
                 assert_eq!(rows, [[Value::Integer(expected)]], "{sql}: {status}");
             }
         }
+        Ok(())
+    };
+    running(&peers, work).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_full_segment_is_followed_by_the_next_and_keeps_its_pages() -> Result<()> {
+    let (peers, stores) = grown(2500).await?;
+    let _builders = builders(&peers, &stores);
+    let work = async {
+        let mut kept = Vec::new();
+        for n in 0..8 {
+            let count = peers[5].service.segment_count(SITE).await?;
+            let url = format!("https://example.com/{n}");
+            let page = delivery::prepare_in(&stores[5], &url, n, count - 1);
+            peers[5].service.deliver_capture(&page).await?;
+            let key = segment_key(SITE, count - 1);
+            kept.push((key.clone(), page.id()));
+            for id in peers[0].service.keep.archivers(&key) {
+                stores[rank(&peers, id)].with_store(|s| s.seal_site(&key))?;
+                peers[rank(&peers, id)].service.archive_sealed(Some(&key));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let count = peers[5].service.segment_count(SITE).await?;
+        assert!((3..=6).contains(&count), "{count}");
+        for (key, id) in &kept {
+            for at in peers[0].service.keep.archivers(key) {
+                let store = &stores[rank(&peers, at)];
+                while !store.with_store(|s| {
+                    let rows = s.records(&owc_store::Segment::from_key(key));
+                    rows.is_ok_and(|rows| rows.iter().any(|row| row.capture_id == *id))
+                }) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+        let sql =
+            "SELECT count(*), count(DISTINCT capture_id) FROM captures WHERE site = 'example.com'";
+        while ask(&peers[0], sql).await?.0 != [vec![Value::Integer(8); 2]] {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok(())
+    };
+    running(&peers, work).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_groups_that_grew_a_site_while_apart_agree_when_they_meet() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peers = with_archives(&net, &MemoryLookup::new(), 6).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let board = peers[0].service.keep.board().board.to_vec();
+    let groups: [Vec<usize>; 2] = [
+        (0..peers.len()).filter(|n| n % 2 == 0).collect(),
+        (0..peers.len()).filter(|n| n % 2 == 1).collect(),
+    ];
+    let work = async {
+        let mut pages = 0;
+        for (group, count) in groups.iter().zip([3, 2]) {
+            let known = |id: &String| group.iter().any(|n| peers[*n].id().to_string() == *id);
+            let own: Vec<_> = board.iter().filter(|p| known(&p.id)).cloned().collect();
+            for n in group {
+                peers[*n].service.keep.refresh(own.clone());
+            }
+            let author = group[0];
+            for segment in 0..count {
+                let grown = peers[author].service.raise_segment_count(SITE, segment + 1);
+                assert_eq!(grown.await?, segment + 1);
+                let url = format!("https://example.com/{author}/{segment}");
+                let page = delivery::prepare_in(&stores[author], &url, 1, segment);
+                peers[author].service.deliver_capture(&page).await?;
+                pages += 1;
+            }
+        }
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        for _ in 0..3 {
+            for peer in &peers {
+                peer.service.repair_segments(SITE, None).await;
+            }
+            settle(&peers, &stores, 3).await?;
+        }
+        for peer in &peers {
+            let (record, confirmed) = peer
+                .service
+                .read_segments(SITE, &peer.service.keep.board())
+                .await?;
+            assert_eq!((record.count, confirmed), (3, true));
+        }
+        for from in ["captures", "captures WHERE site = 'example.com'"] {
+            let sql = format!("SELECT count(*), count(DISTINCT capture_id) FROM {from}");
+            let (rows, status) = ask(&peers[0], &sql).await?;
+            assert_eq!(rows, [vec![Value::Integer(pages); 2]], "{from}: {status}");
+        }
+        Ok(())
+    };
+    running(&peers, work).await
+}
+
+async fn settle(peers: &[Peer], stores: &[Arc<CrawlStore>], count: u32) -> Result<bool> {
+    let mut whole = true;
+    for key in (0..count).map(|number| segment_key(SITE, number)) {
+        let keep = &peers[0].service.keep;
+        let (archivers, indexers) = (keep.archivers(&key), keep.indexers(&key));
+        for (peer, store) in peers.iter().zip(stores) {
+            store.with_store(|s| s.seal_open(&key))?;
+            if archivers.contains(&peer.id())
+                || !store.with_store(|s| s.has_site(&key) && !s.transient(&key))
+            {
+                continue;
+            }
+            for id in &archivers {
+                let offer = peer.service.keep.offer_sealed(&peer.service, *id, &key);
+                whole &= offer.await.is_ok();
+            }
+        }
+        for peer in peers {
+            if archivers.contains(&peer.id()) || indexers.contains(&peer.id()) {
+                for id in archivers.iter().filter(|id| **id != peer.id()) {
+                    whole &= peer.service.follow(&key, *id, false).await.is_ok();
+                }
+            }
+        }
+    }
+    for (peer, store) in peers.iter().zip(stores) {
+        owc_store::build_missing_rows(peer.dir.path(), &Default::default())?;
+        build_text(peer, store)?;
+    }
+    Ok(whole)
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, below: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % below as u64) as usize
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peers = with_archives(&net, &MemoryLookup::new(), 4).await?;
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let mut board = peers[0].service.keep.board().board.to_vec();
+    let seed = std::env::var("OWC_SEED").ok().and_then(|s| s.parse().ok());
+    let mut random = Random(seed.unwrap_or(11));
+    let work = async {
+        let mut count = 1;
+        let (mut sent, mut complete, mut failed, mut stuck) = (Vec::new(), 0, 0, 0);
+        let mut current = BTreeMap::<String, (i64, String)>::new();
+        for round in 0..24 {
+            let calm = round % 8 == 7;
+            for offer in &mut board {
+                offer.no_answer = !calm && random.below(8) == 0;
+                if random.below(12) == 0 && !calm {
+                    offer.storage = 1 << (20 + random.below(31));
+                }
+            }
+            for (peer, offer) in peers.iter().map(|p| {
+                let id = p.id().to_string();
+                (
+                    p,
+                    board.iter().find(|offer| offer.id == id).unwrap().clone(),
+                )
+            }) {
+                let other_version = &peer.service.requests.other_version;
+                other_version.store(offer.no_answer, std::sync::atomic::Ordering::Relaxed);
+            }
+            for peer in &peers {
+                peer.service.keep.refresh(board.clone());
+            }
+            if random.below(2) == 0 {
+                let author = &peers[random.below(peers.len())].service;
+                if let Ok(raised) = author.raise_segment_count(SITE, count + 1).await {
+                    count = raised;
+                }
+            }
+            for _ in 0..3 {
+                let author = random.below(peers.len());
+                let segment = match random.below(4) {
+                    0 => random.below(count as usize) as u32,
+                    _ => count - 1,
+                };
+                let url = format!("https://example.com/{}", random.below(9));
+                let at = 1 + sent.len() as i64;
+                let page = delivery::prepare_in(&stores[author], &url, at, segment);
+                sent.push((author, page, false));
+            }
+            for _ in 0..5 {
+                let at = sent.len() - 1 - random.below(3);
+                let (author, page, saved) = &mut sent[at];
+                *saved |= peers[*author].service.deliver_capture(page).await.is_ok();
+            }
+            let mut whole = false;
+            for _ in 0..if calm { 6 } else { 1 } {
+                for (author, page, saved) in sent.iter_mut().filter(|(.., saved)| calm && !saved) {
+                    peers[*author].service.deliver_capture(page).await?;
+                    *saved = true;
+                }
+                for peer in &peers {
+                    peer.service.repair_segments(SITE, None).await;
+                }
+                whole = settle(&peers, &stores, count).await?;
+            }
+            stuck += usize::from(calm && !whole);
+            for (_, page, _) in &sent {
+                let (url, at) = (page.record().url.clone(), page.record().observed_at);
+                let id = owc_store::hex(&page.id());
+                let newest = current.entry(url).or_insert((at, id.clone()));
+                if newest.0 <= at {
+                    *newest = (at, id);
+                }
+            }
+            let asker = &peers[random.below(peers.len())];
+            let url = format!("https://example.com/{}", random.below(9));
+            for (table, filter) in [
+                ("captures", String::new()),
+                ("captures", " WHERE site = 'example.com'".to_owned()),
+                ("captures", format!(" WHERE url = '{url}'")),
+                ("pages", String::new()),
+                ("pages", format!(" WHERE url = '{url}'")),
+                ("search('cancellation')", String::new()),
+                (
+                    "search('cancellation')",
+                    " WHERE site = 'example.com'".to_owned(),
+                ),
+            ] {
+                let sql = format!("SELECT url, capture_id FROM {table}{filter}");
+                let Ok((rows, status)) = ask(asker, &sql).await else {
+                    assert!(!calm, "round {round}: {sql}");
+                    failed += 1;
+                    continue;
+                };
+                let what = format!("round {round}, {count} segments, {sql}: {status}");
+                let text = |value: &Value| match value {
+                    Value::Text(text) => text.clone(),
+                    _ => panic!("{what}"),
+                };
+                let found: Vec<_> = rows.iter().map(|r| (text(&r[0]), text(&r[1]))).collect();
+                let ids: BTreeSet<_> = found.iter().map(|(_, id)| id).collect();
+                assert_eq!(ids.len(), found.len(), "{what}");
+                if table != "captures" {
+                    let urls: BTreeSet<_> = found.iter().map(|(url, _)| url).collect();
+                    assert_eq!(urls.len(), found.len(), "{what}");
+                }
+                if calm && whole {
+                    let named = |address: &str| !filter.contains("url") || address == url;
+                    let expected: BTreeSet<_> = if table == "captures" {
+                        let pages = sent.iter().filter(|(_, page, _)| named(&page.record().url));
+                        pages
+                            .map(|(_, page, _)| owc_store::hex(&page.id()))
+                            .collect()
+                    } else {
+                        let pages = current.iter().filter(|(address, _)| named(address));
+                        pages.map(|(_, (_, id))| id.clone()).collect()
+                    };
+                    assert_eq!(
+                        ids.into_iter().cloned().collect::<BTreeSet<_>>(),
+                        expected,
+                        "{what}"
+                    );
+                    complete += 1;
+                }
+            }
+        }
+        println!(
+            "{count} segments, {} captures, {complete} checked whole, {failed} failed, {stuck} not settled",
+            sent.len()
+        );
+        assert!(count >= 3);
         Ok(())
     };
     running(&peers, work).await

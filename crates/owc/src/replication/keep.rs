@@ -1957,19 +1957,14 @@ impl Replication {
                     if holds(s, &name, archive, file.hash)? {
                         return Ok((false, false));
                     }
-                    let mut sealed_here = false;
                     if start == 0 {
-                        if !s.following(&name) && s.open_chunk(&name).is_some() {
-                            s.seal_site(&name)?;
-                            sealed_here = true;
-                            if holds(s, &name, archive, file.hash)? {
-                                return Ok((true, false));
-                            }
+                        let sealed_here = s.open_chunk(&name).is_some();
+                        s.seal_open(&name)?;
+                        if holds(s, &name, archive, file.hash)? {
+                            return Ok((true, false));
                         }
-                        if !takeover {
-                            s.receive_sealed(&name, file, &bytes)?;
-                            return Ok((sealed_here, true));
-                        }
+                        s.receive_chunk(&name, file, &bytes, takeover)?;
+                        return Ok((sealed_here, true));
                     }
                     if !bytes.is_empty() {
                         s.follow(&name, file, start, &bytes)?;
@@ -1980,7 +1975,7 @@ impl Replication {
                     } else {
                         s.seal_followed(&name, file)?;
                     }
-                    Ok((sealed_here, true))
+                    Ok((false, true))
                 })?;
                 if kept {
                     reservation.commit(length);

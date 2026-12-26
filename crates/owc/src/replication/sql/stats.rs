@@ -73,7 +73,8 @@ impl Default for Service {
 
 pub(super) struct Report {
     statistics: Statistics,
-    pub(super) role: &'static str,
+    role: &'static str,
+    pub(super) assigned: Option<BTreeMap<EndpointId, super::Work>>,
     pub(super) pattern: &'static str,
     pub(super) outcome: &'static str,
     pub(super) started: Instant,
@@ -105,6 +106,7 @@ impl Service {
         Report {
             statistics: self.statistics.clone(),
             role,
+            assigned: None,
             pattern: "scan",
             outcome: "cancelled",
             started: Instant::now(),

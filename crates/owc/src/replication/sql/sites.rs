@@ -71,8 +71,6 @@ pub(in crate::replication) struct Counted {
     grown: BTreeSet<String>,
 }
 
-const OLDER: &str = "older versions";
-
 fn quoted(texts: impl IntoIterator<Item = impl AsRef<str>>) -> String {
     let texts = texts.into_iter();
     let texts = texts.map(|text| format!("'{}'", text.as_ref().replace('\'', "''")));
@@ -266,10 +264,11 @@ impl Replication {
             .await?;
         let mut counts = Vec::new();
         for (text, words) in searches.iter().zip(totals) {
-            let older = if grown.is_empty() || report.role == OLDER {
+            let older = if grown.is_empty() || report.assigned.is_some() {
                 BTreeSet::new()
             } else {
-                self.older_versions(text, &grown).await?
+                self.older_versions(text, &grown, assigned, &mut report.moving)
+                    .await?
             };
             counts.push((words, older));
         }
@@ -278,20 +277,26 @@ impl Replication {
         Ok((question.map_err(anyhow::Error::msg)?, leaves_out))
     }
 
-    async fn older_versions(&self, text: &str, sites: &BTreeSet<String>) -> Result<BTreeSet<u64>> {
+    async fn older_versions(
+        &self,
+        text: &str,
+        sites: &BTreeSet<String>,
+        assigned: &BTreeMap<EndpointId, Work>,
+        unsure: &mut bool,
+    ) -> Result<BTreeSet<u64>> {
         let found = format!(
             "SELECT url, capture_id FROM search({}) WHERE site IN ({})",
             quoted([text]),
             quoted(sites)
         );
-        let mut found = self.pairs(&found).await?;
+        let mut found = self.pairs(&found, assigned, unsure).await?;
         let urls: Vec<_> = found.keys().cloned().collect();
         for urls in urls.chunks(1000) {
             let current = format!(
                 "SELECT url, capture_id FROM pages WHERE url IN ({})",
                 quoted(urls)
             );
-            for (url, ids) in self.pairs(&current).await? {
+            for (url, ids) in self.pairs(&current, assigned, unsure).await? {
                 found.entry(url).or_default().retain(|id| !ids.contains(id));
             }
         }
@@ -300,12 +305,19 @@ impl Replication {
             .collect()
     }
 
-    async fn pairs(&self, sql: &str) -> Result<BTreeMap<String, BTreeSet<String>>> {
+    async fn pairs(
+        &self,
+        sql: &str,
+        assigned: &BTreeMap<EndpointId, Work>,
+        unsure: &mut bool,
+    ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let readers = self.readers().context("no local tables")?;
         let limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
-        let report = self.sql.report(OLDER, limits);
+        let mut report = self.sql.report("older versions", limits);
+        report.assigned = Some(assigned.clone());
         let asking = Box::pin(self.attempt(sql, &readers, limits, report));
         let mut run = asking.await.map_err(anyhow::Error::msg)?;
+        *unsure |= !run.status.is_complete();
         let mut pairs = BTreeMap::<_, BTreeSet<_>>::new();
         while let Some(rows) = run.next_rows().await.map_err(anyhow::Error::msg)? {
             for row in rows {
@@ -511,6 +523,10 @@ impl Replication {
         let board = self.keep.board();
         let (mut assigned, missing, expected, unconfirmed_segments) =
             match question.site_targets().await {
+                _ if let Some(assigned) = report.assigned.clone() => {
+                    let expected = assigned.len();
+                    (assigned, vec![], expected, false)
+                }
                 Some(targets) if !targets.is_empty() => {
                     ensure!(board.has_holders(), "the board names no holder");
                     let (assigned, missing, unconfirmed) =

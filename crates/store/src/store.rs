@@ -1527,6 +1527,20 @@ impl Store {
         Ok(())
     }
 
+    pub fn receive_chunk(
+        &mut self,
+        site: &str,
+        file: crate::ArchiveChunk,
+        bytes: &[u8],
+        takeover: bool,
+    ) -> io::Result<()> {
+        if takeover && self.free_archive_id(file.id)? == file.id {
+            self.follow(site, file, 0, bytes)?;
+            return self.seal_site(site);
+        }
+        self.receive_sealed(site, file, bytes)
+    }
+
     fn free_archive_id(&self, mut id: u64) -> io::Result<u64> {
         const DAY: u64 = 86_400_000_000_000;
         let day = id / DAY * DAY;
