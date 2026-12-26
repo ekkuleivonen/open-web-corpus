@@ -461,6 +461,46 @@ test("text the page hides stays hidden until asked for, and embedded text is onl
   assert.equal(highlighted(), "Acme Shown Open");
 });
 
+test("text that looks like a tag is shown, and a hostile page still gets nothing past the reader", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const read = (html) => {
+    const page = window.document.createElement("div");
+    page.append(...readPage(html, "https://acme.example/", window).nodes);
+    return page;
+  };
+  const code = "&lt;Profiler&gt; and &lt;script&gt;alert(1)&lt;/script&gt;";
+  const shown = read(`<ul><li><a href="/p">${code}<!-- --></a></li><li><code>${code}</code></li></ul>`);
+  assert.deepEqual([...shown.querySelectorAll("li")].map((item) => item.textContent), Array(2).fill("<Profiler> and <script>alert(1)</script>"));
+  assert.equal(shown.querySelector("script, profiler"), null);
+
+  const run = "<img src=x onerror=alert(1)>";
+  const hostile = [
+    `<math><mtext><table><mglyph><style><!--</style><img title="--&gt;${run}">`,
+    `<svg></p><style><a id="</style>${run}">`,
+    `<svg><desc><noscript>&lt;/noscript&gt;${run}</noscript></desc><foreignObject><iframe srcdoc="${run}"></iframe></foreignObject></svg>`,
+    `<form><math><mtext></form><form><mglyph><style></math>${run}`,
+    `<noscript><p title="</noscript>${run}"></noscript>`,
+    `<a title="</title>${run}" href="jav&#x09;ascript:alert(1)">a</a><a xlink:href="javascript:alert(1)">b</a>`,
+    `<svg><a xlink:href="javascript:alert(1)"><text>c</text></a><animate attributeName="href" to="javascript:alert(1)"></animate><set attributeName="onload" to="alert(1)"></set></svg>`,
+    `<template><script>alert(1)</script></template><x-a onclick="alert(1)" is="x-b">d</x-a><xmp><script>alert(1)</script></xmp>`,
+    `<div patchsrc="https://evil.example/p" for="x">f</div><template for="x" patchsrc="https://evil.example/q">g</template>`,
+    `<!--><script>alert(1)</script>--><!--[if IE]>${run}<![endif]--><body onload="alert(1)"><details open ontoggle="alert(1)">e</details>`,
+  ];
+  for (const html of hostile) {
+    const page = read(html);
+    assert.equal(page.querySelector("script, style, iframe, foreignObject, noscript, template, animate, set, object, embed"), null, html);
+    for (const element of page.querySelectorAll("*")) {
+      assert.ok(!(element instanceof window.HTMLImageElement), html);
+      for (const { name, value } of element.attributes) {
+        assert.ok(!/^on|^src|^srcdoc$|^is$|^patchsrc$/i.test(name), `${name} in ${html}`);
+        if (/href$/i.test(name)) assert.match(value, /^https?:/, html);
+      }
+    }
+  }
+  window.close();
+});
+
 test("the reader shows the whole page with nothing that can run, send or load", () => {
   const { readPage } = loader({})("@/features/browse/html-reader");
   const { window } = new JSDOM("");

@@ -574,6 +574,7 @@ export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window 
     ADD_FORBID_CONTENTS,
     FORBID_ATTR,
     ALLOW_DATA_ATTR: false,
+    SAFE_FOR_XML: false,
     WHOLE_DOCUMENT: true,
     RETURN_DOM: true,
   }) as HTMLElement | null;
