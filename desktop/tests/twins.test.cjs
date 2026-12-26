@@ -6,6 +6,7 @@ const peer = require("./peer.cjs");
 
 const modules = {};
 const load = loader(modules);
+modules["./html-reader"] = load("@/features/browse/html-reader");
 modules["./selection"] = load("@/features/browse/selection");
 const { readHighlight, jsonSelection, csvSelection } = modules["./selection"];
 const { countSql, findTwins, rowsSql } = load("@/features/browse/twins");
@@ -142,5 +143,24 @@ test("the SQL runs on a peer for HTML, single pages, JSON and CSV", { skip: !pro
       owc("sql", peer.empty(query));
     }
     owc("view", "save", "found", sql, "--replace");
+  }
+});
+
+test("a selector made in the reader finds the same text in the page as it was saved", (t) => {
+  const person = (name) =>
+    `<li><a class="who"><img alt="Photo of ${name}"><span>${name}</span></a><form><button>Follow ${name}</button></form></li>`;
+  const saved = `<people-list><ul>${["Ann", "Bo", "Cy"].map(person).join("")}</ul></people-list>`;
+  const { window } = new JSDOM(`<div data-highlight="text"></div>`);
+  t.after(() => window.close());
+  const { document } = window;
+  const root = document.querySelector("[data-highlight]");
+  root.append(...modules["./html-reader"].readPage(saved, "https://people.example/", window).nodes);
+  const original = new JSDOM(saved).window.document;
+  for (const [words, expected] of [["Bo", ["Ann", "Bo", "Cy"]], ["Follow Bo", ["Follow Ann", "Follow Bo", "Follow Cy"]]]) {
+    const leaf = [...root.querySelectorAll("span, button")].find((element) => element.textContent === words);
+    document.getSelection().selectAllChildren(leaf);
+    const read = readHighlight(document.body, document.getSelection());
+    const field = [...findTwins(read.leaves, read.root, read.selections).sql("s").matchAll(/css\(d\.node_index, '([^']*)'\)/g)][1][1];
+    assert.deepEqual([...original.querySelectorAll(field)].map((element) => element.textContent), expected, field);
   }
 });

@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ChevronRight, Download, ExternalLink } from "lucide-react";
-import { type MouseEvent, useMemo, useState } from "react";
+import { AlertTriangle, ChevronRight, Download, ExternalLink, EyeOff } from "lucide-react";
+import { type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { control, type Scope } from "@/lib/control";
@@ -8,7 +8,7 @@ import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { formatHttpStatus, formatSqlCoverage } from "./history";
-import { prepareReadableHtml } from "./html-reader";
+import { HIDDEN, type ReadPage, openingPlace, readPage } from "./html-reader";
 import { csvSelection, jsonSelection, selectionKey } from "./selection";
 import {
   type TimelineCapture,
@@ -18,6 +18,7 @@ import {
 
 const JSON_PAGE_LIMIT = 100;
 const CSV_PAGE_SIZE = 200;
+const MENUS_LEFT_IN_VIEW = 48;
 const NUMERIC_CELL = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/;
 
 const FLAG_DISPLAY: Record<string, string> = {
@@ -442,7 +443,36 @@ function HtmlReaderView({
   baseUrl: string;
   onOpenUrl: (url: string, newResearch?: boolean) => void;
 }) {
-  const readableHtml = useMemo(() => prepareReadableHtml(text, baseUrl), [text, baseUrl]);
+  const page = useMemo(() => readPage(text, baseUrl), [text, baseUrl]);
+  const [revealed, setRevealed] = useState<ReadPage | null>(null);
+  const showsHidden = revealed === page;
+  const reader = useRef<HTMLDivElement>(null);
+  const held = useRef<{ element: Element; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const root = reader.current;
+    if (!root) return;
+    root.replaceChildren(...page.nodes);
+    const scroller = root.parentElement!;
+    scroller.scrollTop = 0;
+    const place = openingPlace(root);
+    const above = place ? place.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+    if (above > scroller.clientHeight / 3) scroller.scrollTop = above - MENUS_LEFT_IN_VIEW;
+  }, [page]);
+  useLayoutEffect(() => {
+    if (!held.current) return;
+    const { element, top } = held.current;
+    held.current = null;
+    reader.current!.parentElement!.scrollTop += element.getBoundingClientRect().top - top;
+  }, [showsHidden]);
+
+  function toggleHidden() {
+    const root = reader.current!;
+    const area = root.parentElement!.getBoundingClientRect();
+    let element = document.elementFromPoint?.(area.left + area.width / 2, area.top + MENUS_LEFT_IN_VIEW) ?? null;
+    while (element?.closest(HIDDEN)) element = element.closest(HIDDEN)!.parentElement;
+    if (element && root.contains(element)) held.current = { element, top: element.getBoundingClientRect().top };
+    setRevealed(showsHidden ? null : page);
+  }
 
   function handleClick(event: MouseEvent<HTMLDivElement>) {
     const target = event.target as Element | null;
@@ -455,7 +485,7 @@ function HtmlReaderView({
     }
   }
 
-  if (!readableHtml.trim() && text.trim()) {
+  if (page.nodes.every((node) => !("tagName" in node) && !node.textContent?.trim()) && text.trim()) {
     return (
       <div className="min-h-0 flex-1 overflow-auto p-6">
         <pre
@@ -469,14 +499,33 @@ function HtmlReaderView({
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
-      <div
-        className="owc-reader"
-        data-highlight="text"
-        onClick={handleClick}
-        dangerouslySetInnerHTML={{ __html: readableHtml }}
-      />
-    </div>
+    <>
+      {(page.hidden > 0 || page.embedded > 0) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground">
+          {page.hidden > 0 && (
+            <span className="flex items-center gap-1.5">
+              <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+              The page marks {count(page.hidden, "piece")} of text as hidden.
+              <Button type="button" size="xs" variant="outline" aria-pressed={showsHidden} onClick={toggleHidden}>
+                {showsHidden ? "Hide" : "Show"}
+              </Button>
+            </span>
+          )}
+          {page.embedded > 0 && <span>{count(page.embedded, "component")} with more text can only be read in Rows.</span>}
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
+        <div
+          ref={reader}
+          data-owc-revealed={showsHidden ? "" : undefined}
+          lang={page.lang || undefined}
+          dir={page.dir || "ltr"}
+          className="owc-reader"
+          data-highlight="text"
+          onClick={handleClick}
+        />
+      </div>
+    </>
   );
 }
 

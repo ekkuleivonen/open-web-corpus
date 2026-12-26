@@ -1,6 +1,5 @@
 import type { Selection } from "@/features/agent/bridge";
 import { quote, quoteIdentifier } from "@/lib/sql";
-import { isReaderFold } from "./selection";
 
 export type Column = { name: string; value: string | null };
 export type Twins = {
@@ -13,7 +12,7 @@ const MAX_COLUMNS = 12;
 const MAX_VALUE = 200;
 const MAX_LEAVES = 60;
 const MAX_TABLE_ROW = 1500;
-const NOT_A_RECORD = /^(TD|TH|TBODY|THEAD|TABLE|DT|DD|SPAN|B|I|EM|STRONG|BR|OPTION|P|H[1-6]|BLOCKQUOTE)$/;
+const NOT_A_RECORD = /^(TD|TH|TBODY|THEAD|TABLE|DT|DD|SPAN|B|I|EM|STRONG|BR|OPTION|P|H[1-6]|BLOCKQUOTE)$/i;
 const INLINE = /^(A|ABBR|B|BDI|CITE|CODE|EM|I|KBD|MARK|Q|S|SMALL|SPAN|STRONG|SUB|SUP|TIME|U)$/;
 const MONEY = /^\s*(?:[£$€¥₩₹]\s?\d|\d[\d.,\s]*\s?(?:€|£|kr|zł|円|元|USD|EUR|GBP)\s*$)/;
 const CUT = /(?:…|\.\.\.)\s*$/;
@@ -23,13 +22,12 @@ function clean(text: string | null | undefined): string {
 }
 
 function parentOf(element: Element, root: Element): Element | null {
-  let parent = element.parentElement;
-  while (parent && parent !== root && isReaderFold(parent)) parent = parent.parentElement;
+  const parent = element.parentElement;
   return parent && parent !== root ? parent : null;
 }
 
 function classesOf(element: Element): string[] {
-  return [...element.classList].filter((name) => !/\d{3}/.test(name) && !name.startsWith("owc-"));
+  return [...element.classList].filter((name) => !/\d{3}/.test(name));
 }
 
 function escaped(name: string): string {
@@ -47,9 +45,7 @@ function step(element: Element, classes = classesOf(element)): string {
 }
 
 function place(element: Element): number {
-  const unfolded = (child: Element) => (isReaderFold(child) ? child.children[1] ?? child : child);
-  const holder = isReaderFold(element.parentElement) ? element.parentElement!.parentElement : element.parentElement;
-  const alike = [...(holder?.children ?? [])].map(unfolded).filter((other) => other.tagName === element.tagName);
+  const alike = [...(element.parentElement?.children ?? [])].filter((other) => other.tagName === element.tagName);
   return alike.indexOf(element) + 1;
 }
 
@@ -111,11 +107,9 @@ function recordOf(first: Element, last: Element, root: Element): { record: Eleme
     const record: Element = node;
     const inside = tagPath(record, first, root);
     const outside = tagPath(null, record, root).split(">").slice(-4).join(">");
-    const folded = record.closest("details.owc-folded") !== null;
     const twins = [...root.querySelectorAll(record.tagName)].filter(
       (other) =>
         alike(other, record) &&
-        (other.closest("details.owc-folded") !== null) === folded &&
         tagPath(null, other, root).split(">").slice(-4).join(">") === outside &&
         (inside === "" ||
           [...other.querySelectorAll(first.tagName)].some((leaf) => tagPath(other, leaf, root) === inside)),
