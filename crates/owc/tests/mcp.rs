@@ -20,9 +20,9 @@ use owc_control::{
     write_frame,
 };
 use owc_fetcher::{Fetcher, Limits, Pace};
-use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, ReadResourceRequestParams};
 use rmcp::transport::TokioChildProcess;
+use rmcp::{ServiceError, ServiceExt};
 use serde_json::{Map, Value, json};
 use test_server::{OnlyThis, TestLookup, TestServer};
 use tokio::process::Command;
@@ -244,10 +244,6 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
         "This computer's clock could not be checked."
     );
     assert!(overview_json.get("peer").is_none(), "{overview_json}");
-    assert!(
-        overview_json.get("recent_events").is_none(),
-        "{overview_json}"
-    );
     let smoke = overview_json["crawls"]
         .as_array()
         .unwrap()
@@ -801,60 +797,6 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
 }
 
 #[tokio::test]
-async fn mcp_read_only_hides_and_blocks_crawl() {
-    let dir = temp_data_dir();
-    let client = connect_mcp(dir.path(), true).await;
-
-    let tools = client.list_all_tools().await.unwrap();
-    let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
-    assert!(names.contains(&"sql"), "{names:?}");
-    assert!(names.contains(&"status"), "{names:?}");
-    assert!(names.contains(&"visualize"), "{names:?}");
-    assert!(!names.contains(&"crawl"), "{names:?}");
-    assert!(!names.contains(&"save_view"), "{names:?}");
-    assert!(!names.contains(&"delete_view"), "{names:?}");
-
-    let outcome = client
-        .call_tool(
-            CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                "crawls": [{ "pattern": "example.com/*", "limit": 5 }],
-            }))),
-        )
-        .await;
-    match outcome {
-        Err(_) => {}
-        Ok(result) => assert_eq!(result.is_error, Some(true), "{result:?}"),
-    }
-
-    let save_outcome = client
-        .call_tool(
-            CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
-                "name": "ok_pages",
-                "sql": "SELECT site FROM pages",
-            }))),
-        )
-        .await;
-    match save_outcome {
-        Err(_) => {}
-        Ok(result) => assert_eq!(result.is_error, Some(true), "{result:?}"),
-    }
-
-    let delete_outcome = client
-        .call_tool(
-            CallToolRequestParams::new("delete_view").with_arguments(args_map(json!({
-                "name": "ok_pages",
-            }))),
-        )
-        .await;
-    match delete_outcome {
-        Err(_) => {}
-        Ok(result) => assert_eq!(result.is_error, Some(true), "{result:?}"),
-    }
-
-    let _ = client.cancel().await;
-}
-
-#[tokio::test]
 async fn mcp_isolates_crawl_and_view_flags_across_all_four_combinations() {
     let dir = temp_data_dir();
     let cases: &[(&[&str], bool, bool)] = &[
@@ -899,50 +841,35 @@ async fn mcp_isolates_crawl_and_view_flags_across_all_four_combinations() {
             );
         }
 
-        if !allow_crawl {
+        for (tool, arguments, allowed) in [
+            (
+                "crawl",
+                json!({ "crawls": [{ "pattern": "example.com/*", "limit": 5 }] }),
+                allow_crawl,
+            ),
+            (
+                "save_view",
+                json!({ "name": "ok_pages", "sql": "SELECT site FROM pages" }),
+                allow_views,
+            ),
+            ("delete_view", json!({ "name": "ok_pages" }), allow_views),
+        ] {
             let outcome = client
-                .call_tool(
-                    CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                        "crawls": [{ "pattern": "example.com/*", "limit": 5 }],
-                    }))),
-                )
+                .call_tool(CallToolRequestParams::new(tool).with_arguments(args_map(arguments)))
                 .await;
             match outcome {
-                Err(_) => {}
                 Ok(result) => {
-                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
+                    assert!(allowed, "flags={flags:?} {tool}: {result:?}");
+                    assert!(
+                        !result_text(&result).contains("disabled"),
+                        "flags={flags:?} {tool}: {result:?}"
+                    );
                 }
-            }
-        }
-
-        if !allow_views {
-            let save_outcome = client
-                .call_tool(
-                    CallToolRequestParams::new("save_view").with_arguments(args_map(json!({
-                        "name": "ok_pages",
-                        "sql": "SELECT site FROM pages",
-                    }))),
-                )
-                .await;
-            match save_outcome {
-                Err(_) => {}
-                Ok(result) => {
-                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
+                Err(ServiceError::McpError(error)) => {
+                    assert!(!allowed, "flags={flags:?} {tool}: {error:?}");
+                    assert_eq!(error.code, rmcp::model::ErrorCode::INVALID_PARAMS);
                 }
-            }
-
-            let delete_outcome = client
-                .call_tool(
-                    CallToolRequestParams::new("delete_view").with_arguments(args_map(json!({
-                        "name": "ok_pages",
-                    }))),
-                )
-                .await;
-            match delete_outcome {
-                Err(_) => {}
-                Ok(result) => {
-                    assert_eq!(result.is_error, Some(true), "flags={flags:?}: {result:?}")
-                }
+                Err(error) => panic!("flags={flags:?} {tool}: {error:?}"),
             }
         }
 

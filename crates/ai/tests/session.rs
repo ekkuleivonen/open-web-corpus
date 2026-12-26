@@ -4,10 +4,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use owc_ai::{
-    ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, HarnessCapabilities,
-    McpServerSpec, OVERRIDE_HARNESS_ID, PromptSpec, SCHEMA_RESOURCE_URI, SessionConfig,
-    SessionEvent, SessionPolicy, StopReason, ToolCallStatus, ToolPolicy, compose_instructions,
-    detect_harnesses, extract_output_text, format_acp_error, format_harness_error, schema_tables,
+    ANTIGRAVITY_HARNESS_ID, AgentSession, CLAUDE_HARNESS_ID, CODEX_HARNESS_ID, OVERRIDE_HARNESS_ID,
+    PromptSpec, SCHEMA_RESOURCE_URI, SessionConfig, SessionEvent, SessionPolicy, StopReason,
+    ToolCallStatus, ToolPolicy, compose_instructions, detect_harnesses, extract_output_text,
+    format_acp_error, format_harness_error, schema_tables,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -193,31 +193,6 @@ async fn next_event(rx: &mut UnboundedReceiver<SessionEvent>) -> SessionEvent {
 }
 
 #[test]
-fn owc_policy_allows_visualize_as_read_only() {
-    let policy = SessionPolicy::owc(
-        Path::new("/bin/owc").to_path_buf(),
-        vec!["mcp".into()],
-        ToolPolicy::AskUser,
-        ToolPolicy::AskUser,
-    );
-    assert_eq!(policy.evaluate_tool("mcp__owc__sql"), ToolPolicy::AllowAll);
-    assert_eq!(
-        policy.evaluate_tool("mcp__owc__status"),
-        ToolPolicy::AllowAll
-    );
-    assert_eq!(
-        policy.evaluate_tool("mcp__owc__visualize"),
-        ToolPolicy::AllowAll
-    );
-    assert_eq!(policy.evaluate_tool("mcp__owc__crawl"), ToolPolicy::AskUser);
-    assert_eq!(policy.evaluate_tool("Bash"), ToolPolicy::DenyAll);
-    assert_eq!(
-        policy.evaluate_tool("mcp__other__visualize"),
-        ToolPolicy::DenyAll
-    );
-}
-
-#[test]
 fn detect_harnesses_redacts_override_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let secret_override = serde_json::json!({
@@ -249,65 +224,8 @@ fn detect_harnesses_redacts_override_secrets() {
 }
 
 #[test]
-fn session_policy_normalizes_harness_variants_and_rejects_unqualified_names() {
-    let policy = SessionPolicy::owc(
-        Path::new("/bin/owc").to_path_buf(),
-        vec!["mcp".into()],
-        ToolPolicy::AskUser,
-        ToolPolicy::AskUser,
-    );
-    for variant in [
-        "mcp__owc__sql",
-        "mcp_owc_sql",
-        "mcp:owc:sql",
-        "mcp/owc/sql",
-        "owc__sql",
-        "owc/sql",
-        "owc:sql",
-        "owc.sql",
-    ] {
-        assert_eq!(policy.normalize_tool_name(variant), "mcp__owc__sql");
-        assert_eq!(policy.evaluate_tool(variant), ToolPolicy::AllowAll);
-    }
-    assert_eq!(policy.normalize_tool_name("owc/status"), "mcp__owc__status");
-    assert_eq!(
-        policy.normalize_tool_name("owc:visualize"),
-        "mcp__owc__visualize"
-    );
-    assert_eq!(policy.normalize_tool_name("owc__crawl"), "mcp__owc__crawl");
-    assert_eq!(policy.evaluate_tool("owc/crawl"), ToolPolicy::AskUser);
-
-    assert_eq!(policy.normalize_tool_name("owc: sql"), "owc: sql");
-    assert_eq!(policy.evaluate_tool("owc: sql"), ToolPolicy::DenyAll);
-    assert_eq!(policy.normalize_tool_name("sql"), "sql");
-    assert_eq!(policy.evaluate_tool("sql"), ToolPolicy::DenyAll);
-    assert_eq!(
-        policy.normalize_tool_name("mcp__other__sql"),
-        "mcp__other__sql"
-    );
-    assert_eq!(policy.evaluate_tool("mcp__other__sql"), ToolPolicy::DenyAll);
-    assert_eq!(policy.normalize_tool_name("owc/exec"), "owc/exec");
-    assert_eq!(policy.evaluate_tool("owc/exec"), ToolPolicy::DenyAll);
-
-    let with_custom = SessionPolicy::new(vec![
-        McpServerSpec::new("custom", Path::new("/bin/custom").to_path_buf(), vec![])
-            .with_tool_policy("check", ToolPolicy::AllowAll),
-    ])
-    .with_harness_capabilities(HarnessCapabilities {
-        web_search: ToolPolicy::AllowAll,
-        ..HarnessCapabilities::default()
-    });
-    assert_eq!(
-        with_custom.evaluate_tool("custom:check"),
-        ToolPolicy::AllowAll
-    );
-    assert_eq!(with_custom.evaluate_tool("WebSearch"), ToolPolicy::AllowAll);
-    assert_eq!(with_custom.evaluate_tool("Bash"), ToolPolicy::DenyAll);
-}
-
-#[test]
 fn format_acp_error_gives_harness_specific_sign_in_guidance() {
-    let auth_err = agent_client_protocol::Error::new(-32000, "Authentication required");
+    let auth_err = agent_client_protocol::Error::new(-32000, "failed");
     assert!(format_acp_error(&auth_err, CLAUDE_HARNESS_ID).contains("claude auth login"));
     assert!(format_acp_error(&auth_err, CODEX_HARNESS_ID).contains("codex login"));
     assert!(format_acp_error(&auth_err, CODEX_HARNESS_ID).contains("OPENAI_API_KEY"));

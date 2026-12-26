@@ -3403,7 +3403,6 @@ dependencies = [
 name = "owc-desktop"
 version = "0.1.30"
 dependencies = [
- "blake3",
  "owc-ai",
  "owc-control",
  "owc-crawl",

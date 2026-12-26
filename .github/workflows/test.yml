@@ -3,9 +3,9 @@ name: test
 on:
   push:
     branches: [main]
-    paths-ignore: ["docs/**", "**.md", "desktop/**", "site/**"]
+    paths: ["**", "!**.md", "!docs/**", "!desktop/**", "!site/**", "docs/schema.md"]
   pull_request:
-    paths-ignore: ["docs/**", "**.md", "desktop/**", "site/**"]
+    paths: ["**", "!**.md", "!docs/**", "!desktop/**", "!site/**", "docs/schema.md"]
 
 concurrency:
   group: test-${{ github.ref }}

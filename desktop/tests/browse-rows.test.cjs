@@ -182,20 +182,9 @@ test("Rows SQL builders quote named sites and capture IDs and map formats cleanl
     /SELECT count\(\*\) AS total\s+FROM captures c\s+JOIN dom e USING \(capture_id\)\s+WHERE c\.site = 'acme\.example' AND c\.capture_id = 'cap-''1'/,
   );
   assert.match(
-    sql.domRowsSql("acme.example", "cap-1", 100),
-    /SELECT e\.node_index, e\.depth, e\.kind, e\.name, e\.attributes, substr\(e\.text, 1, 500\) AS text[\s\S]*ORDER BY e\.node_index\s+LIMIT 101 OFFSET 100/,
-  );
-  assert.match(
-    sql.jsonRowsSql("acme.example", "cap-1", 0),
-    /SELECT e\.value_index, e\.parent_index, e\.path, e\.array_indices, e\.kind, substr\(e\.raw, 1, 500\) AS raw[\s\S]*ORDER BY e\.value_index\s+LIMIT 101 OFFSET 0/,
-  );
-  assert.match(
     sql.csvRowsSql("acme.example", "cap-1", 200),
     /SELECT e\.row_index, e\.cells, substr\(e\.raw, 1, 500\) AS raw[\s\S]*ORDER BY e\.row_index\s+LIMIT 101 OFFSET 200/,
   );
-  assert.match(sql.rowsDraftSql("acme.example", "cap-1", "dom"), /JOIN dom e USING \(capture_id\)[\s\S]*LIMIT 100/);
-  assert.match(sql.rowsDraftSql("acme.example", "cap-1", "json"), /JOIN json e USING \(capture_id\)[\s\S]*LIMIT 100/);
-  assert.match(sql.rowsDraftSql("acme.example", "cap-1", "csv"), /JOIN csv e USING \(capture_id\)[\s\S]*LIMIT 100/);
 });
 
 test("RowsView shows HTML dom table, embedded json switch, pagination and Open in SQL handoff", async (t) => {

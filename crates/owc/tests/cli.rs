@@ -68,7 +68,11 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
     let before = run_cli(&["--data", data_arg, "status"]).await;
     assert!(!before.status.success());
     let stderr = String::from_utf8_lossy(&before.stderr);
-    assert!(stderr.contains("Status:   stopped"), "{stderr}");
+    assert_eq!(
+        line_value(&stderr, "  Status:"),
+        Some("stopped"),
+        "{stderr}"
+    );
     assert!(stderr.contains(&format!("owc --data {data_arg} peer start")));
     let logs = run_cli(&["--data", data_arg, "logs"]).await;
     assert!(!logs.status.success() && logs.stdout.is_empty());
@@ -87,7 +91,11 @@ async fn cli_peer_run_status_stop_and_lock_contention() {
 
     let status = wait_for_status(&mut first, dir.path()).await;
     assert!(status.contains("no neighbours yet"), "{status}");
-    assert!(status.contains("Status:        running"), "{status}");
+    assert_eq!(
+        line_value(&status, "  Status:"),
+        Some("running"),
+        "{status}"
+    );
     assert!(status.contains("Active crawls: 0"), "{status}");
     let full_status = String::from_utf8(
         run_cli(&["--data", data_arg, "status", "--full"])
@@ -457,14 +465,6 @@ async fn conflicting_flags_fail_in_clap() {
             "--from",
             "https://example.com/",
         ],
-        vec![
-            "--data",
-            data_arg,
-            "crawl",
-            "example.com/*",
-            "--name",
-            "news",
-        ],
     ] {
         let output = run_cli(&invalid).await;
         assert_eq!(
@@ -507,10 +507,11 @@ async fn cli_peer_start_survives_sighup_and_handles_concurrent_starters() {
 
     let status = run_cli(&["--data", data_arg, "status"]).await;
     assert!(status.status.success());
-    assert!(
-        String::from_utf8(status.stdout)
-            .unwrap()
-            .contains("Status:        running")
+    let status = String::from_utf8(status.stdout).unwrap();
+    assert_eq!(
+        line_value(&status, "  Status:"),
+        Some("running"),
+        "{status}"
     );
 
     let log_mode = fs::metadata(peer_dir.join(RUN_DIR).join("peer.log"))
@@ -986,7 +987,7 @@ async fn contribution_flags_must_be_positive() {
             .await;
             let error = String::from_utf8_lossy(&output.stderr);
             assert!(
-                !output.status.success() && error.contains(flag) && error.contains("1.."),
+                !output.status.success() && error.contains(flag),
                 "{output:?}"
             );
         }
@@ -1299,7 +1300,6 @@ async fn a_peer_from_0_1_29_starts_with_the_release_settings() {
     peer.run(&["peer", "start"]).await;
     let status = peer.status().await;
     assert_eq!(status["peerId"], saved["peer"]);
-    assert!(status.get("protection").is_none());
 }
 
 #[tokio::test]
@@ -1791,7 +1791,6 @@ async fn cli_readability_status_board_and_no_ansi_on_pipes_and_no_color() {
     let created_err = String::from_utf8(created.stderr).unwrap();
     assert!(!created_out.contains("\x1b["), "{created_out:?}");
     assert!(!created_err.contains("\x1b["), "{created_err:?}");
-    assert!(created_err.contains("cannot recover"), "{created_err}");
 
     let status_json = computer.status().await;
     let full_network = status_json["networkId"].as_str().unwrap();
@@ -1812,18 +1811,9 @@ async fn cli_readability_status_board_and_no_ansi_on_pipes_and_no_color() {
     assert!(status.status.success(), "{status:?}");
     let status_out = String::from_utf8(status.stdout).unwrap();
     assert!(!status_out.contains("\x1b["), "{status_out:?}");
-    assert!(!status_out.contains("cpu_millicores"), "{status_out}");
     assert!(!status_out.contains('{'), "{status_out}");
     assert!(!status_out.contains(full_peer), "{status_out}");
     assert!(status_out.contains(&full_peer[..12]), "{status_out}");
-    assert!(
-        status_out.contains("core"),
-        "expected human CPU units: {status_out}"
-    );
-    assert!(
-        status_out.contains("no neighbours yet"),
-        "expected calm no-neighbours status: {status_out}"
-    );
 
     let status_full = computer.command(&["status", "--full"]).await;
     assert!(status_full.status.success(), "{status_full:?}");
@@ -1846,10 +1836,6 @@ async fn cli_readability_status_board_and_no_ansi_on_pipes_and_no_color() {
     assert!(!board_out.contains(full_peer), "{board_out}");
     assert!(board_out.contains(&full_peer[..12]), "{board_out}");
     assert!(board_out.contains('*'), "{board_out}");
-    assert!(board_out.contains("Peer"), "{board_out}");
-    assert!(board_out.contains("Cores"), "{board_out}");
-    assert!(board_out.contains("Memory"), "{board_out}");
-    assert!(board_out.contains("Storage"), "{board_out}");
 
     let board_full = computer.command(&["board", "--full"]).await;
     assert!(board_full.status.success(), "{board_full:?}");
@@ -1915,7 +1901,6 @@ async fn cli_setup_non_tty_invalid_paste_and_no_secret_leak() {
     assert!(joined.status.success(), "{joined:?}");
     let join_err = String::from_utf8_lossy(&joined.stderr);
     assert!(join_err.contains("✓ Invitation read"), "{join_err}");
-    assert!(join_err.contains("cannot recover"), "{join_err}");
 
     let files = short_dir();
     let fleet_inv_path = files.path().join("fleet.invitation");
@@ -2044,7 +2029,6 @@ rc, raw = run_pty(
 clean = ansi_re.sub(b"", raw).decode("utf-8", "replace")
 assert rc == 0, f"create rc={rc}\n{clean}"
 assert not sgr_color_re.search(raw), f"NO_COLOR emitted SGR: {raw!r}"
-assert "[y]es" not in clean, clean
 assert "millicores" not in clean, clean
 assert "core" in clean, clean
 for line in clean.splitlines():

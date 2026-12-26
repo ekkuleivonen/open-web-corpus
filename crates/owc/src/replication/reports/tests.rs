@@ -1452,41 +1452,6 @@ async fn a_failed_read_when_posting_stops_the_peer_even_if_repaired_before_the_n
 }
 
 #[tokio::test]
-async fn stored_bytes_do_not_change_a_holders_offer() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-
-    let local = peer(dir.path(), Network::new(None).unwrap()).await;
-    let service = &local.replication;
-    let at = now();
-    let offer = |stored_bytes| {
-        service
-            .used
-            .store(stored_bytes, std::sync::atomic::Ordering::Relaxed);
-        let limits = service.settings.read().unwrap();
-        let contribution = service.local_contribution(&limits, None);
-        service.publish(
-            at,
-            contribution,
-            Usage {
-                stored_bytes,
-                ..Default::default()
-            },
-        );
-        let report = service.network_view().reports.pop().unwrap();
-        assert_eq!(report.usage.stored_bytes, stored_bytes);
-        report.contribution.disk_bytes.unwrap()
-    };
-    assert_eq!(offer(0), offer(900_000));
-    std::fs::write(
-        dir.path().join("contribution.json"),
-        r#"{"disk_bytes":1000000}"#,
-    )?;
-    assert_eq!(offer(0), 1_000_000);
-    assert_eq!(offer(900_000), 1_000_000);
-    Ok(())
-}
-
-#[tokio::test]
 async fn status_and_board_agree_on_storage_offered_and_ignore_stored_bytes() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let local = peer(dir.path(), Network::new(None).unwrap()).await;

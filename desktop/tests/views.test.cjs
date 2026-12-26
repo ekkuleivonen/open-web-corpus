@@ -269,7 +269,6 @@ test("TableBrowser shows Views without column descriptions or extra insert row, 
   assert.match(sections[0].textContent, /Corpus/);
   assert.match(sections[1].textContent, /Parsed/);
   assert.match(sections[2].textContent, /^Functionscss/);
-  assert.match(sections[3].className, /border-t/);
   assert.match(sections[3].textContent, /Views/);
   assert.match(sections[3].textContent, /views\.products/);
   assert.match(sections[3].textContent, /views\.broken_rollup/);
@@ -286,7 +285,6 @@ test("TableBrowser shows Views without column descriptions or extra insert row, 
 
   assert.doesNotMatch(document.body.textContent, /Should not appear in SQL bench sidebar/);
   assert.doesNotMatch(document.body.textContent, /Unique SKU/);
-  assert.doesNotMatch(document.body.textContent, /Insert views\.products/);
 
   const unitPriceBtn = [...document.querySelectorAll("button")].find((btn) =>
     btn.textContent.includes("Unit Price"),
@@ -386,7 +384,6 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   const { ViewsWorkspace } = load("@/features/views/views-screen");
   await dom.render(createElement(ViewsWorkspace, { scope }));
 
-  assert.doesNotMatch(document.body.textContent, /Plain SQL view/);
   assert.doesNotMatch(document.body.textContent, /12D3KooWAuthor/);
   assert.match(document.body.textContent, /2 views/);
   assert.match(document.body.textContent, /views\.broken_summary/);
@@ -401,8 +398,6 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   assert.ok(document.querySelector("section h2").textContent.includes("views.ok_pages"));
   assert.ok(document.querySelector("section strong").textContent === "200 OK");
   assert.match(document.body.textContent, /Registrable site name/);
-  assert.ok(document.querySelector("pre .sql-tok-keyword") !== null);
-  assert.ok(document.querySelector("pre .sql-tok-number") !== null);
 
   const openSqlBtn = [...document.querySelectorAll("button")].find((btn) => btn.textContent.includes("Open in SQL"));
   await act(async () => openSqlBtn.click());

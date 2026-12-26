@@ -142,12 +142,7 @@ fn fast_pace() -> Pace {
 
 #[tokio::test]
 async fn spa_with_js_fetch_and_shadow_dom_archives_rendered_browser_html() {
-    let server = LocalServer::start(Arc::new(|path, _| match path {
-        "/spa" => Reply::Response {
-            status: "200 OK",
-            content_type: "text/html; charset=utf-8",
-            headers: Vec::new(),
-            body: r#"<!doctype html>
+    const SPA: &str = r#"<!doctype html>
 <html>
 <head><title>OWC SPA</title></head>
 <body>
@@ -168,8 +163,13 @@ async fn spa_with_js_fetch_and_shadow_dom_archives_rendered_browser_html() {
       });
   </script>
 </body>
-</html>"#
-                .to_owned(),
+</html>"#;
+    let server = LocalServer::start(Arc::new(|path, _| match path {
+        "/spa" => Reply::Response {
+            status: "200 OK",
+            content_type: "text/html; charset=utf-8",
+            headers: Vec::new(),
+            body: SPA.to_owned(),
         },
         "/api/catalog.json" => Reply::Response {
             status: "200 OK",
@@ -219,11 +219,10 @@ async fn spa_with_js_fetch_and_shadow_dom_archives_rendered_browser_html() {
         Some(RenderObservation {
             rendered: true,
             http_sufficient: false,
-            http_bytes: obs.unwrap().http_bytes,
+            http_bytes: SPA.len() as u64,
             exact_only: false,
         })
     );
-    assert!(obs.unwrap().http_bytes > 0);
 }
 
 #[tokio::test]
@@ -527,19 +526,19 @@ async fn js_redirect_during_render_records_redirect_capture_without_archiving_ot
 
 #[tokio::test]
 async fn spa_history_push_state_keeps_rendered_dom_without_false_redirect() {
+    const APP: &str = concat!(
+        "<!doctype html><html><body><div id=\"app\"></div><script>",
+        "history.pushState({}, '', '/app/home?lang=en');",
+        "document.getElementById('app').innerHTML = ",
+        "'<h1>Single Page App</h1><p>Rendered content stays attached to the requested document even after pushState rewrites location.</p>';",
+        "</script></body></html>"
+    );
     let server = LocalServer::start(Arc::new(|path, _| match path {
         "/app" => Reply::Response {
             status: "200 OK",
             content_type: "text/html; charset=utf-8",
             headers: Vec::new(),
-            body: concat!(
-                "<!doctype html><html><body><div id=\"app\"></div><script>",
-                "history.pushState({}, '', '/app/home?lang=en');",
-                "document.getElementById('app').innerHTML = ",
-                "'<h1>Single Page App</h1><p>Rendered content stays attached to the requested document even after pushState rewrites location.</p>';",
-                "</script></body></html>"
-            )
-            .to_owned(),
+            body: APP.to_owned(),
         },
         _ => Reply::Response {
             status: "404 Not Found",
@@ -573,7 +572,7 @@ async fn spa_history_push_state_keeps_rendered_dom_without_false_redirect() {
         Some(RenderObservation {
             rendered: true,
             http_sufficient: false,
-            http_bytes: obs.unwrap().http_bytes,
+            http_bytes: APP.len() as u64,
             exact_only: false,
         })
     );

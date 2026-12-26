@@ -35,6 +35,7 @@ Use plain British English. Keep instructions for people using the software separ
 
 - No comments or docstrings in code, tests, build files or configuration. The exception is text the program itself uses, such as command help.
 - Before adding a test, name a mistake no other test catches. Test our behaviour, not the library. For important limits and safety checks, deliberately break the protection, see the test fail and restore it. Remove redundant tests where you work.
+- Every CLI feature goes through the control socket, so the CLI and the desktop see the same thing. Add the control request first. The exceptions are commands that must work when no peer is running, such as `network create`, `join`, `peer start` and `browser install`.
 - Check permissions and resource limits before sharing work. Keep private control private. Don’t weaken public-address checks, site limits or evidence integrity. Make interrupted or incomplete work visible.
 
 ### Choose checks
@@ -45,13 +46,15 @@ Install Rust through `rustup` using `rust-toolchain.toml`, plus `cargo-nextest`,
 
 For short runs, set `OWC_TEST_SETTINGS` on each test peer before it starts. It takes a JSON object such as `{"max_age_seconds":8,"report_stay_up_seconds":24,"site_requests_per_second":1,"segment_archive_bytes":16384}`. Omitted values keep the release settings. The site request limit can only go down. The values do not travel in invitations or change network membership.
 
-To run one crate’s tests between `make test` runs, filter the workspace with nextest. For example:
+To run some of the tests, give `make test-one` a [nextest filter](https://nexte.st/docs/filtersets/). It uses the same settings as `make test`:
 
 ```sh
-OWC_DIRECT_ONLY=1 cargo nextest run --workspace -E 'package(=owc-query)'
+make test-one T='test(part_of_a_name)'
+make test-one T='package(=owc-query)'
+make desktop-test T=browse-sql
 ```
 
-This keeps the same dependency features as `make test`. Selecting just `-p owc-query` can make Cargo build DataFusion a second time. The filter limits which tests run, but Cargo may still build other test binaries.
+Avoid `cargo test -p`. It misses these settings, and selecting one package can make Cargo build DataFusion a second time. The last command runs one file in `desktop/tests`. Without `OWC_TEST_PEER`, which `make` sets, those tests skip everything that needs a peer.
 
 | Change | Checks |
 |---|---|
@@ -64,7 +67,7 @@ This keeps the same dependency features as `make test`. Selecting just `-p owc-q
 | Time, recovery or scale | Supply times and events where possible. Wait for an observable result under a deadline, not a fixed sleep. `make slow-test` for slow cases. |
 | Shipped program behind a home router | `make world-test` in the [test world](testworld/README.md). `make test` does not run Docker. |
 | Desktop | `make desktop-dev` to run, `make desktop-lint` to check, `make desktop-build` for an installer. For intentional Browse SQL changes, run `OWC_WRITE_ANSWERS=1 node --test desktop/tests/browse-sql.test.cjs`, review the [split-holder queries](crates/owc/src/replication/tests/sealed/distributed/browse.sql) and run `make test`. |
-| Website or installer | `python3 -m unittest scripts.tests.test_install` |
+| Website or installer | `python3 scripts/check_site.py` and `python3 -m unittest scripts.tests.test_install` |
 
 The [homepage](site/public/index.html) runs directly from `site/public`. Edit the example in `site/public/preview/preview.js` and `preview.css`. `make desktop-lint` checks the example’s tiles against the desktop’s and runs its SQL on a temporary peer.
 

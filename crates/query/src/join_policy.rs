@@ -190,10 +190,10 @@ mod tests {
     #[tokio::test]
     async fn null_aware_not_in_keeps_sql_semantics_under_tight_memory() {
         let limits = QueryLimits {
-            memory: 1 << 20,
+            memory: 4 << 20,
             ..QueryLimits::of_this_machine().unwrap()
         };
-        let sql = "SELECT x FROM (VALUES (1), (2), (NULL)) AS a(x) WHERE x NOT IN (SELECT y FROM (VALUES (1), (NULL)) AS b(y))";
+        let sql = "SELECT x FROM generate_series(1, 100000) AS a(x) WHERE x NOT IN (SELECT y FROM (VALUES (1), (NULL)) AS b(y))";
         let mut answer = ask_snapshot(
             vec![],
             sql,

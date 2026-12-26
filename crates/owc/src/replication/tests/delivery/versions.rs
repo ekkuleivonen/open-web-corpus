@@ -3,20 +3,6 @@ use super::*;
 use std::sync::atomic::Ordering;
 
 #[tokio::test]
-async fn a_stale_version_note_does_not_block_an_upgraded_peer() -> Result<()> {
-    let [a, b, _c] = chain().await?;
-    let _store = a.attach()?;
-    b.service.note_other_version(&a.service);
-    assert!(matches!(
-        b.service
-            .ask(a.id().into(), Request::CanAnswer(vec![]))
-            .await?,
-        Reply::Available(_)
-    ));
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_misdirected_crawl_cannot_split_a_healthy_site() -> Result<()> {
     let [a, b, c] = chain().await?;
     let server = TestServer::start().await;

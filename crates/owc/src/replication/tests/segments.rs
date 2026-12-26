@@ -259,35 +259,6 @@ async fn surviving_witnesses_restore_the_count_after_total_offline_turnover() ->
 }
 
 #[tokio::test]
-async fn a_displaced_singleton_waits_for_every_new_holder_before_deleting() -> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let [d, e, f, a] = ranked(&net, &lookup).await;
-    for peer in [&a, &d, &e, &f] {
-        peer.service.keep.refresh(offers(&[a.id()]));
-    }
-    let before = used(&a);
-    assert!(a.service.raise_segment_count(SITE, 8).await.is_err());
-    let bytes = file(&a).metadata()?.len();
-    let board = [d.id(), e.id(), f.id()];
-    for peer in [&a, &d, &e, &f] {
-        peer.service.keep.refresh(offers(&board));
-    }
-    f.router.shutdown().await?;
-    a.service.repair_segments(SITE, None).await;
-    assert_eq!(local(&d).await?, 8);
-    assert_eq!(local(&e).await?, 8);
-    assert!(file(&a).exists());
-    assert_eq!(used(&a), before + bytes);
-    let f = with_board(f, &board, &net, &lookup).await?;
-    a.service.repair_segments(SITE, Some(f.id())).await;
-    assert_eq!(local(&f).await?, 8);
-    assert!(!file(&a).exists());
-    assert_eq!(used(&a), before);
-    Ok(())
-}
-
-#[tokio::test]
 async fn a_handover_cannot_replace_an_unrelated_count_or_reuse_a_signature() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -447,6 +418,8 @@ async fn a_displaced_archiver_keeps_the_only_signed_count_until_every_rank_has_i
     let before = used(&a);
     let bytes = file(&a).metadata()?.len();
     a.service.repair_segments(SITE, None).await;
+    assert_eq!(local(&d).await?, 8);
+    assert_eq!(local(&e).await?, 8);
     assert!(file(&a).exists());
     assert_eq!(used(&a), before);
     let f = with_board(f, &board, &net, &lookup).await?;

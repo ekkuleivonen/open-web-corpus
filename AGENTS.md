@@ -1,8 +1,19 @@
 # Working on Open Web Corpus
 
-Read [Contributing](CONTRIBUTING.md), the [principles](docs/principles.md) and the [list of things people want to do](docs/overview.md). Work on one user outcome at a time. The same process applies to working features and new ones, on one computer or many.
+Read the [principles](docs/principles.md) first. Work on one user outcome at a time. The same process applies to working features and new ones, on one computer or many. Read these when you need them:
 
-Always use the terms and meanings in the [glossary](docs/glossary.md) everywhere, including code identifiers, tests, SQL, user interfaces, documentation, issues and discussions. If you need to decide what to call a concept, add the term and its definition to the glossary before using it anywhere else.
+- Before changing code: the [engineering rules and checks](CONTRIBUTING.md#code).
+- Before proposing or changing behaviour: [how we decide what to build](CONTRIBUTING.md#how-we-decide-what-to-build) and the [list of things people want to do](docs/overview.md).
+- Before naming anything: the [glossary](docs/glossary.md). Use its terms and meanings everywhere, including code identifiers, tests, SQL, user interfaces, documentation, issues and discussions. If a concept has no term, add one with its definition before using it anywhere else.
+
+## Check your work
+
+- Rust: `make test`, then `make lint`. Desktop: `make desktop-lint`.
+- Some Rust tests: `make test-one T='test(part_of_a_name)'`. One desktop test file: `make desktop-test T=browse-sql`.
+- Use these instead of `cargo test`, `npm test` or `unittest discover`, which miss settings, skip tests or contact public servers.
+- `make world-test TEST=part_of_a_name` builds OWC and starts Docker.
+- The first build in a new worktree takes several minutes and about 12 GB.
+- For anything else, see [which checks each change needs](CONTRIBUTING.md#choose-checks).
 
 ## Before there is an issue
 
@@ -36,5 +47,5 @@ After a merge, update `main` and remove the merged local branch and any worktree
 For anything built on the [ranking design](docs/design/ranking.md):
 
 - Follow the three [principles](docs/principles.md). They come before everything else, and when something is open or can fail, try them first.
-- Code that already departs from this is [listed in the design](docs/design/ranking.md#where-the-program-does-not-follow-the-ranking-yet) as a fault. Don’t copy it and don’t add to it.
+- If you find code that departs from this, don’t copy it or add to it. Tell the maintainer.
 - Most work is on the board and the ranking. Anything else is the exception, so say why before starting.

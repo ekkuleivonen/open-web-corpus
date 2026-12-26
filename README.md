@@ -28,7 +28,7 @@ FROM hosts
 ORDER BY pages DESC;
 ```
 
-OWC keeps text such as HTML, JSON and CSV. It follows links but does not run JavaScript, log in, pay for access or bypass bot blockers. Check the site’s rules before crawling: the current crawler does not check `robots.txt`.
+OWC keeps text such as HTML, JSON and CSV. It follows links and renders public pages that need JavaScript, but does not log in, pay for access or bypass bot blockers. Check the site’s rules before crawling: the current crawler does not check `robots.txt`.
 
 Crawl the same pages again to build a history. Use the [schema](docs/schema.md) to compare versions or inspect the text, links and flags for each capture. Queries are read-only and subject to [memory, time and answer limits](docs/schema.md#query-limits).
 

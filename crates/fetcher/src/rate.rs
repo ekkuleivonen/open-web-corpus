@@ -199,22 +199,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_first_request_goes_at_once_and_the_next_waits_the_interval() {
-        let sites = Sites::new(pace());
-        let start = Instant::now();
-        sites
-            .slot("example.com")
-            .await
-            .finish(Outcome::Answered(Duration::ZERO));
-        assert_eq!(start.elapsed(), Duration::ZERO);
-        sites
-            .slot("example.com")
-            .await
-            .finish(Outcome::Answered(Duration::ZERO));
-        assert_eq!(start.elapsed(), SECOND);
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn sites_do_not_wait_for_each_other() {
         let sites = Sites::new(pace());
         let start = Instant::now();

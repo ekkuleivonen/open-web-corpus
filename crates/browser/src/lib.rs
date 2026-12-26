@@ -1101,15 +1101,6 @@ mod tests {
         assert!(home.join(ALLOW_NO_SANDBOX).is_file());
         assert!(browsers.allows_no_sandbox());
 
-        let reloaded = Browsers {
-            home: home.clone(),
-            archives: String::new(),
-            pages: Vec::new(),
-            allow_no_sandbox: home.join(ALLOW_NO_SANDBOX).is_file(),
-        };
-        assert!(reloaded.allow_no_sandbox);
-        assert!(reloaded.allows_no_sandbox());
-
         browsers.set_allow_no_sandbox(false).unwrap();
         assert!(!home.join(ALLOW_NO_SANDBOX).exists());
         assert!(!browsers.allows_no_sandbox());
