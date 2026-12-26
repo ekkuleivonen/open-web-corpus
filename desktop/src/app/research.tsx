@@ -47,6 +47,7 @@ import {
   goForward as stepForward,
   isMissingHolderError,
 } from "@/features/browse/history";
+import { recordPhase } from "@/features/browse/record";
 import { control, type CrawlStatus, type Scope } from "@/lib/control";
 import { formatSql } from "@/lib/sql";
 import {
@@ -99,7 +100,6 @@ export type ResearchContextValue = {
     send?: boolean;
   }) => string;
   startViewAuthor: (request: { contexts: AgentContextChip[]; prompt: string }) => string;
-  endAgentSession: (researchId: string) => void;
   setBrowseDraft: (researchId: string, draft: string) => void;
   submitBrowse: (researchId: string, input: string) => void;
   openBrowseUrl: (researchId: string, url: string) => void;
@@ -130,7 +130,7 @@ export type ResearchContextValue = {
     requestId: string,
     allow: boolean,
     expectedSessionId?: string | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   updateAgentVisualSummary: (researchId: string, itemId: string, summary: VisualResolvedSummary) => void;
   toggleAgentCrawlWatch: (researchId: string, itemId: string) => void;
   focusOmnibox: () => void;
@@ -1056,6 +1056,9 @@ export function ResearchProvider({
     }
     for (const item of state.researches) {
       dispatchNextQueuedPrompt(item.id);
+      const { task, sessionStatus, queuedPrompts } = item.agent;
+      if (task !== "viewAuthor" || sessionStatus !== "ready" || queuedPrompts.length > 0) continue;
+      if (recordPhase(item.agent).kind === "saved") closeAgentSessionForResearch(item.id);
     }
   }, [state.researches]);
 
@@ -1081,12 +1084,12 @@ export function ResearchProvider({
     requestId: string,
     allow: boolean,
     expectedSessionId?: string | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const found = stateRef.current.researches.find((item) => item.id === researchId);
-    if (!found) return;
+    if (!found) return false;
     const sessionId = found.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
-    if (!sessionId) return;
-    if (expectedSessionId !== undefined && expectedSessionId !== null && expectedSessionId !== sessionId) return;
+    if (!sessionId) return false;
+    if (expectedSessionId !== undefined && expectedSessionId !== null && expectedSessionId !== sessionId) return false;
     const matching = found.agent.items.find(
       (item): item is Extract<typeof item, { kind: "crawl-approval" | "view-approval" }> =>
         (item.kind === "crawl-approval" || item.kind === "view-approval") &&
@@ -1094,7 +1097,7 @@ export function ResearchProvider({
         item.decision === "pending" &&
         (item.sessionId == null || item.sessionId === sessionId),
     );
-    if (!matching) return;
+    if (!matching) return false;
     const matchSessionId = matching.sessionId ?? null;
     dispatch({
       type: "agent-permission-state",
@@ -1107,7 +1110,7 @@ export function ResearchProvider({
       await agentBridge.respondPermission(sessionId, requestId, allow);
       const latest = stateRef.current.researches.find((item) => item.id === researchId);
       const latestSessionId = latest?.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
-      if (latestSessionId !== sessionId) return;
+      if (latestSessionId !== sessionId) return false;
       dispatch({
         type: "agent-permission-state",
         id: researchId,
@@ -1115,10 +1118,11 @@ export function ResearchProvider({
         sessionId: matchSessionId,
         decision: allow ? "approved" : "declined",
       });
+      return true;
     } catch (error: unknown) {
       const latest = stateRef.current.researches.find((item) => item.id === researchId);
       const latestSessionId = latest?.agent.sessionId ?? agentSessionsRef.current.get(researchId) ?? null;
-      if (latestSessionId !== sessionId) return;
+      if (latestSessionId !== sessionId) return false;
       dispatch({
         type: "agent-permission-state",
         id: researchId,
@@ -1127,6 +1131,7 @@ export function ResearchProvider({
         decision: "pending",
         error: error instanceof Error ? error.message : String(error),
       });
+      return false;
     }
   }
 
@@ -1328,7 +1333,6 @@ export function ResearchProvider({
     openSql,
     openAgent,
     startViewAuthor,
-    endAgentSession: closeAgentSessionForResearch,
     setBrowseDraft,
     submitBrowse,
     openBrowseUrl,

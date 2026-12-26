@@ -4,7 +4,7 @@ const loader = require("./loader.cjs");
 
 const load = loader({});
 const state = load("@/features/agent/state");
-const { placePanel, previewCountSql, previewSql, recordPhase, recordPrompt, viewChoices } = load("@/features/browse/record");
+const { placePanel, previewCountSql, previewSql, recordPhase, lostRowsSql, recordPrompt, viewChoices } = load("@/features/browse/record");
 
 test("the panel sits below the highlight, above it when there is no room, and always inside the window", () => {
   const panel = { width: 300, height: 200 };
@@ -27,6 +27,10 @@ test("the phase follows the latest request in the chat", () => {
   assert.deepEqual(recordPhase(tab), { kind: "working", queries: 1 });
   tab = run(tab, save);
   assert.equal(recordPhase(tab).proposal.name, "books");
+
+  const second = run(tab, { ...save, requestId: "p2", rawInput: { name: "other", sql: "SELECT 2" } });
+  assert.equal(recordPhase(second).proposal.name, "books");
+  assert.equal(recordPhase(state.updateAgentPermissionState(second, "p1", "declined")).proposal.name, "other");
 
   const declined = run(
     state.updateAgentPermissionState(tab, "p1", "declined"),
@@ -52,6 +56,10 @@ test("the request names the view and keeps the comment apart, and the preview ru
   assert.doesNotMatch(recordPrompt(null, " "), /What I want/);
   assert.equal(previewSql("SELECT 1 -- one ;\n;"), "SELECT * FROM (\nSELECT 1 -- one ;\n\n) AS record LIMIT 5");
   assert.match(previewCountSql("SELECT 1", ["url"]), /count\(DISTINCT url\) AS pages/);
+  assert.equal(
+    lostRowsSql("books", "SELECT 1", ["a", 'b"c']),
+    'SELECT count(*) AS lost FROM (\nSELECT "a", "b""c" FROM views.books\nEXCEPT\nSELECT "a", "b""c" FROM (\nSELECT 1\n) AS record\n) AS missing',
+  );
   assert.match(previewCountSql("SELECT 1", ["title"]), /NULL AS pages/);
 });
 

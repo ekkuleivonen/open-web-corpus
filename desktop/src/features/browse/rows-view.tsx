@@ -1,7 +1,7 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Download, Layers, SquareTerminal, X } from "lucide-react";
 import { AgentIcon } from "@/components/icons/agent-icon";
-import { useMemo, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import { useOpenQuery } from "@/app/session";
 import { useOptionalResearch } from "@/app/research";
 import { type Column, DataTable } from "@/components/data-table";
@@ -133,7 +133,7 @@ export type RowsViewProps = {
   hit: OmniboxHit;
   capture: TimelineCapture;
   refreshTick?: number;
-  onPick?: (pick: Pick) => void;
+  onPick?: (pick: Pick | null) => void;
 };
 
 export function RowsView({ scope, hit, capture, refreshTick = 0, onPick }: RowsViewProps) {
@@ -226,6 +226,10 @@ export function RowsView({ scope, hit, capture, refreshTick = 0, onPick }: RowsV
   );
 
   const selectedRow = selectedIndex === null ? null : rows.find((row) => row.index === selectedIndex) ?? null;
+
+  const pickedRow = selectedRow ? `${activeTable}:${selectedRow.index}` : null;
+  const dropPick = useEffectEvent(() => onPick?.(null));
+  useEffect(() => dropPick(), [pickedRow]);
 
   if (!capture.hasBody) {
     return (

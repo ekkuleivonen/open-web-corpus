@@ -1014,6 +1014,7 @@ test("Add to view finds a record in the background, previews rows from the peer,
   await flush();
   assert.match(ui.text(), /Saved views\.plans/);
   assert.deepEqual(ui.mockAgent.calls.closeSession, []);
+  await ui.click("Close");
   await emit({ type: "turnDone", stopReason: "end_turn" });
   await flush();
   assert.deepEqual(ui.mockAgent.calls.closeSession, [sessionId]);
@@ -1028,6 +1029,129 @@ test("Add to view finds a record in the background, previews rows from the peer,
   await act(async () => ui.getResearch().selectResearch(tabId));
   await act(async () => ui.getResearch().openAgent({ draft: "Crawl more" }));
   assert.equal(ui.getResearch().active.agent.task, "chat");
+});
+
+test("an update waits for every check, says what it loses, and a failed decline brings the preview back", async (t) => {
+  const { hit, controlImpl } = pricingPage();
+  const base = controlImpl.sql;
+  const answer = { indexingUncertain: false, coverage: "1/1 indexers answered", elapsedMs: 1 };
+  let compare;
+  const comparing = new Promise((resolve) => {
+    compare = resolve;
+  });
+  let found = 2;
+  controlImpl.listViews = async () => [
+    { name: "plans", sql: "SELECT OLD", description: "", columns: [{ name: "plan" }, { name: "price" }], uses: [], used_by: [], error: null },
+  ];
+  controlImpl.sql = async (sql, ...rest) => {
+    if (sql.includes("EXCEPT")) {
+      assert.match(sql, /SELECT "plan" FROM views\.plans/);
+      return comparing;
+    }
+    if (sql.includes("FROM views.plans")) return { ...answer, columns: ["total"], rows: [[2]] };
+    if (!sql.includes("PROPOSED")) return base(sql, ...rest);
+    if (sql.includes("count(*)")) return { ...answer, columns: ["total", "pages"], rows: [[found, null]] };
+    return { ...answer, columns: ["plan", "url"], rows: found ? [["Enterprise", hit.url]] : [] };
+  };
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+  window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 20, left: 30 });
+  await act(async () => ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url));
+  await flush();
+  const highlight = () =>
+    act(async () => {
+      document.getSelection().selectAllChildren(document.querySelector(".owc-reader h1"));
+      document.dispatchEvent(new window.Event("selectionchange"));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+  await highlight();
+  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.equal(ui.findButton("Find record"), null);
+  await highlight();
+  await ui.click("Find record");
+  const { sessionId, tabId } = ui.mockAgent.calls.startViewAuthor[0];
+  const propose = (requestId, sql) =>
+    act(async () =>
+      ui.mockAgent.emit({
+        sessionId,
+        tabId,
+        event: {
+          type: "permissionRequest",
+          requestId,
+          toolName: "mcp__owc__save_view",
+          rawInput: { name: "plans", sql, replace: true },
+        },
+      }),
+    );
+  await propose("p1", "SELECT PROPOSED 1");
+  await flush();
+  assert.ok(ui.findButton("Checking…").disabled);
+  await act(async () => compare({ ...answer, columns: ["lost"], rows: [[1]] }));
+  await flush();
+  assert.equal(ui.findButton("Update view").disabled, false);
+  assert.match(ui.text(), /Adds url\. Loses price\. 1 different row from before would change or disappear/);
+
+  ui.mockAgent.bridge.respondPermission = async () => {
+    throw new Error("Lost the harness");
+  };
+  const change = document.querySelector('textarea[aria-label="What to change"]');
+  await act(async () => ui.setInputValue(change, "keep the price"));
+  await ui.click("Send");
+  assert.match(ui.text(), /Lost the harness/);
+  assert.equal(document.querySelector('textarea[aria-label="What to change"]').value, "keep the price");
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+
+  const answered = [];
+  ui.mockAgent.bridge.respondPermission = async (_, requestId, allow) => answered.push([requestId, allow]);
+  await act(async () =>
+    [...document.querySelectorAll("button")].filter((button) => button.textContent === "Send").at(-1).click(),
+  );
+  await flush();
+  found = 0;
+  await propose("p2", "SELECT PROPOSED 2");
+  await flush();
+  assert.deepEqual(answered, [["p1", false], ["p2", false]]);
+  await act(async () => ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } }));
+  await flush();
+  assert.equal(ui.mockAgent.calls.prompt[1].prompt, "keep the price");
+  await propose("p3", "SELECT PROPOSED 3");
+  await flush();
+  assert.match(ui.text(), /It finds no rows, so there is nothing to save/);
+  assert.ok(ui.findButton("Update view").disabled);
+});
+
+test("a row picked in Rows is never sent with another capture", async (t) => {
+  const { hit, controlImpl } = pricingPage();
+  const base = controlImpl.sql;
+  controlImpl.sql = async (sql, ...rest) => {
+    const result = await base(sql, ...rest);
+    if (!result.columns.includes("content_sha256")) return result;
+    const older = [...result.rows[0]];
+    older[0] = "cap-0";
+    older[1] = "2026-12-19T10:00:00Z";
+    return { ...result, rows: [result.rows[0], older] };
+  };
+  const ui = await mountAgentWorkspace(t, { controlImpl });
+  await act(async () => ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url));
+  await flush();
+  await ui.click("Rows");
+  const pick = async () => {
+    const cell = [...document.querySelectorAll("td")].find((td) => td.textContent.includes("Enterprise £99"));
+    await act(async () => cell.dispatchEvent(new window.MouseEvent("mousedown", { bubbles: true, button: 0 })));
+    await ui.click("Add to view");
+    assert.ok(ui.findButton("Find record"));
+  };
+  await pick();
+  const captures = document.querySelectorAll('aside[aria-label="Capture timeline"] li button');
+  await act(async () => captures[1].click());
+  await flush();
+  assert.equal(ui.findButton("Find record"), null);
+  await pick();
+  await ui.click("Content");
+  await ui.click("Rows");
+  assert.equal(ui.findButton("Find record"), null);
+  await pick();
+  await ui.click("Find record");
+  assert.equal(ui.mockAgent.calls.prompt[0].contexts[0].captureId, "cap-0");
 });
 
 test("Browse PageView and Browse RowsView hand off context to Agent, and + Context attaches open tabs", async (t) => {

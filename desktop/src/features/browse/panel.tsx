@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { type Anchor, placePanel } from "./record";
 
@@ -8,6 +8,7 @@ export function Panel({
   anchor,
   width,
   closeLabel = "Close",
+  escapeAnywhere = false,
   onClose,
   children,
 }: {
@@ -15,6 +16,7 @@ export function Panel({
   anchor: Anchor | null;
   width: number;
   closeLabel?: string;
+  escapeAnywhere?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -37,6 +39,18 @@ export function Panel({
     };
   }, []);
 
+  const escape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !box.current || box.current.closest("[hidden]")) return;
+    if (!escapeAnywhere && !box.current.contains(event.target as Node)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, []);
+
   const place = placePanel(anchor, { width, height }, { width: window.innerWidth, height: window.innerHeight });
 
   return (
@@ -44,13 +58,6 @@ export function Panel({
       ref={box}
       aria-label={title}
       data-add-to-view=""
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-        }
-      }}
       onMouseDown={(event) => {
         if (!(event.target as Element).closest("textarea, select, .select-text")) event.preventDefault();
       }}

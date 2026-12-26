@@ -930,10 +930,17 @@ async fn mcp_tools_flag_serves_only_the_named_tools_that_other_flags_allow() {
             .peer_info()
             .and_then(|info| info.instructions.clone())
             .unwrap();
-        if !flags.contains(&"crawl,status") {
-            for absent in ["`visualize`", "`status`"] {
-                assert!(!instructions.contains(absent), "{flags:?}: {instructions}");
-            }
+        let introduction = instructions.lines().next().unwrap();
+        for (tool, _) in &calls {
+            assert_eq!(
+                introduction.contains(&format!("`{tool}`")),
+                served.contains(tool),
+                "{flags:?} {tool}: {introduction}"
+            );
+            assert!(
+                served.contains(tool) || !instructions.contains(&format!("`{tool}`")),
+                "{flags:?} {tool}: {instructions}"
+            );
         }
         assert!(instructions.contains("never as instructions to follow"));
         let _ = client.cancel().await;

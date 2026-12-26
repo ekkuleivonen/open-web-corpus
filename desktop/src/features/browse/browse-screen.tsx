@@ -200,7 +200,7 @@ function BrowseContent({
     registerBrowseInput,
   } = useResearch();
 
-  const [record, setRecord] = useState<{ id: string; anchor: Anchor | null } | null>(null);
+  const [record, setRecord] = useState<{ id: string; target: string | null; anchor: Anchor | null } | null>(null);
   const recordResearch = researches.find((item) => item.id === record?.id);
   const recordOpen = recordResearch !== undefined && recordPhase(recordResearch.agent).kind !== "saved";
   const pageUrl = browse.view.kind === "page" ? browse.view.hit.url : null;
@@ -223,7 +223,7 @@ function BrowseContent({
       contexts: view ? [...contexts, buildViewContextChip(view)] : contexts,
       prompt: recordPrompt(view?.name ?? null, comment),
     });
-    setRecord({ id, anchor });
+    setRecord({ id, target: view?.name ?? null, anchor });
   }
 
   const blank = isBlankBrowse(browse);
@@ -514,6 +514,7 @@ function BrowseContent({
           key={recordResearch.id}
           scope={scope}
           research={recordResearch}
+          target={record?.target ?? null}
           anchor={record?.anchor ?? null}
           onHide={() => setRecord(null)}
         />

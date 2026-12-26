@@ -11,7 +11,7 @@ import { control, type Scope, type Value } from "@/lib/control";
 import { count } from "@/lib/text";
 import { formatSqlCoverage } from "./history";
 import { CommentBox, Panel } from "./panel";
-import { type Anchor, previewCountSql, previewSql, recordPhase } from "./record";
+import { type Anchor, lostRowsSql, previewCountSql, previewSql, recordPhase } from "./record";
 
 function cellText(value: Value): string {
   if (value === null) return "—";
@@ -32,24 +32,34 @@ function useRows(scope: Scope, sql: string, enabled = true) {
 function RecordPreview({
   scope,
   proposal,
+  target,
   onSave,
 }: {
   scope: Scope;
+  target: string | null;
   proposal: AgentViewApprovalItem;
   onSave: () => void;
 }) {
   const sql = proposal.sql ?? "";
-  const existing = useViews(scope).data?.find((view) => view.name === proposal.name);
+  const views = useViews(scope);
+  const existing = views.data?.find((view) => view.name === proposal.name);
   const rows = useRows(scope, previewSql(sql), sql !== "");
   const columns = rows.data?.columns ?? [];
   const total = useRows(scope, previewCountSql(sql, columns), rows.isSuccess);
-  const before = useRows(scope, `SELECT count(*) AS total FROM views.${proposal.name}`, existing !== undefined);
-  const [found, pages] = (total.data?.rows[0] ?? []).map(Number);
-  const had = before.data ? Number(before.data.rows[0]?.[0]) : null;
   const oldColumns = existing?.columns.map((column) => column.name) ?? [];
   const lost = oldColumns.filter((name) => !columns.includes(name));
+  const kept = oldColumns.filter((name) => columns.includes(name));
   const added = columns.filter((name) => !oldColumns.includes(name));
-  const coverage = formatSqlCoverage([rows.data, total.data]);
+  const before = useRows(scope, `SELECT count(*) AS total FROM views.${proposal.name}`, existing !== undefined);
+  const changed = useRows(scope, lostRowsSql(proposal.name, sql, kept), rows.isSuccess && kept.length > 0);
+  const [found, pages] = (total.data?.rows[0] ?? []).map(Number);
+  const had = before.data ? Number(before.data.rows[0]?.[0]) : null;
+  const lostRows = Number(changed.data?.rows[0]?.[0] ?? 0);
+  const coverage = formatSqlCoverage([rows.data, total.data, before.data, changed.data]);
+  const compared = !existing || (before.isSuccess && (kept.length === 0 || changed.isSuccess));
+  const failed = [views, total, before, changed].find((query) => query.isError);
+  const checked = rows.isSuccess && total.isSuccess && views.isSuccess && compared && !failed;
+  const warned = rows.isSuccess && (lost.length > 0 || lostRows > 0);
 
   return (
     <>
@@ -100,11 +110,21 @@ function RecordPreview({
         </p>
       )}
       {coverage?.uncertain && <p className="text-warning-foreground">{coverage.text}</p>}
+      {target !== null && target !== proposal.name && (
+        <p className="text-warning-foreground">This does not add to views.{target}, which you chose.</p>
+      )}
       {existing && (
-        <p className={rows.isSuccess && lost.length > 0 ? "text-warning-foreground" : "text-muted-foreground"}>
+        <p className={warned ? "text-warning-foreground" : "text-muted-foreground"}>
           Updates views.{proposal.name} on all your computers.
-          {added.length > 0 && ` Adds ${added.join(", ")}.`}
+          {rows.isSuccess && added.length > 0 && ` Adds ${added.join(", ")}.`}
           {rows.isSuccess && lost.length > 0 && ` Loses ${lost.join(", ")}.`}
+          {lostRows > 0 && ` ${count(lostRows, "different row")} from before would change or disappear.`}
+        </p>
+      )}
+      {checked && found === 0 && <p className="text-warning-foreground">It finds no rows, so there is nothing to save.</p>}
+      {failed && (
+        <p role="alert" className="text-destructive-foreground wrap-anywhere select-text">
+          Could not finish checking this view: {failed.error?.message}
         </p>
       )}
       {proposal.error && (
@@ -116,10 +136,10 @@ function RecordPreview({
         type="button"
         size="sm"
         className="w-full"
-        disabled={!rows.isSuccess || proposal.decision !== "pending"}
+        disabled={!checked || found === 0 || proposal.decision !== "pending"}
         onClick={onSave}
       >
-        {proposal.decision === "approving" ? "Saving…" : existing ? "Update view" : "Save view"}
+        {proposal.decision === "approving" ? "Saving…" : !checked && !failed && !rows.isError ? "Checking…" : existing ? "Update view" : "Save view"}
       </Button>
     </>
   );
@@ -128,11 +148,13 @@ function RecordPreview({
 export function RecordPanel({
   scope,
   research,
+  target,
   anchor,
   onHide,
 }: {
   scope: Scope;
   research: Research;
+  target: string | null;
   anchor: Anchor | null;
   onHide: () => void;
 }) {
@@ -141,7 +163,6 @@ export function RecordPanel({
     openSql,
     selectResearch,
     closeResearch,
-    endAgentSession,
     sendAgentPrompt,
     respondAgentPermission,
   } = useResearch();
@@ -149,7 +170,7 @@ export function RecordPanel({
   const phase = recordPhase(agent);
   const [comment, setComment] = useState("");
   const [change, setChange] = useState<string | null>(null);
-  const idle = agent.sessionStatus === "ready" || agent.sessionStatus === "closed";
+  const idle = agent.sessionStatus !== "starting" && agent.sessionStatus !== "streaming";
   const saved = phase.kind === "saved";
 
   const sendChange = useEffectEvent((text: string) => {
@@ -160,16 +181,22 @@ export function RecordPanel({
     if (change !== null && idle) sendChange(change);
   }, [change, idle]);
 
-  const endSession = useEffectEvent(() => endAgentSession(id));
+  const unasked = change !== null && phase.kind === "preview" && phase.proposal.decision === "pending" ? phase.proposal : null;
+  const declineUnasked = useEffectEvent(async () => {
+    if (!unasked || (await respondAgentPermission(id, unasked.requestId, false, unasked.sessionId))) return;
+    setComment(change ?? "");
+    setChange(null);
+  });
   useEffect(() => {
-    if (saved && agent.sessionStatus === "ready") endSession();
-  }, [saved, agent.sessionStatus]);
+    if (unasked?.requestId) void declineUnasked();
+  }, [unasked?.requestId]);
 
-  function askForChange() {
+  async function askForChange() {
     const text = comment.trim();
     if (!text) return;
     if (phase.kind === "preview") {
-      void respondAgentPermission(id, phase.proposal.requestId, false, phase.proposal.sessionId);
+      const { requestId, sessionId } = phase.proposal;
+      if (!(await respondAgentPermission(id, requestId, false, sessionId))) return;
     }
     setComment("");
     setChange(text);
@@ -211,6 +238,7 @@ export function RecordPanel({
           key={phase.proposal.id}
           scope={scope}
           proposal={phase.proposal}
+          target={target}
           onSave={() => void respondAgentPermission(id, phase.proposal.requestId, true, phase.proposal.sessionId)}
         />
       ) : phase.kind === "answer" ? (
@@ -248,10 +276,10 @@ export function RecordPanel({
               placeholder={phase.kind === "preview" ? "Or say what to change" : "Reply or say what to try"}
               value={comment}
               onChange={setComment}
-              onSubmit={askForChange}
+              onSubmit={() => void askForChange()}
             />
           </div>
-          <Button type="button" size="sm" variant="outline" disabled={!comment.trim()} onClick={askForChange}>
+          <Button type="button" size="sm" variant="outline" disabled={!comment.trim()} onClick={() => void askForChange()}>
             Send
           </Button>
         </div>

@@ -38,11 +38,13 @@ export function recordPhase(agent: AgentTab): RecordPhase {
   const start = agent.items.map((item) => item.kind).lastIndexOf("user");
   const turn = agent.items.slice(start + 1);
   const newest = [...turn].reverse();
-  const proposal = newest.find((item) => item.kind === "view-approval");
-  if (proposal?.kind === "view-approval" && ["pending", "approving"].includes(proposal.decision)) return { kind: "preview", proposal };
+  const proposals = turn.filter((item) => item.kind === "view-approval");
+  const waiting = proposals.find((item) => item.decision === "pending" || item.decision === "approving");
+  if (waiting) return { kind: "preview", proposal: waiting };
+  const approved = proposals.filter((item) => item.decision === "approved").pop();
   const save = newest.find((item) => item.kind === "tool" && isSaveViewTool(item.toolName));
-  if (save?.kind === "tool" && save.status === "done" && proposal?.kind === "view-approval" && proposal.decision === "approved") {
-    return { kind: "saved", name: proposal.name };
+  if (save?.kind === "tool" && save.status === "done" && approved) {
+    return { kind: "saved", name: approved.name };
   }
   if (agent.bannerError) return { kind: "error", message: agent.bannerError.message };
   if (agent.sessionStatus === "starting" || agent.sessionStatus === "streaming") {
@@ -73,6 +75,11 @@ export function previewSql(sql: string): string {
 export function previewCountSql(sql: string, columns: readonly string[]): string {
   const pages = columns.includes("url") ? "count(DISTINCT url)" : "NULL";
   return `SELECT count(*) AS total, ${pages} AS pages FROM ${wrapped(sql)}`;
+}
+
+export function lostRowsSql(name: string, sql: string, columns: readonly string[]): string {
+  const list = columns.map((column) => `"${column.replace(/"/g, '""')}"`).join(", ");
+  return `SELECT count(*) AS lost FROM (\nSELECT ${list} FROM views.${name}\nEXCEPT\nSELECT ${list} FROM ${wrapped(sql)}\n) AS missing`;
 }
 
 export function viewChoices(views: readonly ViewInfo[], site: string): { view: ViewInfo; blocked: string | null }[] {

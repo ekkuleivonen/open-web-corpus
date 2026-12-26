@@ -37,7 +37,7 @@ export function AddToView({
   }
 
   return (
-    <Panel title="Add to view" anchor={pick.anchor} width={320} onClose={onClose}>
+    <Panel title="Add to view" anchor={pick.anchor} width={320} escapeAnywhere onClose={onClose}>
       <p className="line-clamp-2 text-muted-foreground wrap-anywhere">{label}</p>
       <CommentBox
         label="What you want from this record"

@@ -142,7 +142,7 @@ export function PageView({
     captureId: null,
   });
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [row, setRow] = useState<Pick | null>(null);
+  const [row, setRow] = useState<{ key: string; pick: Pick } | null>(null);
   const tabRefs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
 
   const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
@@ -151,6 +151,8 @@ export function PageView({
   const selectedCapture =
     (activeSelectionId ? timeline.captures.find((item) => item.id === activeSelectionId) : null) ??
     preferredCapture;
+
+  const pickKey = `${targetKey}:${selectedCapture?.id ?? ""}:${tab}`;
 
   function handleSelectCapture(captureId: string) {
     setSelection({ key: targetKey, captureId });
@@ -394,17 +396,17 @@ export function PageView({
               hit={hit}
               capture={selectedCapture}
               refreshTick={refreshTick}
-              onPick={onFindRecord ? setRow : undefined}
+              onPick={onFindRecord ? (pick) => setRow(pick && { key: pickKey, pick }) : undefined}
             />
           )}
         </div>
         {onFindRecord && selectedCapture && (
           <PickedOnPage
-            key={`${targetKey}:${selectedCapture.id}:${tab}`}
+            key={pickKey}
             scope={scope}
             site={hit.site}
             content={contentRef}
-            row={tab === "rows" ? row : null}
+            row={row?.key === pickKey ? row.pick : null}
             onRowDone={() => setRow(null)}
             onFind={(request) =>
               onFindRecord(

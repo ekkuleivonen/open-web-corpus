@@ -1,7 +1,7 @@
 import type { SelectedElement, Selection } from "@/features/agent/bridge";
 
-const MAX_SELECTIONS = 100;
-const MAX_TEXT_LENGTH = 2000;
+const MAX_SELECTIONS = 101;
+const MAX_TEXT_LENGTH = 5000;
 const CONTROL_ESCAPES: Record<string, string> = {
   "\\b": "\\u0008",
   "\\f": "\\u000c",
@@ -75,8 +75,10 @@ function selectedText(range: Range, node: Text): string {
 }
 
 function isShown(node: Text): boolean {
-  if (node.parentElement?.closest("[hidden]")) return false;
-  for (let fold = node.parentElement?.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
+  const parent = node.parentElement;
+  if (!parent || parent.closest("[hidden], dialog:not([open]), datalist")) return false;
+  if (typeof parent.checkVisibility === "function" && !parent.checkVisibility()) return false;
+  for (let fold: HTMLDetailsElement | null | undefined = parent.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
     const summary = fold.querySelector(":scope > summary");
     if (!fold.open && !summary?.contains(node)) return false;
   }

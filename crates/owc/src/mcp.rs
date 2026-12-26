@@ -708,7 +708,17 @@ impl OwcMcp {
                 self.tool_router.disable_route(name);
             }
         }
-        self.only_tools = Some(tools.to_vec());
+        self.only_tools = Some(
+            tools
+                .iter()
+                .filter(|tool| match tool.as_str() {
+                    "crawl" => self.allow_crawl,
+                    "save_view" | "delete_view" => self.allow_views,
+                    _ => true,
+                })
+                .cloned()
+                .collect(),
+        );
         self
     }
 

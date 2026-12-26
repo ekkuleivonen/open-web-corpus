@@ -99,7 +99,7 @@ test("a highlight leaves out what the reader keeps closed or hidden", (t) => {
     `<div data-highlight="text"><p>Dune</p>
       <details class="owc-folded"><summary>Aside</summary><aside>Folded</aside></details>
       <details><summary>More</summary><p>Closed</p></details>
-      <p hidden>Hidden</p><p>£9</p></div>`,
+      <p hidden>Hidden</p><dialog>Dialog</dialog><datalist><option>Option</option></datalist><p>£9</p></div>`,
   );
   assert.equal(ui.highlight("Dune", "£9")[0].selectedText, "Dune More £9");
 });

@@ -740,18 +740,28 @@ pub(crate) async fn run_codex_driver(cfg: CodexDriverConfig, ctx: DriverContext)
                                     };
 
                                     let tool_name = qualify_mcp_tool_name(&cfg.policy, server, tool);
-                                    let raw_input = meta
+                                    let running = in_progress_mcp_calls
+                                        .get(&(server.to_owned(), tool.to_owned()));
+                                    let stated = meta
                                         .and_then(|m| m.get("tool_params"))
                                         .filter(|v| !v.is_null())
-                                        .cloned()
-                                        .or_else(|| {
-                                            in_progress_mcp_calls
-                                                .get(&(server.to_owned(), tool.to_owned()))
-                                                .and_then(VecDeque::front)
-                                                .map(|(_, args)| args.clone())
-                                        });
+                                        .cloned();
+                                    let ambiguous =
+                                        stated.is_none() && running.is_some_and(|calls| calls.len() > 1);
+                                    let raw_input = stated.or_else(|| {
+                                        running
+                                            .and_then(VecDeque::front)
+                                            .map(|(_, args)| args.clone())
+                                    });
 
                                     match cfg.policy.policy_for_mcp_tool(server, tool) {
+                                        ToolPolicy::AskUser if ambiguous => {
+                                            send_rpc_result(
+                                                &stdin_tx,
+                                                req_id,
+                                                json!({ "action": "decline" }),
+                                            );
+                                        }
                                         ToolPolicy::AllowAll => {
                                             send_rpc_result(
                                                 &stdin_tx,
@@ -1313,6 +1323,13 @@ while True:
                 },
             },
         })
+        crawl_unclear = send_server_req("mcpServer/elicitation/request", {
+            "serverName": "owc",
+            "threadId": "thr-1",
+            "turnId": tid,
+            "mode": "form",
+            "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "crawl"},
+        })
         crawl_first = send_server_req("mcpServer/elicitation/request", {
             "serverName": "owc",
             "threadId": "thr-1",
@@ -1361,6 +1378,7 @@ while True:
                 "other_mcp": other_mcp["action"],
                 "missing_tool": missing_tool["action"],
                 "foreign_elic": foreign_elic["action"],
+                "crawl_unclear": crawl_unclear["action"],
                 "crawl_first": crawl_first["action"],
                 "crawl_second": crawl_second["action"],
             },
@@ -1445,6 +1463,7 @@ while True:
         assert_eq!(report["decisions"]["other_mcp"], "decline");
         assert_eq!(report["decisions"]["missing_tool"], "decline");
         assert_eq!(report["decisions"]["foreign_elic"], "decline");
+        assert_eq!(report["decisions"]["crawl_unclear"], "decline");
         assert_eq!(report["decisions"]["crawl_first"], "accept");
         assert_eq!(report["decisions"]["crawl_second"], "decline");
 
