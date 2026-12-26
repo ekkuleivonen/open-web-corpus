@@ -51,6 +51,7 @@ pub struct Request {
     pub computer: Computer,
     pub peer_id: Option<String>,
     pub again: bool,
+    pub discard: bool,
 }
 
 impl Request {
@@ -90,8 +91,15 @@ fn script(request: Option<&Request>) -> String {
     let action = match request {
         None => "check".to_string(),
         Some(r) if !r.computer.installed => "install".into(),
-        Some(r) if r.again => "join --again".into(),
-        Some(_) => "join".into(),
+        Some(r) => [
+            Some("join"),
+            r.again.then_some("--again"),
+            r.discard.then_some("--discard"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" "),
     };
     format!("exec sh -c {} setup {action}", quote(&body))
 }

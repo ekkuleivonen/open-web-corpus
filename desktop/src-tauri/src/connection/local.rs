@@ -22,7 +22,7 @@ use crate::{
 };
 
 const LOST: &str = "Setup interrupted. Check this computer’s peer before trying again.";
-const REPLACE_TIMEOUT: Duration = Duration::from_secs(180);
+const REVIEW_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +44,7 @@ pub struct Confirmation {
     fingerprint: String,
     limits: Limits,
     replace: bool,
+    discard: bool,
 }
 
 #[tauri::command]
@@ -125,6 +126,11 @@ impl Connections {
         if bytes.is_some() {
             command.args(["join", "--stdin"]);
         }
+        let limit = if confirmation.is_some() {
+            crate::computers::LIMIT
+        } else {
+            REVIEW_TIMEOUT
+        };
         if let Some(confirmation) = confirmation {
             command
                 .args(["--yes", "--reviewed"])
@@ -132,6 +138,9 @@ impl Connections {
                 .args(confirmation.limits.arguments());
             if confirmation.replace {
                 command.arg("--replace");
+            }
+            if confirmation.discard {
+                command.arg("--discard");
             }
         } else {
             command.arg("--review");
@@ -153,17 +162,18 @@ impl Connections {
                 .await
                 .map_err(|_| LOST)?;
         }
-        let output = timeout(REPLACE_TIMEOUT, child.wait_with_output())
+        let output = timeout(limit, child.wait_with_output())
             .await
             .map_err(|_| LOST)?
             .map_err(|_| LOST)?;
         self.check_setup_generation(generation).map_err(|_| LOST)?;
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr);
+            let message = message.rsplit("owc: ").next().unwrap_or_default().trim();
             return Err(if message.is_empty() {
                 LOST.into()
             } else {
-                message.trim().into()
+                message.into()
             });
         }
         Ok(String::from_utf8(output.stdout)
@@ -405,6 +415,7 @@ mod tests {
                     ..Default::default()
                 },
                 replace: !review["replaces"].is_null(),
+                discard: false,
             }
         }
 
@@ -455,6 +466,7 @@ mod tests {
                 ..reviewed.limits
             },
             replace: reviewed.replace,
+            discard: false,
         };
         assert!(
             computer
@@ -474,6 +486,7 @@ mod tests {
                 ..reviewed.limits
             },
             replace: reviewed.replace,
+            discard: false,
         };
         assert!(
             computer
@@ -659,6 +672,7 @@ mod tests {
                         ..Default::default()
                     },
                     replace: false,
+                    discard: false,
                 },
             )
             .await
@@ -698,6 +712,7 @@ mod tests {
                 ..Default::default()
             },
             replace,
+            discard: false,
         };
         assert!(
             computer

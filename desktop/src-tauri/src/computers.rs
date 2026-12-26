@@ -20,7 +20,7 @@ use crate::{
 
 const STEP: &str = "computer-step";
 pub(crate) const MAIN_WINDOW_CLOSING: &str = "main-window-closing";
-const LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
+pub(crate) const LIMIT: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Clone, Serialize)]
 struct Step<'a> {
@@ -100,6 +100,7 @@ pub async fn add_computer(
         let _ = app.emit(STEP, Step { ssh: &ssh, step });
     };
     let network_name = review["networkName"].clone();
+    let discard = review["discard"] == true;
     let mut review = review;
     if review["preparation"] == "update" {
         tell(&serde_json::json!({ "step": "updating" }));
@@ -115,6 +116,9 @@ pub async fn add_computer(
     let mut args = vec!["fleet", "add", &ssh, "--reviewed", &reviewed];
     if let Some(keep) = &keep {
         args.extend(["--keep", keep]);
+    }
+    if discard {
+        args.push("--discard");
     }
     let added = run(&data, &args, tell).await?;
     let id = |key: &str| added[key].as_str().map(str::to_owned).ok_or(LOST);

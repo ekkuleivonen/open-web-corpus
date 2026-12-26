@@ -177,8 +177,8 @@ export const control = {
   },
   chooseSetupFile: () => invoke<string | null>("choose_setup_file"),
   reviewSetup: (input: SetupInput) => workspace<SetupReview>("review_setup", { input }),
-  finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, replace: boolean, generation: number) =>
-    choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace } }),
+  finishSetup: (input: SetupInput, fingerprint: string, limits: Limits, replace: boolean, generation: number, discard = false) =>
+    choices("finish_setup", { generation, input, confirmation: { fingerprint, limits, replace, discard } }),
   quickStart: (generation: number) => choices("quick_start", { generation }),
   reviewDelete: () => workspace<DeleteReview | null>("review_delete"),
   deletePeer: (fingerprint: string, discard: boolean) => choices("delete_peer", { fingerprint, discard, generation }),

@@ -5,7 +5,7 @@ import { DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { addressName, type Computer, nameOf, openDialog, parseAddress } from "@/features/computers/list";
 import { Problem, Row, Shell, Working } from "@/features/computers/parts";
-import { useStep } from "@/features/computers/steps";
+import { handoverProblem, useStep } from "@/features/computers/steps";
 import { NetworkName } from "@/features/network/network-name";
 import { useChangeConnection } from "@/features/network/queries";
 import { control, type ComputerReview, type SignIn } from "@/lib/control";
@@ -66,7 +66,10 @@ export function AddComputer({ address, network, others, close }: Props) {
   const signIn = look.data?.signIn;
   const name = ssh ? nameOf(ssh, undefined, "") : "";
   const title = review ? displayName(ssh!, review) : name;
-  const error = add.error ?? look.error;
+  const stalled = handoverProblem(add.error);
+  const error = stalled ?? add.error ?? look.error;
+  const named = (review: ComputerReview) =>
+    networkName === undefined ? review : { ...review, networkName: networkName.trim() };
 
   if (add.isPending || add.isSuccess)
     return (
@@ -146,10 +149,15 @@ export function AddComputer({ address, network, others, close }: Props) {
           <Button
             variant="outline"
             disabled={networkName !== undefined && !networkName.trim()}
-            onClick={() => add.mutate(networkName === undefined ? review : { ...review, networkName: networkName.trim() })}
+            onClick={() => add.mutate(named(review))}
           >
-            {review.direction === "ask" ? "Continue" : "Add"}
+            {stalled ? "Wait" : review.direction === "ask" ? "Continue" : "Add"}
           </Button>
+          {stalled && (
+            <Button variant="destructive" onClick={() => add.mutate({ ...named(review), discard: true })}>
+              Delete anyway
+            </Button>
+          )}
         </DialogFooter>
       </Shell>
     );

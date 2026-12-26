@@ -217,6 +217,24 @@ test("a new computer is trusted and signed in to by the person, and added only a
   assert.deepEqual(ui.calls.at(-1), ["addComputer", "studio", review(), null]);
 });
 
+test("moving a computer deletes pages only it has after a second yes", async (t) => {
+  const ui = await adding(t, {
+    signIn: () => ({ state: "ready" }),
+    reviewComputer: () => review(),
+    addComputer: (_ssh, { discard }) => {
+      if (!discard) throw "OWC couldn’t join there: Pages from 1 site (news.test) have no confirmed copy elsewhere. Nothing was deleted. Add --discard to delete them.";
+      return added;
+    },
+  });
+  await ui.click("Add");
+  assert.match(ui.text(), /1 site \(news.test\)/);
+  assert.doesNotMatch(ui.text(), /--discard/);
+  await ui.click("Wait");
+  assert.deepEqual(ui.calls.at(-1), ["addComputer", "studio", review(), null]);
+  await ui.click("Delete anyway");
+  assert.deepEqual(ui.calls.at(-1), ["addComputer", "studio", { ...review(), discard: true }, null]);
+});
+
 test("only two shared networks lead to a question, and the other computers follow the answer", async (t) => {
   const asked = review({ direction: "ask", preparation: "ready", peer: { name: "Nordic news", state: "running" } });
   const others = [

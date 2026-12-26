@@ -241,13 +241,7 @@ impl Keep {
                         return Ok(bytes);
                     }
                     if s.transient(&site) {
-                        if s.following(&site)
-                            && let Some(file) = s.open_chunk(&site)
-                        {
-                            s.seal_followed(&site, file)?;
-                        } else {
-                            s.seal_site(&site)?;
-                        }
+                        s.seal_open(&site)?;
                         let mut freed = 0;
                         if keeps_tables {
                             freed =
