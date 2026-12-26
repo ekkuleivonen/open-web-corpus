@@ -1044,7 +1044,19 @@ test("the AI makes a view from the page itself, and only a click starts it", asy
     [saved[0].name, saved[0].sql, saved[0].description, saved[0].create_only],
     ["price_plans", "SELECT BETTER", "One row for each plan.", true],
   );
-  assert.match(ui.text(), /Saved as views\.price_plans/);
+  const button = document.querySelector('input[aria-label="View name"] + button');
+  assert.equal(button.textContent.trim(), "Saved");
+  assert.equal(viewName(), "price_plans");
+  assert.ok(document.querySelector('input[aria-label="View name"]').readOnly);
+  await act(async () => button.click());
+  assert.equal(ui.getResearch().active.view, "browse");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 1300)));
+  assert.equal(button.textContent.trim(), "Open in SQL");
+  assert.ok(document.contains(button));
+  assert.equal(saved.length, 1);
+  await act(async () => button.click());
+  assert.match(ui.getResearch().active.sql.sql, /views\.price_plans/);
+  await ui.click("Browse");
   assert.equal(calls.closeSession.length, 1);
   await ui.click("Continue in chat");
   assert.deepEqual(ui.getResearch().active.agent.contexts.map((chip) => chip.label).slice(1), ["views.price_plans"]);
@@ -1151,6 +1163,7 @@ test("a view the AI did not check says so, takes an unused name, and a failed sa
   const { ui } = await highlightPrices(t, planRows, {
     views: [{ name: "plans", sql: "SELECT 1", description: "", columns: [] }],
     saveView: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 300));
       throw "views.plans_2 already exists";
     },
   });
@@ -1159,6 +1172,10 @@ test("a view the AI did not check says so, takes an unused name, and a failed sa
   assert.match(ui.text(), /did not check other saved pages/);
   assert.equal(viewName(), "plans_2");
   await ui.click("Save view");
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  assert.ok(ui.findButton("Saving"));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
+  assert.ok(ui.findButton("Save view"));
   assert.match(ui.text(), /views\.plans_2 already exists/);
   assert.equal(ui.findButton("Close view").disabled, false);
 });
@@ -1169,7 +1186,8 @@ test("a view that already exists is shown as saved", async (t) => {
   });
   await ui.click("Make into a view");
   await viewReply(ui, "Every plan.\n\n```sql\nSELECT * FROM views.plans\n```");
-  assert.match(ui.text(), /Already saved as views\.plans/);
+  assert.match(ui.text(), /Already saved/);
+  assert.equal(viewName(), "plans");
   assert.match(viewTable(), /Team/);
   assert.ok(!ui.findButton("Save view"));
   await ui.click("Continue in chat");

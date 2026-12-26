@@ -46,6 +46,9 @@ const NAME_LINE = /^--[ \t]*([a-z][a-z0-9_]{0,63})[ \t]*\n/;
 const SAVED_VIEW = /^SELECT \* FROM views\.([a-z0-9_]+)$/i;
 const MIN_PARTIAL_MATCH = 3;
 const MAX_NAME_LENGTH = 64;
+const SAVING_DELAY_MS = 150;
+const SAVED_MS = 1_200;
+const BUTTON_BORDERS = 2;
 
 type Proposal = { sql: string; name: string; description: string };
 type Stage = keyof typeof MESSAGES;
@@ -143,6 +146,75 @@ function Cell({ value, origin }: { value: Value; origin: string }) {
     >
       {short}
     </span>
+  );
+}
+
+function SaveButton({
+  saving,
+  saved,
+  disabled,
+  onOpen,
+}: {
+  saving: boolean;
+  saved: string | undefined;
+  disabled: boolean;
+  onOpen: () => void;
+}) {
+  const [step, setStep] = useState<"save" | "saving" | "saved" | "open">("save");
+  const [width, setWidth] = useState<number>();
+  const label = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    if (saved) {
+      setStep("saved");
+      const timer = window.setTimeout(() => setStep("open"), SAVED_MS);
+      return () => window.clearTimeout(timer);
+    }
+    if (saving) {
+      const timer = window.setTimeout(() => setStep("saving"), SAVING_DELAY_MS);
+      return () => window.clearTimeout(timer);
+    }
+    setStep("save");
+  }, [saving, saved]);
+
+  useEffect(() => {
+    if (!label.current || typeof ResizeObserver === "undefined") return;
+    const { current } = label;
+    const observer = new ResizeObserver(() => {
+      if (current.offsetWidth > 0) setWidth(current.offsetWidth + BUTTON_BORDERS);
+    });
+    observer.observe(current);
+    return () => observer.disconnect();
+  }, []);
+
+  const opens = step === "open";
+  return (
+    <>
+      <Button
+        type={saved ? "button" : "submit"}
+        size="sm"
+        variant={opens ? "outline" : "default"}
+        aria-label={step === "save" ? "Save view" : undefined}
+        aria-busy={saving}
+        disabled={disabled}
+        style={{ width }}
+        className="overflow-hidden rounded-l-none px-0 transition-[width,background-color,border-color,color] duration-200 ease-out motion-reduce:transition-none"
+        onClick={opens ? onOpen : undefined}
+      >
+        <span ref={label} className="flex shrink-0 items-center px-2.5">
+          <span
+            key={step}
+            className="flex items-center gap-1.5 animate-[owc-row-in_180ms_ease-out_both] motion-reduce:animate-none"
+          >
+            {step === "save" && <><Save /> Save</>}
+            {step === "saving" && <><LoadingTiles className="[&>span]:bg-current" /> Saving</>}
+            {step === "saved" && <><Check /> {saved}</>}
+            {step === "open" && <><SquareTerminal /> Open in SQL</>}
+          </span>
+        </span>
+      </Button>
+      <span role="status" className="sr-only">{saved}</span>
+    </>
   );
 }
 
@@ -328,7 +400,7 @@ export function ViewTray({
   }
 
   function saveView() {
-    if (!found) return;
+    if (!found || saved || save.isPending) return;
     save.mutate({
       name: name.trim(),
       sql: found.sql,
@@ -339,13 +411,14 @@ export function ViewTray({
     });
   }
 
-  const idle = !busy && !save.isPending && !parseError;
+  const idle = !busy && !parseError;
+  const shownSaved = busy ? undefined : saved;
   return (
     <section
       aria-label="New view"
       hidden={hidden}
       style={{ height }}
-      className="relative flex max-h-[75%] min-h-48 shrink-0 animate-[owc-row-in_180ms_ease-out_both] flex-col border-t bg-background text-xs motion-reduce:animate-none"
+      className="relative flex max-h-[calc(100%-12.5rem)] min-h-48 shrink-0 animate-[owc-row-in_180ms_ease-out_both] flex-col border-t bg-background text-xs motion-reduce:animate-none"
     >
       <ResizeHandle edge="top" size={height} onResize={resize} onCommit={commit} onReset={reset} label="Resize view" />
       <header className="flex shrink-0 items-start gap-2 border-b px-4 py-2">
@@ -366,7 +439,7 @@ export function ViewTray({
             )}
           </p>
           <div className="ml-auto flex min-h-7 min-w-0 flex-wrap items-center justify-end gap-2">
-            {idle && !saved && !proposal && (
+            {idle && !save.isPending && !saved && !proposal && (
               <Button type="button" size="xs" variant="ghost" className="text-muted-foreground hover:text-foreground" onClick={askAi}>
                 <Sparkles />
                 {failed || missing ? "Find with AI" : "Improve with AI"}
@@ -378,54 +451,30 @@ export function ViewTray({
                 Continue in chat
               </Button>
             )}
-            {saved && !busy ? (
-              <>
-                <span role="status" className="flex min-w-0 items-center gap-1.5 font-medium">
-                  <Check className="size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
-                  <span className="truncate" title={`views.${saved.name}`}>
-                    {save.data ? "Saved as" : "Already saved as"} <span className="font-mono">views.{saved.name}</span>
-                  </span>
-                </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => research.openSql(`SELECT * FROM views.${saved.name} LIMIT 100`, { run: true })}
-                >
-                  <SquareTerminal />
-                  Open in SQL
-                </Button>
-              </>
-            ) : (
-              <form
-                className="flex items-center"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  saveView();
-                }}
-              >
-                <Input
-                  aria-label="View name"
-                  placeholder="view_name"
-                  spellCheck={false}
-                  value={name}
-                  disabled={save.isPending}
-                  onChange={(event) => setName(event.target.value.toLowerCase().replace(/[^a-z0-9_]+/g, "_"))}
-                  className="h-7 w-40 rounded-r-none border-r-0 px-2.5 font-mono text-xs"
-                />
-                <Button
-                  type="submit"
-                  size="sm"
-                  aria-label="Save view"
-                  title="Save view"
-                  className="rounded-l-none"
-                  disabled={busy || Boolean(failed) || missing || save.isPending || !name.trim()}
-                >
-                  {save.isPending ? <LoadingTiles /> : <Save />}
-                  Save
-                </Button>
-              </form>
-            )}
+            <form
+              className="flex items-center"
+              onSubmit={(event) => {
+                event.preventDefault();
+                saveView();
+              }}
+            >
+              <Input
+                aria-label="View name"
+                placeholder="view_name"
+                spellCheck={false}
+                value={shownSaved?.name ?? name}
+                title={shownSaved && `views.${shownSaved.name}`}
+                readOnly={Boolean(shownSaved) || save.isPending}
+                onChange={(event) => setName(event.target.value.toLowerCase().replace(/[^a-z0-9_]+/g, "_"))}
+                className="h-7 w-40 rounded-r-none border-r-0 px-2.5 font-mono text-xs"
+              />
+              <SaveButton
+                saving={save.isPending}
+                saved={shownSaved && (save.data ? "Saved" : "Already saved")}
+                disabled={busy || Boolean(failed) || missing || !(shownSaved || name.trim())}
+                onOpen={() => shownSaved && research.openSql(`SELECT * FROM views.${shownSaved.name} LIMIT 100`, { run: true })}
+              />
+            </form>
           </div>
         </div>
         <Button
@@ -434,7 +483,7 @@ export function ViewTray({
           variant="ghost"
           aria-label="Close view"
           title="Close"
-          className="my-0.5"
+          className="my-0.5 disabled:opacity-100"
           disabled={save.isPending}
           onClick={onClose}
         >

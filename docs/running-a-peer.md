@@ -206,7 +206,7 @@ Highlight one thing in **Browse → Content**, such as a book’s title and pric
 - **Make into a view** gives you a [fleet view](schema.md#fleet-views) of everything like it. Your AI harness gets the page, the HTML around your highlight and a few saved pages with a similar layout. It works out what one record is and checks it on other pages of the site. This can take a minute. The view then opens under the page, with your highlight first, and says how many rows are on this page and how many on others. It shows the first 25 of each. Drag its top edge to make it taller. On a page about one thing, such as a single product, you get one row for each page of that kind.
 - **Ask** attaches the highlight to this research’s **Agent** chat.
 
-Keep the name your harness suggests or type your own, and click **Save** to share it with your computers. New saved pages appear in it by themselves.
+Keep the name your harness suggests or type your own, and click **Save** to share it with your computers. The button then becomes **Open in SQL**. New saved pages appear in it by themselves.
 
 If you already have a view of these things, you get that one instead of a second copy.
 
