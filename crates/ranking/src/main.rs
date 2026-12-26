@@ -21,6 +21,7 @@ fn main() -> io::Result<()> {
             (Some("job"), Some(name), None, None) => {
                 job = match name {
                     "archive" => Job::Archive,
+                    "contact" => Job::Contact,
                     "dispatch" => Job::Dispatch,
                     "fetch" => Job::Fetch,
                     "index" => Job::Index,

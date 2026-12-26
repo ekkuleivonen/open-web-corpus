@@ -1,6 +1,6 @@
 # Board and ranking
 
-OWC ranks peers separately for four jobs: Archive, Index, Dispatch and Fetch. The archive and index share a site’s segments. Dispatch covers the whole site. Fetch ranks peers for each address. Section 12 is open and sections 17 and 18 are proposals. See [Running a peer](../running-a-peer.md) for instructions and the [glossary](../glossary.md) for terms.
+OWC ranks peers separately for five jobs: Archive, Index, Dispatch, Fetch and Contact. The archive and index share a site’s segments. Dispatch covers the whole site. Fetch ranks peers for each address, and Contact for each invitation. Section 12 is open and sections 17 and 18 are proposals. See [Running a peer](../running-a-peer.md) for instructions and the [glossary](../glossary.md) for terms.
 
 The aim is for every peer to compute the same ranking from the same board. A peer then knows which peers should fetch, keep or answer something without asking around, and without a record of who was chosen.
 
@@ -367,7 +367,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Holds archive | Whether the peer keeps any original captures in the archive. Temporary inputs for building tables do not count | Who to ask for original pages |
 | Holds index | Whether the peer has published tables for any segment | Who to ask about the tables |
 | Displaced | Whether the peer still has segments for others: archive files or tables that it keeps until the current holders have them, or tables it dropped early on a full disk. Added 25 December 2026 | Answers warn that data is moving. Such a peer is asked about everything, and about named sites |
-| Not ready | The jobs the peer needs time to take on. An empty or missing field means ready for all four | Try ready peers first while keeping the same holders |
+| Not ready | The jobs the peer needs time to take on. An empty or missing field means ready for every job | Try ready peers first while keeping the same holders |
 | Reliability step | A number from 0 to 3, worked out by the peer from its [uptime record](#the-reliability-step). Added 25 December 2026 | The Archive and Index rankings fill the highest step first. Dispatch counts step 3 twice. A missing step counts as step 1 |
 | Total step | The peer’s estimate of the size of one copy of everything. Step 0 is one byte and each step is 10% larger. Added 25 December 2026 | [The plan](#the-plan) needs to know how much there is to place. A missing one is left out of the middle value |
 | Sketch | 256 bytes worked out from the archive segments the peer holds, or held in the last three days. Added 25 December 2026 | Together the sketches on the board show how much data there is, counting each segment once. See [the plan](#the-plan) |
@@ -402,7 +402,7 @@ An older peer must still be able to read a newer report. So the report only gain
 
 ## 5. One ranking
 
-**Decided 17 December 2026.** There is one way to compute a ranking. A purpose changes what the ranking is computed for and what peers are weighed by. Since 24 December 2026, the Archive and Dispatch rankings also give second place to a peer from another fleet, as section 15 sets out.
+**Decided 17 December 2026.** There is one way to compute a ranking. A purpose changes what the ranking is computed for and what peers are weighed by. Since 24 December 2026, the Archive and Dispatch rankings also give second place to a peer from another fleet, as section 15 sets out. The Contact ranking does the same.
 
 ```
 ranking(board, key, weight, second from another fleet) -> [peer ID]
@@ -411,7 +411,7 @@ ranking(board, key, weight, second from another fleet) -> [peer ID]
     key     what the ranking is for
     weight  what peers are weighed by
     second from another fleet
-            yes for Archive and Dispatch, no for Index and Fetch
+            yes for Archive, Dispatch and Contact, no for Index and Fetch
     returns every peer on the board, in order, best first
 
 choose(ranking, enough, fits = any) -> [peer ID]
@@ -419,7 +419,7 @@ choose(ranking, enough, fits = any) -> [peer ID]
     walk the ranking, taking peers that fit, until `enough` says the peers taken will do
 ```
 
-`enough` can be a plain count, or a rule about the peers taken so far. Dispatch names up to three holders. Archive and Index name three to six, and [the plan](#how-many-copies) works out how many. For a site’s segment count the ranking can also name as many root archivers again, in case they were displaced. Fetch keeps nothing and uses the whole order.
+`enough` can be a plain count, or a rule about the peers taken so far. Dispatch names up to three holders, and Contact up to three contacts. Archive and Index name three to six, and [the plan](#how-many-copies) works out how many. For a site’s segment count the ranking can also name as many root archivers again, in case they were displaced. Fetch keeps nothing and uses the whole order.
 
 - A question uses one reading of the board to choose the holders, decide who to ask first and count the computers handing over pages.
 - The same board and the same purpose give the same answer on every computer. Nothing inside uses the network, a clock or randomness.
@@ -1068,9 +1068,9 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 - From which moment the stay-up time runs for a peer on an older version. It keeps posting its report, so the report’s own date does not say. One candidate is the release date carried inside the newer version, which is the same on every upgraded peer.
 - Who holds the key that signs releases.
 
-## 15. Four separate rankings
+## 15. Separate rankings
 
-**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** The four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. In all four a direct [connection](#the-steady-connection) weighs 20, a mixed or unknown one 18 and a relayed one 16. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. [How the offers are weighed](../running-a-peer.md#read-the-board).
+**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** Contact was added on 26 December 2026 and is [set out below](#contacts). The other four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. In all four a direct [connection](#the-steady-connection) weighs 20, a mixed or unknown one 18 and a relayed one 16. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. Contact uses the invitation. [How the offers are weighed](../running-a-peer.md#read-the-board).
 
 | Job | Weighed by | Keeps |
 |---|---|---|
@@ -1078,6 +1078,7 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 | Dispatch / Dispatcher | CPU and memory offered, twice that at reliability step 3, among complete peers | Crawls, checkpoints and end notes |
 | Archive / Archiver | Its share in the plan. Among peers with a full copy: storage offered. Among peers with none: storage left after counting tables, at least one for a positive offer | Captures in chunks |
 | Index / Indexer | Its share in the plan. Among peers with a full copy, or with none: its table speed, which is 128 GiB per core for up to 4 cores, 64 GiB per GiB of memory or four fifths of the storage offered, whichever is least. Among full copies a slow disk counts an eighth | All tables, including `dom` |
+| Contact | Its reliability step. Among peers on the same step all weigh the same | Nothing |
 
 ```
  Fetchers ── captures ─────────────▶ Archive 1 ──▶ Archive 2 ──▶ Archive 3
@@ -1156,6 +1157,26 @@ Simulated with 5,000 sites and three archivers each:
 | The same fleet and 2 such laptops | 90.7% and 0% | 30.2% | 5.4 times |
 
 A small peer in the only other fleet fills early. It never keeps more than it offers, and it protects as much as it has room for. Putting all three copies in different fleets was simulated too. It asked about twice as much of each laptop in the last network.
+
+### Contacts
+
+**Decided 25 and 26 December 2026.** An invitation names peers a new peer can contact. The inviter is always one of them. The Contact ranking picks up to three more, so that joining works while the inviter is off.
+
+- **The highest [reliability step](#the-reliability-step) comes first.** Peers on the same step are ordered by the draw alone. Offers and connections don’t count, because being a contact takes hardly any work.
+- **The key is a random number for each invitation.** Different invitations then name different reliable peers, and joins are spread out.
+- **The second contact comes from another fleet when there is one,** even if it is less reliable.
+- **The inviter is not ranked.** It is left out before the ranking gives second place to another fleet.
+- **A leaving peer is never a contact,** because it offers no storage. Neither is a removed peer, because its report is off the board.
+- **A no-answer note doesn’t count.** An invitation is used later, and the reliability step already says who is likely to be on then.
+- **Not ready doesn’t count.** It is about data a peer still has to copy for a job, and a contact needs none.
+
+`make simulate` shows the share of invitations with at least one ranked contact on while the inviter is off. Each laptop is on for 5 to 11 hours on most days, mainly in the daytime. In the first four days everyone is on step 1, so the ranking can’t tell an always-on peer from a laptop.
+
+| Always on, in one fleet | Laptops | First 4 days | After that |
+|---:|---:|---:|---:|
+| 1 | 10 | 54.1% | 100% |
+| 3 | 10 | 75.3% | 100% |
+| 3 | 30 | 51.5% | 100% |
 
 ### Checking the result
 
