@@ -28,6 +28,11 @@ function anchorOf(range: Range, content: Element) {
   };
 }
 
+function wordsAt({ startContainer, startOffset }: Range, leaf: Element | undefined): string {
+  const text = startContainer.nodeType === Node.TEXT_NODE ? startContainer.textContent?.slice(startOffset) : "";
+  return (text?.trim() || leaf?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+
 function twinsOf(read: Highlighted): Twins | null {
   try {
     return findTwins(read.leaves, read.root, read.selections);
@@ -40,11 +45,10 @@ export function useKeptHighlight({ leaves, range }: Pick) {
   useEffect(() => {
     leaves[0]?.scrollIntoView({ block: "center" });
     if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
-    const kept = new Highlight(range);
+    const kept = CSS.highlights.get(KEPT) ?? new Highlight();
+    kept.add(range);
     CSS.highlights.set(KEPT, kept);
-    return () => {
-      if (CSS.highlights.get(KEPT) === kept) CSS.highlights.delete(KEPT);
-    };
+    return () => void kept.delete(range);
   }, [leaves, range]);
 }
 
@@ -78,7 +82,7 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
         leaves: read.leaves,
         range: next,
         twins: () => twinsOf(read),
-        excerpt: () => excerptAround(read.leaves, read.root),
+        excerpt: () => excerptAround(read.leaves, read.root, wordsAt(next, read.leaves[0])),
         parsed: read.root.tagName !== "PRE",
         anchor: anchorOf(next, content.current),
       });

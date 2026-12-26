@@ -963,9 +963,9 @@ async function highlightPrices(t, answer, { parseError = null, views = [], saveV
   const ui = await mountAgentWorkspace(t, { controlImpl });
   window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 20, left: 30 });
   global.CSS = { highlights: new Map() };
-  global.Highlight = class {
-    constructor(...ranges) {
-      this.ranges = ranges;
+  global.Highlight = class extends Set {
+    get ranges() {
+      return [...this];
     }
   };
   t.after(() => {
@@ -1160,6 +1160,7 @@ test("a view the AI did not check says so, takes an unused name, and a failed sa
   assert.equal(viewName(), "plans_2");
   await ui.click("Save view");
   assert.match(ui.text(), /views\.plans_2 already exists/);
+  assert.equal(ui.findButton("Close view").disabled, false);
 });
 
 test("a view that already exists is shown as saved", async (t) => {
@@ -1179,7 +1180,7 @@ test("the highlighted record comes first however many the page has", async (t) =
   const { ui } = await highlightPrices(t, (sql) => {
     if (sql.includes("count(*) AS total")) return { columns: ["total", "pages", "here"], rows: [[40, 1, 40]] };
     if (sql.includes("url <>")) return { columns: ["title", "url"], rows: [] };
-    return { columns: ["title", "url"], rows: Array.from({ length: 40 }, (_, n) => [n === 39 ? "Team" : `Plan ${n}`, "x"]) };
+    return { columns: ["title", "url"], rows: Array.from({ length: 40 }, (_, n) => [n === 39 ? "Team" : `Team ${n}`, "x"]) };
   });
   await ui.click("Make into a view");
   await viewReply(ui, "Plans.\n\n```sql\nSELECT BETTER\n```");

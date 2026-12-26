@@ -5,6 +5,7 @@ import { quote } from "@/lib/sql";
 import { isReaderFold } from "./selection";
 
 const MAX_EXCERPT_BYTES = 5_000;
+const BEFORE_WORDS = 500;
 const MAX_CANDIDATES = 300;
 const SIMILAR_PAGES = 5;
 
@@ -30,14 +31,22 @@ function clip(html: string): string {
   return `${new TextDecoder().decode(cut).replace(/\uFFFD+$/, "")}…`;
 }
 
+function clipAround(html: string, words: string): string {
+  if (bytes(html) <= MAX_EXCERPT_BYTES) return html;
+  const escaped = words.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const start = Math.max(0, html.indexOf(escaped) - BEFORE_WORDS);
+  return start === 0 ? clip(html) : `…${clip(html.slice(start).replace(/^[\uDC00-\uDFFF]/, ""))}`;
+}
+
 function childAround(parent: Element, leaf: Element): Element {
   let node = leaf;
   while (node.parentElement !== parent) node = node.parentElement!;
   return node;
 }
 
-export function excerptAround(leaves: readonly Element[], root: Element): string {
+export function excerptAround(leaves: readonly Element[], root: Element, words: string): string {
   if (leaves.length === 0 || root.getAttribute("data-highlight") !== "text") return "";
+  if (leaves.includes(root)) return clipAround(original(root).replace(/^<[^>]*>|<\/[^>]*>$/g, ""), words);
   const end = leaves[leaves.length - 1];
   let common = leaves[0];
   while (!common.contains(end)) common = common.parentElement!;
@@ -48,7 +57,7 @@ export function excerptAround(leaves: readonly Element[], root: Element): string
     html = "";
     for (let node: Element | null = first; node; node = node === last ? null : node.nextElementSibling) html += original(node);
   }
-  if (bytes(html) > MAX_EXCERPT_BYTES) return clip(leaves.map(original).join("…"));
+  if (bytes(html) > MAX_EXCERPT_BYTES) return clipAround(leaves.map(original).join("…"), words);
 
   while (first !== root) {
     const parent: Element = first.parentElement!;
@@ -64,7 +73,9 @@ export function excerptAround(leaves: readonly Element[], root: Element): string
         continue;
       }
     }
-    let size = bytes(html);
+    const shell = parent === root ? "" : (parent.cloneNode(false) as Element).outerHTML;
+    let size = bytes(html) + bytes(shell);
+    if (size > MAX_EXCERPT_BYTES) return html;
     let [before, after] = [first.previousElementSibling, last.nextElementSibling];
     while (before || after) {
       const next = after ? original(after) : "";
@@ -76,7 +87,7 @@ export function excerptAround(leaves: readonly Element[], root: Element): string
     }
     const inside = `${before ? "…" : ""}${html}${after ? "…" : ""}`;
     if (parent === root) return inside;
-    return (parent.cloneNode(false) as Element).outerHTML.replace(/<\/[^>]*>$/, (close) => `${inside}${close}`);
+    return shell.replace(/<\/[^>]*>$/, (close) => `${inside}${close}`);
   }
   return html;
 }

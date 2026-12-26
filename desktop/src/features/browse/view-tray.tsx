@@ -45,6 +45,7 @@ const MESSAGES = {
 const NAME_LINE = /^--[ \t]*([a-z][a-z0-9_]{0,63})[ \t]*\n/;
 const SAVED_VIEW = /^SELECT \* FROM views\.([a-z0-9_]+)$/i;
 const MIN_PARTIAL_MATCH = 3;
+const MAX_NAME_LENGTH = 64;
 
 type Proposal = { sql: string; name: string; description: string };
 type Stage = keyof typeof MESSAGES;
@@ -89,19 +90,44 @@ function clean(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
 
-function matches(cell: string, shown: string): boolean {
-  if (cell === shown) return true;
-  return Math.min(cell.length, shown.length) >= MIN_PARTIAL_MATCH && (cell.includes(shown) || shown.includes(cell));
+function likeness(cell: string, shown: string): number {
+  if (cell === shown) return 2;
+  return Number(Math.min(cell.length, shown.length) >= MIN_PARTIAL_MATCH && (cell.includes(shown) || shown.includes(cell)));
 }
 
-function highlightedRow(rows: readonly Value[][], leaves: readonly Element[]): number {
-  const shown = leaves.map((leaf) => clean(clean(leaf.textContent ?? "").replace(/^"|"$|…$|\.\.\.$/g, ""))).filter(Boolean);
+function shownValues({ selections, leaves }: Pick): string[] {
+  const values = selections.flatMap((selection) => {
+    if (selection.kind === "json") return [selection.raw.startsWith('"') ? unquoted(selection.raw) : selection.raw];
+    return selection.kind === "csv" ? [selection.value] : leaves.map((leaf) => leaf.textContent ?? "");
+  });
+  return values.map((value) => clean(clean(value).replace(/…$|\.\.\.$/, ""))).filter(Boolean);
+}
+
+function unquoted(raw: string): string {
+  try {
+    return String(JSON.parse(raw));
+  } catch {
+    return raw.slice(1);
+  }
+}
+
+function highlightedRow(rows: readonly Value[][], pick: Pick): number {
+  const shown = shownValues(pick);
   const scores = rows.map((row) => {
     const cells = row.map((value) => clean(cellText(value)));
-    return shown.filter((text) => cells.some((cell) => matches(cell, text))).length;
+    return shown.reduce((sum, text) => sum + Math.max(0, ...cells.map((cell) => likeness(cell, text))), 0);
   });
   const best = Math.max(0, ...scores);
   return best > 0 && scores.indexOf(best) === scores.lastIndexOf(best) ? scores.indexOf(best) : -1;
+}
+
+function unusedName(wanted: string, taken: ReadonlySet<string>): string {
+  let free = wanted;
+  for (let next = 2; wanted && taken.has(free); next += 1) {
+    const suffix = `_${next}`;
+    free = `${wanted.slice(0, MAX_NAME_LENGTH - suffix.length)}${suffix}`;
+  }
+  return free;
 }
 
 function Cell({ value, origin }: { value: Value; origin: string }) {
@@ -176,9 +202,10 @@ export function ViewTray({
   const found = proposal ?? matched;
 
   const previewKey = ["browse", "table", scope.generation, scope.networkId, page.captureId, refreshTick, openedAt];
+  const attemptKey = [...previewKey, startedAt];
   const preview = (sql: string) =>
     [rowsSql(sql, page.url, true), rowsSql(sql, page.url, false), countSql(sql, page.url)].map((query) => ({
-      queryKey: [...previewKey, query],
+      queryKey: [...attemptKey, query],
       queryFn: ({ signal }: { signal: AbortSignal }) => control.sql(query, signal, scope),
       networkMode: "always" as const,
       staleTime: Infinity,
@@ -204,7 +231,7 @@ export function ViewTray({
 
   const { rows, picked } = useMemo(() => {
     const rowsHere = onPage.data?.rows ?? [];
-    const first = highlightedRow(rowsHere, pick.leaves);
+    const first = highlightedRow(rowsHere, pick);
     const ordered = first < 0 ? rowsHere : [rowsHere[first], ...rowsHere.filter((_, index) => index !== first)];
     return {
       rows: [...ordered.slice(0, SHOWN_ROWS), ...(elsewhere.data?.rows ?? [])].map((values, index): Row => ({ index, values })),
@@ -222,17 +249,11 @@ export function ViewTray({
     }),
   );
 
-  function unusedName(wanted: string): string {
-    const taken = new Set(views?.map((view) => view.name));
-    let free = wanted;
-    for (let next = 2; wanted && taken.has(free); next += 1) free = `${wanted}_${next}`;
-    return free;
-  }
-
   const accept = useEffectEvent(async (tab: AgentTab, signal: AbortSignal) => {
     const answer = readProposal(tab);
     if (typeof answer === "string") return setAi({ status: "declined", reason: answer });
     setAi({ status: "running", stage: "opening" });
+    const latestViews = control.listViews(scope).catch(() => views ?? []);
     try {
       const [, , { rows: totalRows }] = await Promise.all(preview(answer.sql).map((query) => queryClient.fetchQuery(query)));
       if (signal.aborted) return;
@@ -243,12 +264,15 @@ export function ViewTray({
       if (!signal.aborted) setAi({ status: "failed", reason: `The SQL your AI wrote did not run. ${errorText(error)}` });
       return;
     }
+    const taken = new Set((await latestViews).map((view) => view.name));
+    if (signal.aborted) return;
     setProposal(answer);
-    setName((current) => (current.trim() ? current : unusedName(answer.name)));
+    setName((current) => (current.trim() ? current : unusedName(answer.name, taken)));
     setAi({ status: "done", checked: hasChecked(tab) });
   });
 
   function askAi() {
+    save.reset();
     setStartedAt(Date.now());
     setAi({ status: "running", stage: "reading" });
     const asking = new AbortController();
@@ -411,6 +435,7 @@ export function ViewTray({
           aria-label="Close view"
           title="Close"
           className="my-0.5"
+          disabled={save.isPending}
           onClick={onClose}
         >
           <X />

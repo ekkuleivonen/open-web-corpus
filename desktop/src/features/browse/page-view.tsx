@@ -206,7 +206,7 @@ export function PageView({
                         buildBrowseContextChip({
                           url: hit.url,
                           site: hit.site,
-                          title: hit.title,
+                          title: selectedPage ? selectedPage.title : hit.title,
                           captureId: selectedCapture?.id ?? null,
                           observedAt: selectedCapture?.observedAt ?? hit.observedAt,
                         }),

@@ -13,7 +13,9 @@ function reader(t, html) {
   const { window } = new JSDOM(`<div data-highlight="text">${html}</div>`);
   t.after(() => window.close());
   const root = window.document.querySelector("[data-highlight]");
-  return (...selectors) => excerptAround(selectors.map((selector) => root.querySelector(selector)), root);
+  const at = (words, ...selectors) =>
+    excerptAround(selectors.map((selector) => (selector ? root.querySelector(selector) : root)), root, words);
+  return Object.assign((...selectors) => at("", ...selectors), { at });
 }
 
 test("the excerpt reaches past the highlight to its neighbours, as the page wrote them", (t) => {
@@ -49,6 +51,11 @@ test("the excerpt always holds the highlight, whatever surrounds it", (t) => {
   const huge = reader(t, `<main><p id="a">Start ${long}</p></main>`)("#a");
   assert.ok(huge.startsWith('<p id="a">Start 字') && huge.endsWith("字…"));
   assert.ok(size(huge) < 5100, String(size(huge)));
+  const late = reader(t, `<p id="a">${long}R&amp;D is here</p>`).at("R&D is here", "#a");
+  assert.ok(late.startsWith("…字") && late.endsWith("R&amp;D is here</p>"));
+  assert.equal(reader(t, "Loose <b>words</b>").at("Loose", null), "Loose <b>words</b>");
+  const wide = reader(t, `<section class="${"c".repeat(6000)}"><div><p id="a">One</p></div><p>${long}</p></section>`)("#a");
+  assert.equal(wide, '<div><p id="a">One</p></div>');
   const short = reader(t, '<h2 id="a">Title</h2><p id="b">Price</p>')("#a", "#b");
   assert.equal(short, '<h2 id="a">Title</h2><p id="b">Price</p>');
 });
