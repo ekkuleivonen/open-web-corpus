@@ -402,6 +402,41 @@ async fn spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot() {
 }
 
 #[tokio::test]
+async fn a_page_that_draws_only_for_a_known_browser_draws_and_still_learns_it_is_owc() {
+    let server = TestServer::start(Arc::new(|_| {
+        (
+            "200 OK",
+            "text/html; charset=utf-8",
+            Vec::new(),
+            "<!doctype html><html><body><p id=\"chart\"></p><script>document.getElementById('chart').textContent = /Chrome\\/[1-9]\\d+\\./.test(navigator.userAgent) ? 'Population 1951 2,543,130,380' : 'Your browser does not support charts';</script></body></html>".to_owned(),
+        )
+    }))
+    .await;
+    let runner = BrowserRunner::new(
+        installed_browsers(vec![]),
+        fast_loopback_policy(AddressPolicy::AllowLoopback),
+    );
+    let rendered = runner.render(&server.url("/charts")).await.unwrap();
+    runner.shutdown().await;
+
+    assert_eq!(
+        rendered.visible_text.trim(),
+        "Population 1951 2,543,130,380"
+    );
+    let seen = server.user_agents().await;
+    let running = pin().version.split('.').next().unwrap();
+    assert!(!seen.is_empty());
+    for name in seen {
+        assert!(name.contains("OWCBot/"), "{name}");
+        assert!(
+            name.contains("+https://github.com/ekkuleivonen/open-web-corpus"),
+            "{name}"
+        );
+        assert!(name.contains(&format!("Chrome/{running}.")), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn clutter_stripping_removes_banners_and_ads_while_preserving_edge_case_content() {
     let server = TestServer::start(Arc::new(|path| match path {
         "/page" => (
