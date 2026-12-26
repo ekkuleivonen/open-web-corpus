@@ -1173,9 +1173,7 @@ impl Keep {
             }
         }
         peer.note_unheld(site, false);
-        if let Err(error) = peer.settle_lacking(site) {
-            tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
-        }
+        peer.lacks_any(site);
     }
 
     async fn repair_segment_counts(&self, peer: &Replication) {

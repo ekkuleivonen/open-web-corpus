@@ -89,7 +89,14 @@ impl Replication {
         copying.save(&self.dir, previous);
     }
 
-    pub(super) fn settle_lacking(&self, site: &str) -> Result<()> {
+    pub(super) fn lacks_any(&self, site: &str) -> bool {
+        if let Err(error) = self.settle_lacking(site) {
+            tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
+        }
+        self.keep.copying.lock().unwrap().lacking.contains_key(site)
+    }
+
+    fn settle_lacking(&self, site: &str) -> Result<()> {
         let board = self.keep.board();
         if !self.keep.copying.lock().unwrap().lacking.contains_key(site)
             || !board.offers(self.endpoint.id())

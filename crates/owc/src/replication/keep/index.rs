@@ -418,14 +418,12 @@ impl Keep {
             }
             let mut compared = Compared::default();
             let followed = peer.compare(site, id, false, &mut compared).await.is_ok();
-            reached |= followed && (archiver || !compared.empty);
+            reached |= followed && (archiver || !compared.empty && !peer.lacks_any(site));
             if archiver && followed {
                 unheld.push(compared.unheld);
             }
         }
-        if let Err(error) = peer.settle_lacking(site) {
-            tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
-        }
+        peer.lacks_any(site);
         if !unheld.is_empty()
             && unheld.iter().all(|unheld| *unheld)
             && let Ok(writer) = peer.archive_writer()

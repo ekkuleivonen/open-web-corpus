@@ -606,3 +606,25 @@ async fn an_archiver_lets_go_when_the_one_failed_copy_is_confirmed_again() -> Re
     assert!(!store.with_store(|s| s.has_site(SITE)));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_indexer_that_misses_a_chunk_asks_a_later_indexer_too() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let from = copies.peers[0].id();
+    copies.peers[3].service.follow(SITE, from, false).await?;
+    let page = prepare_capture(&copies.stores[0], "https://example.com/next", 0);
+    copies.stores[0].with_store(|s| s.archive_group(&[page]))?;
+    copies.stores[0].with_store(|s| s.seal_site(SITE))?;
+    copies.peers[5].service.follow(SITE, from, false).await?;
+    let indexer = &copies.peers[4].service;
+    super::ends::room(&copies.peers[4], 1)?;
+    assert!(indexer.follow(SITE, from, false).await.is_err());
+    super::ends::room(&copies.peers[4], 1 << 30)?;
+    for archiver in &copies.peers[..3] {
+        archiver.router.shutdown().await?;
+    }
+    indexer.keep.catch_up(indexer, SITE, None).await;
+    let known = copies.stores[4].with_store(|s| s.known_inputs(SITE))?;
+    assert_eq!(known.len(), 2);
+    Ok(())
+}
