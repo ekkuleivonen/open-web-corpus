@@ -2,7 +2,7 @@ use super::routes::CONTACTS;
 use std::sync::Weak;
 mod grpc;
 mod sites;
-pub(super) use sites::{Count, Counted, Progress};
+pub(super) use sites::{Count, Counted, LISTED, Progress};
 mod stats;
 mod wire;
 
@@ -273,6 +273,7 @@ impl Replication {
         .await
         {
             Ok(Ok((answer, remotes, status))) => {
+                report.moving = status.moving_warning().is_some();
                 report.costs.push(answer.cost.clone());
                 Ok(Running {
                     status,
