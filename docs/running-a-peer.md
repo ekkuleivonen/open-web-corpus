@@ -10,7 +10,7 @@ Sites see your connection’s address. Blocks and challenges can affect everyone
 
 ## Use the command line
 
-Use `owc --help` and `owc <command> --help` to check your installed version. See [getting started](getting-started.md) for differences in v0.1.0.
+Use `owc --help` and `owc <command> --help` to check your installed version.
 
 | I want to… | Command |
 |---|---|

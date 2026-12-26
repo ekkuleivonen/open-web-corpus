@@ -2,21 +2,27 @@
 
 Start a network on Linux or macOS, collect a few pages and query them. If someone has already invited you, see [how to join](running-a-peer.md#invite-another-person). **Members share captures automatically.** The [dispatcher](glossary.md) hands out addresses and fetchers send captures to the site’s archivers. Indexers build the tables. On your own, your peer does all four jobs. With more peers, OWC [ranks them separately](running-a-peer.md#read-the-board) using the storage, CPU and memory they offer. You can [ask from any peer](running-a-peer.md#ask-from-any-peer). [Check what you’ll share](running-a-peer.md#invite-another-computer) first.
 
-## Build owc
+## Install owc
 
-From the repository root with [Rust installed](../CONTRIBUTING.md#choose-checks):
+On macOS or Linux, run:
 
 ```sh
-cargo build -p owc
-export PATH="$PWD/target/debug:$PATH"
-owc --help
+curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
 ```
 
-Check that the help lists `network`, `fleet` and `join`. The [v0.1.0 release](https://github.com/ekkuleivonen/open-web-corpus/releases/tag/v0.1.0) has different commands and a different data layout. It cannot join this network. Keep older data with the version that wrote it. This build won’t convert it or choose one of your old collections for you.
+This puts the latest release of `owc` in `~/.local/bin` and installs its [browser](running-a-peer.md#the-browser-and-a-complete-peer). It works on x86-64 and ARM64. Linux needs glibc 2.38 or newer, as in Ubuntu 24.04 or Debian 13. The installer doesn’t create a peer. If you installed `owc` this way before and its peer is running, the installer stops the peer, upgrades it and starts it again.
+
+If the installer says it added the folder to your `PATH`, open a new terminal or run the command it prints. Then check that your terminal finds `owc`:
+
+```sh
+owc --version
+```
+
+The [desktop app](../README.md#try-it) has its own installer, which doesn’t add `owc` to your `PATH`. To build from source instead, [install Rust](../CONTRIBUTING.md#choose-checks) and run `cargo build -p owc`.
 
 ## Create a network and start its peer
 
-Use a separate temporary data folder for this first run. Keep the same terminal open so the variable remains available:
+Use a separate temporary data folder for this first run. It leaves any peer you already have alone. Keep the same terminal open so the variable remains available:
 
 ```sh
 owc_data=$(mktemp -d /tmp/owc-first-XXXXXX)
@@ -26,11 +32,11 @@ owc --data "$owc_data" status
 
 Review the recommended [contribution](glossary.md) to Nordic news. Choose **Edit contribution** in the menu to adjust CPU in cores or memory and storage in GiB, **Restore recommendations** to reset custom limits, or **Start peer** to confirm and start. Until you confirm, you can choose **Cancel** without creating a peer.
 
-In `status`, look for three different IDs (network, fleet and peer — add `--full` for full 64-character IDs), `Status: running`, `Complete: yes`, `no neighbours yet` and your CPU, memory and storage contribution. `Complete: yes` means the peer’s [browser](running-a-peer.md#the-browser-and-a-complete-peer) has rendered a page. Check **Fetching** to see whether it has enough [memory to fetch](running-a-peer.md#the-browser-and-a-complete-peer) a page now. On the first start the peer downloads the browser, about 130 MB, so this can take a minute. Until then `owc sql` and `owc crawl` wait or are refused. **no neighbours yet (looking for other peers)** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. An `unknown` reading (`null` in `--json`) means unknown, not zero. The peer runs in the background after the terminal closes. It needs a positive contribution of CPU, memory and storage. If it can’t read its [contribution settings](running-a-peer.md#limit-your-contribution) or a limit is zero, it won’t start, or stops if already running.
+In `status`, look for three different IDs (network, fleet and peer — add `--full` for full 64-character IDs), `Status: running`, `Complete: yes`, `no neighbours yet` and your CPU, memory and storage contribution. `Complete: yes` means the peer’s [browser](running-a-peer.md#the-browser-and-a-complete-peer) has rendered a page. Check **Fetching** to see whether it has enough [memory to fetch](running-a-peer.md#the-browser-and-a-complete-peer) a page now. Each data folder has its own browser, so on the first start this peer downloads another copy, about 130 MB. This can take a minute. Until then `owc sql` and `owc crawl` wait or are refused. **no neighbours yet (looking for other peers)** means the peer is running but has no neighbours yet. No relay, country database or invitation is needed. An `unknown` reading (`null` in `--json`) means unknown, not zero. The peer runs in the background after the terminal closes. It needs a positive contribution of CPU, memory and storage. If it can’t read its [contribution settings](running-a-peer.md#limit-your-contribution) or a limit is zero, it won’t start, or stops if already running.
 
 If you plan to keep this fleet, run `owc --data "$owc_data" fleet backup my-fleet.key`. Save the file somewhere safe on a different device. Anyone with the fleet secret can act as your fleet and OWC cannot recover it for you.
 
-Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`. Each folder holds one peer in one network. Creating or joining again in the same folder fails. The network name is a label, not an invitation.
+Every command for this temporary peer needs `--data "$owc_data"`. Otherwise OWC uses `~/.local/share/owc`, where any peer you already have normally lives. Each folder holds one peer in one network. Creating or joining again in the same folder fails. The network name is a label, not an invitation.
 
 ## Capture a few pages
 
@@ -63,7 +69,7 @@ owc --data "$owc_data" sql "SELECT url FROM pages LIMIT 10"
 Parsed rows are built in the background. If the following query returns no rows immediately after a crawl, wait briefly and run it again:
 
 ```sh
-owc --data "$owc_data" sql "SELECT p.url, d.text FROM dom d JOIN pages p USING (capture_id) WHERE d.name = 'h1' LIMIT 10"
+owc --data "$owc_data" sql "SELECT p.url, d.text FROM dom d JOIN pages p USING (capture_id) WHERE d.name = 'title' LIMIT 10"
 owc --data "$owc_data" sql "SHOW TABLES"
 owc --data "$owc_data" sql "DESCRIBE captures"
 ```
