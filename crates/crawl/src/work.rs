@@ -59,6 +59,15 @@ pub struct ResultPage {
     pub(crate) links: Vec<u8>,
 }
 
+impl CaptureReport {
+    pub fn segment(&self) -> u32 {
+        match self.archive {
+            Archive::Saved { segment, .. } => segment,
+            Archive::NotKept => 0,
+        }
+    }
+}
+
 impl ResultPage {
     pub fn encode(&self) -> Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec(&self.capture)?;

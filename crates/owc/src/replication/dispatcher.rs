@@ -1,6 +1,6 @@
 use super::{
     Replication, Request,
-    dispatch::{Activity, Crawl as DispatchState, Pending, RankingChanged},
+    dispatch::{Activity, Crawl as DispatchState, Kept, Pending, RankingChanged},
     protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, NoAnswer, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -889,7 +889,10 @@ impl Replication {
             links.extend(accepted.links);
             state.checkpoint.visited.insert(
                 capture.address.to_string(),
-                capture.id.filter(|_| accepted.kept).map(Into::into),
+                capture
+                    .id
+                    .filter(|_| accepted.kept)
+                    .map(|id| Kept::new(id.into(), capture.segment())),
             );
             dirty = true;
             if accepted.kept {

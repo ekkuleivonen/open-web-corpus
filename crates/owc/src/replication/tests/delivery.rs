@@ -1,5 +1,6 @@
 const TERMS: &str = "https://example.com/terms";
 use super::*;
+use crate::replication::dispatch::Kept;
 
 mod archive;
 mod dispatch;
@@ -1551,10 +1552,10 @@ async fn save_listed(peer: &Replication, captures: &[SignedCapture]) -> Result<(
     };
     for capture in captures {
         let count = state.checkpoint.visited.len();
-        state
-            .checkpoint
-            .visited
-            .insert(format!("{TERMS}?{count}"), Some(capture.id().into()));
+        state.checkpoint.visited.insert(
+            format!("{TERMS}?{count}"),
+            Some(Kept::First(capture.id().into())),
+        );
     }
     peer.save_dispatch(&state).await?;
     Ok(())

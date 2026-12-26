@@ -828,7 +828,9 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         store.with_store(|s| -> Result<()> {
             for segment in s.segments() {
                 for stored in s.captures(&segment)? {
-                    let id = Some(stored.capture_id.into());
+                    let id = Some(crate::replication::dispatch::Kept::First(
+                        stored.capture_id.into(),
+                    ));
                     saved.checkpoint.visited.insert(stored.record.url, id);
                 }
             }

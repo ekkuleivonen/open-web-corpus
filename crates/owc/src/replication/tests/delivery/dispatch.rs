@@ -1,5 +1,5 @@
 use super::*;
-use crate::replication::dispatch::{Checkpoint, Crawl, Pending};
+use crate::replication::dispatch::{Checkpoint, Crawl, Kept, Pending};
 use owc_store::{EndNote, SavedCrawl};
 
 const SITE: &str = "example.com";
@@ -17,7 +17,7 @@ fn crawl() -> SavedCrawl {
 
 fn progress() -> Checkpoint {
     Checkpoint {
-        visited: [(crawl().from, Some(Hash::from([1; 32])))].into(),
+        visited: [(crawl().from, Some(Kept::First([1; 32].into())))].into(),
         matched: 1,
         pending: vec![Pending {
             linked: "https://example.com/next".parse().unwrap(),
@@ -497,7 +497,8 @@ fn the_size_of_a_checkpoint_is_never_measured_too_small() {
     let address = format!("https://example.com/?{}\"", "\\".repeat(500));
     for i in 0..100 {
         let id = Some(Hash::from([255; 32]));
-        checkpoint.visited.insert(format!("{address}{i}"), id);
+        let kept = id.map(|id| Kept::Later(id, u32::MAX));
+        checkpoint.visited.insert(format!("{address}{i}"), kept);
         checkpoint.pending.push(Pending {
             linked: format!("{address}{i}").parse().unwrap(),
             jump: false,
@@ -526,7 +527,7 @@ async fn ten_thousand_pages_replicate_and_resume_after_restart() -> Result<()> {
     for i in 0..10_000 {
         let url = format!("https://example.com/terms/{i}");
         let id = Some(Hash::new(&url));
-        state.checkpoint.visited.insert(url, id);
+        state.checkpoint.visited.insert(url, id.map(Kept::First));
         if i % 2 == 0 {
             state.checkpoint.pending.push(Pending {
                 linked: format!("https://example.com/archive/{i}").parse()?,
@@ -1021,6 +1022,44 @@ fn page(url: &str, id: [u8; 32]) -> owc_crawl::work::CaptureReport {
         "id": id, "archive": "NotKept", "count": 0, "truncated": false
     }))
     .unwrap()
+}
+
+#[tokio::test]
+async fn a_crawl_asks_for_a_page_only_in_the_segment_that_keeps_it() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let a = Peer::new(&net, &MemoryLookup::new()).await;
+    a.service.keep.refresh(offers(&[a.id()]));
+    let (store, _rows) = writer(&a.service, None)?;
+    let capture = prepare_in(&store, TERMS, 11, 2);
+    store.with_store(|s| s.archive_group_in("example.com/2", std::slice::from_ref(&capture)))?;
+    let mut state = a.service.new_dispatch(crawl());
+    let kept = Kept::new(capture.id().into(), 2);
+    state.checkpoint.visited.insert(TERMS.into(), Some(kept));
+    state.end = Some(end());
+    a.service.save_dispatch(&state).await?;
+    let mut page = page(TERMS, capture.id());
+    page.archive = owc_crawl::work::Archive::Saved {
+        holder: a.id(),
+        segment: 2,
+        copies: 1,
+    };
+    let key = "example.com/terms";
+    for live in [true, false] {
+        a.service.start_following(key, &crawl()).await?;
+        if live {
+            a.service.crawls.page(key, &page);
+        } else {
+            a.service.crawls.disconnected(key);
+        }
+        timeout(Duration::from_secs(20), async {
+            while a.service.saved_status(key).unwrap().ready_captures == 0 {
+                a.service.follow_crawl(key).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]

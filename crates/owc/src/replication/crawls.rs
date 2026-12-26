@@ -1,6 +1,6 @@
 use super::{
     Replication, Reservation, disk,
-    dispatch::{Activity, Crawl},
+    dispatch::{Activity, Crawl, Kept},
     protocol::{MAX_METADATA, blocking},
 };
 use anyhow::{Context, Result, ensure};
@@ -296,7 +296,8 @@ impl Crawls {
                 entry.last_known = true;
                 return;
             };
-            entry.captures.entry(site).or_default().push(id);
+            let key = segment_key(&site, page.segment());
+            entry.captures.entry(key).or_default().push(id);
             let summary = &mut entry.summary;
             summary.ready_last_known = true;
             summary.tally.captured += 1;
@@ -511,7 +512,11 @@ impl Replication {
         let mut captures = Captures::new();
         if let Some((state, _)) = &state {
             for (address, id) in &state.checkpoint.visited {
-                if let Some(id) = id {
+                if let Some(kept) = id {
+                    let (id, segment) = match kept {
+                        Kept::First(id) => (id, 0),
+                        Kept::Later(id, segment) => (id, *segment),
+                    };
                     let Some(site) = address.parse().ok().as_ref().and_then(owc_fetcher::site)
                     else {
                         if let Some(entry) = self.crawls.entries.lock().unwrap().get_mut(key) {
@@ -519,7 +524,8 @@ impl Replication {
                         }
                         return;
                     };
-                    captures.entry(site).or_default().push(*id.as_bytes());
+                    let key = segment_key(&site, segment);
+                    captures.entry(key).or_default().push(*id.as_bytes());
                 }
             }
         }
@@ -566,18 +572,15 @@ impl Replication {
 
     async fn ready_to_query(&self, captures: &Captures) -> Result<u64> {
         let mut total = 0;
-        for (site, ids) in captures {
-            for number in 0..self.segment_count_to_read(site).await? {
-                let key = segment_key(site, number);
-                let mut ready = None;
-                for id in self.keep.board().read_indexers(key.as_bytes()) {
-                    if let Ok(count) = self.index_progress(id, &key, ids).await {
-                        ready = Some(count);
-                        break;
-                    }
+        for (key, ids) in captures {
+            let mut ready = None;
+            for id in self.keep.board().read_indexers(key.as_bytes()) {
+                if let Ok(count) = self.index_progress(id, key, ids).await {
+                    ready = Some(count);
+                    break;
                 }
-                total += ready.context("no indexer answered")?;
             }
+            total += ready.context("no indexer answered")?;
         }
         Ok(total)
     }
