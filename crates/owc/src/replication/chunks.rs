@@ -179,6 +179,7 @@ impl Replication {
     }
 
     pub(super) async fn check_next(&self) -> Result<Duration> {
+        let month = Duration::from_secs(self.policy.chunk_check_seconds.get());
         let reached = self.chunks.saved.lock().unwrap().reached;
         let dir = self.dir.clone();
         let next = blocking(move || next_after(&dir, reached)).await??;
@@ -187,7 +188,7 @@ impl Replication {
             return Ok(if reached.is_some() {
                 Duration::ZERO
             } else {
-                HOUR
+                HOUR.min(month)
             });
         };
         let size = chunk
@@ -202,7 +203,6 @@ impl Replication {
         let [used, index] =
             [&self.used, &self.index_bytes].map(|n| n.load(super::Ordering::Relaxed));
         let all = used.saturating_sub(index).max(size).max(1);
-        let month = Duration::from_secs(self.policy.chunk_check_seconds.get());
         Ok(month.mul_f64(on * size as f64 / all as f64))
     }
 

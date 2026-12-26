@@ -229,8 +229,20 @@ impl SignedCapture {
     }
 }
 
+pub(crate) fn is_from_site_of(
+    record: &CaptureRecord,
+    segment: &crate::Segment,
+) -> io::Result<bool> {
+    Ok(site_of(record)? == owc_ranking::root_site(&segment.site))
+}
+
+fn site_of(record: &CaptureRecord) -> io::Result<String> {
+    let address = Url::parse(&record.url).map_err(io::Error::other)?;
+    Ok(crate::Segment::of(&address)?.site)
+}
+
 pub(crate) fn segment_of(record: &CaptureRecord) -> io::Result<crate::Segment> {
-    let site = crate::Segment::of(&Url::parse(&record.url).map_err(io::Error::other)?)?.site;
+    let site = site_of(record)?;
     let number = record.segment.unwrap_or(0);
     Ok(crate::Segment::from_key(&owc_ranking::segment_key(
         &site, number,

@@ -1109,9 +1109,9 @@ impl Store {
             ));
         }
         if (segment.site.contains('/') || self.archive_sites.contains(&segment.site))
-            && !signed.belongs_to(segment)?
+            && !crate::capture::is_from_site_of(&signed.record, segment)?
         {
-            return Err(corrupt("capture belongs to a different segment".into()));
+            return Err(corrupt("capture belongs to a different site".into()));
         }
         self.unconfirmed = false;
         if let Some(reason) = self.paused(&segment.site) {
@@ -1523,8 +1523,10 @@ impl Store {
                 body: None,
                 document: None,
             };
-            if *signed.record.network_id != self.fleet.network_id || !signed.belongs_to(&segment)? {
-                return Err(corrupt("wrong network or segment".into()));
+            if *signed.record.network_id != self.fleet.network_id
+                || !crate::capture::is_from_site_of(&signed.record, &segment)?
+            {
+                return Err(corrupt("wrong network or site".into()));
             }
             captures.push((
                 signed,
