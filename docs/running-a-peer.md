@@ -106,7 +106,7 @@ When collection ends, the first line says **finished** or **limit reached**. The
 
 If several people or screens ask together, they share one check. Your peer reuses an answer for two seconds. If a check takes more than half a second, you see the saved numbers marked **(last known)** where they still need confirmation. Checks already under way can finish. The next time you ask for the list, your peer checks the crawls that have waited longest first.
 
-If the dispatcher reports **waiting for memory (768 MiB needed, 512 MiB available to fetch)**, no fetcher has enough memory available. The command stays open and follows the crawl when enough memory becomes available. **Waiting for a fetcher** means the dispatcher could not get a fetcher to take the work.
+If the dispatcher reports **waiting for memory (768 MiB needed, 512 MiB available to fetch)**, no fetcher has enough memory available. The dispatcher says so straight away, then waits for pages already lent and saves its progress, so they aren’t fetched again. A slow page can take about two minutes. The command stays open and follows the crawl when enough memory becomes available. **Waiting for a fetcher** means the dispatcher could not get a fetcher to take the work.
 
 **Waiting for an archiver because a file is damaged (run owc status on the archiver)** means an archiver has paused writes for the site and no other archiver has confirmed saving the capture. [Check the collection](#check-the-collection) on the affected peer to find the file.
 

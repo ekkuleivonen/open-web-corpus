@@ -76,6 +76,10 @@ pub(super) struct Lending {
 }
 
 impl Lending {
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
@@ -667,27 +671,46 @@ impl Replication {
             .activity
             .lock()
             .unwrap()
-            .insert(key.clone(), Activity::Collecting);
+            .insert(key, Activity::Collecting);
         let mut browser = self.browser.subscribe();
+        let mut paused = None;
         let result = tokio::select! {
             biased;
-            _ = browser.wait_for(|check| !check.complete()) => return Ok(None),
-            result = self.collect(request, progress, state) => result,
+            check = browser.wait_for(|check| !check.complete()) => Err(anyhow::anyhow!(check?.refusal())),
+            result = self.collect(request, progress, state, &mut paused) => result,
         };
-        if result.is_err() && !self.renders_pages() {
+        if (result.is_err() || paused.is_some()) && !self.renders_pages() {
             return Ok(None);
         }
-        if let Err(error) = &result
-            && let Some(&reason) = error.downcast_ref::<Waiting>()
-        {
+        match (result, paused) {
+            (Err(problem), Some(reason)) => {
+                let error = anyhow::anyhow!(
+                    "could not save the crawl’s progress: {problem:#}. It was already pausing: {reason:#}"
+                );
+                tracing::warn!(%error, "a pausing crawl lost its latest progress");
+                Err(error)
+            }
+            (Ok(None), Some(reason)) => Err(reason),
+            (result, _) => result,
+        }
+    }
+
+    async fn show_waiting(
+        &self,
+        key: &(String, String),
+        error: &anyhow::Error,
+        progress: &mut Progress<'_>,
+    ) -> Result<()> {
+        if let Some(&reason) = error.downcast_ref::<Waiting>() {
+            let waiting = Activity::Waiting(reason);
             self.dispatch
                 .activity
                 .lock()
                 .unwrap()
-                .insert(key, Activity::Waiting(reason));
+                .insert(key.clone(), waiting);
             progress.update(Update::Waiting(reason)).await?;
         }
-        result
+        Ok(())
     }
 
     async fn collect(
@@ -695,9 +718,11 @@ impl Replication {
         request: &CrawlRequest,
         progress: &mut Progress<'_>,
         mut state: DispatchState,
+        paused: &mut Option<anyhow::Error>,
     ) -> Result<Option<Report>> {
         let name = state.crawl.site()?;
         let crawl = state.crawl.name.clone();
+        let key = (name.clone(), crawl.clone());
         let frontier = self.keep.frontier(&name)?;
         let mut registration = frontier.register(request)?;
         let mut links = std::collections::VecDeque::new();
@@ -756,6 +781,9 @@ impl Replication {
         let mut flush = Instant::now() + SHORTEST_SAVE_WAIT;
         'collecting: loop {
             changes.borrow_and_update();
+            if paused.is_some() && lending.all_returned() && !dirty {
+                return Ok(None);
+            }
             while !lending.stopped() && links.is_empty() && pending.len() < parallel {
                 let Some(address) = registration.next_address()? else {
                     break;
@@ -826,7 +854,7 @@ impl Replication {
                         && (order.first() == Some(&self.endpoint.id())
                             || self.dispatch_job(&name, state.footprint()?.0).await.is_ok());
                     if !leads && (!lending.all_returned() || (full && !done)) {
-                        lending.stopped.store(true, Ordering::Relaxed);
+                        lending.stop();
                         if lending.all_returned() {
                             continue 'collecting;
                         }
@@ -867,15 +895,18 @@ impl Replication {
                     crawl: crawl.clone(),
                 };
                 let mut capture = None;
-                Box::pin(self.route_crawl(&handed, &mut Progress::Link(&mut capture)))
-                    .await
-                    .with_context(|| {
-                        format!(
-                            "partial crawl: {} captured; could not confirm the handoff to {}",
-                            registration.tally.captured,
-                            handed.site().unwrap_or_default()
-                        )
-                    })?;
+                let routed =
+                    Box::pin(self.route_crawl(&handed, &mut Progress::Link(&mut capture))).await;
+                if let Err(error) = routed {
+                    let error = error.context(format!(
+                        "partial crawl: {} captured; could not confirm the handoff to {}",
+                        registration.tally.captured,
+                        handed.site().unwrap_or_default()
+                    ));
+                    self.show_waiting(&key, &error, progress).await?;
+                    *paused = Some(error);
+                    return Ok(None);
+                }
                 let capture = capture.context("a handed link came back without its capture")?;
                 ensure!(
                     (capture.id.is_some() || !link.keep)
@@ -888,7 +919,7 @@ impl Replication {
                 let page = tokio::select! {
                     biased;
                     _ = &mut earlier, if !lending.stopped() => {
-                        lending.stopped.store(true, Ordering::Relaxed);
+                        lending.stop();
                         continue;
                     }
                     _ = tokio::time::sleep_until(flush), if !lending.stopped() => continue,
@@ -901,7 +932,13 @@ impl Replication {
                 };
                 let page = match page {
                     Err(_) if lending.stopped() => continue,
-                    page => page?,
+                    Err(error) => {
+                        self.show_waiting(&key, &error, progress).await?;
+                        lending.stop();
+                        *paused = Some(error);
+                        continue;
+                    }
+                    Ok(page) => page,
                 };
                 let accepted = registration.accept(request, &page)?;
                 (Box::new(page.capture), accepted)
