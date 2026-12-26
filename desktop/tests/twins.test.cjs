@@ -154,7 +154,7 @@ test("a selector made in the reader finds the same text in the page as it was sa
   t.after(() => window.close());
   const { document } = window;
   const root = document.querySelector("[data-highlight]");
-  root.append(...modules["./html-reader"].readPage(saved, "https://people.example/", window));
+  root.append(...modules["./html-reader"].readPage(saved, "https://people.example/", window).nodes);
   const original = new JSDOM(saved).window.document;
   for (const [words, expected] of [["Bo", ["Ann", "Bo", "Cy"]], ["Follow Bo", ["Follow Ann", "Follow Bo", "Follow Cy"]]]) {
     const leaf = [...root.querySelectorAll("span, button")].find((element) => element.textContent === words);

@@ -3,323 +3,496 @@
 }
 
 .owc-reader {
-    max-width: 68ch;
+    contain: layout paint;
     width: 100%;
+    max-width: 72rem;
     margin-inline: auto;
     color: var(--foreground);
     font-size: 0.9375rem;
-    line-height: 1.65;
+    line-height: 1.6;
     overflow-wrap: anywhere;
     user-select: text;
-    contain: layout paint;
-}
 
-.owc-reader :not(svg, svg *, owc-stand-in) {
-    all: revert;
-}
+    :where(:not(svg, svg *, owc-stand-in)) {
+        all: revert;
+    }
 
-.owc-reader :is(svg, svg [class]) {
-    position: static;
-    display: inline;
-    visibility: visible;
-    opacity: 1;
-    z-index: auto;
-    translate: none;
-    rotate: none;
-    scale: none;
-    clip-path: none;
-    filter: none;
-    animation: none;
-}
+    :where(svg, svg [class]) {
+        position: static;
+        display: inline;
+        visibility: visible;
+        opacity: 1;
+        z-index: auto;
+        translate: none;
+        rotate: none;
+        scale: none;
+        clip-path: none;
+        filter: none;
+        animation: none;
+    }
 
-.owc-reader :is([hidden], svg title, svg desc) {
-    display: none !important;
-}
+    :where([hidden], svg title, svg desc) {
+        display: none !important;
+    }
 
-.owc-reader dialog {
-    position: static;
-    margin: 0.75em 0;
-    border: 1px solid var(--border);
-    background: transparent;
-    color: inherit;
-}
+    dialog {
+        position: static;
+        margin: 0.75em 0;
+        border: 1px solid var(--border);
+        border-radius: var(--control-radius);
+        background: transparent;
+        color: inherit;
+    }
 
-.owc-reader h1,
-.owc-reader h2,
-.owc-reader h3,
-.owc-reader h4,
-.owc-reader h5,
-.owc-reader h6 {
-    color: var(--foreground);
-    font-weight: 600;
-    line-height: 1.3;
-    margin-top: 1.4em;
-    margin-bottom: 0.5em;
-}
+    :where(h1, h2, h3, h4, h5, h6) {
+        max-width: 48rem;
+        margin: 1.6em 0 0.5em;
+        font-size: 0.9375rem;
+        font-weight: 600;
+        line-height: 1.3;
+        letter-spacing: -0.01em;
+        text-wrap: pretty;
+    }
 
-.owc-reader h1 {
-    font-size: 1.5rem;
-}
+    h1 {
+        margin-top: 0.75em;
+        font-size: 1.75rem;
+        letter-spacing: -0.018em;
+    }
 
-.owc-reader h2 {
-    font-size: 1.1875rem;
-}
+    h2 {
+        font-size: 1.25rem;
+    }
 
-.owc-reader h3 {
-    font-size: 1.0625rem;
-}
+    h3 {
+        font-size: 1.0625rem;
+    }
 
-.owc-reader h4,
-.owc-reader h5,
-.owc-reader h6 {
-    font-size: 0.9375rem;
-}
+    p {
+        max-width: 46rem;
+        margin: 0.7em 0;
+    }
 
-.owc-reader p {
-    margin: 0.75em 0;
-}
+    :where(small, sup, sub) {
+        color: var(--muted-foreground);
+        font-size: 0.8em;
+    }
 
-.owc-reader > :first-child {
-    margin-top: 0;
-}
+    :where(sup, sub) {
+        line-height: 0;
+    }
 
-.owc-reader ul,
-.owc-reader ol {
-    margin: 0.75em 0;
-    padding-left: 1.5rem;
-}
+    :where(time, caption, figcaption, legend) {
+        color: var(--muted-foreground);
+    }
 
-.owc-reader ul {
-    list-style-type: disc;
-}
+    a {
+        color: inherit;
+        text-decoration: none;
+    }
 
-.owc-reader ol {
-    list-style-type: decimal;
-}
+    a[href] {
+        color: var(--info-foreground);
+        cursor: pointer;
+    }
 
-.owc-reader li {
-    margin: 0.25em 0;
-}
+    p a[href] {
+        text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, var(--info-foreground) 40%, transparent);
+        text-underline-offset: 2px;
+    }
 
-.owc-reader dl {
-    margin: 0.75em 0;
-}
+    a[href]:hover {
+        text-decoration: underline;
+        text-underline-offset: 2px;
+    }
 
-.owc-reader dt {
-    font-weight: 600;
-    margin-top: 0.5em;
-}
+    :where(ul, ol) {
+        margin: 0.7em 0;
+        padding-inline-start: 1.5rem;
+    }
 
-.owc-reader dd {
-    margin-left: 1.25rem;
-    color: var(--muted-foreground);
-}
+    li {
+        max-width: 48rem;
+        margin: 0.25em 0;
+    }
 
-.owc-reader a[href] {
-    color: var(--info-foreground);
-    text-decoration: underline;
-    text-decoration-color: color-mix(in srgb, var(--info-foreground) 45%, transparent);
-    text-underline-offset: 2px;
-    cursor: pointer;
-    transition: text-decoration-color 120ms ease;
-}
+    li::marker {
+        color: var(--muted-foreground);
+    }
 
-.owc-reader a[href]:hover {
-    text-decoration-color: currentColor;
-}
+    :where(ul, ol):has(> li :where(h2, h3, h4, h5, img)) {
+        padding: 0;
+        list-style: none;
 
-.owc-reader blockquote {
-    margin: 1em 0;
-    padding: 0.25rem 0 0.25rem 1rem;
-    border-left: 3px solid var(--border);
-    color: var(--muted-foreground);
-}
+        > li {
+            margin: 0;
+            padding: 0.75rem 0;
+            border-bottom: 1px solid var(--border);
+        }
 
-.owc-reader code {
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
-    background: var(--muted);
-    border: 1px solid var(--border);
-    border-radius: 3px;
-    padding: 0.1em 0.3em;
-}
+        > li:last-child {
+            border-bottom: 0;
+        }
 
-.owc-reader pre {
-    margin: 1em 0;
-    padding: 0.75rem 1rem;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: var(--control-radius);
-    overflow-x: auto;
-    font-family: var(--font-mono);
-    font-size: 0.8125rem;
-    line-height: 1.5;
-}
+        :where(h2, h3, h4, h5) {
+            margin: 0.25em 0;
+        }
+    }
 
-.owc-reader pre code {
-    background: transparent;
-    border: 0;
-    padding: 0;
-}
+    :where(nav, header, footer) {
+        font-size: 0.875rem;
+    }
 
-.owc-reader table {
-    width: 100%;
-    margin: 1em 0;
-    border-collapse: collapse;
-    font-size: 0.8125rem;
-    display: block;
-    overflow-x: auto;
-}
+    footer {
+        color: var(--muted-foreground);
+    }
 
-.owc-reader th,
-.owc-reader td {
-    border: 1px solid var(--border);
-    padding: 0.375rem 0.625rem;
-    text-align: left;
-    vertical-align: top;
-}
+    nav ul,
+    nav ol,
+    header ul,
+    header ol,
+    footer ul,
+    footer ol,
+    ul[data-owc-row] {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-start;
+        gap: 0.125rem 1.125rem;
+        margin: 0.375rem 0;
+        padding: 0;
+        list-style: none;
 
-.owc-reader th {
-    background: var(--table-header);
-    font-weight: 600;
-}
+        > li {
+            margin: 0;
+            padding: 0;
+            border: 0;
+        }
+    }
 
-.owc-reader hr {
-    border: 0;
-    border-top: 1px solid var(--border);
-    margin: 1.25em 0;
-}
+    :where(nav, header, footer, aside) ul:has(> :nth-child(61)),
+    :where(nav, header, footer, aside) ol:has(> :nth-child(61)) {
+        max-height: 8.5rem;
+        overflow: auto;
+        padding: 0.625rem 0.875rem;
+        border: 1px solid var(--border);
+        border-radius: var(--control-radius);
+    }
 
-.owc-reader :is(nav, header, footer) :is(ul, ol) {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.125rem 1rem;
-    padding: 0;
-    list-style: none;
-}
+    > header,
+    > div:first-of-type > header {
+        padding-bottom: 0.75rem;
+        border-bottom: 1px solid var(--border);
+    }
 
-.owc-reader :is(nav, header, footer, aside) :is(ul, ol):has(> :nth-child(61)) {
-    max-height: 9rem;
-    overflow: auto;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--border);
-    border-radius: var(--control-radius);
-}
+    > footer {
+        margin-top: 2.5rem;
+        padding-top: 1rem;
+        border-top: 1px solid var(--border);
+    }
 
-.owc-reader svg {
-    display: inline-block;
-    max-width: 100%;
-    margin-inline-end: 0.25em;
-    vertical-align: -0.2em;
-}
+    [data-owc-row] {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.375rem 0.875rem;
+    }
 
-.owc-reader svg:not([height]) {
-    width: auto;
-    height: 1.25em;
-}
+    [data-owc-gap] {
+        margin-inline-start: 0.4em;
+    }
 
-.owc-reader form,
-.owc-reader optgroup {
-    display: block;
-}
+    [data-owc-row] > [data-owc-gap] {
+        margin-inline-start: 0;
+    }
 
-.owc-reader :is(img, input, textarea, select, button) {
-    display: inline-block;
-    max-width: 100%;
-    vertical-align: middle;
-}
+    dl {
+        margin: 0.8em 0;
+    }
 
-.owc-reader input[type="hidden" i],
-.owc-reader datalist,
-.owc-reader select option:not([data-owc-chosen]) {
-    display: none;
-}
+    dt {
+        margin-top: 0.6em;
+        font-weight: 600;
+    }
 
-.owc-reader :is(button, input[data-owc-button]) {
-    padding: 0.2rem 0.6rem;
-    margin: 0.125rem 0.25rem 0.125rem 0;
-    border: 1px solid var(--input);
-    border-radius: var(--control-radius);
-    background: var(--secondary);
-    color: var(--foreground);
-    font-size: 0.8125rem;
-    font-weight: 500;
-    line-height: 1.5;
-}
+    dd {
+        max-width: 46rem;
+        margin-inline-start: 1.25rem;
+    }
 
-.owc-reader :is(input:not([data-owc-button]), select, textarea) {
-    min-width: 8rem;
-    min-height: 1.75rem;
-    padding: 0.2rem 0.6rem;
-    margin: 0.125rem 0.25rem 0.125rem 0;
-    border: 1px solid var(--input);
-    border-radius: var(--control-radius);
-    background: var(--panel);
-    color: var(--muted-foreground);
-    font-size: 0.8125rem;
-    line-height: 1.5;
-}
+    blockquote {
+        margin: 1em 0;
+        padding-inline-start: 1rem;
+        border-inline-start: 3px solid var(--input);
+        color: var(--muted-foreground);
+    }
 
-.owc-reader textarea {
-    min-height: 3.5rem;
-    white-space: pre-wrap;
-}
+    :where(code, kbd, samp, tt) {
+        padding: 0.1em 0.35em;
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--foreground) 7%, transparent);
+        font-family: var(--font-mono);
+        font-size: 0.875em;
+    }
 
-.owc-reader input:is([type="checkbox" i], [type="radio" i]) {
-    min-width: 0;
-    width: 0.875rem;
-    min-height: 0;
-    height: 0.875rem;
-    padding: 0;
-    border-color: var(--muted-foreground);
-}
+    pre {
+        margin: 1em 0;
+        padding: 0.8rem 1rem;
+        overflow-x: auto;
+        border: 1px solid var(--border);
+        border-radius: calc(var(--control-radius) + 3px);
+        background: var(--panel);
+        font-family: var(--font-mono);
+        font-size: 0.8125rem;
+        line-height: 1.55;
+        overflow-wrap: normal;
+    }
 
-.owc-reader input[type="radio" i] {
-    border-radius: 50%;
-}
+    pre :where(code, kbd, samp, tt) {
+        padding: 0;
+        background: transparent;
+        font-size: inherit;
+    }
 
-.owc-reader input:is([type="checkbox" i], [type="radio" i])[checked] {
-    background: var(--info-foreground);
-    box-shadow: inset 0 0 0 2px var(--background);
-}
+    table {
+        max-width: 100%;
+        border-collapse: collapse;
+        font-variant-numeric: tabular-nums;
+    }
 
-.owc-reader owc-stand-in[data-owc-image] {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.375rem;
-    max-width: 100%;
-    overflow: hidden;
-    border: 1px solid var(--border);
-    border-radius: var(--control-radius);
-    background: var(--muted);
-    color: var(--muted-foreground);
-    font-size: 0.75rem;
-    font-weight: 400;
-    line-height: 1.4;
-    text-align: center;
-    vertical-align: middle;
-}
+    :where(td, th) {
+        padding: 0.125rem 0.375rem;
+        font-weight: inherit;
+        text-align: start;
+        vertical-align: top;
+    }
 
-.owc-reader owc-stand-in[data-owc-image="unsized"] {
-    padding: 0.125rem 0.5rem;
-    margin: 0.125rem;
-}
+    table:not(:has(table), table table, [role="presentation"], [role="none"]) {
+        display: block;
+        width: fit-content;
+        margin: 1em 0;
+        overflow-x: auto;
+        border: 1px solid var(--border);
+        border-radius: calc(var(--control-radius) + 3px);
+        font-size: 0.875rem;
+        overflow-wrap: break-word;
 
-.owc-reader owc-stand-in[data-owc-image="spacer"] {
-    height: 0;
-    border: 0;
-}
+        :where(td, th) {
+            padding: 0.4rem 0.875rem;
+            border-bottom: 1px solid var(--border);
+        }
 
-.owc-reader owc-stand-in[data-owc-image]:not([data-owc-image="spacer"])::before {
-    content: "";
-    width: 0.875rem;
-    height: 0.75rem;
-    flex-shrink: 0;
-    border: 1.25px solid currentColor;
-    border-radius: 2px;
-    background:
-        radial-gradient(circle at 30% 35%, currentColor 1.25px, transparent 1.5px),
-        linear-gradient(135deg, transparent 48%, currentColor 49%, currentColor 62%, transparent 63%);
-    opacity: 0.75;
+        :where(tbody, table):last-child > tr:last-child > * {
+            border-bottom: 0;
+        }
+
+        th {
+            background: var(--table-header);
+            color: var(--muted-foreground);
+            font-weight: 500;
+        }
+
+        caption {
+            padding: 0.5rem 0.875rem;
+            text-align: start;
+        }
+    }
+
+    hr {
+        margin: 1.25em 0;
+        border: 0;
+        border-top: 1px solid var(--border);
+    }
+
+    figure {
+        max-width: 32rem;
+        margin: 1em 0;
+    }
+
+    figcaption {
+        margin-top: 0.375rem;
+        font-size: 0.8125rem;
+    }
+
+    fieldset {
+        margin: 0.75em 0;
+        padding: 0.5rem 0.875rem;
+        border: 1px solid var(--border);
+        border-radius: var(--control-radius);
+    }
+
+    summary {
+        cursor: pointer;
+    }
+
+    [role="alert"] {
+        max-width: 46rem;
+        margin: 1em 0;
+        padding: 0.625rem 0.875rem;
+        border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+        border-radius: calc(var(--control-radius) + 3px);
+        background: color-mix(in srgb, var(--warning) 8%, transparent);
+    }
+
+    svg {
+        display: inline-block;
+        max-width: 100%;
+        margin-inline-end: 0.3em;
+        vertical-align: -0.2em;
+    }
+
+    svg:last-child {
+        margin-inline-end: 0;
+    }
+
+    svg:not([height]) {
+        width: auto;
+        height: 1.25em;
+    }
+
+    svg:not([viewBox], [width]) {
+        width: 1.25em;
+    }
+
+    button svg {
+        max-width: 1.25rem;
+        max-height: 1.25rem;
+        margin: 0;
+    }
+
+    :where(form, optgroup) {
+        display: block;
+    }
+
+    form[data-owc-row] {
+        display: flex;
+    }
+
+    :where(img, input, textarea, select, button) {
+        display: inline-block;
+        max-width: 100%;
+        vertical-align: middle;
+    }
+
+    :where(button, input[data-owc-button]) {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        min-height: 1.875rem;
+        margin: 0.125rem 0;
+        padding: 0.25rem 0.75rem;
+        border: 1px solid var(--input);
+        border-radius: calc(var(--control-radius) + 2px);
+        background: color-mix(in srgb, var(--foreground) 5%, transparent);
+        font-size: 0.8125rem;
+        font-weight: 500;
+        line-height: 1.5;
+    }
+
+    button:has(p, h2, h3, h4, li, img) {
+        display: inline-block;
+        min-height: 0;
+        padding: 0;
+        border: 0;
+        background: transparent;
+    }
+
+    :where(input:not([data-owc-button]), select, textarea) {
+        display: inline-flex;
+        align-items: center;
+        min-width: 11rem;
+        min-height: 1.875rem;
+        margin: 0.125rem 0;
+        padding: 0.25rem 0.75rem;
+        border: 1px solid var(--input);
+        border-radius: calc(var(--control-radius) + 2px);
+        background: var(--panel);
+        color: var(--muted-foreground);
+        font-size: 0.8125rem;
+        line-height: 1.5;
+    }
+
+    textarea {
+        min-height: 3.5rem;
+        white-space: pre-wrap;
+    }
+
+    input:where([type="checkbox" i], [type="radio" i]) {
+        width: 0.875rem;
+        min-width: 0;
+        height: 0.875rem;
+        min-height: 0;
+        margin-inline-end: 0.4rem;
+        padding: 0;
+        border-color: var(--muted-foreground);
+        border-radius: 3px;
+    }
+
+    input[type="radio" i] {
+        border-radius: 50%;
+    }
+
+    input:where([type="checkbox" i], [type="radio" i])[checked] {
+        background: var(--info-foreground);
+        box-shadow: inset 0 0 0 2px var(--background);
+    }
+
+    input[type="hidden" i],
+    input[type="checkbox" i][role="button" i],
+    datalist,
+    select option:not([data-owc-chosen]) {
+        display: none;
+    }
+
+    [data-owc-lines] {
+        white-space: pre-line;
+    }
+
+    owc-stand-in[data-owc-image] {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        max-width: 100%;
+        overflow: hidden;
+        border: 1px solid var(--border);
+        border-radius: calc(var(--control-radius) + 1px);
+        background: color-mix(in srgb, var(--foreground) 4%, transparent);
+        color: var(--muted-foreground);
+        font-size: 0.75rem;
+        font-weight: 400;
+        line-height: 1.4;
+        text-align: center;
+        vertical-align: middle;
+    }
+
+    owc-stand-in[data-owc-image="sized"] {
+        flex-direction: column;
+        padding: 0.25rem;
+    }
+
+    owc-stand-in[data-owc-image="unsized"] {
+        max-width: 32rem;
+        margin: 0.125rem 0.25rem 0.125rem 0;
+        padding: 0.1875rem 0.5rem;
+        text-align: start;
+    }
+
+    owc-stand-in[data-owc-image="spacer"] {
+        height: 0;
+        border: 0;
+    }
+
+    owc-stand-in[data-owc-image]:not([data-owc-image="spacer"])::before {
+        content: "";
+        flex-shrink: 0;
+        width: 0.875rem;
+        height: 0.75rem;
+        border: 1.25px solid currentColor;
+        border-radius: 2px;
+        background:
+            radial-gradient(circle at 30% 35%, currentColor 1.25px, transparent 1.5px),
+            linear-gradient(135deg, transparent 48%, currentColor 49%, currentColor 62%, transparent 63%);
+        opacity: 0.7;
+    }
 }

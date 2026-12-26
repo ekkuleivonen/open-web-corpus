@@ -48,9 +48,19 @@ const INERT_NAMESPACE = "urn:owc:inert";
 export const STAND_IN = "owc-stand-in";
 
 const BUTTON_WORDS: Record<string, string> = { submit: "Submit", reset: "Reset", button: "", image: "Submit" };
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const SHOW_TEXT = 4;
+const FARTHEST_TITLE_PIXELS = 700;
 const SPACER_PIXELS = 2;
 const LARGEST_IMAGE_PIXELS = 480;
-const SMALLEST_LABELLED_PIXELS = 24;
+const SMALLEST_LABELLED_PIXELS = [72, 24];
+const GROUPS = "div, span, section, form, nav, header, footer";
+const CONTROL = "a, button, input, select, svg";
+const NOT_A_CONTROL_ROW = "h1, h2, h3, h4, h5, h6, p, li, table, article, pre, img, textarea";
+const LONGEST_ROW = 220;
+const LONGEST_CONTROL = 60;
+const USUAL_LINK = 26;
 const PAINTS = ["fill", "stroke", "stop-color"];
 const KEPT_PAINT = /^(?:none|transparent|inherit|url\(#[^)]*\))$/i;
 
@@ -110,7 +120,7 @@ function frameImage(image: Element) {
     frame.setAttribute("data-owc-image", "spacer");
     frame.style.width = `${width ?? 0}px`;
   } else if (width && height && alt !== "") {
-    if (Math.min(width, height) < SMALLEST_LABELLED_PIXELS) frame.textContent = "";
+    if (width < SMALLEST_LABELLED_PIXELS[0] || height < SMALLEST_LABELLED_PIXELS[1]) frame.textContent = "";
     frame.setAttribute("data-owc-image", "sized");
     frame.style.width = `${Math.min(width, LARGEST_IMAGE_PIXELS)}px`;
     frame.style.aspectRatio = `${width} / ${height}`;
@@ -160,26 +170,88 @@ function repaintIcons(root: Element) {
   }
 }
 
-export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window = window): ChildNode[] {
-  if (!rawHtml) return [];
-  const body = createDOMPurify(targetWindow as unknown as WindowLike).sanitize(rawHtml, {
+function words(node: Node): string {
+  return (node.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+function rowControls(root: Element) {
+  for (const group of root.querySelectorAll(GROUPS)) {
+    const parts = [...group.children];
+    if (parts.length < 2 || group.closest("pre") || group.querySelector(NOT_A_CONTROL_ROW)) continue;
+    if ([...group.childNodes].some((node) => node.nodeType === TEXT_NODE && words(node))) continue;
+    if (words(group).length > LONGEST_ROW || parts.some((part) => words(part).length > LONGEST_CONTROL)) continue;
+    const controls = parts.filter((part) => part.matches(CONTROL) || part.querySelector(CONTROL));
+    if (controls.length >= 2 && controls.length * 2 > parts.length) group.setAttribute("data-owc-row", "");
+  }
+}
+
+function rowLinkLists(root: Element) {
+  for (const list of root.querySelectorAll("ul")) {
+    const items = [...list.children];
+    const nested = Boolean(list.parentElement?.closest("li, article"));
+    if (items.length < (nested ? 1 : 3) || list.querySelector(NOT_A_CONTROL_ROW.replace(" li,", " ul, ol,"))) continue;
+    const lengths = items.map((item) => words(item).length);
+    const linked = items.filter((item) => item.querySelector("a, button")).length;
+    if (Math.max(...lengths) > LONGEST_CONTROL || linked * 2 <= items.length) continue;
+    if (lengths.reduce((sum, length) => sum + length, 0) / items.length <= USUAL_LINK) list.setAttribute("data-owc-row", "");
+  }
+}
+
+function keepLines(root: Element) {
+  const walker = root.ownerDocument.createTreeWalker(root, SHOW_TEXT);
+  while (walker.nextNode()) {
+    const { data, parentElement } = walker.currentNode as Text;
+    if (/\S[^\S\n]*\n[^\S\n]*\n\S/.test(data) && !parentElement!.closest("pre, textarea")) parentElement!.setAttribute("data-owc-lines", "");
+  }
+}
+
+function partWords(root: Element) {
+  for (const element of root.querySelectorAll("a, button, label, time, span")) {
+    const before = element.previousSibling;
+    if (before?.nodeType !== ELEMENT_NODE || !/[\p{L}\p{N}.!?)]$/u.test(before.textContent ?? "") || element.closest("pre")) continue;
+    if (!/^[\p{L}\p{N}(]/u.test(element.textContent ?? "")) continue;
+    const phrases = /\p{Ll}$/u.test(words(before)) && /^\p{Lu}/u.test(words(element)) && `${words(before)}${words(element)}`.includes(" ");
+    if (element.localName !== "span" || phrases || (before as Element).matches("a, button")) element.setAttribute("data-owc-gap", "");
+  }
+}
+
+export function openingPlace(root: Element): Element | null {
+  const title = [...root.querySelectorAll("h1")].find(
+    (heading) => words(heading) && !heading.closest("[hidden]") && (!heading.closest("header") || heading.closest("main, article, [role=main]")),
+  );
+  const main = root.querySelector("main, [role=main]");
+  if (!title || !main || !main.contains(title)) return title ?? main;
+  const apart = title.getBoundingClientRect().top - main.getBoundingClientRect().top;
+  return apart > FARTHEST_TITLE_PIXELS ? main : title;
+}
+
+export type ReadPage = { nodes: ChildNode[]; lang: string; dir: string };
+
+export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window = window): ReadPage {
+  const page = createDOMPurify(targetWindow as unknown as WindowLike).sanitize(rawHtml, {
     USE_PROFILES: { html: true, svg: true },
     CUSTOM_ELEMENT_HANDLING: { tagNameCheck: (name: string) => name.includes("-") && !name.startsWith("owc-") },
     FORBID_TAGS,
     ADD_FORBID_CONTENTS,
     FORBID_ATTR,
     ALLOW_DATA_ATTR: false,
+    WHOLE_DOCUMENT: true,
     RETURN_DOM: true,
-  });
-  if (!body) return [];
+  }) as HTMLElement | null;
+  const body = page?.querySelector("body");
+  if (!page || !body) return { nodes: [], lang: "", dir: "" };
 
   rewriteLinks(body, baseUrl);
   repaintIcons(body);
+  rowControls(body);
+  rowLinkLists(body);
+  keepLines(body);
+  partWords(body);
   for (const element of [...body.querySelectorAll(INERT)].reverse()) {
     const inert = makeInert(element);
     if (inert.localName === "img") frameImage(inert);
     if (inert.localName === "button") nameButton(inert);
     if (["input", "select", "textarea"].includes(inert.localName)) fillField(inert);
   }
-  return [...body.childNodes];
+  return { nodes: [...body.childNodes], lang: page.lang || body.lang, dir: page.dir || body.dir };
 }

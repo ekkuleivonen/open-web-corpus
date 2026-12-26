@@ -275,6 +275,49 @@ test("timelineSql, parseTimelineCapture, defaultCapture and documentContentSql h
   assert.equal(sql.defaultCapture([]), null);
 });
 
+test("only controls and short links share a row, and only the author's own line breaks are kept", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const page = window.document.createElement("div");
+  const { nodes, lang, dir } = readPage(
+    `<html lang="ar" dir="rtl"><body>
+      <div id="buttons"><div><button>Bid</button></div><div><button>Save</button></div></div>
+      <div id="prose"><p>Read <a href="/a">one</a></p><p>Then <a href="/b">two</a></p></div>
+      <div id="sentence">Choose <a href="/a">one</a> or <a href="/b">two</a></div>
+      <ul id="places"><li><a href="/a">Auburn</a></li><li><a href="/b">Dothan</a></li><li><a href="/c">Mobile</a></li></ul>
+      <ul id="facts"><li>wheezing</li><li>coughing</li><li>breathlessness</li></ul>
+      <ul id="stories"><li><a href="/a">${"A long headline ".repeat(3)}</a></li><li><a href="/b">${"Another headline ".repeat(3)}</a></li><li><a href="/c">C</a></li></ul>
+      <p id="listing">Card: Mewtwo\nRarity: RRR\n\nKept in a sleeve.</p>
+      <p id="wrapped">Be careful when parsing\ndata from untrusted\nsources.</p>
+      <p id="words"><a href="/a">Skip to content</a><a href="/b">Skip to menu</a> <b>W</b><span>iki</span></p>
+    </body></html>`,
+    "https://acme.example/",
+    window,
+  );
+  page.append(...nodes);
+  const marked = (name) => [...page.querySelectorAll(`[${name}]`)].map((element) => element.id || element.textContent);
+  assert.deepEqual([lang, dir], ["ar", "rtl"]);
+  assert.deepEqual(marked("data-owc-row"), ["buttons", "places"]);
+  assert.deepEqual(marked("data-owc-lines"), ["listing"]);
+  assert.deepEqual(marked("data-owc-gap"), ["Skip to menu"]);
+  window.close();
+});
+
+test("a page opens at its own title, not at the site's name or an article deep inside it", () => {
+  const { openingPlace } = loader({})("@/features/browse/html-reader");
+  const opens = (html, tops = {}) => {
+    const { window } = new JSDOM(html);
+    for (const element of window.document.querySelectorAll("[id]")) {
+      element.getBoundingClientRect = () => ({ top: tops[element.id] ?? 0 });
+    }
+    return openingPlace(window.document.body)?.id ?? null;
+  };
+  assert.equal(opens('<header><h1 id="site">Acme</h1></header><main id="main"><header><h1 id="title">Paris</h1></header></main>'), "title");
+  assert.equal(opens('<h1 id="title">Dune</h1><main id="main"><p>Text</p></main>'), "title");
+  assert.equal(opens('<main id="main"><p>Files</p><h1 id="readme">Readme</h1></main>', { main: 1800, readme: 5200 }), "main");
+  assert.equal(opens('<h1 id="empty"> </h1><p>Text</p>'), null);
+});
+
 test("the reader shows the whole page with nothing that can run, send or load", () => {
   const { readPage } = loader({})("@/features/browse/html-reader");
   const { window } = new JSDOM("");
@@ -302,7 +345,7 @@ test("the reader shows the whole page with nothing that can run, send or load", 
       </body></html>`,
       "https://acme.example/docs/intro",
       window,
-    ),
+    ).nodes,
   );
 
   assert.equal(page.querySelectorAll("script, style, iframe, object, embed, link, meta, base, video, image, use").length, 0);

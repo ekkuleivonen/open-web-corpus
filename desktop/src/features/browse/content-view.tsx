@@ -8,7 +8,7 @@ import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { formatHttpStatus, formatSqlCoverage } from "./history";
-import { readPage } from "./html-reader";
+import { openingPlace, readPage } from "./html-reader";
 import { csvSelection, jsonSelection, selectionKey } from "./selection";
 import {
   type TimelineCapture,
@@ -18,6 +18,7 @@ import {
 
 const JSON_PAGE_LIMIT = 100;
 const CSV_PAGE_SIZE = 200;
+const MENUS_LEFT_IN_VIEW = 48;
 const NUMERIC_CELL = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/;
 
 const FLAG_DISPLAY: Record<string, string> = {
@@ -444,7 +445,16 @@ function HtmlReaderView({
 }) {
   const page = useMemo(() => readPage(text, baseUrl), [text, baseUrl]);
   const reader = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => reader.current?.replaceChildren(...page), [page]);
+  useLayoutEffect(() => {
+    const root = reader.current;
+    if (!root) return;
+    root.replaceChildren(...page.nodes);
+    const scroller = root.parentElement!;
+    scroller.scrollTop = 0;
+    const place = openingPlace(root);
+    const above = place ? place.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+    if (above > scroller.clientHeight / 3) scroller.scrollTop = above - MENUS_LEFT_IN_VIEW;
+  }, [page]);
 
   function handleClick(event: MouseEvent<HTMLDivElement>) {
     const target = event.target as Element | null;
@@ -457,7 +467,7 @@ function HtmlReaderView({
     }
   }
 
-  if (page.every((node) => !("tagName" in node) && !node.textContent?.trim()) && text.trim()) {
+  if (page.nodes.every((node) => !("tagName" in node) && !node.textContent?.trim()) && text.trim()) {
     return (
       <div className="min-h-0 flex-1 overflow-auto p-6">
         <pre
@@ -474,6 +484,8 @@ function HtmlReaderView({
     <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
       <div
         ref={reader}
+        lang={page.lang || undefined}
+        dir={page.dir || "ltr"}
         className="owc-reader"
         data-highlight="text"
         onClick={handleClick}

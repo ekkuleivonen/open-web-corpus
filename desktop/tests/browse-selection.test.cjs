@@ -44,7 +44,7 @@ test("an HTML highlight names the page's own elements and leaves out what the re
       <shop-basket class="open"><form id="buy"><button class="btn">Add to basket</button></form></shop-basket>`,
       "https://books.example/",
       ui.window,
-    ),
+    ).nodes,
   );
 
   const card = { tag: "article", id: null, classes: ["product_pod"] };

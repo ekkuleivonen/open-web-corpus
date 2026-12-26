@@ -37,7 +37,7 @@ test("the excerpt reaches past the highlight to its neighbours, as the page wrot
     `<main><p id="a">One</p><a href="/x" data-owc-url="/x"><img alt="Cover"></a></main>`,
   );
   const image = whole.root.querySelector("img");
-  image.replaceWith(...modules["./html-reader"].readPage(image.outerHTML, "https://x.example/", whole.root.ownerDocument.defaultView));
+  image.replaceWith(...modules["./html-reader"].readPage(image.outerHTML, "https://x.example/", whole.root.ownerDocument.defaultView).nodes);
   const excerptOfPage = whole("#a");
   for (const part of ["<main>", '<p id="a">One</p>', '<img alt="Cover">', "</main>"]) assert.ok(excerptOfPage.includes(part), part);
   assert.doesNotMatch(excerptOfPage, /owc-/);
