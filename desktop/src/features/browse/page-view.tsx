@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
@@ -7,17 +7,20 @@ import { StateDot, type Tone } from "@/components/state-dot";
 import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
-import { buildBrowseContextChip } from "@/features/agent/state";
+import { buildBrowseContextChip, buildSelectionsContextChip } from "@/features/agent/state";
 import type { OmniboxHit, QueryResult, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
 import { CaptureMenu } from "./capture-menu";
 import { ContentView } from "./content-view";
 import type { BrowseFetchOptions } from "./fetch-now";
 import { type CoverageSummary, type PageTab, displayTitle, formatHttpStatus } from "./history";
+import { HighlightMenu } from "./highlight-menu";
 import { LinksView } from "./links-view";
 import { RowsView } from "./rows-view";
 import { type TimelineCapture, defaultCapture } from "./sql";
+import { ViewTray } from "./view-tray";
 import { TimelineRail, timelineQueryKey, useTimeline } from "./timeline";
+import type { Pick } from "./use-highlight";
 
 export type { PageTab };
 
@@ -89,6 +92,8 @@ export function PageView({
     key: targetKey,
     captureId: null,
   });
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const [newView, setNewView] = useState<{ key: string; number: number; pick: Pick } | null>(null);
   const tabRefs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
 
   const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
@@ -97,6 +102,18 @@ export function PageView({
   const selectedCapture =
     (activeSelectionId ? timeline.captures.find((item) => item.id === activeSelectionId) : null) ??
     preferredCapture;
+
+  const selectedPage = selectedCapture && {
+    url: hit.url,
+    site: hit.site,
+    title: selectedCapture.id === preferredCapture?.id ? hit.title : null,
+    captureId: selectedCapture.id,
+    observedAt: selectedCapture.observedAt,
+  };
+  const pickKey = `${targetKey}:${selectedCapture?.id ?? ""}`;
+  const openView = newView?.key === pickKey ? newView : null;
+
+  useEffect(() => setNewView(null), [pickKey]);
 
   function handleSelectCapture(captureId: string) {
     setSelection({ key: targetKey, captureId });
@@ -189,7 +206,7 @@ export function PageView({
                         buildBrowseContextChip({
                           url: hit.url,
                           site: hit.site,
-                          title: hit.title,
+                          title: selectedPage ? selectedPage.title : hit.title,
                           captureId: selectedCapture?.id ?? null,
                           observedAt: selectedCapture?.observedAt ?? hit.observedAt,
                         }),
@@ -290,6 +307,7 @@ export function PageView({
         </div>
 
         <div
+          ref={contentRef}
           id={`${idPrefix}-page-panel-${tab}`}
           role="tabpanel"
           aria-labelledby={`${idPrefix}-page-tab-${tab}`}
@@ -316,32 +334,62 @@ export function PageView({
             </p>
           ) : renderTab ? (
             renderTab({ scope, hit, capture: selectedCapture, tab, onOpenUrl })
-          ) : tab === "content" ? (
-            <ContentView
-              scope={scope}
-              site={hit.site}
-              url={hit.url}
-              capture={selectedCapture}
-              onOpenUrl={onOpenUrl}
-              refreshTick={refreshTick}
-            />
-          ) : tab === "links" ? (
-            <LinksView
-              scope={scope}
-              hit={hit}
-              capture={selectedCapture}
-              onOpenUrl={onOpenUrl}
-              refreshTick={refreshTick}
-            />
           ) : (
-            <RowsView
-              scope={scope}
-              hit={hit}
-              capture={selectedCapture}
-              refreshTick={refreshTick}
-            />
+            <>
+              {(tab === "content" || openView) && (
+                <div hidden={tab !== "content"} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <ContentView
+                    scope={scope}
+                    site={hit.site}
+                    url={hit.url}
+                    capture={selectedCapture}
+                    onOpenUrl={onOpenUrl}
+                    refreshTick={refreshTick}
+                  />
+                </div>
+              )}
+              {tab === "links" && (
+                <LinksView
+                  scope={scope}
+                  hit={hit}
+                  capture={selectedCapture}
+                  onOpenUrl={onOpenUrl}
+                  refreshTick={refreshTick}
+                />
+              )}
+              {tab === "rows" && (
+                <RowsView
+                  scope={scope}
+                  hit={hit}
+                  capture={selectedCapture}
+                  refreshTick={refreshTick}
+                />
+              )}
+            </>
           )}
         </div>
+        {research && selectedPage && tab === "content" && (
+          <HighlightMenu
+            key={pickKey}
+            content={contentRef}
+            onView={(pick) => setNewView((last) => ({ key: pickKey, number: (last?.number ?? 0) + 1, pick }))}
+            onAsk={(pick) =>
+              research.openAgent({ contexts: [buildSelectionsContextChip({ ...selectedPage, selections: pick.selections })] })
+            }
+          />
+        )}
+        {research && selectedPage && openView && (
+          <ViewTray
+            key={openView.number}
+            hidden={tab !== "content"}
+            scope={scope}
+            page={selectedPage}
+            refreshTick={refreshTick}
+            pick={openView.pick}
+            research={research}
+            onClose={() => setNewView(null)}
+          />
+        )}
       </section>
     </div>
   );

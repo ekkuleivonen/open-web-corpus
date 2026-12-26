@@ -1,5 +1,6 @@
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
 
 const COLUMNS = 6;
 const ROWS = 3;
@@ -49,12 +50,14 @@ export function LoadingProgress({
   onCancel: () => void;
   handleEscape?: boolean;
 }) {
+  const box = useRef<HTMLDivElement | null>(null);
   const cancel = useEffectEvent(onCancel);
 
   useEffect(() => {
     if (!handleEscape) return;
     const cancelOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      if (box.current?.closest("[hidden]")) return;
       cancel();
     };
     window.addEventListener("keydown", cancelOnEscape);
@@ -62,7 +65,7 @@ export function LoadingProgress({
   }, [handleEscape]);
 
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-6 p-8">
+    <div ref={box} className="flex flex-1 flex-col items-center justify-center gap-6 p-8 [@media(max-height:699px)]:gap-3 [@media(max-height:699px)]:p-2">
       <div aria-hidden className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${COLUMNS}, 10px)` }}>
         {cells.map((cell, index) => (
           <span
@@ -85,9 +88,7 @@ export function LoadingProgress({
       </div>
       <Button type="button" variant="ghost" size="xs" aria-label="Cancel" onClick={onCancel}>
         Cancel
-        <span aria-hidden="true" className="text-muted-foreground">
-          esc
-        </span>
+        <Kbd>esc</Kbd>
       </Button>
     </div>
   );

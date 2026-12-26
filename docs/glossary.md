@@ -152,6 +152,8 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Canary** — A periodic browser render triggered on a URL that the **method cache** would otherwise skip, used to confirm that plain HTTP is still sufficient for that **URL layout** and to detect site changes.
 
+**Placeholder** — A line of a page that says only that its content is still loading, such as “Loading…” or “Retrieving data…”. OWC knows the phrase in about 20 languages.
+
 **Empty shell** — A page whose rendered HTML still contains no meaningful public content, such as an unpopulated client-side app container, a stub that failed to load or a short page that only says it will send you elsewhere. Flagged as `empty_shell` and excluded from `pages`.
 
 **Transfer limit** — The most a page may load while the browser renders it: 20 MiB, counting everything it sends and receives. A page that passes it is flagged `transfer_limit` and excluded from `pages`, because it may be incomplete. The capture keeps what the page showed by then.
@@ -185,6 +187,16 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 **Selector** — A CSS pattern, such as `article h2`, that picks elements of a saved page. In SQL, `css('article h2')` is true when the row’s node matches it. What sits in a `<template>` never matches. Selectors that need a live browser, such as `a:hover`, are errors.
 
 **SQL fix** — A proposed correction to SQL that failed in the desktop **SQL** view, made by a local **AI harness** that cannot use OWC to request a crawl or change a fleet **view**. It changes the editor only when you choose **Apply**. It is **checked** when that exact SQL ran without an error while the fix was being made, though a large result is checked only on its first rows. Distinct from **Agent**.
+
+**Selection** — What you highlighted in **Content** in **Browse**: text, JSON values or CSV cells. It says where in the page the thing sits, as far as Browse can tell.
+
+**Hidden text** — Text that a page’s own HTML marks as hidden, with `hidden`, an inline style or a closed `dialog`. **Content** counts it and shows it on request. Text that only a site’s stylesheet hides is shown, because captures do not keep stylesheets.
+
+**Embedded text** — Text inside a web component’s shadow root. **Rows** lists it, but [`css()`](schema.md#pick-elements-with-css) does not match it, so **Content** only counts the components.
+
+**Twins** — The other things on a page built the same way as your **selection**, such as the 19 other books in a list of 20. Without AI, Browse looks for them by the page’s structure alone. For a page about one thing, its twins are on other pages of the site.
+
+**View proposal** — SQL that a local **AI harness** suggests for a new fleet **view** of a **selection** and its **twins**. It gets the HTML around the selection and a few saved pages with a similar layout, and checks other pages too. The harness can only read. You decide whether to save the view.
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 

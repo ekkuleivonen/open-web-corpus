@@ -64,7 +64,7 @@ test("the update slot shows one thing at a time and acts on what it shows", () =
       calls,
       title: shown.props.title,
       text: html.replace(/<[^>]*>/g, ""),
-      spinners: html.match(/animate-spin/g)?.length ?? 0,
+      loadingTiles: html.match(/data-loading-tiles/g)?.length ?? 0,
     };
   };
 
@@ -89,10 +89,10 @@ test("the update slot shows one thing at a time and acts on what it shows", () =
   );
   for (const update of updating) {
     assert.deepEqual(update.calls, []);
-    assert.equal(update.spinners, 1);
+    assert.equal(update.loadingTiles, 1);
     assert.equal(update.text, updating[0].text);
   }
-  assert.equal(show({ state: "staging" }).spinners, 1);
+  assert.equal(show({ state: "staging" }).loadingTiles, 1);
 
   const blocked = show({ canSelfUpdate: false, blockReason: "development build" });
   assert.deepEqual(blocked.calls, []);

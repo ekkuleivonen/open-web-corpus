@@ -92,20 +92,9 @@ function isFoldableRoutineItem(item: AgentTimelineItem): item is AgentSqlItem | 
   return false;
 }
 
-function computeGroupDurationMs(
-  userItem: AgentUserItem | AgentCrawlWakeupItem | null,
-  items: readonly (AgentSqlItem | AgentToolItem)[],
-): number | null {
-  if (userItem?.startedAt !== undefined && userItem.endedAt !== null && userItem.endedAt !== undefined) {
-    return Math.max(0, userItem.endedAt - userItem.startedAt);
-  }
-  let sqlMs = 0;
-  for (const item of items) {
-    if (item.kind === "sql" && typeof item.elapsedMs === "number" && item.elapsedMs > 0) {
-      sqlMs += item.elapsedMs;
-    }
-  }
-  return sqlMs > 0 ? sqlMs : null;
+function turnDurationMs(turn: AgentUserItem | AgentCrawlWakeupItem | null): number | null {
+  if (turn?.startedAt === undefined || turn.endedAt === null || turn.endedAt === undefined) return null;
+  return Math.max(0, turn.endedAt - turn.startedAt);
 }
 
 export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: boolean): TimelineRenderEntry[] {
@@ -139,17 +128,15 @@ export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: 
       !busy ||
       (turn.user !== null && turn.user.endedAt !== null && turn.user.endedAt !== undefined);
 
-    if (!turnFinished) {
-      for (const item of turn.items) {
-        entries.push({ kind: "item", item });
-      }
-      continue;
-    }
-
+    const folds: WorkLogFoldGroup[] = [];
     let routineBuffer: (AgentSqlItem | AgentToolItem)[] = [];
 
     const flushRoutineBuffer = () => {
-      if (routineBuffer.length === 0) return;
+      if (routineBuffer.length < 2) {
+        for (const item of routineBuffer) entries.push({ kind: "item", item });
+        routineBuffer = [];
+        return;
+      }
       const sqlCount = routineBuffer.filter((entry) => entry.kind === "sql").length;
       const hasUncertain = routineBuffer.some((entry) => entry.kind === "sql" && Boolean(entry.indexingUncertain));
       const hasTruncated = routineBuffer.some(
@@ -161,15 +148,17 @@ export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: 
           entry.totalRows !== undefined &&
           entry.returnedRows < entry.totalRows,
       );
-      entries.push({
+      const fold: WorkLogFoldGroup = {
         kind: "fold",
         id: `fold-${routineBuffer[0].id}`,
         items: routineBuffer,
         sqlCount,
         hasUncertain,
         hasTruncated,
-        durationMs: computeGroupDurationMs(turn.user, routineBuffer),
-      });
+        durationMs: null,
+      };
+      folds.push(fold);
+      entries.push(fold);
       routineBuffer = [];
     };
 
@@ -182,6 +171,7 @@ export function buildTimelineEntries(items: readonly AgentTimelineItem[], busy: 
       }
     }
     flushRoutineBuffer();
+    if (turnFinished && folds.length === 1) folds[0].durationMs = turnDurationMs(turn.user);
   }
 
   return groupCrawlRequests(entries);
@@ -356,9 +346,15 @@ export function WorkLogFoldRow({
   onToggle: () => void;
   onOpenSql: (sql: string) => void;
 }) {
-  const durationLabel = group.durationMs !== null ? `Worked for ${formatDurationCompact(group.durationMs)}` : "Worked";
-  const detailLabel =
-    group.sqlCount > 0 ? `${group.sqlCount} SQL` : count(group.items.length, "step");
+  const otherSteps = group.items.length - group.sqlCount;
+  const ran = [
+    group.sqlCount > 0 ? count(group.sqlCount, "SQL query", "SQL queries") : null,
+    otherSteps > 0 ? count(otherSteps, group.sqlCount > 0 ? "other step" : "step") : null,
+  ]
+    .filter((part) => part !== null)
+    .join(" and ");
+  const Icon = group.sqlCount > 0 ? SquareTerminal : Check;
+  const Chevron = expanded ? ChevronDown : ChevronRight;
 
   return (
     <div data-work-fold={group.id} className="py-1 text-xs">
@@ -368,14 +364,12 @@ export function WorkLogFoldRow({
         onClick={onToggle}
         className="flex min-h-6 w-full items-center gap-1.5 text-left text-muted-foreground transition-colors hover:text-foreground"
       >
-        {expanded ? (
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
-        )}
+        <Icon className="size-3.5 shrink-0" aria-hidden="true" />
         <span className="tabular-nums">
-          {durationLabel} · {detailLabel}
+          Ran {ran}
+          {group.durationMs !== null && ` · Worked for ${formatDurationCompact(group.durationMs)}`}
         </span>
+        <Chevron className="size-3.5 shrink-0" aria-hidden="true" />
         {group.hasUncertain && (
           <span className="ml-1 inline-flex items-center gap-0.5 text-[11px] text-warning-foreground">
             <AlertTriangle className="size-3" aria-hidden="true" />

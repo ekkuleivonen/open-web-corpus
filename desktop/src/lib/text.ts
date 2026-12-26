@@ -10,6 +10,10 @@ export function count(value: number, one: string, many = `${one}s`) {
   return `${formatNumber(value)} ${value === 1 ? one : many}`;
 }
 
+export function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function amount(field: keyof Amounts, n: number | null) {
   if (n == null) return "Unknown";
   if (field === "cpu_millicores") {

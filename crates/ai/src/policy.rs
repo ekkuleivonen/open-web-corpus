@@ -164,7 +164,7 @@ impl SessionPolicy {
         )])
     }
 
-    pub fn sql_fix(owc_exe: PathBuf, mcp_args: Vec<String>) -> Self {
+    pub fn sql_only(owc_exe: PathBuf, mcp_args: Vec<String>) -> Self {
         Self::new(vec![
             McpServerSpec::new(OWC_MCP_SERVER_NAME, owc_exe, mcp_args)
                 .with_tool_policy("sql", ToolPolicy::AllowAll),

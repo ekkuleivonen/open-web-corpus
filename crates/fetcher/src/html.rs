@@ -10,16 +10,23 @@ use owc_parse::{Format, characters, hides_text, is_hidden_style};
 use reqwest::header::HeaderMap;
 use url::Url;
 
+use crate::compare;
+
 const HTML_NS: &str = "http://www.w3.org/1999/xhtml";
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const MATHML_NS: &str = "http://www.w3.org/1998/Math/MathML";
 const DOCUMENT: usize = 0;
+const INLINE: [&str; 25] = [
+    "a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "em", "font", "i", "ins", "kbd",
+    "label", "mark", "q", "s", "small", "span", "strong", "sub", "sup", "time", "u", "wbr",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HtmlAnalysis {
     pub can_run_code: bool,
     pub visible_spaced: String,
     pub visible_glued: String,
+    pub placeholders: usize,
     pub plain_iframe_srcs: BTreeSet<String>,
     pub title: String,
     pub decoded_text: String,
@@ -46,10 +53,15 @@ pub fn analyze_str(html: &str, base_url: &Url) -> HtmlAnalysis {
     let mut in_head_depth: usize = 0;
     let mut skip_text_depth: usize = 0;
     let mut saw_tag_since_text = false;
+    let mut lines = String::new();
 
     enum Step {
         Enter(usize),
-        Leave { skips_text: bool, is_head: bool },
+        Leave {
+            skips_text: bool,
+            is_head: bool,
+            is_block: bool,
+        },
     }
 
     let mut stack = vec![Step::Enter(DOCUMENT)];
@@ -104,9 +116,14 @@ pub fn analyze_str(html: &str, base_url: &Url) -> HtmlAnalysis {
                     if skip_text_depth == 0 {
                         saw_tag_since_text = true;
                     }
+                    let is_block = !INLINE.contains(&local);
+                    if is_block {
+                        lines.push('\n');
+                    }
                     stack.push(Step::Leave {
                         skips_text: *skips_text,
                         is_head,
+                        is_block,
                     });
                     if *skips_text {
                         skip_text_depth += 1;
@@ -122,6 +139,10 @@ pub fn analyze_str(html: &str, base_url: &Url) -> HtmlAnalysis {
                 }
                 NodeData::Text(text) => {
                     if skip_text_depth == 0 && !text.is_empty() {
+                        lines.extend(
+                            text.chars()
+                                .map(|ch| if ch.is_whitespace() { ' ' } else { ch }),
+                        );
                         visible_glued.push_str(text);
                         if saw_tag_since_text
                             && !visible_spaced.is_empty()
@@ -142,7 +163,11 @@ pub fn analyze_str(html: &str, base_url: &Url) -> HtmlAnalysis {
             Step::Leave {
                 skips_text,
                 is_head,
+                is_block,
             } => {
+                if is_block {
+                    lines.push('\n');
+                }
                 if is_head {
                     in_head_depth = in_head_depth.saturating_sub(1);
                 }
@@ -160,6 +185,7 @@ pub fn analyze_str(html: &str, base_url: &Url) -> HtmlAnalysis {
         can_run_code,
         visible_spaced: normalize_spaces(&visible_spaced),
         visible_glued: normalize_spaces(&visible_glued),
+        placeholders: compare::placeholders(&lines),
         plain_iframe_srcs,
         title: title.unwrap_or_default(),
         decoded_text: String::new(),

@@ -37,6 +37,20 @@ Task context (SQL fix):
 - If the SQL is already right, the pages it needs are not captured or indexed, or the peer cannot be reached, say so in one short, plain sentence without capture counts, and leave out the fenced block.
 - There is no follow-up conversation, so do not ask questions or offer further help.";
 
+const VIEW_PROPOSAL_TASK: &str = "\
+Task context (view proposal):
+- The user highlighted part of one saved page. The attached context gives the page's URL, site, capture ID, the selection, a broad piece of the HTML around it, and a few other saved pages of the site with a similar layout. Work out what kind of record the selection belongs to and which fields that record has, and write SQL for a fleet view that returns such records from every matching page of the site. The app previews your SQL and the user decides whether to save it. You cannot save it.
+- The selection can be one value, a whole record or several records. Choose the fields that describe the record, such as a title, price, date or link. Leave out buttons, labels and decoration.
+- Check the capture first: read `captures.format`, `captures.flagged` and `documents.parse_error` for that `capture_id`. Then find the selection in `dom`, `json` or `csv` with `sql`. The HTML and the selection come from a cleaned-up reader, so scripts, forms and some attributes are missing and long parts are cut. The stored `dom` has everything. JSON selections show the value as the app displays it, so match on `path` and `array_indices`, not on `raw`.
+- Decide what one row is. On a listing page, find the closest repeating container that encloses one whole record, and return one row for each. Join each field to its container by `capture_id` and the range from `node_index` to `subtree_end_index`. In JSON, records are the elements of an array. In CSV, they are rows. On a detail page, return one row for each page. Use `LEFT JOIN` for fields a record may lack.
+- Join `pages` for the current captures, limit by `site` and by the narrowest URL pattern that covers pages of the same kind, and return the page's address as `url`, in the last column. Never put the `capture_id` or a `LIMIT` in the view. Keep values as text.
+- Always check other pages, not only the selected one. Start with the similar ones you were given, then look for others that match or nearly match, especially with another address pattern, layout or a missing field. Compare the values you extract with the text on those pages. Fix the SQL until it holds on all of them, and leave out pages of another kind.
+- The user is waiting, so combine checks into few queries. Run the exact SQL before you reply, and make sure the selected record is among the rows.
+- After your last tool call, reply with one or two short, plain sentences that say what one row is, which pages the view covers and any gap worth knowing. They become the description of a new view, so leave out counts, which change. Then give one fenced `sql` block with the complete SQL. For a new view, its first line is a comment holding only a short snake_case name, such as `-- book_prices`, that none of the fleet views listed below has. The app reads the block from this final reply.
+- If a fleet view listed below already returns the selected record and everything like it, do not write another. Run it, say in one short sentence what it covers, and give `SELECT * FROM views.<name>` as the whole block, without the name comment.
+- If the capture has a `parse_error`, the selection matches no parsed rows, the page is flagged or the structure is too inconsistent, say why in one or two plain sentences and leave out the fenced block.
+- There is no follow-up conversation, so do not ask questions or offer further help.";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PromptPreferences {
     pub custom: Option<String>,
@@ -47,6 +61,7 @@ pub struct PromptPreferences {
 pub enum TaskProfile {
     Chat { crawl_watch: bool },
     SqlFix,
+    ViewProposal,
     Custom { name: String, instructions: String },
 }
 
@@ -226,6 +241,7 @@ fn format_task_section(task: &TaskProfile, policy: &SessionPolicy) -> Option<Str
             }
         }
         TaskProfile::SqlFix => Some(SQL_FIX_TASK.to_owned()),
+        TaskProfile::ViewProposal => Some(VIEW_PROPOSAL_TASK.to_owned()),
         TaskProfile::Custom { name, instructions } => {
             let trimmed = instructions.trim();
             if trimmed.is_empty() {
@@ -401,7 +417,7 @@ mod tests {
         assert!(chat.contains("Outputs island"));
         assert!(chat.contains("`crawl`"));
 
-        let sql_only = SessionPolicy::sql_fix(PathBuf::from("/bin/owc"), vec!["mcp".into()])
+        let sql_only = SessionPolicy::sql_only(PathBuf::from("/bin/owc"), vec!["mcp".into()])
             .with_harness_capabilities(HarnessCapabilities {
                 web_search: ToolPolicy::AllowAll,
                 ..HarnessCapabilities::default()
@@ -413,6 +429,15 @@ mod tests {
         assert!(!inline.contains("- `crawl`:"));
         assert!(!inline.contains("Prefer `visualize`"));
         assert!(!inline.contains("before proposing crawls"));
+
+        let proposal = compose_instructions(&PromptSpec {
+            task: TaskProfile::ViewProposal,
+            ..PromptSpec::sql_fix(&sql_only).with_views(&views)
+        });
+        let task = proposal.find("Task context (view proposal):").unwrap();
+        assert!(proposal.find("Enabled tools and capabilities:").unwrap() < task);
+        assert!(task < proposal.find("### views.ok_pages").unwrap());
+        assert!(proposal.contains("MCP server `owc`: `sql`\n"));
 
         let asymmetric = SessionPolicy::new(vec![
             McpServerSpec::new("owc", PathBuf::from("/bin/owc"), vec!["mcp".into()])

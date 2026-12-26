@@ -1,6 +1,6 @@
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, ChevronRight, Download, ExternalLink } from "lucide-react";
-import { type MouseEvent, useMemo, useState } from "react";
+import { AlertTriangle, ChevronRight, Download, ExternalLink, EyeOff } from "lucide-react";
+import { type MouseEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { control, type Scope } from "@/lib/control";
@@ -8,7 +8,8 @@ import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { formatHttpStatus, formatSqlCoverage } from "./history";
-import { prepareReadableHtml } from "./html-reader";
+import { HIDDEN, type ReadPage, openingPlace, readPage } from "./html-reader";
+import { csvSelection, jsonSelection, selectionKey } from "./selection";
 import {
   type TimelineCapture,
   documentContentSql,
@@ -17,6 +18,7 @@ import {
 
 const JSON_PAGE_LIMIT = 100;
 const CSV_PAGE_SIZE = 200;
+const MENUS_LEFT_IN_VIEW = 48;
 const NUMERIC_CELL = /^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/;
 
 const FLAG_DISPLAY: Record<string, string> = {
@@ -82,7 +84,7 @@ export function parseDelimited(text: string, delimiter: "," | "\t"): string[][] 
         field += ch;
         i += 1;
       }
-    } else if (ch === '"' && field.length === 0) {
+    } else if (ch === '"' && field.length === 0 && delimiter === ",") {
       inQuotes = true;
       i += 1;
     } else if (ch === delimiter) {
@@ -120,12 +122,13 @@ type ExpansionControl = {
 
 type JsonNodeProps = {
   label?: string;
+  path: readonly (string | number)[];
   value: unknown;
   depth: number;
   controlState: ExpansionControl;
 };
 
-function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
+function JsonNode({ label, path, value, depth, controlState }: JsonNodeProps) {
   const isArray = Array.isArray(value);
   const isObject = value !== null && typeof value === "object" && !isArray;
   const isBranch = isArray || isObject;
@@ -165,7 +168,7 @@ function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
             <span className="text-muted-foreground">:</span>
           </span>
         )}
-        <span className={colour}>{rendered}</span>
+        <span className={colour} data-selection={selectionKey(jsonSelection(path, value))}>{rendered}</span>
       </div>
     );
   }
@@ -209,6 +212,7 @@ function JsonNode({ label, value, depth, controlState }: JsonNodeProps) {
               <JsonNode
                 key={key}
                 label={isArray ? `[${key}]` : JSON.stringify(key)}
+                path={[...path, isArray ? Number(key) : key]}
                 value={child}
                 depth={depth + 1}
                 controlState={controlState}
@@ -255,7 +259,10 @@ export function JsonViewer({ text }: { text: string }) {
         <p role="status" className="text-xs text-warning-foreground">
           Malformed JSON ({parsed.error}) — showing kept text.
         </p>
-        <pre className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
+        <pre
+          data-highlight="text"
+          className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text"
+        >
           {text}
         </pre>
       </div>
@@ -282,8 +289,8 @@ export function JsonViewer({ text }: { text: string }) {
           Collapse all
         </Button>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-4">
-        <JsonNode value={parsed.value} depth={0} controlState={controlState} />
+      <div data-highlight="values" className="min-h-0 flex-1 overflow-auto p-4">
+        <JsonNode path={[]} value={parsed.value} depth={0} controlState={controlState} />
       </div>
     </div>
   );
@@ -369,7 +376,7 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div data-highlight="values" className="min-h-0 flex-1 overflow-auto">
         <table className="w-max min-w-full border-separate border-spacing-0 text-left font-mono text-xs">
           <thead className="sticky top-0 z-10 bg-panel">
             <tr>
@@ -406,6 +413,9 @@ export function DelimitedGrid({ text, format }: { text: string; format: "csv" | 
                   return (
                     <td
                       key={colIndex}
+                      data-selection={selectionKey(
+                        csvSelection(start + rowOffset + (useHeader ? 1 : 0), colIndex, value),
+                      )}
                       className={`max-w-[32rem] border-r border-b px-3 py-1.5 align-top whitespace-nowrap select-text ${
                         numeric ? "text-right tabular-nums" : ""
                       }`}
@@ -433,7 +443,36 @@ function HtmlReaderView({
   baseUrl: string;
   onOpenUrl: (url: string, newResearch?: boolean) => void;
 }) {
-  const readableHtml = useMemo(() => prepareReadableHtml(text, baseUrl), [text, baseUrl]);
+  const page = useMemo(() => readPage(text, baseUrl), [text, baseUrl]);
+  const [revealed, setRevealed] = useState<ReadPage | null>(null);
+  const showsHidden = revealed === page;
+  const reader = useRef<HTMLDivElement>(null);
+  const held = useRef<{ element: Element; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const root = reader.current;
+    if (!root) return;
+    root.replaceChildren(...page.nodes);
+    const scroller = root.parentElement!;
+    scroller.scrollTop = 0;
+    const place = openingPlace(root);
+    const above = place ? place.getBoundingClientRect().top - scroller.getBoundingClientRect().top : 0;
+    if (above > scroller.clientHeight / 3) scroller.scrollTop = above - MENUS_LEFT_IN_VIEW;
+  }, [page]);
+  useLayoutEffect(() => {
+    if (!held.current) return;
+    const { element, top } = held.current;
+    held.current = null;
+    reader.current!.parentElement!.scrollTop += element.getBoundingClientRect().top - top;
+  }, [showsHidden]);
+
+  function toggleHidden() {
+    const root = reader.current!;
+    const area = root.parentElement!.getBoundingClientRect();
+    let element = document.elementFromPoint?.(area.left + area.width / 2, area.top + MENUS_LEFT_IN_VIEW) ?? null;
+    while (element?.closest(HIDDEN)) element = element.closest(HIDDEN)!.parentElement;
+    if (element && root.contains(element)) held.current = { element, top: element.getBoundingClientRect().top };
+    setRevealed(showsHidden ? null : page);
+  }
 
   function handleClick(event: MouseEvent<HTMLDivElement>) {
     const target = event.target as Element | null;
@@ -446,10 +485,13 @@ function HtmlReaderView({
     }
   }
 
-  if (!readableHtml.trim() && text.trim()) {
+  if (page.nodes.every((node) => !("tagName" in node) && !node.textContent?.trim()) && text.trim()) {
     return (
       <div className="min-h-0 flex-1 overflow-auto p-6">
-        <pre className="mx-auto max-w-[68ch] overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
+        <pre
+          data-highlight="text"
+          className="mx-auto max-w-[68ch] overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text"
+        >
           {text}
         </pre>
       </div>
@@ -457,13 +499,33 @@ function HtmlReaderView({
   }
 
   return (
-    <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
-      <div
-        className="owc-reader"
-        onClick={handleClick}
-        dangerouslySetInnerHTML={{ __html: readableHtml }}
-      />
-    </div>
+    <>
+      {(page.hidden > 0 || page.embedded > 0) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground">
+          {page.hidden > 0 && (
+            <span className="flex items-center gap-1.5">
+              <EyeOff className="size-3.5 shrink-0" aria-hidden="true" />
+              The page marks {count(page.hidden, "piece")} of text as hidden.
+              <Button type="button" size="xs" variant="outline" aria-pressed={showsHidden} onClick={toggleHidden}>
+                {showsHidden ? "Hide" : "Show"}
+              </Button>
+            </span>
+          )}
+          {page.embedded > 0 && <span>{count(page.embedded, "component")} with more text can only be read in Rows.</span>}
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-auto px-6 py-6">
+        <div
+          ref={reader}
+          data-owc-revealed={showsHidden ? "" : undefined}
+          lang={page.lang || undefined}
+          dir={page.dir || "ltr"}
+          className="owc-reader"
+          data-highlight="text"
+          onClick={handleClick}
+        />
+      </div>
+    </>
   );
 }
 
@@ -559,7 +621,10 @@ function DocumentBody({
               <p className="text-xs text-muted-foreground">
                 Unparsed format{capture.mediaType ? ` (${capture.mediaType})` : ""} — showing kept text.
               </p>
-              <pre className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text">
+              <pre
+                data-highlight="text"
+                className="overflow-x-auto rounded-[var(--control-radius)] border bg-panel p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere select-text"
+              >
                 {doc.text}
               </pre>
             </div>

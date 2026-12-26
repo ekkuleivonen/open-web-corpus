@@ -1,4 +1,5 @@
-import { ArrowDownToLine, LoaderCircle } from "lucide-react";
+import { ArrowDownToLine } from "lucide-react";
+import { LoadingTiles } from "@/components/loading-progress";
 import type { AppUpdateStatus } from "@/lib/control";
 import { useAppUpdate } from "@/features/update/use-app-update";
 
@@ -37,7 +38,7 @@ export function UpdatePillView({
         title={installed}
         className="flex shrink-0 items-center gap-1 whitespace-nowrap"
       >
-        <LoaderCircle className="size-3 animate-spin" />
+        <LoadingTiles />
         {isApplying || state === "applying"
           ? `Updating to ${latestVersion}…`
           : `Preparing ${latestVersion}…`}

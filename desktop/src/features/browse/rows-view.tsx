@@ -573,7 +573,7 @@ export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-1.5 text-xs text-muted-foreground">
             <span>
               {filterText.trim()
-                ? `${count(rows.length, "match")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
+                ? `${count(rows.length, "match", "matches")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
                 : `Rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`}
               {activeCount !== null ? ` of ${formatNumber(activeCount)}` : ""}
               <span className="ml-2 text-[11px] text-muted-foreground/80">· Select a row to inspect</span>

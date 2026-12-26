@@ -46,7 +46,7 @@ export function useResizableSize(id: string, bounds: Bounds) {
 }
 
 type ResizeHandleProps = {
-  edge: "left" | "right" | "bottom";
+  edge: "left" | "right" | "top" | "bottom";
   size: number | (() => number);
   onResize: (size: number) => void;
   onCommit: () => void;
@@ -55,7 +55,7 @@ type ResizeHandleProps = {
 };
 
 export function ResizeHandle({ edge, size, onResize, onCommit, onReset, label }: ResizeHandleProps) {
-  const vertical = edge === "bottom";
+  const vertical = edge === "top" || edge === "bottom";
   const [dragging, setDragging] = useState(false);
   const stopDrag = useRef<(() => void) | null>(null);
 
@@ -73,7 +73,7 @@ export function ResizeHandle({ edge, size, onResize, onCommit, onReset, label }:
 
     const move = (moveEvent: globalThis.PointerEvent) => {
       const delta = (vertical ? moveEvent.clientY : moveEvent.clientX) - origin;
-      onResize(edge === "left" ? startSize - delta : startSize + delta);
+      onResize(edge === "left" || edge === "top" ? startSize - delta : startSize + delta);
     };
     const stop = () => {
       stopDrag.current = null;
@@ -99,7 +99,9 @@ export function ResizeHandle({ edge, size, onResize, onCommit, onReset, label }:
       onDoubleClick={onReset}
       className={cn(
         "group/handle absolute z-20 flex",
-        vertical ? "inset-x-0 -bottom-1 h-2 cursor-row-resize items-center" : "inset-y-0 w-2 cursor-col-resize justify-center",
+        vertical ? "inset-x-0 h-2 cursor-row-resize items-center" : "inset-y-0 w-2 cursor-col-resize justify-center",
+        edge === "top" && "-top-1",
+        edge === "bottom" && "-bottom-1",
         edge === "right" && "-right-1",
         edge === "left" && "-left-1",
       )}
