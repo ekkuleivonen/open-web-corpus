@@ -275,7 +275,7 @@ function NoHarnessCard({
             </Button>
           )}
           <Button type="button" size="xs" variant="outline" disabled={busy} onClick={onRescan}>
-            <RefreshCw className={busy ? "animate-spin" : undefined} />
+            {busy ? <LoadingTiles /> : <RefreshCw />}
             Rescan
           </Button>
         </div>
@@ -1301,7 +1301,7 @@ export function AgentScreen({
                       disabled={harnessesQuery.isFetching}
                       onClick={rescanHarnesses}
                     >
-                      <RefreshCw className={harnessesQuery.isFetching ? "animate-spin" : undefined} />
+                      {harnessesQuery.isFetching ? <LoadingTiles /> : <RefreshCw />}
                       Rescan harnesses
                     </Button>
                   )}
