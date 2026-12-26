@@ -488,3 +488,33 @@ async fn a_full_read_decides_whether_a_chunk_is_damaged() -> Result<()> {
     assert!(copies.stores[1].with_store(|s| s.damaged(SITE)));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_missing_chunk_is_forgotten_when_its_source_no_longer_keeps_it() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let (first, indexer) = (&copies.peers[0], &copies.peers[5].service);
+    let lacks = || indexer.keep.lacking().contains(SITE);
+    super::ends::room(&copies.peers[5], 1)?;
+    assert!(indexer.follow(SITE, first.id(), false).await.is_err());
+    assert!(lacks());
+    super::ends::room(&copies.peers[5], 1 << 30)?;
+    for at in 0..3 {
+        copies.damage(at)?;
+        copies.check(at).await?;
+        let _ = indexer.follow(SITE, copies.peers[at].id(), false).await;
+    }
+    assert!(lacks());
+    for at in 0..3 {
+        assert!(lacks());
+        let good = first.dir.path().join("good");
+        fs::write(&good, &copies.good[0])?;
+        copies.stores[at].with_store(|s| {
+            s.mend(&copies.path(at), &good)?;
+            let files = s.sealed_chunks(SITE)?;
+            s.let_go(SITE, &files)
+        })?;
+        indexer.follow(SITE, copies.peers[at].id(), false).await?;
+    }
+    assert!(!lacks());
+    Ok(())
+}

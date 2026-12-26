@@ -1616,7 +1616,7 @@ const TAKEOVER: u8 = 0x80;
 
 #[derive(Default)]
 struct Compared {
-    missing: BTreeSet<Hash>,
+    missing: Option<BTreeSet<Hash>>,
     unheld: bool,
     empty: bool,
 }
@@ -1800,9 +1800,14 @@ impl Replication {
             sealed.sort_by_key(|f| f.id != open.id);
         }
         sealed.retain(|f| !known.contains(&chunk(*f).hash));
-        tx.write_all(&(sealed.len() as u64).to_le_bytes()).await?;
-        for file in &sealed {
-            tx.write_all(&file.hash).await?;
+        let kept = self
+            .archive_writer()?
+            .with_store(|s| s.hashes_to_keep(&site))?;
+        let mut kept: BTreeSet<_> = kept.into_iter().map(Hash::from_bytes).collect();
+        kept.retain(|hash| !known.contains(hash));
+        tx.write_all(&(kept.len() as u64).to_le_bytes()).await?;
+        for hash in kept {
+            tx.write_all(hash.as_bytes()).await?;
         }
         for file in sealed {
             let resume = prefix.take().filter(|f| f.id == file.id);
@@ -1931,8 +1936,10 @@ impl Replication {
         let followed = self.follow_files(site, writer, finish_previous, compared);
         let result = timeout(TRANSFER, followed).await;
         let result = result.unwrap_or_else(|late| Err(late.into()));
-        if result.is_err() {
-            self.note_lacking(site, &compared.missing);
+        if let Some(missing) = compared.missing.take()
+            && (result.is_err() || !finish_previous)
+        {
+            self.note_lacking(site, writer, missing);
         }
         result
     }
@@ -1975,9 +1982,10 @@ impl Replication {
             None
         };
         let mut ack = conn.open_uni().await?;
-        let missing = if ready == [0] { sealed.as_slice() } else { &[] };
-        ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
-        for file in missing {
+        let own_files = if ready == [0] { sealed.as_slice() } else { &[] };
+        ack.write_all(&(own_files.len() as u64).to_le_bytes())
+            .await?;
+        for file in own_files {
             ack.write_all(&file.id.to_le_bytes()).await?;
             ack.write_all(&file.end.to_le_bytes()).await?;
             ack.write_all(&file.hash).await?;
@@ -1988,11 +1996,13 @@ impl Replication {
         timeout(HANDSHAKE, rx.read_exact(&mut count)).await??;
         let count = u64::from_le_bytes(count);
         ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
+        let mut missing = BTreeSet::new();
         for _ in 0..count {
             let mut hash = [0; 32];
             timeout(HANDSHAKE, rx.read_exact(&mut hash)).await??;
-            compared.missing.insert(hash.into());
+            missing.insert(Hash::from_bytes(hash));
         }
+        let missing = compared.missing.insert(missing);
         loop {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
@@ -2030,6 +2040,7 @@ impl Replication {
                     if previous.is_some() {
                         open = None;
                     }
+                    missing.remove(&chunk(file).hash);
                     ack.write_all(&header[1..]).await?;
                     if finish_previous {
                         return Ok(false);
@@ -2126,6 +2137,7 @@ impl Replication {
             })
             .await??;
             open = None;
+            missing.remove(&chunk(file).hash);
             ack.write_all(&header[1..]).await?;
             if finish_previous {
                 return Ok(false);

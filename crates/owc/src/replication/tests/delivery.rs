@@ -5,7 +5,7 @@ use crate::replication::dispatch::Kept;
 mod archive;
 mod damage;
 mod dispatch;
-mod ends;
+pub(super) mod ends;
 mod index;
 mod pace;
 mod resume;

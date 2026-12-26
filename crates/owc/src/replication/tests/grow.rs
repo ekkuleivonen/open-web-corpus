@@ -348,6 +348,7 @@ struct World {
     board: Mutex<Vec<Offer<String>>>,
     sent: Mutex<Vec<Sent>>,
     known: Mutex<BTreeSet<[u8; 32]>>,
+    archived: Mutex<BTreeSet<[u8; 32]>>,
     since: Mutex<Vec<std::time::Instant>>,
 }
 
@@ -420,19 +421,43 @@ impl World {
     }
 
     fn look(&self, off: &[bool]) {
-        let mut known = BTreeSet::new();
-        for (store, _) in self.stores.iter().zip(off).filter(|(_, off)| !**off) {
+        let (mut known, mut archived) = (BTreeSet::new(), BTreeSet::new());
+        let sent = self.sent.lock().unwrap().clone();
+        let peers = self.peers.iter().zip(&self.stores).zip(off);
+        for ((peer, store), _) in peers.filter(|(_, off)| !**off) {
             for segment in store.with_store(|s| s.segments()) {
-                let rows = store.with_store(|s| {
-                    let archived = !s.transient(&segment.site);
-                    archived.then(|| s.records(&segment).ok()).flatten()
-                });
-                if let Some(rows) = rows {
-                    known.extend(rows.into_iter().map(|row| row.capture_id));
+                let transient = store.with_store(|s| s.transient(&segment.site));
+                if let Ok(rows) = store.with_store(|s| s.records(&segment)) {
+                    let ids: Vec<_> = rows.into_iter().map(|row| row.capture_id).collect();
+                    known.extend(&ids);
+                    archived.extend(ids.into_iter().filter(|_| !transient));
                 }
+                let key = segment.site.clone();
+                let mut missing: Vec<_> = sent
+                    .iter()
+                    .filter(|one| one.page.segment().unwrap().site == key)
+                    .map(|one| one.page.id())
+                    .filter(|id| !known.contains(id))
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let guard = store.readers().enter();
+                let dir = peer.dir.path();
+                let Ok((_, view)) = owc_store::ReadView::open(dir, segment, Some(&guard)) else {
+                    continue;
+                };
+                let ready = |ids| view.ready_captures(&guard, ids).unwrap_or(0);
+                match ready(missing.clone()) {
+                    0 => missing.clear(),
+                    n if n == missing.len() as u64 => (),
+                    _ => missing.retain(|id| ready(vec![*id]) == 1),
+                }
+                known.extend(missing);
             }
         }
         *self.known.lock().unwrap() = known;
+        *self.archived.lock().unwrap() = archived;
     }
 
     fn good_copies(&self) -> Result<BTreeMap<String, Vec<PathBuf>>> {
@@ -440,8 +465,7 @@ impl World {
         for (peer, store) in self.peers.iter().zip(&self.stores) {
             let kept = store.with_store(|s| {
                 let sites = s.segments().into_iter().map(|segment| segment.site);
-                let sites: Vec<_> = sites.filter(|site| !s.transient(site)).collect();
-                let files = sites.iter().map(|site| s.sealed_chunks(site));
+                let files = sites.map(|site| s.sealed_chunks(&site));
                 files.collect::<std::io::Result<Vec<_>>>()
             })?;
             for chunk in kept.into_iter().flatten().map(keep::chunk) {
@@ -469,9 +493,11 @@ impl World {
     }
 
     fn lost(&self) -> usize {
-        let (sent, known) = (self.sent.lock().unwrap(), self.known.lock().unwrap());
+        let (sent, archived) = (self.sent.lock().unwrap(), self.archived.lock().unwrap());
         let saved = sent.iter().filter(|one| one.confirmed.is_some());
-        saved.filter(|one| !known.contains(&one.page.id())).count()
+        saved
+            .filter(|one| !archived.contains(&one.page.id()))
+            .count()
     }
 
     async fn deliver(&self) -> bool {
@@ -591,6 +617,7 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
         board,
         sent: Mutex::default(),
         known: Mutex::default(),
+        archived: Mutex::default(),
         since: Mutex::new(vec![std::time::Instant::now(); 7]),
     };
     let seed = std::env::var("OWC_SEED").ok().and_then(|s| s.parse().ok());
@@ -635,6 +662,11 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                 }
             }
             world.switch(&off, &before);
+            for peer in peers {
+                let indexes = peer.service.keep.indexers(SITE).contains(&peer.id());
+                let full = !calm && !indexes && random.below(3) == 0;
+                delivery::ends::room(peer, if full { 1 } else { 1 << 30 })?;
+            }
             for at in 0..peers.len() {
                 if round % 2 == 1 || calm || lone.is_some() || random.below(2) == 0 {
                     world.tell(at);

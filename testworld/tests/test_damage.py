@@ -77,7 +77,7 @@ class DamagedChunks(RankedWorld):
         self.wait_until(lambda: all(self.chunks(p)['unavailable'] == len(good) for p in [second, third]),
                         lambda: [self.chunks(p) for p in [second, third]])
         self.assertEqual(self.hashes(second), damaged)
-        self.assertIn('without a good copy at another archiver', self.world.owc(second, 'status'))
+        self.assertIn('not repaired yet', self.world.owc(second, 'status'))
         self.world.owc(first, 'peer', 'start')
         self.wait_until_good([second, third], good)
 

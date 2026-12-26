@@ -5,7 +5,7 @@ use std::path::Path;
 
 const FILE: &str = "copying.json";
 
-type Lacking = BTreeMap<String, BTreeMap<Hash, u64>>;
+type Lacking = BTreeMap<String, BTreeMap<Hash, (u64, BTreeSet<EndpointId>)>>;
 
 #[derive(Default)]
 pub(super) struct Copying {
@@ -61,17 +61,22 @@ impl Keep {
 }
 
 impl Replication {
-    pub(super) fn note_lacking(&self, site: &str, missing: &BTreeSet<Hash>) {
-        if missing.is_empty() || !self.keep.indexers(site).contains(&self.endpoint.id()) {
-            return;
+    pub(super) fn note_lacking(&self, site: &str, source: EndpointId, mut missing: BTreeSet<Hash>) {
+        if !self.keep.indexers(site).contains(&self.endpoint.id()) {
+            missing.clear();
         }
         let now = self.report_time().seconds;
         let mut copying = self.keep.copying.lock().unwrap();
         let previous = copying.state();
         let lacking = copying.lacking.entry(site.into()).or_default();
+        lacking.retain(|hash, (_, sources)| {
+            missing.contains(hash) || !sources.remove(&source) || !sources.is_empty()
+        });
         for hash in missing {
-            lacking.entry(*hash).or_insert(now);
+            let (_, sources) = lacking.entry(hash).or_insert((now, BTreeSet::new()));
+            sources.insert(source);
         }
+        copying.lacking.retain(|_, missing| !missing.is_empty());
         copying.save(&self.dir, previous);
     }
 
@@ -98,7 +103,7 @@ impl Replication {
         let mut copying = self.keep.copying.lock().unwrap();
         let previous = copying.state();
         if let Some(missing) = copying.lacking.get_mut(site) {
-            missing.retain(|hash, since| {
+            missing.retain(|hash, (since, _)| {
                 let ended = nobody_has_them && now.saturating_sub(*since) >= self.stay_up();
                 indexes && !known.contains(hash) && !ended
             });

@@ -444,7 +444,7 @@ async fn two_archivers_that_took_over_the_same_chunk_end_with_the_same_files() -
     Ok(())
 }
 
-pub(super) fn room(peer: &Peer, bytes: u64) -> Result<()> {
+pub(in crate::replication) fn room(peer: &Peer, bytes: u64) -> Result<()> {
     let limits = Limits {
         disk_bytes: Some(bytes),
         ..Default::default()
