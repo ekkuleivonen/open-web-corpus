@@ -946,7 +946,7 @@ async function highlightPrices(t, answer) {
   };
   controlImpl.sql = async (sql, ...rest) => {
     const reply = { indexingUncertain: false, coverage: "1/1 indexers answered", elapsedMs: 1 };
-    if (sql.includes("AS found")) return { ...reply, ...answer(sql) };
+    if (sql.includes("AS found")) return { ...reply, ...(await answer(sql)) };
     if (sql.includes("JOIN documents")) return { ...reply, columns: ["text", "parse_error"], rows: [[`<ul>${items}</ul>`, null]] };
     return base(sql, ...rest);
   };
@@ -964,12 +964,15 @@ async function highlightPrices(t, answer) {
   return { ui, hit, saved, highlight };
 }
 
-const marks = () => [...document.querySelectorAll("[data-twin]")].map((element) => element.getAttribute("data-twin"));
+const marks = () =>
+  [...document.querySelectorAll("[data-twin], [data-table-twin]")].map(
+    (element) => element.getAttribute("data-twin") ?? element.getAttribute("data-table-twin"),
+  );
 const nameTable = (ui, name) =>
   act(async () => ui.setInputValue(document.querySelector('input[aria-label="Table name"]'), name));
 
 test("a highlight marks its twins, one click makes a table without the AI, and keeping it saves that SQL", async (t) => {
-  const { ui, hit, saved } = await highlightPrices(t, (sql) =>
+  const { ui, hit, saved, highlight } = await highlightPrices(t, (sql) =>
     sql.includes("count(*) AS total")
       ? { columns: ["total", "pages", "here"], rows: [[557, 52, 3]] }
       : { columns: ["title", "url"], rows: [["Team", hit.url], ["Basic", "https://acme.example/old"]] },
@@ -990,8 +993,44 @@ test("a highlight marks its twins, one click makes a table without the AI, and k
   assert.match(saved[0].sql, /li\.plan h3/);
   assert.match(ui.text(), /Kept as price_plans/);
   assert.deepEqual(marks(), ["kept", "kept", "kept"]);
-  await ui.click("Close table");
+  await highlight(0);
+  assert.deepEqual(marks(), ["picked", "alike", "alike"]);
+  await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.deepEqual(marks(), ["kept", "kept", "kept"]);
+  await ui.click("Rows");
+  await ui.click("Content");
+  assert.equal(ui.findButton("Close table"), null);
   assert.deepEqual(marks(), []);
+});
+
+test("while the AI's table loads or a save runs, nothing else can be kept or changed", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { ui, saved } = await highlightPrices(t, async (sql) => {
+    if (sql.includes("BETTER")) await held;
+    return sql.includes("count(*) AS total")
+      ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
+      : { columns: ["title", "url"], rows: [["Team", "x"]] };
+  });
+  await ui.click("Table of all 3");
+  await flush();
+  await ui.click("Improve with AI");
+  await nameTable(ui, "mine");
+  const { sessionId, tabId } = ui.mockAgent.calls.startViewProposal[0];
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId, event: { type: "textDelta", text: "Plans.\n\n```sql\n-- better\nSELECT BETTER\n```" } });
+    ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } });
+  });
+  await flush();
+  assert.equal(document.querySelector('input[aria-label="Table name"]').value, "mine");
+  assert.ok(ui.findButton("Keep table").disabled);
+  release();
+  await flush();
+  await ui.click("Keep table");
+  assert.equal(saved[0].sql, "SELECT BETTER");
+  assert.equal(ui.findButton("Improve with AI"), null);
 });
 
 test("a pattern that misses its own page cannot be kept, and the AI can replace it", async (t) => {

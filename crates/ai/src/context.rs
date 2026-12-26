@@ -67,7 +67,6 @@ pub enum Selection {
         column_index: u64,
         value: String,
     },
-    Row(BrowseRowContext),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -482,7 +481,6 @@ fn format_selection(selection: &Selection) -> String {
             "csv cell {}; row_index {row_index}; column {column_index} counted from zero",
             quoted(value)
         ),
-        Selection::Row(row) => format_row(row),
     }
 }
 
@@ -691,7 +689,6 @@ mod tests {
                 },
                 { "kind": "json", "path": "[\"jobs\",null,\"title\"]", "arrayIndices": [3], "raw": "\"Cook\"" },
                 { "kind": "csv", "rowIndex": 4, "columnIndex": 1, "value": "£9" },
-                { "kind": "row", "table": "dom", "fields": { "node_index": "7" } },
             ],
         }))
         .unwrap();
@@ -710,8 +707,7 @@ mod tests {
             lines[4],
             r#"  Selection 3: csv cell "£9"; row_index 4; column 1 counted from zero"#
         );
-        assert_eq!(lines[5], "  Selection 4: dom row: node_index=7");
-        assert_eq!(lines.len(), 6);
+        assert_eq!(lines.len(), 5);
 
         let long = |count: usize, length: usize| {
             let element = SelectedElement {

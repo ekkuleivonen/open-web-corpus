@@ -15,6 +15,7 @@ export type Twins = {
 const MIN_TWINS = 3;
 const MAX_COLUMNS = 12;
 const MAX_VALUE = 200;
+const MAX_LEAVES = 60;
 const MAX_TABLE_ROW = 1500;
 const NOT_A_RECORD = /^(TD|TH|TBODY|THEAD|TABLE|DT|DD|SPAN|B|I|EM|STRONG|BR|OPTION|P|H[1-6]|BLOCKQUOTE)$/;
 const MONEY = /^\s*(?:[£$€¥₩₹]\s?\d|\d[\d.,\s]*\s?(?:€|£|kr|zł|円|元|USD|EUR|GBP)\s*$)/;
@@ -35,19 +36,35 @@ function classesOf(element: Element): string[] {
 }
 
 function escaped(name: string): string {
-  return name.replace(/^\d|[^\w-]/g, (char) => (/\d/.test(char) ? `\\3${char} ` : `\\${char}`));
+  return [...name]
+    .map((char, index) => {
+      const leading = index === 0 || (index === 1 && name.startsWith("-"));
+      if (/[\d]/.test(char) && leading) return `\\${char.codePointAt(0)!.toString(16)} `;
+      return name !== "-" && /[\w-]|[^\x00-\x7f]/.test(char) ? char : `\\${char}`;
+    })
+    .join("");
 }
 
 function step(element: Element, classes = classesOf(element)): string {
   return element.tagName.toLowerCase() + classes.map((name) => `.${escaped(name)}`).join("");
 }
 
-function context(element: Element, root: Element): string[] {
-  const steps: string[] = [];
-  for (let node = parentOf(element, root); node && steps.length < 3; node = parentOf(node, root)) {
-    if (classesOf(node).length > 0 || !/^(DIV|SPAN|TBODY)$/.test(node.tagName)) steps.unshift(step(node));
+function place(element: Element): number {
+  const unfolded = (child: Element) => (isReaderFold(child) ? child.children[1] ?? child : child);
+  const holder = isReaderFold(element.parentElement) ? element.parentElement!.parentElement : element.parentElement;
+  const alike = [...(holder?.children ?? [])].map(unfolded).filter((other) => other.tagName === element.tagName);
+  return alike.indexOf(element) + 1;
+}
+
+type Step = { element: Element; css: string };
+
+function firstFitting(steps: readonly Step[], fits: (selector: string) => boolean): string {
+  const css = steps.map((part) => part.css);
+  for (let index = steps.length; index >= 0; index -= 1) {
+    if (index < steps.length && !css[index].includes(":nth-of-type")) css[index] += `:nth-of-type(${place(steps[index].element)})`;
+    if (fits(css.join(" "))) break;
   }
-  return steps;
+  return css.join(" ");
 }
 
 function tagPath(from: Element | null, to: Element, root: Element): string {
@@ -144,19 +161,41 @@ function leafSelector(leaf: Element, record: Element | null, twins: readonly Ele
       twins.length === 0 ||
       twins.filter((twin) => twin.querySelector(`${leaf.tagName}.${escaped(name)}`)).length * 2 > twins.length,
   );
-  const steps = [step(leaf, common)];
+  const cssOf = (node: Element, classes: string[]) =>
+    node.tagName === "TD" || (node.tagName === "TR" && factRow(leaf) !== null)
+      ? `${node.tagName.toLowerCase()}:nth-of-type(${place(node)})`
+      : step(node, classes);
+  const steps: Step[] = [{ element: leaf, css: cssOf(leaf, common) }];
   for (let node = parentOf(leaf, root); node && node !== record && steps.length < 4; node = parentOf(node, root)) {
-    const numbered = node.tagName === "TD" || (node.tagName === "TR" && factRow(leaf) !== null);
-    steps.unshift(numbered ? `${node.tagName.toLowerCase()}:nth-of-type(${place(node)})` : step(node, record ? [] : classesOf(node)));
+    steps.unshift({ element: node, css: cssOf(node, record ? [] : classesOf(node)) });
   }
-  if (leaf.tagName === "TD") steps[steps.length - 1] = `td:nth-of-type(${place(leaf)})`;
-  const selector = steps.join(" ");
-  const matches = [...(record ?? root).querySelectorAll(selector)];
-  return matches[0] === leaf || leaf.tagName === "TD" ? selector : `${selector}:nth-of-type(${place(leaf)})`;
+  return firstFitting(steps, (selector) => (record ?? root).querySelector(selector) === leaf);
 }
 
-function place(element: Element): number {
-  return [...element.parentElement!.children].filter((other) => other.tagName === element.tagName).indexOf(element) + 1;
+function selected(selector: string, record: Element, root: Element): Element[] {
+  return [...root.querySelectorAll(selector)].filter((other) => record.tagName !== "TR" || other.querySelector("td") !== null);
+}
+
+function recordSelector(record: Element, twins: readonly Element[], root: Element): string {
+  const fits = (selector: string) => selected(selector, record, root).length === twins.length;
+  const shared = (elements: readonly Element[]) =>
+    step(elements[0], classesOf(elements[0]).filter((name) => elements.every((element) => element.classList.contains(name))));
+  const steps = [shared([record, ...twins])];
+  const holders: (Element | null)[] = [null];
+  let level: Element[] = [record, ...twins];
+  while (steps.length < 6 && (steps.length < 2 || !fits(steps.join(" > ")))) {
+    const parents = level.map((element) => parentOf(element, root));
+    const first = parents[0];
+    if (!first || parents.some((parent) => parent?.tagName !== first.tagName)) break;
+    level = parents as Element[];
+    steps.unshift(shared(level));
+    holders.unshift(level.every((element) => element === first) ? first : null);
+  }
+  for (const [index, holder] of holders.entries()) {
+    if (fits(steps.join(" > "))) break;
+    if (holder) steps[index] += `:nth-of-type(${place(holder)})`;
+  }
+  return steps.join(" > ");
 }
 
 function tidy(text: string): string {
@@ -173,67 +212,75 @@ function mostlyWraps(element: Element, highlighted: readonly Element[]): boolean
   return inside.some((other) => clean(other.textContent).length > Math.max(0, ...own));
 }
 
+function found(highlighted: readonly Element[], root: Element): { record: Element; twins: Element[]; selector: string } | null {
+  const [first, last] = [highlighted[0], highlighted[highlighted.length - 1]];
+  const own = recordOf(first, first, root);
+  const whole = recordOf(first, last, root);
+  const several = own && !own.record.contains(last) && own.twins.some((twin) => twin.contains(last));
+  const match = several && (!whole || own.twins.filter((twin) => whole.record.contains(twin)).length >= MIN_TWINS) ? own : whole;
+  if (!match) return null;
+  const selector = recordSelector(match.record, match.twins, root);
+  const twins = selected(selector, match.record, root);
+  return twins.length >= MIN_TWINS && twins.includes(match.record) ? { record: match.record, twins, selector } : null;
+}
+
 function htmlTwins(highlighted: readonly Element[], root: Element): Twins | null {
-  const parts = highlighted.filter((leaf) => !mostlyWraps(leaf, highlighted));
+  const match = found(highlighted, root);
+  const record = match?.record ?? null;
+  const twins = match?.twins ?? [];
+  const inside = highlighted.filter((leaf) => !record || record.contains(leaf)).slice(0, MAX_LEAVES);
+  const parts = inside.filter((leaf) => !mostlyWraps(leaf, inside));
   const leaves = parts
     .filter((leaf) => clean(leaf.textContent).length <= MAX_VALUE && !parts.some((other) => other !== leaf && other.contains(leaf)))
     .slice(0, MAX_COLUMNS);
-  if (leaves.length === 0) return null;
-  const found = recordOf(highlighted[0], highlighted[highlighted.length - 1], root);
-  const twins = found?.twins ?? [];
+  if (leaves.length === 0 || (!record && leaves.every((leaf) => leaf.tagName === "P" && classesOf(leaf).length === 0))) return null;
+  const outer = match?.selector ?? null;
   const taken = new Set(["url"]);
-  const outer = found
-    ? [
-        ...context(found.record, root),
-        step(found.record, classesOf(found.record).filter((name) => twins.every((twin) => twin.classList.contains(name)))),
-      ].join(" ")
-    : null;
   const fields = leaves.map((leaf) => {
-    const inner = leafSelector(leaf, found?.record ?? null, twins, root);
-    const cut = (twins.length ? twins.map((twin) => twin.querySelector(inner)) : [leaf]).some(
+    const inner = leaf === record ? null : leafSelector(leaf, record, twins, root);
+    const cut = (twins.length ? twins.map((twin) => (inner ? twin.querySelector(inner) : twin)) : [leaf]).some(
       (cell) => cell !== null && CUT.test(cell.textContent ?? "") && cell.hasAttribute("title"),
     );
     const value = clean(cut ? leaf.getAttribute("title") ?? leaf.textContent : leaf.textContent);
     return {
       name: nameFor(leaf, value, taken),
       value,
-      selector: outer ? `${outer} ${inner}` : inner,
+      inner,
+      selector: [outer, inner].filter(Boolean).join(" "),
       text: cut ? "coalesce(d.attributes['title'], d.text)" : "d.text",
     };
   });
 
+  const elements = twins.filter((twin) => fields.some(({ inner }) => inner === null || twin.querySelector(inner)));
+  if (record && elements.length < MIN_TWINS) return null;
+
   const sql = (site: string) => {
     const from = `FROM pages p JOIN dom d USING (capture_id)\n  WHERE p.site = ${quote(site)} AND`;
-    if (!outer) {
-      const columns = fields.map(
-        ({ name, selector, text }) =>
-          `  first_value(${tidy(text)} ORDER BY d.node_index) FILTER (WHERE ${matching([selector])}) AS ${quoteIdentifier(name)}`,
-      );
-      return `SELECT\n${columns.join(",\n")},\n  p.url\n${from} ${matching(fields.map((field) => field.selector))}\nGROUP BY p.url\nHAVING count(*) FILTER (WHERE ${matching([fields[0].selector])}) > 0`;
-    }
-    const parts = fields.map(
-      ({ selector, text }, index) =>
-        `field_${index + 1} AS (\n  SELECT d.capture_id, d.node_index, ${tidy(text)} AS value\n  ${from} ${matching([selector])}\n)`,
+    const values = fields.map(
+      ({ selector, text }, index) => `    CASE WHEN ${matching([selector])} THEN ${tidy(text)} END AS value_${index + 1}`,
     );
     const columns = fields.map(
       ({ name }, index) =>
-        `  first_value(field_${index + 1}.value ORDER BY field_${index + 1}.node_index) AS ${quoteIdentifier(name)}`,
+        `  first_value(value_${index + 1} ORDER BY field.node_index) FILTER (WHERE value_${index + 1} IS NOT NULL) AS ${quoteIdentifier(name)}`,
     );
-    const joins = fields.map(
-      (_, index) =>
-        `LEFT JOIN field_${index + 1} ON field_${index + 1}.capture_id = record.capture_id\n  AND field_${index + 1}.node_index BETWEEN record.node_index AND record.subtree_end_index`,
-    );
-    const filled = fields.map((_, index) => `count(field_${index + 1}.value)`).join(" + ");
-    return `WITH record AS (\n  SELECT p.url, d.capture_id, d.node_index, d.subtree_end_index\n  ${from} ${matching([outer])}\n),\n${parts.join(",\n")}\nSELECT\n${columns.join(",\n")},\n  record.url\nFROM record\n${joins.join("\n")}\nGROUP BY record.url, record.capture_id, record.node_index\nHAVING ${filled} > 0`;
+    const field = `field AS (\n  SELECT p.url, d.capture_id, d.node_index,\n${values.join(",\n")}\n  ${from} ${matching([...new Set(fields.map((part) => part.selector))])}\n)`;
+    if (!outer) {
+      return `WITH ${field}\nSELECT\n${columns.join(",\n")},\n  field.url\nFROM field\nGROUP BY field.url\nHAVING count(value_1) > 0`;
+    }
+    return `WITH record AS (\n  SELECT p.url, d.capture_id, d.node_index, d.subtree_end_index\n  ${from} ${matching([outer])}\n),\n${field}\nSELECT\n${columns.join(",\n")},\n  record.url\nFROM record JOIN field ON field.capture_id = record.capture_id\n  AND field.node_index BETWEEN record.node_index AND record.subtree_end_index\nGROUP BY record.url, record.capture_id, record.node_index`;
   };
   return {
-    count: found ? twins.length : null,
-    elements: twins,
-    picked: found?.record ?? null,
-    source: found?.record ?? leaves[0],
+    count: record ? elements.length : null,
+    elements,
+    picked: record,
+    source: record ?? leaves[0],
     columns: fields.map(({ name, value }) => ({ name, value })),
     sql,
   };
+}
+
+function shownJson(raw: string): string {
+  return raw.startsWith('"') && raw.endsWith('"') && raw.length > 1 ? clean(JSON.parse(raw) as string) : raw;
 }
 
 function jsonTwins(values: readonly Extract<Selection, { kind: "json" }>[]): Twins | null {
@@ -253,8 +300,7 @@ function jsonTwins(values: readonly Extract<Selection, { kind: "json" }>[]): Twi
     let name = base === "url" ? "link" : base;
     for (let next = 2; taken.has(name); next += 1) name = `${base}_${next}`;
     taken.add(name);
-    const parsed = JSON.parse(value) as unknown;
-    return { name, path, value: typeof parsed === "string" ? clean(parsed) : value };
+    return { name, path, value: shownJson(value) };
   });
   const each = depth > 0 ? `, array_slice(j.array_indices, 1, ${depth})` : "";
   const sql = (site: string) =>
@@ -286,9 +332,12 @@ function wrapped(sql: string): string {
   return `(\n${sql}\n) AS found`;
 }
 
+export const SHOWN_ROWS = 50;
+
 export function rowsSql(sql: string, url: string, columns: readonly Column[]): string {
   const same = columns.map(({ name, value }) => `CASE WHEN ${quoteIdentifier(name)} = ${quote(value ?? "")} THEN 0 ELSE 1 END`);
-  return `SELECT * FROM ${wrapped(sql)}\nORDER BY CASE WHEN url = ${quote(url)} THEN 0 ELSE 1 END, ${[...same, "url"].join(", ")}\nLIMIT 50`;
+  const names = columns.map(({ name }) => quoteIdentifier(name));
+  return `SELECT * FROM ${wrapped(sql)}\nORDER BY ${[`CASE WHEN url = ${quote(url)} THEN 0 ELSE 1 END`, ...same, "url", ...names, "1"].join(", ")}\nLIMIT ${SHOWN_ROWS}`;
 }
 
 export function countSql(sql: string, url: string): string {

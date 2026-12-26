@@ -4,17 +4,17 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "./panel";
 import { type Pick, useHighlight } from "./use-highlight";
 
-export function useTwinMarks(pick: Pick | null, kept: boolean) {
+export function useTwinMarks(attribute: "data-twin" | "data-table-twin", pick: Pick | null, kept = false) {
   useEffect(() => {
     const twins = pick?.twins;
     if (!twins) return;
     for (const element of twins.elements) {
-      element.setAttribute("data-twin", kept ? "kept" : element === twins.picked ? "picked" : "alike");
+      element.setAttribute(attribute, kept ? "kept" : element === twins.picked ? "picked" : "alike");
     }
     return () => {
-      for (const element of twins.elements) element.removeAttribute("data-twin");
+      for (const element of twins.elements) element.removeAttribute(attribute);
     };
-  }, [pick?.twins, kept]);
+  }, [attribute, pick?.twins, kept]);
 }
 
 export function TableMark() {
@@ -37,7 +37,7 @@ export function HighlightMenu({
   onAsk: (pick: Pick) => void;
 }) {
   const { pick, drop } = useHighlight(content);
-  useTwinMarks(pick, false);
+  useTwinMarks("data-twin", pick);
   if (!pick) return null;
   const { twins } = pick;
   return (

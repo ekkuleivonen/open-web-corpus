@@ -78,8 +78,7 @@ export type Selection =
       commonAncestor: SelectedElement | null;
     }
   | { kind: "json"; path: string; arrayIndices: number[]; raw: string }
-  | { kind: "csv"; rowIndex: number; columnIndex: number; value: string }
-  | { kind: "row"; table: string; fields: Record<string, string> };
+  | { kind: "csv"; rowIndex: number; columnIndex: number; value: string };
 
 export type AgentPromptContext =
   | {

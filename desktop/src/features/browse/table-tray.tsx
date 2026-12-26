@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
@@ -23,7 +23,7 @@ import { documentContentQueryOptions } from "./content-view";
 import { useTwinMarks } from "./highlight-menu";
 import { formatSqlCoverage } from "./history";
 import { parseDocumentContent } from "./sql";
-import { countSql, rowsSql } from "./twins";
+import { type Column, SHOWN_ROWS, countSql, rowsSql } from "./twins";
 import type { Pick } from "./use-highlight";
 
 const NAME_LINE = /^--[ \t]*([a-z][a-z0-9_]{0,63})[ \t]*\n/;
@@ -40,7 +40,7 @@ export function readProposal(tab: AgentTab): Proposal | string {
   };
 }
 
-type Ai = { status: "idle" } | { status: "running"; queries: number } | { status: "done" } | { status: "none"; reason: string };
+type Ai = { status: "idle" } | { status: "running"; queries: number } | { status: "none"; reason: string };
 
 function cellText(value: Value): string {
   if (value === null) return "";
@@ -66,7 +66,8 @@ export function TableTray({
 }) {
   const queryClient = useQueryClient();
   const columns = pick.twins?.columns ?? [];
-  const [table, setTable] = useState<Proposal>(() => ({
+  const [table, setTable] = useState<Proposal & { order: Column[] }>(() => ({
+    order: columns,
     sql: pick.twins?.sql(page.site) ?? "",
     name: "",
     description: `One row for each item like the one highlighted on ${page.url}, from the saved pages of ${page.site}.`,
@@ -76,7 +77,7 @@ export function TableTray({
   const stop = useRef<(() => void) | null>(null);
   const save = useSaveView(scope);
   useEffect(() => () => stop.current?.(), []);
-  useTwinMarks(pick, save.isSuccess);
+  useTwinMarks("data-table-twin", pick, save.isSuccess);
   useEffect(() => pick.twins?.source?.scrollIntoView({ block: "center" }), [pick.twins]);
 
   const run = (sql: string) => ({
@@ -85,18 +86,18 @@ export function TableTray({
     networkMode: "always" as const,
     staleTime: 60_000,
     retry: false,
-    placeholderData: keepPreviousData,
   });
-  const byAi = ai.status === "done";
-  const rows = useQuery(run(rowsSql(table.sql, page.url, byAi ? [] : columns)));
+  const rows = useQuery(run(rowsSql(table.sql, page.url, table.order)));
   const totals = useQuery(run(countSql(table.sql, page.url)));
   const source = useQuery(documentContentQueryOptions(scope, page.site, page.captureId, 0));
   const parseError = source.data ? parseDocumentContent(source.data.rows)?.parseError ?? null : null;
   const [total, pages, here] = (totals.data?.rows[0] ?? []).map(Number);
-  const loading = rows.isPending || totals.isPending;
-  const failed = rows.error ?? totals.error;
-  const missing = !loading && !failed && here === 0;
+  const loading = rows.isPending || totals.isPending || source.isPending;
+  const failed = rows.error ?? totals.error ?? source.error;
+  const missing = !loading && !failed && (parseError !== null || here === 0);
   const urlColumn = rows.data?.columns.indexOf("url") ?? -1;
+  const pickedFirst = (row: Value[]) => urlColumn >= 0 && row[urlColumn] === page.url && row.includes(columns[0]?.value ?? null);
+  const shownRows = [...(rows.data?.rows ?? [])].sort((a, b) => Number(pickedFirst(b)) - Number(pickedFirst(a)));
   const coverage = formatSqlCoverage([rows.data, totals.data]);
 
   function improve() {
@@ -122,9 +123,9 @@ export function TableTray({
       onDone: (tab) => {
         const proposal = readProposal(tab);
         if (typeof proposal === "string") return setAi({ status: "none", reason: proposal });
-        setTable(proposal);
-        if (!name.trim()) setName(proposal.name);
-        setAi({ status: "done" });
+        setTable({ ...proposal, order: [] });
+        setName((current) => (current.trim() ? current : proposal.name));
+        setAi({ status: "idle" });
       },
       onFailed: (reason) => setAi({ status: "none", reason }),
     });
@@ -160,6 +161,7 @@ export function TableTray({
               <span className="text-[13px] font-semibold tabular-nums">{count(total, "row")}</span>
               <span className="truncate text-muted-foreground">
                 from {count(pages, "saved page")} of {page.site}
+                {total > SHOWN_ROWS && ` · first ${SHOWN_ROWS} shown`}
               </span>
             </>
           )}
@@ -182,7 +184,7 @@ export function TableTray({
               </Button>
             </span>
           ) : (
-            !save.isSuccess && !loading && !parseError && (
+            !save.isSuccess && !save.isPending && !loading && !parseError && (
               <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={improve}>
                 <AgentIcon />
                 {failed || missing ? "Find with AI" : "Improve with AI"}
@@ -218,6 +220,7 @@ export function TableTray({
                 placeholder="name_this_table"
                 spellCheck={false}
                 value={name}
+                disabled={save.isPending}
                 onChange={(event) => setName(event.target.value.toLowerCase().replace(/[^a-z0-9_]+/g, "_"))}
                 className="h-7 w-40 rounded-l-md border border-r-0 bg-card px-2.5 font-mono text-[11.5px] outline-none placeholder:text-muted-foreground/70 focus-visible:border-input"
               />
@@ -267,11 +270,11 @@ export function TableTray({
               </tr>
             </thead>
             <tbody>
-              {(rows.data?.rows ?? []).map((row, index) => {
+              {shownRows.map((row, index) => {
                 const address = urlColumn >= 0 ? cellText(row[urlColumn]) : "";
                 const onPage = address === page.url;
                 return (
-                  <tr key={index} className={index === 0 && onPage && !byAi ? "bg-info/10" : "hover:bg-foreground/4"}>
+                  <tr key={index} className={index === 0 && pickedFirst(row) ? "bg-info/10" : "hover:bg-foreground/4"}>
                     <td className="w-9 min-w-9 border-b border-border/60 pl-4">
                       <span
                         aria-hidden="true"

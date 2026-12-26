@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useState } from "react";
 import type { Selection } from "@/features/agent/bridge";
 import type { Anchor } from "./panel";
-import { readHighlight } from "./selection";
+import { type Highlighted, readHighlight } from "./selection";
 import { type Twins, findTwins } from "./twins";
 
 export type Pick = { selections: Selection[]; twins: Twins | null; anchor: Anchor };
@@ -17,6 +17,14 @@ function anchorOf(range: Range, content: Element) {
     bottom: Math.min(words.bottom, area.bottom),
     left: Math.max(words.left, area.left),
   };
+}
+
+function twinsOf(read: Highlighted): Twins | null {
+  try {
+    return findTwins(read.leaves, read.root, read.selections);
+  } catch {
+    return null;
+  }
 }
 
 function paint(range: Range | null) {
@@ -52,7 +60,7 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
       setRange(next);
       setPick({
         selections: read.selections,
-        twins: findTwins(read.leaves, read.root, read.selections),
+        twins: twinsOf(read),
         anchor: anchorOf(next, content.current),
       });
     };

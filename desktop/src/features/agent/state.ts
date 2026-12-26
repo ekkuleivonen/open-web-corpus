@@ -384,18 +384,6 @@ export function buildBrowseContextChip(input: {
   };
 }
 
-export function rowFields(columns: readonly string[], values: readonly (Value | undefined)[]): Record<string, string> {
-  const fields: Record<string, string> = {};
-  for (let index = 0; index < columns.length; index += 1) {
-    const raw = values[index];
-    if (raw === null || raw === undefined) continue;
-    const formatted = typeof raw === "object" ? JSON.stringify(raw) : String(raw);
-    if (formatted.length === 0) continue;
-    fields[columns[index]] = formatted.length > 400 ? `${formatted.slice(0, 399)}…` : formatted;
-  }
-  return fields;
-}
-
 export type SelectionsPage = {
   url: string;
   site: string;
@@ -426,6 +414,14 @@ export function buildRowContextChip(input: {
   columns: readonly string[];
   values: readonly (Value | undefined)[];
 }): BrowseContextChip {
+  const fields: Record<string, string> = {};
+  for (let index = 0; index < input.columns.length; index += 1) {
+    const raw = input.values[index];
+    if (raw === null || raw === undefined) continue;
+    const formatted = typeof raw === "object" ? JSON.stringify(raw) : String(raw);
+    if (formatted.length === 0) continue;
+    fields[input.columns[index]] = formatted.length > 400 ? `${formatted.slice(0, 399)}…` : formatted;
+  }
   const indexVal = input.values[0];
   const rowTag = typeof indexVal === "number" ? `${input.table} #${indexVal}` : `${input.table} row`;
   return {
@@ -439,7 +435,7 @@ export function buildRowContextChip(input: {
     observedAt: input.observedAt,
     row: {
       table: input.table,
-      fields: rowFields(input.columns, input.values),
+      fields,
     },
   };
 }

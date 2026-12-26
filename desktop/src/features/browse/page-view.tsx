@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingTiles } from "@/components/loading-progress";
@@ -111,6 +111,8 @@ export function PageView({
     observedAt: selectedCapture.observedAt,
   };
   const pickKey = `${targetKey}:${selectedCapture?.id ?? ""}:${tab}`;
+
+  useEffect(() => setTable(null), [pickKey]);
 
   function handleSelectCapture(captureId: string) {
     setSelection({ key: targetKey, captureId });

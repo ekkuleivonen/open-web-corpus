@@ -68,6 +68,47 @@ test("a table groups its own rows, a fact table means the same fact on other pag
   assert.equal(highlight(t, `<p>${"A long paragraph. ".repeat(20)}</p>`, "A long").twins, null);
 });
 
+test("the SQL selects the marked things and nothing else on the page", (t) => {
+  const picks = (html, from, to) => {
+    const { twins, document } = highlight(t, html, from, to);
+    const selectors = [...twins.sql("s").matchAll(/css\(d\.node_index, '([^']*)'\)/g)].map((match) => match[1]);
+    const root = document.querySelector("[data-highlight]");
+    const [record, ...fields] = selectors;
+    return {
+      twins,
+      records: [...root.querySelectorAll(record)],
+      first: fields.slice(0, twins.columns.length).map((field) => {
+        const cell = [...root.querySelectorAll(field)].find((element) => twins.picked.contains(element));
+        return cell.textContent.trim();
+      }),
+    };
+  };
+  const plain = picks("<ul><li>Apple</li><li>Orange</li><li>Pear</li></ul>", "Orange");
+  assert.deepEqual(plain.records, plain.twins.elements);
+  assert.deepEqual(plain.first, ["Orange"]);
+
+  const towns = (name) => `<table>${[1, 2, 3].map((n) => `<tr><td>${name} ${n}</td><td>${n}</td></tr>`).join("")}</table>`;
+  const city = picks(towns("City") + towns("Town"), "Town 2");
+  assert.deepEqual(city.records, city.twins.elements);
+  assert.equal(city.twins.count, 3);
+
+  const pairs = [1, 2, 3].map((n) => `<article><p><span>A${n}</span></p><p><span>B${n}</span></p></article>`).join("");
+  assert.deepEqual(picks(pairs, "A2", "B2").first, ["A2", "B2"]);
+  assert.deepEqual(picks(pairs, "A1", "B3").first, ["A1", "B1"]);
+});
+
+test("odd class names, long values and huge highlights still work", (t) => {
+  const odd = [1, 2, 3].map((n) => `<li class="-1 md:w/2 é"><b>${n}!</b></li>`).join("");
+  assert.equal(highlight(t, `<ul>${odd}</ul>`, "2!").twins.count, 3);
+  const root = new JSDOM("<div></div>").window.document.querySelector("div");
+  assert.equal(findTwins([], root, [jsonSelection([0, "text"], "x".repeat(9000))]).columns.length, 1);
+  const long = Array.from({ length: 1500 }, (_, n) => `<li>Item ${n}</li>`).join("");
+  const started = performance.now();
+  assert.equal(highlight(t, `<ul>${long}</ul>`, "Item 0", "Item 1499").twins.count, 1500);
+  assert.ok(performance.now() - started < 4000);
+  assert.equal(highlight(t, "<p>A short remark.</p>", "A short").twins, null);
+});
+
 test("names and values from a page cannot change the SQL", (t) => {
   const evil = [1, 2, 3].map((n) => `<li class="x'y"><b class="a'); DROP">it's ${n}</b></li>`).join("");
   const { twins } = highlight(t, `<ul>${evil}</ul>`, "it's 2");
