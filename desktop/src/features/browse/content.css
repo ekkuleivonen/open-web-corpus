@@ -2,6 +2,56 @@
     background-color: color-mix(in srgb, var(--info-foreground) 28%, transparent);
 }
 
+.owc-reader [data-twin] {
+    position: relative;
+}
+
+.owc-reader [data-twin]:not(tr)::after {
+    content: "";
+    position: absolute;
+    top: 0.5em;
+    left: -2.6rem;
+    width: 7px;
+    height: 7px;
+    border: 1px solid var(--info);
+    border-radius: 1.5px;
+    animation: owc-twin 160ms ease-out both;
+}
+
+.owc-reader [data-twin="picked"]:not(tr)::after {
+    background: var(--info);
+}
+
+.owc-reader [data-twin="kept"]:not(tr)::after {
+    border-color: var(--success);
+    background: var(--success);
+}
+
+.owc-reader tr[data-twin] > :first-child {
+    box-shadow: inset 3px 0 color-mix(in srgb, var(--info) 45%, transparent);
+}
+
+.owc-reader tr[data-twin="picked"] > :first-child {
+    box-shadow: inset 3px 0 var(--info);
+}
+
+.owc-reader tr[data-twin="kept"] > :first-child {
+    box-shadow: inset 3px 0 var(--success);
+}
+
+@keyframes owc-twin {
+    from {
+        opacity: 0;
+        transform: scale(0.4);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .owc-reader [data-twin]::after {
+        animation: none;
+    }
+}
+
 .owc-reader {
     max-width: 68ch;
     width: 100%;

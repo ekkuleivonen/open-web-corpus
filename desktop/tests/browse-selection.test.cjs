@@ -26,7 +26,7 @@ function page(t, html) {
       const [startNode, start] = text(from);
       const [endNode, , end] = text(to);
       document.getSelection().setBaseAndExtent(startNode, start, endNode, end);
-      return selection.readHighlight(document.querySelector("main"), document.getSelection());
+      return selection.readHighlight(document.querySelector("main"), document.getSelection())?.selections ?? [];
     },
   };
 }

@@ -410,7 +410,7 @@ export function buildSelectionsContextChip(
   const page = buildBrowseContextChip(input);
   return {
     ...page,
-    id: `selections:${input.url}:${input.captureId}`,
+    id: `selections:${input.captureId}:${JSON.stringify(input.selections)}`,
     label: `Highlight · ${page.label}`,
     selections: [...input.selections],
   };

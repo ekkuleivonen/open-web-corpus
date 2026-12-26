@@ -1,5 +1,10 @@
 import { type RefObject, useEffect, useState } from "react";
-import { type Pick, readHighlight } from "./selection";
+import type { Selection } from "@/features/agent/bridge";
+import type { Anchor } from "./panel";
+import { readHighlight } from "./selection";
+import { type Twins, findTwins } from "./twins";
+
+export type Pick = { selections: Selection[]; twins: Twins | null; anchor: Anchor };
 
 const SETTLE_MS = 100;
 const PAINT = "owc-picked";
@@ -20,7 +25,7 @@ function paint(range: Range | null) {
   else CSS.highlights.delete(PAINT);
 }
 
-export function useHighlight(content: RefObject<HTMLElement | null>, keep: RefObject<boolean>) {
+export function useHighlight(content: RefObject<HTMLElement | null>) {
   const [pick, setPick] = useState<Pick | null>(null);
   const [range, setRange] = useState<Range | null>(null);
 
@@ -34,22 +39,26 @@ export function useHighlight(content: RefObject<HTMLElement | null>, keep: RefOb
     let timer = 0;
     let dragging = false;
     const inPanel = (node: Element | null) => Boolean(node?.closest("[data-highlight-panel]"));
-    const read = () => {
-      if (dragging || keep.current || !content.current || inPanel(document.activeElement)) return;
+    const update = () => {
+      if (dragging || !content.current || inPanel(document.activeElement)) return;
       const highlight = document.getSelection();
-      const selections = readHighlight(content.current, highlight);
-      if (selections.length === 0) {
+      const read = readHighlight(content.current, highlight);
+      if (!read) {
         setPick(null);
         setRange(null);
         return;
       }
       const next = highlight!.getRangeAt(0).cloneRange();
       setRange(next);
-      setPick({ selections, anchor: anchorOf(next, content.current) });
+      setPick({
+        selections: read.selections,
+        twins: findTwins(read.leaves, read.root, read.selections),
+        anchor: anchorOf(next, content.current),
+      });
     };
     const settle = () => {
       window.clearTimeout(timer);
-      timer = window.setTimeout(read, SETTLE_MS);
+      timer = window.setTimeout(update, SETTLE_MS);
     };
     const press = (event: Event) => {
       dragging = !inPanel(event.target as Element);
@@ -67,7 +76,7 @@ export function useHighlight(content: RefObject<HTMLElement | null>, keep: RefOb
       document.removeEventListener("mousedown", press, true);
       document.removeEventListener("mouseup", release, true);
     };
-  }, [content, keep]);
+  }, [content]);
 
   useEffect(() => {
     if (!range) return;

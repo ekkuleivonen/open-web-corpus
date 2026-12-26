@@ -1,7 +1,4 @@
 import type { SelectedElement, Selection } from "@/features/agent/bridge";
-import type { Anchor } from "./panel";
-
-export type Pick = { selections: Selection[]; anchor: Anchor };
 
 const MAX_SELECTIONS = 101;
 const MAX_TEXT_LENGTH = 5000;
@@ -29,20 +26,11 @@ export function selectionKey(selection: Selection): string {
   return JSON.stringify(selection);
 }
 
-export function selectionLabel(selection: Selection): string {
-  if (selection.kind === "text") return selection.selectedText;
-  if (selection.kind === "json") return `${selection.path} ${selection.raw}`;
-  if (selection.kind === "csv") return `col ${selection.columnIndex + 1}: ${selection.value}`;
-  const { table, fields } = selection;
-  const index = fields.node_index ?? fields.value_index ?? fields.row_index ?? "";
-  return `${table} #${index} ${fields.text ?? fields.raw ?? ""}`.trim();
-}
-
 function clip(text: string): string {
   return text.slice(0, MAX_TEXT_LENGTH);
 }
 
-function isFold(element: Element | null): boolean {
+export function isReaderFold(element: Element | null): boolean {
   return Boolean(element?.matches("details.owc-folded"));
 }
 
@@ -88,11 +76,14 @@ function isShown(node: Text): boolean {
   return true;
 }
 
-function readText(range: Range, root: Element): Selection[] {
-  const nodes = textNodes(range).filter((node) => {
+function shownText(range: Range): Text[] {
+  return textNodes(range).filter((node) => {
     const summary = node.parentElement?.closest("summary");
-    return isShown(node) && !(summary && isFold(summary.parentElement)) && selectedText(range, node).trim() !== "";
+    return isShown(node) && !(summary && isReaderFold(summary.parentElement)) && selectedText(range, node).trim() !== "";
   });
+}
+
+function readText(range: Range, nodes: readonly Text[], root: Element): Selection[] {
   if (nodes.length === 0) return [];
   const text = nodes.map((node) => selectedText(range, node)).join(" ").replace(/\s+/g, " ").trim();
 
@@ -101,12 +92,12 @@ function readText(range: Range, root: Element): Selection[] {
   bounds.setStartBefore(nodes[0]);
   bounds.setEndAfter(nodes[nodes.length - 1]);
   let common = elementOf(bounds.commonAncestorContainer);
-  while (common && common !== root && isFold(common)) common = common.parentElement;
+  while (common && common !== root && isReaderFold(common)) common = common.parentElement;
 
   const ancestors: Element[] = [];
   if (first !== root) {
     for (let node = first.parentElement; node && node !== root; node = node.parentElement) {
-      if (!isFold(node)) ancestors.unshift(node);
+      if (!isReaderFold(node)) ancestors.unshift(node);
     }
   }
   return [
@@ -120,10 +111,9 @@ function readText(range: Range, root: Element): Selection[] {
   ];
 }
 
-function readValues(range: Range): Selection[] {
+function readValues(nodes: readonly Text[]): Selection[] {
   const picked = new Map<string, Selection>();
-  for (const node of textNodes(range)) {
-    if (!selectedText(range, node).trim()) continue;
+  for (const node of nodes) {
     const value = node.parentElement?.closest<HTMLElement>("[data-selection]")?.dataset.selection;
     if (value) picked.set(value, JSON.parse(value) as Selection);
     if (picked.size === MAX_SELECTIONS) break;
@@ -131,12 +121,18 @@ function readValues(range: Range): Selection[] {
   return [...picked.values()];
 }
 
-export function readHighlight(container: Element, highlight: globalThis.Selection | null): Selection[] {
-  if (!highlight || highlight.isCollapsed || highlight.rangeCount === 0) return [];
+export type Highlighted = { selections: Selection[]; leaves: Element[]; root: Element };
+
+export function readHighlight(container: Element, highlight: globalThis.Selection | null): Highlighted | null {
+  if (!highlight || highlight.isCollapsed || highlight.rangeCount === 0) return null;
   const range = highlight.getRangeAt(0);
   const root = elementOf(range.commonAncestorContainer)?.closest("[data-highlight]");
-  if (!root || !container.contains(root)) return [];
-  return root.getAttribute("data-highlight") === "values" ? readValues(range) : readText(range, root);
+  if (!root || !container.contains(root)) return null;
+  const nodes = shownText(range);
+  const selections = root.getAttribute("data-highlight") === "values" ? readValues(nodes) : readText(range, nodes, root);
+  if (selections.length === 0) return null;
+  const leaves = new Set(nodes.map((node) => node.parentElement!).filter((leaf) => !leaf.matches(".owc-img-placeholder")));
+  return { selections, leaves: [...leaves], root };
 }
 
 export function jsonSelection(path: readonly (string | number)[], value: unknown): Selection {

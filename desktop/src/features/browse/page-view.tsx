@@ -7,7 +7,7 @@ import { StateDot, type Tone } from "@/components/state-dot";
 import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
-import { buildBrowseContextChip } from "@/features/agent/state";
+import { buildBrowseContextChip, buildSelectionsContextChip } from "@/features/agent/state";
 import type { OmniboxHit, QueryResult, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
 import { CaptureMenu } from "./capture-menu";
@@ -17,9 +17,10 @@ import { type CoverageSummary, type PageTab, displayTitle, formatHttpStatus } fr
 import { HighlightMenu } from "./highlight-menu";
 import { LinksView } from "./links-view";
 import { RowsView } from "./rows-view";
-import type { Pick } from "./selection";
 import { type TimelineCapture, defaultCapture } from "./sql";
+import { TableTray } from "./table-tray";
 import { TimelineRail, timelineQueryKey, useTimeline } from "./timeline";
+import type { Pick } from "./use-highlight";
 
 export type { PageTab };
 
@@ -92,7 +93,7 @@ export function PageView({
     captureId: null,
   });
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [row, setRow] = useState<{ key: string; pick: Pick } | null>(null);
+  const [table, setTable] = useState<{ key: string; number: number; pick: Pick } | null>(null);
   const tabRefs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
 
   const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
@@ -102,6 +103,13 @@ export function PageView({
     (activeSelectionId ? timeline.captures.find((item) => item.id === activeSelectionId) : null) ??
     preferredCapture;
 
+  const selectedPage = selectedCapture && {
+    url: hit.url,
+    site: hit.site,
+    title: hit.title,
+    captureId: selectedCapture.id,
+    observedAt: selectedCapture.observedAt,
+  };
   const pickKey = `${targetKey}:${selectedCapture?.id ?? ""}:${tab}`;
 
   function handleSelectCapture(captureId: string) {
@@ -346,25 +354,27 @@ export function PageView({
               hit={hit}
               capture={selectedCapture}
               refreshTick={refreshTick}
-              onPick={research ? (pick) => setRow(pick && { key: pickKey, pick }) : undefined}
             />
           )}
         </div>
-        {research && selectedCapture && (
+        {research && selectedPage && (
           <HighlightMenu
             key={pickKey}
-            scope={scope}
-            page={{
-              url: hit.url,
-              site: hit.site,
-              title: hit.title,
-              captureId: selectedCapture.id,
-              observedAt: selectedCapture.observedAt,
-            }}
-            research={research}
             content={contentRef}
-            row={row?.key === pickKey ? row.pick : null}
-            onRowDone={() => setRow(null)}
+            onTable={(pick) => setTable((last) => ({ key: pickKey, number: (last?.number ?? 0) + 1, pick }))}
+            onAsk={(pick) =>
+              research.openAgent({ contexts: [buildSelectionsContextChip({ ...selectedPage, selections: pick.selections })] })
+            }
+          />
+        )}
+        {research && selectedPage && table?.key === pickKey && (
+          <TableTray
+            key={table.number}
+            scope={scope}
+            page={selectedPage}
+            pick={table.pick}
+            research={research}
+            onClose={() => setTable(null)}
           />
         )}
       </section>
