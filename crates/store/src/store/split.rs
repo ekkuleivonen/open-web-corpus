@@ -421,6 +421,8 @@ fn reopen_finishes_an_interrupted_install_but_ignores_uncommitted_staging() -> i
             )?;
         }
         let split = store.prepare_split(site, 2, scratch.path())?;
+        let again = store.prepare_split(site, 2, tempfile::tempdir()?.path())?;
+        assert_eq!(split.staying[0].0, again.staying[0].0);
         let readers = crate::Readers::new();
         store.track_publications(readers.clone());
         let guard = readers.enter();
