@@ -53,6 +53,7 @@ const MAX_DATA_REQUESTS: usize = 100;
 const MAX_DOWNLOADS: usize = 10_000;
 const LARGEST_DOWNLOADS: usize = 5;
 const SHORT_QUIET: Duration = Duration::from_millis(300);
+const READING_TIME: Duration = Duration::from_secs(3);
 const SETTLE_POLL: Duration = Duration::from_millis(100);
 const BOOT_POLL: Duration = Duration::from_millis(200);
 const BOOT_TEXT_THRESHOLD: usize = 1500;
@@ -63,6 +64,7 @@ pub struct RenderPolicy {
     pub navigation_timeout: Duration,
     pub settle_quiet: Duration,
     pub settle_cap: Duration,
+    pub arriving_cap: Duration,
     pub boot_cap: Duration,
     pub render_cap: Duration,
     pub max_transfer_bytes: u64,
@@ -84,6 +86,7 @@ impl Default for RenderPolicy {
             navigation_timeout: Duration::from_secs(30),
             settle_quiet: Duration::from_millis(1200),
             settle_cap: Duration::from_secs(6),
+            arriving_cap: Duration::from_secs(15),
             boot_cap: Duration::from_secs(12),
             render_cap: Duration::from_secs(50),
             max_transfer_bytes: DEFAULT_MAX_TRANSFER_BYTES,
@@ -107,6 +110,7 @@ impl fmt::Debug for RenderPolicy {
             .field("navigation_timeout", &self.navigation_timeout)
             .field("settle_quiet", &self.settle_quiet)
             .field("settle_cap", &self.settle_cap)
+            .field("arriving_cap", &self.arriving_cap)
             .field("boot_cap", &self.boot_cap)
             .field("render_cap", &self.render_cap)
             .field("max_transfer_bytes", &self.max_transfer_bytes)
@@ -800,6 +804,7 @@ struct NetworkTracker {
     final_url: Option<String>,
     navigation_error: Option<String>,
     inflight_same_site_data: HashSet<RequestId>,
+    inflight_scripts: HashSet<RequestId>,
     total_data_requests: usize,
     data_requests: Vec<(String, u16)>,
     cdp_encoded_bytes: u64,
@@ -818,6 +823,7 @@ impl NetworkTracker {
             final_url: None,
             navigation_error: None,
             inflight_same_site_data: HashSet::new(),
+            inflight_scripts: HashSet::new(),
             total_data_requests: 0,
             data_requests: Vec::new(),
             cdp_encoded_bytes: 0,
@@ -1030,6 +1036,10 @@ async fn run_page_render(
             {
                 state.downloads.insert(ev.request_id.clone(), (url, 0));
             }
+            let is_worker = ev.document_url == ev.request.url;
+            if ev.r#type == Some(ResourceType::Script) && is_main_frame && !is_worker {
+                state.inflight_scripts.insert(ev.request_id.clone());
+            }
             if matches!(ev.r#type, Some(ResourceType::Fetch | ResourceType::Xhr))
                 && state.is_same_site(&ev.request.url)
             {
@@ -1090,6 +1100,7 @@ async fn run_page_render(
         while let Some(ev) = fin_events.next().await {
             let mut state = tracker_fin.lock().await;
             state.inflight_same_site_data.remove(&ev.request_id);
+            state.inflight_scripts.remove(&ev.request_id);
             if ev.encoded_data_length > 0.0 {
                 state.cdp_encoded_bytes = state
                     .cdp_encoded_bytes
@@ -1106,6 +1117,7 @@ async fn run_page_render(
         while let Some(ev) = fail_events.next().await {
             let mut state = tracker_fail.lock().await;
             state.inflight_same_site_data.remove(&ev.request_id);
+            state.inflight_scripts.remove(&ev.request_id);
             if state
                 .main_request_id
                 .as_ref()
@@ -1188,12 +1200,16 @@ async fn run_page_render(
 
     if nav_error.is_none() && !proxy.transfer_capped() {
         let settle_start = Instant::now();
+        let left = policy
+            .render_cap
+            .saturating_sub(started.elapsed() + policy.boot_cap + READING_TIME);
+        let arriving_cap = policy.arriving_cap.min(left).max(policy.settle_cap);
         let mut last_mut = eval_bounded::<f64>(page, scripts::MUTATION_READ)
             .await
             .unwrap_or(0.0) as u64;
         let mut quiet_since = Instant::now();
 
-        while settle_start.elapsed() < policy.settle_cap && !proxy.transfer_capped() {
+        while settle_start.elapsed() < arriving_cap && !proxy.transfer_capped() {
             tokio::time::sleep(SETTLE_POLL).await;
             let Ok(cur_mut_val) = eval_bounded::<f64>(page, scripts::MUTATION_READ).await else {
                 break;
@@ -1202,12 +1218,13 @@ async fn run_page_render(
             let (inflight, total_data) = {
                 let state = tracker.lock().await;
                 (
-                    state.inflight_same_site_data.len(),
+                    state.inflight_same_site_data.len() + state.inflight_scripts.len(),
                     state.total_data_requests,
                 )
             };
-            if cur_mut != last_mut || inflight > 0 {
-                last_mut = cur_mut;
+            let changed = cur_mut != last_mut && settle_start.elapsed() < policy.settle_cap;
+            last_mut = cur_mut;
+            if changed || inflight > 0 {
                 quiet_since = Instant::now();
             } else {
                 let needed = if total_data == 0 {

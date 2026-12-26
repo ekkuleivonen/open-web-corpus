@@ -56,6 +56,11 @@ impl TestServer {
                     }
                     *hits.lock().await.entry(path.clone()).or_insert(0) += 1;
                     let (status, content_type, extra_headers, body) = handler(&path);
+                    if let Some((_, wait)) =
+                        extra_headers.iter().find(|(name, _)| name == "X-Test-Wait")
+                    {
+                        tokio::time::sleep(Duration::from_millis(wait.parse().unwrap())).await;
+                    }
                     let mut response = format!(
                         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
                         body.len()
@@ -399,6 +404,69 @@ async fn spa_with_api_fetch_and_open_shadow_dom_renders_complete_snapshot() {
             .iter()
             .any(|ua| ua == "OWC-Test-Agent/1.0")
     );
+}
+
+fn waiting_page(path: &str) -> (&'static str, &'static str, Vec<(String, String)>, String) {
+    let after_load = |script: &str| {
+        format!(
+            "<!doctype html><html><body><p>First words</p><p id=\"late\"></p><script>const add = src => document.head.append(Object.assign(document.createElement('script'), {{ src }})); addEventListener('load', () => setTimeout(() => {{ {script} }}, 0));</script></body></html>"
+        )
+    };
+    let script = |wait: &str, body: &str| {
+        (
+            "200 OK",
+            "text/javascript",
+            vec![("X-Test-Wait".to_owned(), wait.to_owned())],
+            body.to_owned(),
+        )
+    };
+    let html = |body| ("200 OK", "text/html; charset=utf-8", Vec::new(), body);
+    match path.split('?').next().unwrap() {
+        "/reviews" => html(after_load("add('/slow.js')")),
+        "/slow.js" => script(
+            "2500",
+            "document.getElementById('late').textContent = 'Late reviews';",
+        ),
+        "/worker" => html(after_load("new Worker('/worker.js')")),
+        "/worker.js" => script("0", "setInterval(() => {}, 1000);"),
+        "/endless" => html(after_load("add('/more.js?0')")),
+        "/more.js" => script("400", "add('/more.js?' + Math.random());"),
+        _ => ("404 Not Found", "text/plain", Vec::new(), String::new()),
+    }
+}
+
+#[tokio::test]
+async fn a_page_is_read_after_its_own_scripts_have_arrived() {
+    let server = TestServer::start(Arc::new(waiting_page)).await;
+    let policy = RenderPolicy {
+        settle_cap: Duration::from_secs(1),
+        boot_cap: Duration::from_secs(1),
+        ..fast_loopback_policy(AddressPolicy::AllowLoopback)
+    };
+    let runner = BrowserRunner::new(installed_browsers(vec![]), policy.clone());
+    let reviews = runner.render(&server.url("/reviews")).await.unwrap();
+    assert!(
+        reviews.visible_text.contains("Late reviews"),
+        "{}",
+        reviews.visible_text
+    );
+
+    let worker = runner.render(&server.url("/worker")).await.unwrap();
+    runner.shutdown().await;
+    assert_eq!(server.hit_count("/worker.js").await, 1);
+    assert!(worker.took < Duration::from_secs(8), "{:?}", worker.took);
+
+    let runner = BrowserRunner::new(
+        installed_browsers(vec![]),
+        RenderPolicy {
+            render_cap: Duration::from_secs(10),
+            ..policy
+        },
+    );
+    let endless = runner.render(&server.url("/endless")).await.unwrap();
+    runner.shutdown().await;
+    assert!(endless.visible_text.contains("First words"));
+    assert_eq!(endless.navigation_error, None);
 }
 
 #[tokio::test]
