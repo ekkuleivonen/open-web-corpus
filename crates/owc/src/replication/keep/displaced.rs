@@ -67,8 +67,10 @@ impl Replication {
     fn displaced<T>(&self, read: impl FnOnce(&mut Displaced, &mut Store) -> T) -> Result<T> {
         let writer = self.archive_writer()?;
         let mut displaced = self.keep.displaced.lock().unwrap();
-        let changed = displaced.view.has_changed()?;
-        let view = displaced.view.borrow_and_update().clone();
+        let (changed, view) = {
+            let view = displaced.view.borrow_and_update();
+            (view.has_changed(), view.clone())
+        };
         writer.with_store(|s| {
             if changed && view.has_holders() {
                 let own = self.endpoint.id();
@@ -116,21 +118,27 @@ impl Replication {
             .unwrap_or(false)
     }
 
-    pub(in crate::replication) fn has_for_others(&self, mut sites: Vec<String>) -> Reply {
-        if matches!(self.can_answer(Vec::new()), Reply::Busy) {
-            return Reply::Busy;
-        }
-        let all = sites.is_empty();
-        let has = self.displaced(|displaced, s| {
-            if all {
+    pub(in crate::replication) fn for_others(
+        &self,
+        mut sites: Vec<String>,
+    ) -> Result<Vec<(String, Option<u32>)>> {
+        self.displaced(|displaced, s| {
+            if sites.is_empty() {
                 sites = displaced.tables.keys().cloned().collect();
             }
             let sites = sites.into_iter();
             sites
                 .filter_map(|site| displaced.count(s, &site).map(|count| (site, count)))
-                .collect::<Vec<_>>()
-        });
-        has.map_or(Reply::Busy, |has| {
+                .collect()
+        })
+    }
+
+    pub(in crate::replication) fn has_for_others(&self, sites: Vec<String>) -> Reply {
+        let all = sites.is_empty();
+        if all && matches!(self.can_answer(Vec::new()), Reply::Busy) {
+            return Reply::Busy;
+        }
+        self.for_others(sites).map_or(Reply::Busy, |has| {
             Reply::Displaced(if all { self.moving() } else { !has.is_empty() }, has)
         })
     }

@@ -395,7 +395,9 @@ impl Replication {
                 let belongs = |site: &String| {
                     let kept = (site.clone(), Some(segments_of_site(site, segment_counts)));
                     self.keep.indexers(site).contains(&own)
-                        || matches!(self.has_for_others(vec![site.clone()]), Reply::Displaced(_, has) if has == [kept])
+                        || self
+                            .for_others(vec![site.clone()])
+                            .is_ok_and(|has| has == [kept])
                 };
                 ensure!(sites.iter().all(belongs), "not a holder");
                 Ok(sites)
@@ -517,13 +519,12 @@ impl Replication {
         self.expire_reports();
         let board = self.keep.board();
         let mut segment_counts = SegmentCounts::new();
-        let mut moving = false;
         let (mut assigned, missing, expected, unconfirmed_segments) =
             match question.site_targets().await {
                 Some(targets) if !targets.is_empty() => {
                     ensure!(board.has_holders(), "the board names no holder");
                     let (assigned, missing, unconfirmed) = self
-                        .named_sites(&board, targets, &mut segment_counts, &mut moving, report)
+                        .named_sites(&board, targets, &mut segment_counts, report)
                         .await?;
                     let expected = assigned.len() + missing.len();
                     (assigned, missing, expected, unconfirmed)
@@ -533,8 +534,9 @@ impl Replication {
                     ensure!(!peers.is_empty(), "the board names no holder");
                     peers.retain(|id| !report.unavailable.contains(id));
                     let asked = peers.iter().copied().collect();
-                    let copies;
+                    let (moving, copies);
                     (peers, moving, copies) = self.ask_displaced(asked, Vec::new()).await;
+                    report.moving |= moving;
                     ensure!(!peers.is_empty(), "0 of {expected} peers answered");
                     let indexers = Arc::new(board.question(&peers));
                     let view = indexers.clone();
@@ -569,7 +571,7 @@ impl Replication {
             handing_over: board.handing_over,
             unconfirmed_segments,
             different_indexers: false,
-            moving,
+            moving: report.moving,
             damaged: None,
             answered: assigned.len() as u64,
             missing,
@@ -678,7 +680,6 @@ impl Replication {
         board: &View,
         targets: distributed::SiteTargets,
         segment_counts: &mut SegmentCounts,
-        moving: &mut bool,
         report: &mut Report,
     ) -> Result<(BTreeMap<EndpointId, Work>, Vec<String>, bool)> {
         let mut counts = futures::stream::iter(targets)
@@ -721,7 +722,7 @@ impl Replication {
         let mut others = board.displaced();
         others.retain(|id| !report.unavailable.contains(id));
         let (others, has, mut copies) = self.ask_displaced(others, names).await;
-        *moving = has || remaining.keys().any(|site| board.moving(site));
+        report.moving |= has || remaining.keys().any(|site| board.moving(site));
         for (site, copies) in &mut copies {
             copies.retain(|_, count| *count == segments_of_site(site, segment_counts));
         }

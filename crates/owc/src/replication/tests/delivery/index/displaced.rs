@@ -28,14 +28,18 @@ fn grown(offers: &mut [owc_control::Contribution]) {
     }
 }
 
-async fn until(mut done: impl FnMut() -> bool) -> Result<()> {
-    timeout(WAIT, async {
-        while !done() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
-    Ok(())
+#[track_caller]
+fn until(mut done: impl FnMut() -> bool) -> impl Future<Output = Result<()>> {
+    let line = std::panic::Location::caller().line();
+    async move {
+        timeout(WAIT, async {
+            while !done() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("still waiting at line {line}"))
+    }
 }
 
 impl Change {
@@ -169,11 +173,7 @@ impl Change {
         }
         change.wait(3..6, true).await?;
         tokio::time::sleep(Duration::from_millis(500)).await;
-        for node in &change.nodes {
-            let dir = node.peer.dir.path();
-            disk::save(&dir.join("copying.json"), &[false, false])?;
-            node.peer.service.keep.resume_copying(dir);
-        }
+        change.settle()?;
         until(|| change.quiet()).await?;
         Ok(change)
     }
@@ -224,6 +224,15 @@ impl Change {
             Reply::Displaced(_, sites) => sites,
             _ => Vec::new(),
         }
+    }
+
+    fn settle(&self) -> Result<()> {
+        for node in &self.nodes {
+            let dir = node.peer.dir.path();
+            disk::save(&dir.join("copying.json"), &[false, false])?;
+            node.peer.service.keep.resume_copying(dir);
+        }
+        Ok(())
     }
 
     fn quiet(&self) -> bool {
@@ -335,11 +344,7 @@ async fn no_answer_is_called_complete_while_all_three_indexers_are_replaced() ->
             complete = change.ask() => { complete?; }
         }
     }
-    for node in &change.nodes {
-        let dir = node.peer.dir.path();
-        disk::save(&dir.join("copying.json"), &[false, false])?;
-        node.peer.service.keep.resume_copying(dir);
-    }
+    change.settle()?;
     until(|| change.quiet()).await?;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(change.ask().await? && change.ask_named().await?.1.is_complete());
@@ -601,6 +606,48 @@ async fn tables_stay_until_the_open_chunk_is_sealed_and_confirmed() -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_warning_survives_when_the_peer_that_gave_it_stops() -> Result<()> {
+    let change = Change::prepare().await?;
+    change.apply().await?;
+    let site = &change.sites[0];
+    let old = &change.nodes[3];
+    let capture = prepare_capture(&old.store, &format!("https://{site}/9"), 9);
+    old.store.with_store(|s| {
+        s.select_storage(site, true)?;
+        s.archive_group(&[capture])
+    })?;
+    change.build(6..9, &change.sites);
+    let one = std::slice::from_ref(site);
+    until(|| change.held(3, &change.sites) == 1 && (4..6).all(|n| change.held(n, one) == 0))
+        .await?;
+    change.settle()?;
+    until(|| {
+        let board = change.nodes[0].peer.service.keep.board();
+        board.displaced() == [old.id()] && !board.moving(site)
+    })
+    .await?;
+    let _busy = old.peer.service.sql.workers.try_acquire()?;
+    let mut run = start(&change.nodes[0].peer, &change.named()).await?;
+    assert_eq!(run.workers(), [old.id()]);
+    assert!(run.status.moving_warning().is_some(), "{}", run.status);
+    old.peer.router.shutdown().await?;
+    let error = run.next_rows().await.unwrap_err();
+    let run = run
+        .restart(
+            &change.nodes[0].peer.service,
+            &change.named(),
+            &Default::default(),
+            QueryLimits::of_this_machine().unwrap(),
+            error,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    assert!(run.status.moving_warning().is_some(), "{}", run.status);
+    assert_eq!(collect(run).await?.0, [[Value::Integer(2)]]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> Result<()> {
     let probe = Change::prepare().await?;
     let bytes = probe.sites.iter().map(|site| {
@@ -664,11 +711,7 @@ async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> 
         1,
         "let go too early"
     );
-    for node in &change.nodes {
-        let dir = node.peer.dir.path();
-        disk::save(&dir.join("copying.json"), &[false, false])?;
-        node.peer.service.keep.resume_copying(dir);
-    }
+    change.settle()?;
     until(|| (3..6).all(|n| change.held(n, &change.sites) == 0)).await?;
     assert!(built.elapsed() >= Duration::from_secs(12));
     let (count, status) = ask().await?;

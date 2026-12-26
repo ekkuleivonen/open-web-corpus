@@ -1499,7 +1499,7 @@ impl Keep {
         blocking(move || {
             free_space(&writer, &used, || {
                 let current = view.borrow();
-                if self::holders(&current, &site) != holders {
+                if current.has_changed() || self::holders(&current, &site) != holders {
                     return Ok(None);
                 }
                 writer.with_store(|s| {
