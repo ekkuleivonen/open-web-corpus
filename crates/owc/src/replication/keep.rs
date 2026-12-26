@@ -97,12 +97,17 @@ impl View {
     }
 
     pub(super) fn moving(&self, site: &str) -> bool {
-        [Job::Archive, Job::Index].into_iter().any(|job| {
-            let holders = job_order(&self.board, job, site.as_bytes());
-            holders
-                .iter()
-                .any(|p| p.displaced || p.not_ready.contains(&Job::Index))
-        })
+        self.copying(site) || self.any_holder(site, |p| p.displaced)
+    }
+
+    fn copying(&self, site: &str) -> bool {
+        self.any_holder(site, |p| p.not_ready.contains(&Job::Index))
+    }
+
+    fn any_holder(&self, site: &str, fact: impl Fn(&Offer<String>) -> bool) -> bool {
+        let jobs = [Job::Archive, Job::Index].into_iter();
+        jobs.flat_map(|job| job_order(&self.board, job, site.as_bytes()))
+            .any(fact)
     }
 
     pub(super) fn has_holders(&self) -> bool {

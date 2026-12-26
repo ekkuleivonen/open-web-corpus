@@ -253,7 +253,7 @@ impl Replication {
                     let held = held[id].get(&site);
                     held.is_some_and(|held| inputs.1.iter().all(|hash| held.contains(hash)))
                 });
-            let settled = silent.is_empty() && !view.moving(&site);
+            let settled = silent.is_empty() && !view.copying(&site);
             let split = waited && settled && !spare && {
                 let count = self.saved_segment_count(owc_ranking::root_site(&site));
                 count.await.is_ok_and(|count| count > Some(inputs.0))

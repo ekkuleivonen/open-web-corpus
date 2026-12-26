@@ -813,6 +813,11 @@ async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> 
     let address = format!("SELECT count(*) FROM captures WHERE url='https://{site}/{n}'");
     let run = start(&change.nodes[0].peer, &address).await?;
     assert!(run.status.moving_warning().is_some(), "{}", run.status);
+    let also = &change.nodes[0].peer.service;
+    let dropped = BTreeMap::from([("other.test", (1, [(); 0]))]);
+    disk::save(&also.dir.join("displaced.json"), &dropped)?;
+    also.resume_displaced()?;
+    until(|| change.nodes[3].peer.service.keep.board().moving(&site)).await?;
     until(|| (3..6).all(|n| change.held(n, &change.sites) == 0)).await?;
     assert!(built.elapsed() >= Duration::from_secs(12));
     let (count, status) = ask().await?;
