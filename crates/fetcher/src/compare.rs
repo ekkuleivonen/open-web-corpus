@@ -2,6 +2,55 @@ use std::collections::HashSet;
 
 pub const SUFFICIENT_COVERAGE: f64 = 0.95;
 
+const LOADING_PHRASES: [&str; 36] = [
+    "loading",
+    "now loading",
+    "loading content",
+    "loading data",
+    "retrieving data",
+    "fetching data",
+    "please wait",
+    "ladataan",
+    "laddar",
+    "laster",
+    "laster inn",
+    "indlæser",
+    "laden",
+    "wird geladen",
+    "lädt",
+    "chargement",
+    "chargement en cours",
+    "cargando",
+    "carregando",
+    "caricamento",
+    "caricamento in corso",
+    "ładowanie",
+    "загрузка",
+    "завантаження",
+    "bezig met laden",
+    "yükleniyor",
+    "جار التحميل",
+    "جاري التحميل",
+    "טוען",
+    "読み込み中",
+    "ロード中",
+    "加载中",
+    "載入中",
+    "로딩 중",
+    "로딩중",
+    "불러오는 중",
+];
+
+pub fn is_placeholder(line: &str) -> bool {
+    let said = line.trim().trim_end_matches(['.', '…']).trim_end();
+    let words = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    LOADING_PHRASES.contains(&words.to_lowercase().as_str())
+}
+
+pub fn placeholders(text: &str) -> usize {
+    text.lines().filter(|line| is_placeholder(line)).count()
+}
+
 fn is_single_char_script(ch: char) -> bool {
     matches!(
         ch,
@@ -116,6 +165,35 @@ mod tests {
         );
         assert_eq!(tokenize("한글 test"), vec!["한", "글", "test"]);
         assert_eq!(tokenize("ไทยabc"), vec!["ไ", "ท", "ย", "abc"]);
+    }
+
+    #[test]
+    fn a_placeholder_is_a_line_that_says_only_that_it_is_loading() {
+        for line in [
+            "Loading...",
+            " retrieving   data... ",
+            "Please wait…",
+            "LOADING",
+            "Wird geladen …",
+            "読み込み中",
+            "불러오는 중...",
+        ] {
+            assert!(is_placeholder(line), "{line}");
+        }
+        for line in [
+            "",
+            "...",
+            "Loading dock",
+            "Loading times fell by half.",
+            "Data",
+            "Please wait here for the bus",
+        ] {
+            assert!(!is_placeholder(line), "{line}");
+        }
+        assert_eq!(
+            placeholders("Births today\nretrieving data...\nLoading\n5"),
+            2
+        );
     }
 
     #[test]
