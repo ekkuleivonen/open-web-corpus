@@ -13,7 +13,7 @@ use owc_control::ChunkHealth;
 use owc_ranking::{Job, Purpose};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -30,6 +30,7 @@ const HOUR: Duration = Duration::from_secs(3600);
 const SOON: Duration = Duration::from_secs(2);
 const LOOK_AGAIN: Duration = Duration::from_secs(10);
 const TRY_AGAIN: Duration = Duration::from_secs(600);
+const REST: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Saved {
@@ -44,6 +45,7 @@ type Tried = BTreeMap<SealedChunk, (Instant, Vec<EndpointId>)>;
 #[derive(Default)]
 pub(super) struct Chunks {
     saved: Mutex<Saved>,
+    next: Mutex<VecDeque<SealedChunk>>,
     pub(super) tried: Mutex<Tried>,
     asked: Mutex<BTreeSet<SealedChunk>>,
     reading: tokio::sync::Mutex<()>,
@@ -67,6 +69,7 @@ impl Chunks {
     #[cfg(test)]
     pub(super) fn replace(&self, other: Self) {
         *self.saved.lock().unwrap() = other.saved.into_inner().unwrap();
+        self.next.lock().unwrap().clear();
     }
 
     fn update(&self, dir: &Path, change: impl FnOnce(&mut Saved)) {
@@ -81,26 +84,29 @@ impl Chunks {
     }
 }
 
-fn next_after(dir: &Path, reached: Option<SealedChunk>) -> Result<Option<SealedChunk>> {
+fn next_day(dir: &Path, reached: Option<SealedChunk>) -> Result<VecDeque<SealedChunk>> {
     let archive = dir.join("archive");
+    let from = reached.map_or(String::new(), |chunk| chunk.day.to_string());
     let mut days = BTreeSet::new();
     if archive.try_exists()? {
         for day in std::fs::read_dir(archive)? {
-            days.insert(day?.path());
+            let day = day?;
+            if day.file_type()?.is_dir() && *day.file_name() >= *from {
+                days.insert(day.path());
+            }
         }
     }
-    for day in days.into_iter().filter(|day| day.is_dir()) {
-        let mut next = None;
+    for day in days {
+        let mut chunks = BTreeSet::new();
         for file in std::fs::read_dir(day)? {
-            let chunk = SealedChunk::parse(&file?.path());
-            let chunk = chunk.filter(|chunk| Some(*chunk) > reached);
-            next = next.into_iter().chain(chunk).min();
+            chunks.extend(SealedChunk::parse(&file?.path()));
         }
-        if next.is_some() {
-            return Ok(next);
+        chunks.retain(|chunk| Some(*chunk) > reached);
+        if !chunks.is_empty() {
+            return Ok(chunks.into_iter().collect());
         }
     }
-    Ok(None)
+    Ok(VecDeque::new())
 }
 
 impl Replication {
@@ -118,6 +124,29 @@ impl Replication {
         let mut checked = self.checked.lock().unwrap();
         checked.retain(|_, (_, at)| at.elapsed() < DAY);
         checked.insert(chunk, (stamp, Instant::now()));
+        drop(checked);
+        if let Ok(writer) = self.archive_writer() {
+            writer.with_store(|s| s.report_intact(&chunk.path(&self.dir)));
+        }
+    }
+
+    fn is_damaged(&self, path: &Path) -> bool {
+        self.archive_writer()
+            .is_ok_and(|writer| writer.with_store(|s| s.file_damaged(path)))
+    }
+
+    pub(super) fn note_damage(&self, chunk: SealedChunk, stamp: Option<disk::Stamp>) {
+        let Ok(writer) = self.archive_writer() else {
+            return;
+        };
+        self.checked.lock().unwrap().remove(&chunk);
+        let path = chunk.path(&self.dir);
+        let segments = writer.with_store(|s| s.segments());
+        if let Some(kept) = owc_store::kept_file(&self.dir, segments, &path) {
+            tracing::warn!(file = %path.display(), "a sealed chunk is damaged");
+            writer.with_store(|s| s.report_damage(&kept, stamp));
+            self.chunks.mend.notify_one();
+        }
     }
 
     fn was_read(&self, chunk: &SealedChunk) -> bool {
@@ -130,17 +159,28 @@ impl Replication {
 
     async fn read_chunk(&self, chunk: SealedChunk, rest: u32) {
         let _reading = self.chunks.reading.lock().await;
-        if self.was_read(&chunk) {
+        let path = chunk.path(&self.dir);
+        if self.was_read(&chunk) && !self.is_damaged(&path) {
             return;
         }
-        let path = chunk.path(&self.dir);
-        let (Ok(stamp), Ok(mut file)) =
-            (disk::Stamp::read(&path), tokio::fs::File::open(&path).await)
-        else {
-            return;
+        let stamp = disk::Stamp::read(&path).ok();
+        let file = tokio::fs::File::open(&path).await;
+        let intact = match file {
+            Ok(file) => self.is_intact(chunk, file, rest).await,
+            Err(_) => false,
         };
+        if disk::Stamp::read(&path).ok() != stamp {
+            return;
+        }
+        match stamp {
+            Some(stamp) if intact => self.note_read(chunk, stamp),
+            stamp => self.note_damage(chunk, stamp),
+        }
+    }
+
+    async fn is_intact(&self, chunk: SealedChunk, mut file: tokio::fs::File, rest: u32) -> bool {
         let (mut hash, mut bytes) = (blake3::Hasher::new(), vec![0; PIECE]);
-        let intact = loop {
+        loop {
             let began = Instant::now();
             match file.read(&mut bytes).await {
                 Ok(0) => break Hash::from(hash.finalize()) == chunk.hash,
@@ -149,16 +189,6 @@ impl Replication {
             };
             let waiting = !self.chunks.asked.lock().unwrap().is_empty();
             tokio::time::sleep(began.elapsed() * if waiting { 1 } else { rest }).await;
-        };
-        if disk::Stamp::read(&path).ok().as_ref() != Some(&stamp) {
-            return;
-        }
-        if intact {
-            self.note_read(chunk, stamp);
-        } else if let Ok(writer) = self.archive_writer() {
-            tracing::warn!(file = %path.display(), "a sealed chunk is damaged");
-            writer.with_store(|s| s.report_damage(&path, stamp));
-            self.chunks.mend.notify_one();
         }
     }
 
@@ -181,12 +211,17 @@ impl Replication {
     pub(super) async fn check_next(&self) -> Result<Duration> {
         let month = Duration::from_secs(self.policy.chunk_check_seconds.get());
         let reached = self.chunks.saved.lock().unwrap().reached;
-        let dir = self.dir.clone();
-        let next = blocking(move || next_after(&dir, reached)).await??;
+        let mut next = self.chunks.next.lock().unwrap().pop_front();
+        if next.is_none() {
+            let dir = self.dir.clone();
+            let mut day = blocking(move || next_day(&dir, reached)).await??;
+            next = day.pop_front();
+            *self.chunks.next.lock().unwrap() = day;
+        }
         let Some(chunk) = next else {
             self.chunks.update(&self.dir, |saved| saved.reached = None);
             return Ok(if reached.is_some() {
-                Duration::ZERO
+                REST
             } else {
                 HOUR.min(month)
             });
@@ -203,7 +238,7 @@ impl Replication {
         let [used, index] =
             [&self.used, &self.index_bytes].map(|n| n.load(super::Ordering::Relaxed));
         let all = used.saturating_sub(index).max(size).max(1);
-        Ok(month.mul_f64(on * size as f64 / all as f64))
+        Ok(month.mul_f64(on * size as f64 / all as f64).max(REST))
     }
 
     pub(super) async fn check_chunks(&self) {
@@ -247,11 +282,7 @@ impl Replication {
         let damaged: BTreeMap<_, _> = damaged
             .filter_map(|(site, path)| Some((SealedChunk::parse(&path)?, (site, path))))
             .collect();
-        self.chunks.update(&self.dir, |saved| {
-            let now: BTreeSet<_> = damaged.keys().copied().collect();
-            saved.found += now.difference(&saved.damaged).count() as u64;
-            saved.damaged = now;
-        });
+        self.count_damage(damaged.keys().copied().collect());
         let known = |chunk: &SealedChunk, _: &mut _| damaged.contains_key(chunk);
         self.chunks.tried.lock().unwrap().retain(known);
         for (chunk, (site, path)) in damaged {
@@ -270,12 +301,21 @@ impl Replication {
             }
             tracing::info!(%site, file = %path.display(), "a damaged chunk is repaired");
             self.chunks.tried.lock().unwrap().remove(&chunk);
-            self.chunks.update(&self.dir, |saved| {
-                saved.damaged.remove(&chunk);
-                saved.repaired += 1;
-            });
+            let mut damaged = self.chunks.saved.lock().unwrap().damaged.clone();
+            damaged.remove(&chunk);
+            self.count_damage(damaged);
             self.keep.after_repair(self, &site).await;
         }
+    }
+
+    fn count_damage(&self, now: BTreeSet<SealedChunk>) {
+        self.chunks.update(&self.dir, |saved| {
+            let ended = saved.damaged.difference(&now);
+            let repaired = ended.filter(|chunk| chunk.path(&self.dir).is_file());
+            saved.repaired += repaired.count() as u64;
+            saved.found += now.difference(&saved.damaged).count() as u64;
+            saved.damaged = now;
+        });
     }
 
     async fn mend(
@@ -285,6 +325,10 @@ impl Replication {
         chunk: SealedChunk,
         archivers: &[EndpointId],
     ) -> Result<()> {
+        self.read_chunk(chunk, 1).await;
+        if !self.is_damaged(path) {
+            return Ok(());
+        }
         let good = tempfile::NamedTempFile::new_in(&self.dir)?;
         let twin = self
             .archive_writer()?
@@ -357,8 +401,6 @@ impl Replication {
         site: String,
         hash: Hash,
     ) -> Result<()> {
-        let own = self.endpoint.id();
-        ensure!(self.keep.archivers(&site).contains(&own), "not an archiver");
         let files = self
             .archive_writer()?
             .with_store(|s| s.sealed_chunks(&site))?;

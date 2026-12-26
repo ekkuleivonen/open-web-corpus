@@ -48,8 +48,8 @@ pub use snapshot::{
     DocumentsOf, ReadView, SegmentFiles, published_segment, snapshot, snapshot_segment,
 };
 pub use store::{
-    Kept, PreparedRows, RowPlan, SegmentCheck, SegmentSnapshot, Store, Stored, discovery_segments,
-    is_unchecked,
+    Kept, KeptFile, PreparedRows, RowPlan, SegmentCheck, SegmentSnapshot, Store, Stored,
+    discovery_segments, is_unchecked, kept_file,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

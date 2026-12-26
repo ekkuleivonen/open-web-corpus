@@ -237,7 +237,7 @@ pub fn chunks_line(chunks: owc_control::ChunkHealth) -> String {
     let noun = if found == 1 { "chunk" } else { "chunks" };
     let mut line = format!("{found} damaged {noun} found, {repaired} repaired");
     if unavailable > 0 {
-        line += &format!(", {unavailable} without a good copy at another archiver");
+        line += &format!(", {unavailable} not repaired yet");
     }
     line
 }

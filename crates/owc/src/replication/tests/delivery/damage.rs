@@ -137,6 +137,7 @@ async fn a_displaced_archiver_waits_until_every_archiver_has_read_a_good_copy() 
     let store = &copies.stores[6];
     store.with_store(|s| s.receive_sealed(SITE, good, &copies.good[0]))?;
     copies.damage(1)?;
+    super::ends::room(&copies.peers[1], 1)?;
     let offer = async || {
         for peer in &copies.peers[..3] {
             let _ = displaced
@@ -149,9 +150,10 @@ async fn a_displaced_archiver_waits_until_every_archiver_has_read_a_good_copy() 
     offer().await;
     assert!(store.with_store(|s| s.has_site(SITE)));
     assert_eq!(copies.stores[1].with_store(|s| s.sealed_chunks(SITE))?, []);
-    copies.peers[1].service.mend_damaged().await;
-    assert_eq!(fs::read(copies.path(1))?, copies.good[0]);
+    super::ends::room(&copies.peers[1], 1 << 30)?;
     offer().await;
+    offer().await;
+    assert_eq!(fs::read(copies.path(1))?, copies.good[0]);
     wait_for(store, |s| !s.has_site(SITE)).await
 }
 
@@ -206,7 +208,7 @@ async fn a_check_carries_on_after_a_restart_and_a_peer_alone_reports_what_it_fin
 }
 
 #[tokio::test]
-async fn a_segment_that_refused_a_chunk_catches_up_after_the_repair() -> Result<()> {
+async fn a_comparison_brings_a_good_file_back_and_then_the_next_chunk() -> Result<()> {
     let copies = Copies::new(1).await?;
     copies.damage(1)?;
     copies.check(1).await?;
@@ -216,9 +218,7 @@ async fn a_segment_that_refused_a_chunk_catches_up_after_the_repair() -> Result<
     first.with_store(|s| s.seal_site(SITE))?;
     let second = &copies.peers[1].service;
     let store = &copies.stores[1];
-    let followed = second.follow(SITE, copies.peers[0].id(), false).await;
-    assert!(followed.is_err());
-    second.mend_damaged().await;
+    second.follow(SITE, copies.peers[0].id(), false).await?;
     let rows = store.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
     assert_eq!(rows.len(), 2);
     assert_eq!(store.with_store(|s| s.verify())?, 2);
@@ -417,5 +417,74 @@ async fn an_indexer_says_it_is_not_ready_while_no_archiver_it_reaches_has_its_in
         assert_eq!(indexer.keep.lacking().contains(SITE), unheld);
     }
     assert_eq!(copies.stores[1].with_store(|s| s.verify())?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_good_file_is_welcome_whoever_brings_it() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let indexer = &copies.peers[5].service;
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    let used = [0, 1, 2].map(|at| copies.peers[at].service.used());
+    for at in 0..3 {
+        fs::write(copies.path(at), b"damaged")?;
+    }
+    for at in 0..3 {
+        copies.check(at).await?;
+        copies.peers[at].service.mend_damaged().await;
+        assert_eq!(copies.health(at), [1, 0, 1]);
+    }
+    indexer.keep.catch_up(indexer, SITE, None).await;
+    for at in [0, 1, 2] {
+        let service = &copies.peers[at].service;
+        service.keep.repair(service, SITE).await;
+        service.mend_damaged().await;
+        assert_eq!(fs::read(copies.path(at))?, copies.good[0], "{at}");
+        assert_eq!(copies.health(at), [1, 1, 0], "{at}");
+        assert_eq!(
+            service.used(),
+            used[at] + copies.good[0].len() as u64 - 7,
+            "{at}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_read_decides_whether_a_chunk_is_damaged() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let service = &copies.peers[1].service;
+    service.keep.refresh(offers(&[service.endpoint.id()]));
+    let path = copies.path(1);
+    let away = path.with_extension("away");
+    fs::rename(&path, &away)?;
+    service.chunks.replace(Chunks::default());
+    service.note_damage(copies.files[0], None);
+    service.mend_damaged().await;
+    assert_eq!(copies.health(1), [1, 0, 1]);
+    fs::rename(&away, &path)?;
+    let read_again = async || {
+        for _ in 0..2 {
+            service.check_next().await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    read_again().await?;
+    service.mend_damaged().await;
+    assert_eq!(copies.health(1), [1, 1, 0]);
+    service.note_damage(
+        copies.files[0],
+        crate::replication::disk::Stamp::read(&path).ok(),
+    );
+    assert!(copies.stores[1].with_store(|s| s.damaged(SITE)));
+    read_again().await?;
+    assert!(!copies.stores[1].with_store(|s| s.damaged(SITE)));
+    fs::remove_file(&path)?;
+    assert_eq!(copies.stores[1].with_store(|s| s.sealed_chunks(SITE))?, []);
+    assert!(copies.stores[1].with_store(|s| s.damaged(SITE)));
+    fs::write(&path, [])?;
+    service.check_next().await?;
+    assert!(service.check_next().await? >= Duration::from_millis(100));
+    assert!(copies.stores[1].with_store(|s| s.damaged(SITE)));
     Ok(())
 }

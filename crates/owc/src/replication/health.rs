@@ -7,8 +7,7 @@ use super::*;
 pub(crate) const KEEP: &str =
     "keep the data folder as it is, stop the peer and check your backup before changing any file";
 
-pub(crate) const MENDED: &str =
-    "nothing: the peer put a good copy from another archiver in its place";
+pub(crate) const MENDED: &str = "nothing: the peer put a good copy in its place";
 
 pub(crate) fn damaged(path: &Path, detail: impl fmt::Display) -> Problem {
     Problem {
@@ -60,13 +59,14 @@ impl Replication {
             let path = chunk.path(&self.dir);
             let before = disk::Stamp::read(&path);
             let intact = match chunk.check(&path, self.fleets.own.binding.network_id) {
-                Ok(_) => true,
+                Ok(stamp) => {
+                    self.note_read(chunk, stamp);
+                    true
+                }
                 Err(_) if !disk::inventory(&self.dir)?.contains(&chunk) => continue,
                 Err(error) if !disk::damaged_content(&error) => return Err(error),
                 Err(error) => {
-                    if let (Ok(stamp), Ok(writer)) = (before, self.archive_writer()) {
-                        writer.with_store(|store| store.report_damage(&path, stamp));
-                    }
+                    self.note_damage(chunk, before.ok());
                     problems.push(damaged(&path, format!("{error:#}")));
                     false
                 }

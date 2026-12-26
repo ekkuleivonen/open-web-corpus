@@ -265,6 +265,25 @@ pub(crate) fn at_path(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
+pub struct KeptFile {
+    site: String,
+    path: PathBuf,
+    location: PathBuf,
+}
+
+pub fn kept_file(dir: &Path, segments: Vec<Segment>, path: &Path) -> Option<KeptFile> {
+    segments.into_iter().find_map(|Segment { site, .. }| {
+        let files = crate::writer::segment_files(dir, &site).ok()?;
+        let crate::writer::SegmentFile { path, location, .. } =
+            files.into_iter().find(|file| file.path == path)?;
+        Some(KeptFile {
+            site,
+            path,
+            location,
+        })
+    })
+}
+
 #[derive(Debug)]
 struct Unchecked;
 
@@ -745,22 +764,21 @@ impl Store {
         File::open(good)?.sync_all()?;
         fs::rename(good, path)?;
         sync_dir(path.parent().unwrap())?;
-        self.damage.clear(path);
-        self.segments
-            .values_mut()
-            .for_each(|state| state.unchecked = false);
-        self.tell();
+        self.report_intact(path);
         Ok(())
     }
 
-    pub fn report_damage(&self, path: &Path, stamp: crate::Stamp) {
-        for segment in self.segments() {
-            if crate::writer::segment_files(&self.dir, &segment.site)
-                .is_ok_and(|files| files.iter().any(|file| file.path == path))
-            {
-                self.damage.record(&segment.site, path, stamp);
-                break;
-            }
+    pub fn report_intact(&mut self, path: &Path) {
+        if self.damage.clear(path) {
+            let states = self.segments.values_mut();
+            states.for_each(|state| state.unchecked = false);
+            self.tell();
+        }
+    }
+
+    pub fn report_damage(&self, kept: &KeptFile, stamp: Option<crate::Stamp>) {
+        if kept.location.is_file() {
+            self.damage.record_file(&kept.site, &kept.path, stamp);
         }
     }
 
@@ -1565,12 +1583,12 @@ impl Store {
         site: &str,
         mut file: crate::ArchiveChunk,
         bytes: &[u8],
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        if bytes.len() as u64 == file.end
-            && blake3::hash(bytes).as_bytes() == &file.hash
+        let good = bytes.len() as u64 == file.end && blake3::hash(bytes).as_bytes() == &file.hash;
+        if good
             && (if self.transient(site) {
                 self.known_inputs(site)?
             } else {
@@ -1579,18 +1597,26 @@ impl Store {
             .iter()
             .any(|f| f.hash == file.hash)
         {
-            return Ok(());
+            return Ok(0);
         }
-        if self
-            .damage
-            .contains(&crate::writer::sealed(&self.dir, file.id, file.hash.into()))
-        {
-            return Err(corrupt(format!("keeping damaged files for {site}")));
+        let files = crate::writer::segment_files(&self.dir, site)?;
+        let damaged = files
+            .into_iter()
+            .find(|kept| kept.hash.as_bytes() == &file.hash && self.damage.contains(&kept.path));
+        if let Some(damaged) = damaged {
+            if !good {
+                return Err(corrupt(format!("keeping damaged files for {site}")));
+            }
+            let replaced = damaged.path.metadata().map_or(0, |file| file.len());
+            let copy = self.dir.join("mending.tmp");
+            fs::write(&copy, bytes)?;
+            self.mend(&damaged.path, &copy)?;
+            return Ok(replaced);
         }
         file.id = self.free_archive_id(file.id)?;
         self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;
-        Ok(())
+        Ok(0)
     }
 
     pub fn receive_chunk(
@@ -1599,10 +1625,11 @@ impl Store {
         file: crate::ArchiveChunk,
         bytes: &[u8],
         takeover: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         if takeover && self.free_archive_id(file.id)? == file.id {
             self.follow(site, file, 0, bytes)?;
-            return self.seal_site(site);
+            self.seal_site(site)?;
+            return Ok(0);
         }
         self.receive_sealed(site, file, bytes)
     }
@@ -1689,9 +1716,13 @@ impl Store {
             if self.damage.contains(&file.path) || !seen.insert(file.hash) {
                 continue;
             }
+            let Ok(found) = file.path.metadata() else {
+                self.damage.record_file(site, &file.path, None);
+                continue;
+            };
             files.push(crate::ArchiveChunk {
                 id: file.id,
-                end: file.path.metadata()?.len(),
+                end: found.len(),
                 hash: *file.hash.as_bytes(),
             });
         }

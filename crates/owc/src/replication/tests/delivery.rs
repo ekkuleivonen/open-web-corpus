@@ -2342,7 +2342,9 @@ fn damage_file(store: &CrawlStore, site: &str, file: &std::path::Path) -> Result
     bytes[0] ^= 1;
     fs::write(file, bytes)?;
     let stamp = owc_store::Stamp::read(file)?;
-    store.with_store(|s| s.report_damage(file, stamp));
+    let dir = file.ancestors().nth(3).unwrap();
+    let kept = owc_store::kept_file(dir, store.with_store(|s| s.segments()), file);
+    store.with_store(|s| s.report_damage(&kept.unwrap(), Some(stamp)));
     assert!(store.with_store(|s| s.damaged(site)));
     Ok(original)
 }

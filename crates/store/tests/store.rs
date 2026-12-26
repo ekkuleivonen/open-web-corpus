@@ -1036,7 +1036,8 @@ fn a_damaged_file_does_not_hide_its_good_twin_from_another_day() -> std::io::Res
     assert_eq!(twins.len(), 2);
     for path in &twins {
         let good = damage(path)?;
-        holder.report_damage(path, owc_store::Stamp::read(path)?);
+        let kept = owc_store::kept_file(home.path(), holder.segments(), path).unwrap();
+        holder.report_damage(&kept, owc_store::Stamp::read(path).ok());
         let hashes = |files: &[owc_store::ArchiveChunk]| {
             let hashes = files.iter().map(|file| file.hash);
             hashes.collect::<std::collections::BTreeSet<_>>()
@@ -1050,6 +1051,37 @@ fn a_damaged_file_does_not_hide_its_good_twin_from_another_day() -> std::io::Res
         fs::write(&copy, good)?;
         holder.mend(path, &copy)?;
     }
+    Ok(())
+}
+
+#[test]
+fn an_archive_with_only_damaged_files_stays_one_and_takes_a_good_file_back() -> std::io::Result<()>
+{
+    let source = test_peer::folder()?;
+    let mut writer = Store::open(source.path())?;
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1)]);
+    let bytes = fs::read(writer.seal()?.unwrap())?;
+    let file = writer.sealed_chunks(site)?[0];
+    let home = test_peer::folder()?;
+    let mut holder = Store::open(home.path())?;
+    holder.receive_sealed(site, file, &bytes)?;
+    let path = holder.sealed_files(site)?.remove(0);
+    fs::write(&path, b"short")?;
+    let kept = owc_store::kept_file(home.path(), holder.segments(), &path).unwrap();
+    holder.report_damage(&kept, owc_store::Stamp::read(&path).ok());
+    holder.select_storage(site, false)?;
+    assert!(!holder.transient(site));
+    assert!(holder.receive_sealed(site, file, b"bad").is_err());
+    assert_eq!(fs::read(&path)?, b"short");
+    assert_eq!(holder.receive_sealed(site, file, &bytes)?, 5);
+    assert_eq!(fs::read(&path)?, bytes);
+    assert_eq!(holder.verify()?, 1);
+    fs::remove_file(&path)?;
+    holder.report_damage(&kept, None);
+    assert!(holder.damaged(site));
+    holder.receive_sealed(site, file, &bytes)?;
+    assert_eq!((holder.damaged(site), holder.verify()?), (false, 1));
     Ok(())
 }
 
@@ -1096,7 +1128,7 @@ fn a_repeat_that_cannot_be_checked_waits_for_the_repair_and_counts_once() -> std
             let sent = store.archive_group(std::slice::from_ref(&first));
             store.seal_site(site)?;
             let received = store.receive_sealed(site, chunk, &bytes);
-            for arrived in [sent.map(|_| ()), received] {
+            for arrived in [sent.map(|_| ()), received.map(|_| ())] {
                 let refused = arrived.is_err_and(|error| owc_store::is_unchecked(&error));
                 assert_eq!(refused, !tables, "restart {restart}");
             }

@@ -2080,6 +2080,7 @@ impl Replication {
 
             let view = keep.view.subscribe();
             let announcements = keep.announcements.clone();
+            let used = self.used.clone();
             blocking(move || {
                 let board = view.borrow();
                 let archive = holders(&board, &name).contains(&own);
@@ -2088,6 +2089,7 @@ impl Replication {
                 } else {
                     archive
                 });
+                let mut replaced = 0;
                 let (sealed_here, kept) = holder.with_store(|s| -> Result<(bool, bool)> {
                     s.select_storage(&name, archive)?;
                     if holds(s, &name, archive, file.hash)? {
@@ -2099,7 +2101,7 @@ impl Replication {
                         if holds(s, &name, archive, file.hash)? {
                             return Ok((true, false));
                         }
-                        s.receive_chunk(&name, file, &bytes, takeover)?;
+                        replaced = s.receive_chunk(&name, file, &bytes, takeover)?;
                         return Ok((sealed_here, true));
                     }
                     if !bytes.is_empty() {
@@ -2115,6 +2117,7 @@ impl Replication {
                 })?;
                 if kept {
                     reservation.commit(length);
+                    account(&used, (replaced, 0));
                     announcements.committed(&name, false);
                 } else if sealed_here {
                     announcements.committed(&name, false);

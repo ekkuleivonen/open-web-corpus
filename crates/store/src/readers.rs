@@ -56,8 +56,8 @@ impl Damage {
         );
     }
 
-    pub fn clear(&self, path: &Path) {
-        self.files.lock().unwrap().damaged.remove(path);
+    pub fn clear(&self, path: &Path) -> bool {
+        self.files.lock().unwrap().damaged.remove(path).is_some()
     }
 
     pub fn contains(&self, path: &Path) -> bool {
