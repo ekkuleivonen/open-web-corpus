@@ -1528,7 +1528,7 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
 
   const fold = document.querySelector("[data-work-fold]");
   assert.ok(fold !== null);
-  assert.match(fold.textContent, /Worked for .* · 1 SQL/);
+  assert.match(fold.textContent, /Ran 1 SQL query and 1 other step · Worked for /);
   assert.match(fold.textContent, /Partial coverage/);
   assert.ok(document.getElementById(`agent-sql-${agentTabId}-1`) === null);
   assert.ok(document.getElementById(`agent-sql-${agentTabId}-2`) !== null);

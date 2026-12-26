@@ -42,7 +42,7 @@ test("finished calls in a row fold while the agent works, and running, failed an
     ["sql-5", "sql-6"],
     "sql-7",
   ]);
-  assert.deepEqual(labels(working, true), ["2 SQL · 1 other step", "2 SQL"]);
+  assert.deepEqual(labels(working, true), ["Ran 2 SQL queries and 1 other step", "Ran 2 SQL queries"]);
 });
 
 test("a fold keeps its place as calls join it, so one the user opened stays open", () => {
@@ -51,6 +51,6 @@ test("a fold keeps its place as calls join it, so one the user opened stays open
 });
 
 test("a turn's time shows on its fold only when it has one", () => {
-  assert.deepEqual(labels([user(24000), sql(1), sql(2)], false), ["Worked for 23s · 2 SQL"]);
-  assert.deepEqual(labels([user(24000), sql(1), sql(2), say("text"), sql(3), sql(4)], false), ["2 SQL", "2 SQL"]);
+  assert.deepEqual(labels([user(24000), sql(1), sql(2)], false), ["Ran 2 SQL queries · Worked for 23s"]);
+  assert.deepEqual(labels([user(24000), sql(1), sql(2), say("text"), sql(3), sql(4)], false), ["Ran 2 SQL queries", "Ran 2 SQL queries"]);
 });

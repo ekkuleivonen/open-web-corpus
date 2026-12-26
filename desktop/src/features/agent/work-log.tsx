@@ -347,13 +347,14 @@ export function WorkLogFoldRow({
   onOpenSql: (sql: string) => void;
 }) {
   const otherSteps = group.items.length - group.sqlCount;
-  const label = [
-    group.durationMs !== null ? `Worked for ${formatDurationCompact(group.durationMs)}` : null,
-    group.sqlCount > 0 ? `${group.sqlCount} SQL` : null,
+  const ran = [
+    group.sqlCount > 0 ? count(group.sqlCount, "SQL query", "SQL queries") : null,
     otherSteps > 0 ? count(otherSteps, group.sqlCount > 0 ? "other step" : "step") : null,
   ]
     .filter((part) => part !== null)
-    .join(" · ");
+    .join(" and ");
+  const Icon = group.sqlCount > 0 ? SquareTerminal : Check;
+  const Chevron = expanded ? ChevronDown : ChevronRight;
 
   return (
     <div data-work-fold={group.id} className="py-1 text-xs">
@@ -363,14 +364,12 @@ export function WorkLogFoldRow({
         onClick={onToggle}
         className="flex min-h-6 w-full items-center gap-1.5 text-left text-muted-foreground transition-colors hover:text-foreground"
       >
-        {expanded ? (
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
-        ) : (
-          <ChevronRight className="size-3.5 shrink-0" aria-hidden="true" />
-        )}
+        <Icon className="size-3.5 shrink-0" aria-hidden="true" />
         <span className="tabular-nums">
-          {label}
+          Ran {ran}
+          {group.durationMs !== null && ` · Worked for ${formatDurationCompact(group.durationMs)}`}
         </span>
+        <Chevron className="size-3.5 shrink-0" aria-hidden="true" />
         {group.hasUncertain && (
           <span className="ml-1 inline-flex items-center gap-0.5 text-[11px] text-warning-foreground">
             <AlertTriangle className="size-3" aria-hidden="true" />
