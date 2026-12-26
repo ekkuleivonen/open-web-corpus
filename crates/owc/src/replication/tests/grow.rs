@@ -3,7 +3,8 @@ use super::*;
 use owc_query::Value;
 use owc_ranking::{Job, Offer, segment_key};
 use owc_store::RowsBuilder;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 const SITE: &str = "example.com";
 
@@ -418,19 +419,59 @@ impl World {
         }
     }
 
-    fn look(&self, off: &[bool]) -> Result<()> {
+    fn look(&self, off: &[bool]) {
         let mut known = BTreeSet::new();
-        for (peer, _) in self.peers.iter().zip(off).filter(|(_, off)| !**off) {
-            for path in crate::replication::disk::files(&peer.dir.path().join("archive"))? {
-                if let Ok(bytes) = std::fs::read(path)
-                    && let Ok(captures) = owc_store::scan_capture_ranges(&bytes)
-                {
-                    known.extend(captures.into_iter().map(|capture| capture.capture_id));
+        for (store, _) in self.stores.iter().zip(off).filter(|(_, off)| !**off) {
+            for segment in store.with_store(|s| s.segments()) {
+                let rows = store.with_store(|s| {
+                    let archived = !s.transient(&segment.site);
+                    archived.then(|| s.records(&segment).ok()).flatten()
+                });
+                if let Some(rows) = rows {
+                    known.extend(rows.into_iter().map(|row| row.capture_id));
                 }
             }
         }
         *self.known.lock().unwrap() = known;
-        Ok(())
+    }
+
+    fn good_copies(&self) -> Result<BTreeMap<String, Vec<PathBuf>>> {
+        let mut good = BTreeMap::<_, Vec<_>>::new();
+        for (peer, store) in self.peers.iter().zip(&self.stores) {
+            let kept = store.with_store(|s| {
+                let sites = s.segments().into_iter().map(|segment| segment.site);
+                let sites: Vec<_> = sites.filter(|site| !s.transient(site)).collect();
+                let files = sites.iter().map(|site| s.sealed_chunks(site));
+                files.collect::<std::io::Result<Vec<_>>>()
+            })?;
+            for chunk in kept.into_iter().flatten().map(keep::chunk) {
+                let path = chunk.path(peer.dir.path());
+                if std::fs::read(&path).is_ok_and(|bytes| Hash::new(&bytes) == chunk.hash) {
+                    good.entry(chunk.hash.to_string()).or_default().push(path);
+                }
+            }
+        }
+        Ok(good)
+    }
+
+    fn damage(&self, random: &mut Random) -> Result<bool> {
+        let mut good = self.good_copies()?;
+        good.retain(|_, copies| copies.len() > 1);
+        let Some(copies) = good.values().nth(random.below(good.len().max(1))) else {
+            return Ok(false);
+        };
+        let path = &copies[random.below(copies.len())];
+        let mut bytes = std::fs::read(path)?;
+        let at = random.below(bytes.len());
+        bytes[at] ^= 0xff;
+        std::fs::write(path, bytes)?;
+        Ok(true)
+    }
+
+    fn lost(&self) -> usize {
+        let (sent, known) = (self.sent.lock().unwrap(), self.known.lock().unwrap());
+        let saved = sent.iter().filter(|one| one.confirmed.is_some());
+        saved.filter(|one| !known.contains(&one.page.id())).count()
     }
 
     async fn deliver(&self) -> bool {
@@ -531,6 +572,7 @@ impl World {
 async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.test_settings.segment_archive_bytes = 3000.try_into()?;
+    net.test_settings.chunk_check_seconds = 3.try_into()?;
     let peers = with_archives(&net, &MemoryLookup::new(), 4, 3).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let _rows = builders(&peers, &stores);
@@ -560,6 +602,7 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
     }
     let work = async {
         let (mut complete, mut asked, mut wrong) = (0, 0, Vec::new());
+        let mut damaged = 0;
         let mut off = vec![false; peers.len()];
         let mut lone = None;
         for round in 0..20 {
@@ -631,7 +674,10 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                     }
                 }
             }
-            world.look(&off)?;
+            if !calm && random.below(2) == 0 {
+                damaged += usize::from(world.damage(&mut random)?);
+            }
+            world.look(&off);
             tokio::time::sleep(Duration::from_millis(3000 + random.below(1000) as u64)).await;
             let url = format!("https://example.com/{}", random.below(9));
             let on: Vec<_> = (0..peers.len()).filter(|at| !off[*at]).collect();
@@ -650,12 +696,19 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
             let mut waiting = calm;
             while waiting {
                 let saved = world.deliver().await;
-                world.look(&off)?;
+                world.look(&off);
                 (0..peers.len()).for_each(|at| world.tell(at));
+                for peer in peers {
+                    peer.service.chunks.tried.lock().unwrap().clear();
+                }
                 let checked = world.check(random.below(peers.len()), &url).await?;
                 complete += checked.0;
                 asked += checked.1;
-                let settled = saved && checked.0 == 7 && checked.2.is_empty();
+                let mended = stores
+                    .iter()
+                    .all(|store| store.with_store(|s| s.damaged_chunks().is_empty()));
+                let settled =
+                    saved && mended && world.lost() == 0 && checked.0 == 7 && checked.2.is_empty();
                 wrong.extend(
                     checked
                         .2
@@ -664,7 +717,11 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                 );
                 waiting = !settled;
                 if waiting && started.elapsed() > Duration::from_secs(40) {
-                    wrong.push(format!("round {round} did not settle, {} of 7", checked.0));
+                    wrong.push(format!(
+                        "round {round} did not settle, {} of 7, {} lost, mended {mended}",
+                        checked.0,
+                        world.lost()
+                    ));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -672,8 +729,12 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
         }
         let count = peers[0].service.segment_count_to_read(SITE).await?;
         println!(
-            "{count} segments, {complete} of {asked} answers complete, {} wrong",
-            wrong.len()
+            "{count} segments, {complete} of {asked} answers complete, {} wrong, {damaged} damaged, {} repaired",
+            wrong.len(),
+            peers
+                .iter()
+                .map(|p| p.service.chunk_health().repaired)
+                .sum::<u64>()
         );
         assert!(wrong.is_empty(), "{wrong:#?}");
         Ok(())

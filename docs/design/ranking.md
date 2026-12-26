@@ -827,16 +827,22 @@ A temporary read error fails that attempt. It does not mark the file as damaged.
 
 - **Restart from the checkpoint.** The peer opens the index at its saved length without reading sealed WARCs. The checkpoint holds both the state needed to continue hashing capture IDs and the hash at the saved end. The peer checks that the two agree. If that state is absent or incompatible, the next append closes the old index chunk at its saved end and starts another. To recognise a repeated capture, the peer uses the IDs in published tables and reads the remaining entries from the index and their originals.
 - **Check the open WARC up to its saved end before discarding an unconfirmed tail.** If the saved part is damaged, keep the entire file and pause writes for that site on this peer. The next archiver in the ranking can take new captures. A damaged peer key or network file still prevents a start.
-- **Keep a damaged file untouched.** A peer that finds damage when building tables, reading an original, checking a copy before sending it or running `owc doctor` remembers the file and its stamp in memory. It leaves that copy out of lists, offers and confirmations. A displaced archiver keeps the site even if every other file is confirmed. A replacement is checked afresh. If an offset points to unreadable data in a sealed WARC, the peer checks the WARC against its hash outside the store lock. A matching hash puts the fault in the offsets. The result holds until the file’s stamp changes.
+- **Keep a damaged file untouched until a good copy can take its place.** A peer that finds damage during its monthly check or when building tables, reading an original, checking a copy before sending it or running `owc doctor` remembers the file and its stamp in memory. It leaves that copy out of lists, offers and confirmations. A displaced archiver keeps the site even if every other file is confirmed. A replacement is checked afresh. If an offset points to unreadable data in a sealed WARC, the peer checks the WARC against its hash outside the store lock. A matching hash puts the fault in the offsets. The result holds until the file’s stamp changes.
 - **Use the readable tables.** For a named site the asker tries the next indexer in order, then the first one that can still read part of the site if none can answer in full. A question about everything reports damage and incomplete coverage. If reading originals reveals damage, the asker can retry the question once for all the affected originals. Each published document keeps its row with `NULL` for text that cannot be read. New captures in a healthy chunk of the same site can still appear in tables and search even if an earlier chunk could never be indexed.
 - **Keep a damaged crawl checkpoint until a good copy arrives.** The peer can start without that checkpoint and names it in `owc status` and `owc doctor`. When a dispatcher supplies a valid copy or writes a new checkpoint, the peer gives the damaged file a second name with a hard link, then renames the replacement over the original name. A crash leaves a checkpoint under the original name at every step.
 - **Set a damaged list aside.** The peer names it in the log, `owc status` and `owc doctor`, and starts with an empty list. Dispatchers continue from their own checkpoints. Saved views can return from the fleet because only an explicit deletion removes a view on another computer.
 
-A sealed WARC that nobody has read since the last start can still be listed and confirmed by name until a reader finds the damage, even when its tables are finished. Damage to an open WARC that nobody reads before sealing can also go unnoticed until a later read. [Checking and replacing damaged copies](https://github.com/ekkuleivonen/open-web-corpus/issues/520) will cover these cases.
+**Checking and repairing sealed chunks.** Decided 26 December 2026.
+
+- **Each peer re-reads its own sealed chunks about once a month,** one at a time and at no more than a tenth of the disk’s speed. The time to the next chunk depends on its size and on how much of the last 30 days the peer was on. The peer saves only its position, in `chunks.json`, so a restart carries on.
+- **A damaged chunk is repaired at once.** The peer first looks for a second copy of the file in its own folder. Then it asks the other archivers for that one hash, in the order of the ranking. The damaged file stays until the checked replacement is on disk, and the good file then takes its name. If nobody can supply it, the peer keeps the file, reports it and asks again after ten minutes, or sooner if the archivers change.
+- **Nothing is saved that might already be there.** A peer recognises a repeated capture by its published tables. If a chunk was damaged before its tables were built, the peer can’t know what it held. It then refuses captures and chunks for that segment, with the reason “damaged file”, and the sender tries the next archiver. The peer catches up after the repair. When the ranking names no other archiver, the segment counts as full and the site’s next segment begins. No capture can be counted twice after a repair, and no segment is rebuilt.
+- **A copy counts for letting go only if its bytes were read within the last day.** This holds when a displaced archiver lets go, a peer leaves or is deleted, or data moves away. An archiver that hasn’t read the chunk lately reads it then. A long read is confirmed at a later try. The peer remembers what it read only in memory. An indexer that drops an input asks one archiver, without a new read. The archivers checked the hash when they received the chunk.
+- **The sketch doesn’t change.** It says how much data there is, not how many good copies, so damage moves nothing.
+
+Damage to an open WARC that nobody reads before sealing can go unnoticed until a later read.
 
 If the offsets are damaged at the same time as a crash, recovery may be unable to distinguish a damaged entry from an unconfirmed tail. When damage pauses a site at start-up, restart the peer after restoring the file. A wrong offset into an open WARC pauses that site until a restart. A location file with a wrong but well-formed hash keeps the site marked as damaged until a restart.
-
-If a WARC becomes unreadable before its tables are built, the same capture arrives again and someone restores the original, a question can count the capture twice. [Automatic replacement](https://github.com/ekkuleivonen/open-web-corpus/issues/520) must prevent that before it puts files back.
 
 ### When the writer stops
 
@@ -883,7 +889,6 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 
 ### Still to decide
 
-- How often a holder re-reads its own chunks.
 - Whether to adjust the [size and age targets](../running-a-peer.md#how-holders-keep-a-site) for sealing chunks.
 - Whether the pause should shrink with the storage a peer offers.
 

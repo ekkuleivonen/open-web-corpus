@@ -44,7 +44,7 @@ type Tried = BTreeMap<SealedChunk, (Instant, Vec<EndpointId>)>;
 #[derive(Default)]
 pub(super) struct Chunks {
     saved: Mutex<Saved>,
-    tried: Mutex<Tried>,
+    pub(super) tried: Mutex<Tried>,
     asked: Mutex<BTreeSet<SealedChunk>>,
     reading: tokio::sync::Mutex<()>,
     mending: tokio::sync::Mutex<()>,

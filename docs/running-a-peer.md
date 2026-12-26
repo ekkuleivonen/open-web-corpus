@@ -249,7 +249,7 @@ A peer checks each file of the [text index](glossary.md) before the first search
 
 ### Recover a damaged parsed index
 
-If the error names a missing or damaged parsed file, run `owc doctor` while the peer is running. If it names damaged captures, sealed chunks or SQLite files, keep the data folder as it is and check your backup. Don’t try to repair the archive by moving index files.
+If the error names a missing or damaged parsed file, run `owc doctor` while the peer is running. If it names damaged captures, SQLite files or sealed chunks that no other archiver could replace, keep the data folder as it is and check your backup. Don’t try to repair the archive by moving index files.
 
 If the doctor reports no other problem and only the parsed index is damaged, stop the peer and back up the whole data folder. Then move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/2-links.arrows`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved captures without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
 
@@ -696,13 +696,21 @@ The default limit is 24 MiB both before and after gzip decompression. A refused,
 
 After a crash, an error message or restoring a backup, start the peer and run `owc doctor`. The peer checks the saved part of each open archive chunk before it discards an unconfirmed tail. If the saved part is damaged, the peer keeps the whole file and pauses writes for that site. Other sites carry on. If the site paused at start-up, restart the peer after restoring the file.
 
+**A peer reads all its sealed chunks about once a month.** It reads one at a time and rests in between, so crawls and SQL can carry on. A computer that is off for part of the day reads faster while it is on. If a chunk is damaged, the peer asks the site’s other archivers for a good copy, in the order of the ranking, and puts it in the place of the damaged one. You don’t need to do anything. `owc status` then shows a line like this:
+
+```
+  Damage:        2 damaged chunks found, 1 repaired, 1 without a good copy at another archiver
+```
+
+If no archiver has a good copy, the peer keeps the damaged file and asks again every ten minutes. It also asks as soon as an archiver comes back. A peer on its own can only find damage and report it. Until a damaged chunk is repaired, its segment may refuse new pages because the peer can’t tell whether it already has them. The next archiver takes them. If there is no other archiver, the peer begins the next segment.
+
 `owc status` names each known damaged file and the site it belongs to. For example, you might see **Damaged file for example.com** followed by a path ending in `.warc.gz`. The peer keeps a damaged file and leaves it out when offering or counting copies. It can still answer from readable tables and will warn you about [incomplete answers](schema.md#coverage-and-remote-work).
 
 If the damaged file is a crawl checkpoint, the peer can take a good copy from another dispatcher. It keeps the old file with a name ending in `.damaged` and logs that name. The warning clears when the good copy is in place.
 
 If the peer finds a damaged crawl list or list of saved views, it sets the file aside and starts with an empty list. The same goes for a damaged [uptime record](#see-how-much-of-the-time-a-peer-is-on), which starts again from then. The log, `owc status` and `owc doctor` tell you where the file is. A damaged list of held segments starts again with what the peer holds now. Crawls already running carry on. Saved views can come back from other computers in your fleet. On a computer working alone, the saved views are in the file set aside. Keep that file and check your backup.
 
-Starting the peer does not check every sealed chunk. After a restart a damaged file may only show up when the peer next reads it, even if it appeared in the previous status report. Run `owc doctor` to check the files now.
+Starting the peer does not check every sealed chunk. The monthly check carries on where it stopped, and the peer reads chunks it already knew were damaged again first. Run `owc doctor` to check everything now.
 
 `owc doctor` asks the running peer to check, without stopping crawls or SQL:
 
@@ -710,8 +718,10 @@ Starting the peer does not check every sealed chunk. After a restart a damaged f
 - the local SQL inputs
 - the BLAKE3 hash of each sealed chunk
 
+It also tries to repair the damaged chunks it finds. For these the next step says that there is nothing to do.
+
 `owc doctor` checks the signed segment counts stored here and checks each local segment according to this peer’s jobs. An archive-only peer can be healthy with sealed chunks and zero SQL segments. An index-only peer can be healthy with SQL segments but no sealed chunks after forwarding. A peer doing both checks both. If it joins the archive ranking before its copies have arrived, the doctor can report missing archive copies. Check again after catch-up. A peer that only dispatches or fetches may have neither files nor tables. The report describes this computer, not the whole network.
 
 The report ends with `healthy` or a list of problems. Each problem names the file or part and the next step. The command exits with a non-zero status if there is a problem. `owc doctor --json` gives the same report as the control socket. Its `captures` field counts signed captures checked in the archives.
 
-If the doctor reports damage, keep the data folder as it is, stop the peer and check your backup. Don’t move, truncate or delete files to make the report pass.
+If the doctor reports damage it couldn’t repair, keep the data folder as it is, stop the peer and check your backup. Don’t move, truncate or delete files to make the report pass.
