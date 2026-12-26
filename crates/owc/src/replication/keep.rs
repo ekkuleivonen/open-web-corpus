@@ -31,6 +31,7 @@ use tokio::{
 };
 
 const WINDOW: Duration = Duration::from_millis(50);
+const MOST_CHUNKS: u64 = 1 << 20;
 const RETRY_OFFERS: Duration = Duration::from_secs(10);
 pub(super) const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 const MAX_METHOD_CACHES: usize = 256;
@@ -1783,11 +1784,11 @@ impl Replication {
         let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
         let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
-        timeout(HANDSHAKE, async {
+        timeout(TRANSFER, async {
             let mut count = [0; 8];
             stream.read_exact(&mut count).await?;
             let count = u64::from_le_bytes(count);
-            ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
+            ensure!(count <= MOST_CHUNKS);
             if same {
                 ensure!(count == 0);
                 known.extend(advertised.iter().map(|f| chunk(*f).hash));
@@ -2018,9 +2019,9 @@ impl Replication {
             ack.write_all(&[u8::from(takeover)]).await?;
         }
         let mut count = [0; 8];
-        timeout(HANDSHAKE, rx.read_exact(&mut count)).await??;
+        timeout(TRANSFER, rx.read_exact(&mut count)).await??;
         let count = u64::from_le_bytes(count);
-        ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
+        ensure!(count <= MOST_CHUNKS);
         let mut missing = BTreeSet::new();
         for _ in 0..count {
             let mut hash = [0; 32];

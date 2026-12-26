@@ -628,3 +628,35 @@ async fn an_indexer_that_misses_a_chunk_asks_a_later_indexer_too() -> Result<()>
     assert_eq!(known.len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_segment_with_very_many_chunks_is_still_copied() -> Result<()> {
+    for many in [0, 1] {
+        let copies = Copies::new(1).await?;
+        let page = prepare_capture(&copies.stores[0], "https://example.com/next", 0);
+        copies.stores[0].with_store(|s| s.archive_group(&[page]))?;
+        copies.stores[0].with_store(|s| s.seal_site(SITE))?;
+        let dir = copies.peers[many].dir.path();
+        let mut sites = fs::read_dir(dir.join("locations/pieces"))?;
+        let site = sites.next().unwrap()?.path();
+        assert!(sites.next().is_none());
+        let day = copies.path(many).parent().unwrap().to_owned();
+        let id = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0].id;
+        for n in 1..=11_000 {
+            let hash = Hash::new(n.to_string());
+            fs::write(site.join(format!("{}-{hash}", id + 1000 + n)), [])?;
+            if many == 1 {
+                fs::write(day.join(format!("{hash}.warc.gz")), "x")?;
+            }
+        }
+        let (service, store) = (&copies.peers[1].service, &copies.stores[1]);
+        let _ = service.follow(SITE, copies.peers[0].id(), false).await;
+        let wanted = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+        let held = store.with_store(|s| s.archived_hashes(SITE))?;
+        assert!(
+            wanted.iter().all(|file| held.contains(&file.hash)),
+            "{many}"
+        );
+    }
+    Ok(())
+}
