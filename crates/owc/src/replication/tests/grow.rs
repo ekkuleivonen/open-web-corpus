@@ -458,3 +458,34 @@ async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> R
     };
     running(&peers, work).await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_archiver_back_with_an_old_count_does_not_hide_the_newest_segment() -> Result<()> {
+    let (peers, stores) = grown(1 << 30).await?;
+    let work = async {
+        let first = &peers[0].service;
+        assert_eq!(first.keep.archivers(SITE)[0], peers[0].id());
+        first.raise_segment_count(SITE, 2).await?;
+        let away = |away: bool| {
+            let other_version = &first.requests.other_version;
+            other_version.store(away, std::sync::atomic::Ordering::Relaxed);
+        };
+        away(true);
+        assert_eq!(peers[1].service.raise_segment_count(SITE, 3).await?, 3);
+        away(false);
+        for segment in 0..3 {
+            let url = format!("https://example.com/{segment}");
+            let page = delivery::prepare_in(&stores[5], &url, 1, segment);
+            peers[5].service.deliver_capture(&page).await?;
+        }
+        settle(&peers, &stores, 3).await?;
+        let sql = "SELECT count(*) FROM captures WHERE site = 'example.com'";
+        let (rows, status) = ask(&peers[4], sql).await?;
+        assert!(
+            rows == [[Value::Integer(3)]] || !status.is_complete(),
+            "{rows:?}: {status}"
+        );
+        Ok(())
+    };
+    running(&peers, work).await
+}

@@ -170,19 +170,17 @@ impl Replication {
             })
         };
         let (mut whole, mut unknown, mut failed) = (0, 0, [0; 2]);
-        let (mut asked, mut found) = (BTreeSet::new(), None);
-        'groups: for (group, (ask, unanswered)) in board.read_archivers(key).into_iter().enumerate()
-        {
-            if group == 1 && unknown == 0 && failed[0] != 1 {
+        let (mut asked, mut found) = (BTreeSet::<EndpointId>::new(), None::<SegmentRecord>);
+        for (group, (ask, unanswered)) in board.read_archivers(key).into_iter().enumerate() {
+            if group == 1 && (found.is_some() || unknown == 0 && failed[0] != 1) {
                 break;
             }
             failed[group] = unanswered.len();
-            for id in ask {
-                asked.insert(id);
-                match read(id).await {
+            asked.extend(&ask);
+            for reply in futures::future::join_all(ask.into_iter().map(&read)).await {
+                match reply {
                     Ok(Some(record)) if !record.witnesses.is_empty() => {
-                        found = Some(record);
-                        break 'groups;
+                        found = found.into_iter().chain([record]).max_by_key(|r| r.count);
                     }
                     Ok(Some(_)) => whole += 1,
                     Ok(None) => unknown += usize::from(group == 0),
@@ -207,7 +205,7 @@ impl Replication {
             }
         }
         if let Some(record) = found {
-            return Ok((record, true));
+            return Ok((record, failed[0] <= 1));
         }
         ensure!(
             whole + unknown > 0,
