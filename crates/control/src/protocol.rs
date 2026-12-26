@@ -178,6 +178,22 @@ pub struct StatusInfo {
     pub uptime: Option<Uptime>,
     #[n(23)]
     pub contacts: Option<u32>,
+    #[n(24)]
+    #[cbor(default)]
+    pub chunks: ChunkHealth,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(map)]
+pub struct ChunkHealth {
+    #[n(0)]
+    pub found: u64,
+    #[n(1)]
+    pub repaired: u64,
+    #[n(2)]
+    pub unavailable: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -343,6 +359,9 @@ pub struct DoctorReport {
     pub sealed: Vec<SealedFile>,
     #[n(6)]
     pub problems: Vec<Problem>,
+    #[n(7)]
+    #[cbor(default)]
+    pub chunks: ChunkHealth,
 }
 
 impl DoctorReport {

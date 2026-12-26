@@ -708,6 +708,12 @@ impl Store {
         warnings
     }
 
+    pub fn damaged_chunks(&self) -> Vec<(String, PathBuf)> {
+        let mut files = self.damage.files();
+        files.retain(|(_, path)| path.starts_with(self.dir.join("archive")));
+        files
+    }
+
     pub fn damaged(&self, site: &str) -> bool {
         self.paused(site).is_some() || self.damage.at(site)
     }

@@ -3,6 +3,7 @@ use super::*;
 use crate::replication::dispatch::Kept;
 
 mod archive;
+mod damage;
 mod dispatch;
 mod ends;
 mod index;

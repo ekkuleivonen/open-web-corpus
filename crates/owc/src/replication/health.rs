@@ -7,6 +7,9 @@ use super::*;
 pub(crate) const KEEP: &str =
     "keep the data folder as it is, stop the peer and check your backup before changing any file";
 
+pub(crate) const MENDED: &str =
+    "nothing: the peer put a good copy from another archiver in its place";
+
 pub(crate) fn damaged(path: &Path, detail: impl fmt::Display) -> Problem {
     Problem {
         what: path.display().to_string(),

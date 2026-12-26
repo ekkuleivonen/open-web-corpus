@@ -1,0 +1,240 @@
+use super::ends::wait_for;
+use super::*;
+use crate::replication::{SealedChunk, chunks::Chunks, keep::chunk};
+use owc_ranking::Offer;
+use std::path::PathBuf;
+
+const SITE: &str = "example.com";
+
+struct Copies {
+    peers: Vec<Peer>,
+    stores: Vec<Arc<CrawlStore>>,
+    board: Vec<Offer<String>>,
+    files: Vec<SealedChunk>,
+    good: Vec<Vec<u8>>,
+}
+
+impl Copies {
+    async fn new(pages: i64) -> Result<Self> {
+        let network = Network::new(None).unwrap();
+        let (peers, board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+        let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+        for n in 1..=pages {
+            let page = prepare_capture(&stores[0], &format!("https://example.com/{n}"), n);
+            stores[0].with_store(|s| s.archive_group(&[page]))?;
+            stores[0].with_store(|s| s.seal_site(SITE))?;
+        }
+        for peer in &peers {
+            for other in &peers {
+                let fleets = &peer.service.fleets;
+                fleets.admit(other.id(), other.service.fleets.own)?;
+            }
+            peer.service.keep.refresh(board.clone());
+        }
+        for peer in &peers[1..3] {
+            peer.service.follow(SITE, peers[0].id(), false).await?;
+        }
+        let files = stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+        let mut files: Vec<_> = files.into_iter().map(chunk).collect();
+        files.sort();
+        let read = |file: &SealedChunk| fs::read(file.path(peers[0].dir.path()));
+        let good = files.iter().map(read).collect::<std::io::Result<_>>()?;
+        Ok(Self {
+            peers,
+            stores,
+            board,
+            files,
+            good,
+        })
+    }
+
+    fn path(&self, at: usize) -> PathBuf {
+        self.files[0].path(self.peers[at].dir.path())
+    }
+
+    fn damage(&self, at: usize) -> Result<Vec<u8>> {
+        let mut bytes = self.good[0].clone();
+        bytes[20..60].iter_mut().for_each(|byte| *byte ^= 0xff);
+        fs::write(self.path(at), &bytes)?;
+        Ok(bytes)
+    }
+
+    async fn check(&self, at: usize) -> Result<()> {
+        for _ in &self.files {
+            self.peers[at].service.check_next().await?;
+        }
+        Ok(())
+    }
+
+    fn health(&self, at: usize) -> [u64; 3] {
+        let health = self.peers[at].service.chunk_health();
+        [health.found, health.repaired, health.unavailable]
+    }
+
+    fn note(&self, quiet: &[usize]) {
+        let mut board = self.board.clone();
+        for &at in quiet {
+            let id = self.peers[at].id().to_string();
+            board.iter_mut().find(|p| p.id == id).unwrap().no_answer = true;
+        }
+        for peer in &self.peers {
+            peer.service.keep.refresh(board.clone());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_chunk_is_found_and_fetched_from_the_next_archiver_that_has_it() -> Result<()> {
+    for away in [false, true] {
+        let copies = Copies::new(2).await?;
+        let [first, second, third] = [0, 1, 2].map(|at| &copies.peers[at]);
+        copies.damage(1)?;
+        if away {
+            first.router.shutdown().await?;
+        } else {
+            copies.damage(0)?;
+        }
+        copies.check(1).await?;
+        let hashes: Vec<_> = copies.files.iter().map(|file| file.hash).collect();
+        let held = third.service.confirmed_hashes(second.id(), SITE, &hashes);
+        assert_eq!(held.await, [hashes[1]].into());
+        second.service.mend_damaged().await;
+        assert_eq!(fs::read(copies.path(1))?, copies.good[0]);
+        assert_eq!(copies.health(1), [1, 1, 0]);
+        assert_eq!(copies.stores[1].with_store(|s| s.verify())?, 2);
+        let held = third.service.confirmed_hashes(second.id(), SITE, &hashes);
+        assert_eq!(held.await.len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_a_good_copy_the_damaged_file_stays_until_an_archiver_brings_one() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let damaged = copies.damage(1)?;
+    copies.damage(0)?;
+    copies.note(&[2]);
+    copies.check(1).await?;
+    let report = copies.peers[1].doctor().await?;
+    assert_eq!(fs::read(copies.path(1))?, damaged);
+    assert_eq!(copies.health(1), [1, 0, 1]);
+    assert_eq!(report.chunks.unavailable, 1);
+    let keeps = |p: &owc_control::Problem| p.next == crate::replication::health::KEEP;
+    assert!(report.problems.iter().all(keeps), "{:?}", report.problems);
+    copies.note(&[]);
+    let report = copies.peers[1].doctor().await?;
+    assert_eq!(fs::read(copies.path(1))?, copies.good[0]);
+    assert_eq!(copies.health(1), [1, 1, 0]);
+    assert!(!report.problems.iter().any(keeps), "{:?}", report.problems);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_displaced_archiver_waits_until_every_archiver_has_read_a_good_copy() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let good = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0];
+    let displaced = &copies.peers[6].service;
+    let store = &copies.stores[6];
+    store.with_store(|s| s.receive_sealed(SITE, good, &copies.good[0]))?;
+    copies.damage(1)?;
+    let offer = async || {
+        for peer in &copies.peers[..3] {
+            let _ = displaced
+                .keep
+                .offer_sealed(displaced, peer.id(), SITE)
+                .await;
+        }
+    };
+    offer().await;
+    offer().await;
+    assert!(store.with_store(|s| s.has_site(SITE)));
+    assert_eq!(copies.stores[1].with_store(|s| s.sealed_chunks(SITE))?, []);
+    copies.peers[1].service.mend_damaged().await;
+    assert_eq!(fs::read(copies.path(1))?, copies.good[0]);
+    offer().await;
+    wait_for(store, |s| !s.has_site(SITE)).await
+}
+
+#[tokio::test]
+async fn a_leaving_peer_counts_only_copies_that_were_read() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let good = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?[0];
+    let peer = &copies.peers[6].service;
+    copies.stores[6].with_store(|s| s.receive_sealed(SITE, good, &copies.good[0]))?;
+    for at in 0..3 {
+        copies.damage(at)?;
+    }
+    let mut leaving = peer.leave(peer.endpoint.id()).await.unwrap();
+    let mut waiting = async || {
+        for other in &copies.peers[..3] {
+            let _ = peer.keep.offer_sealed(peer, other.id(), SITE).await;
+        }
+        let owc_control::fleet::Reply::Details(details) = leaving.progress().await else {
+            panic!()
+        };
+        details.handover.unwrap().without_copy
+    };
+    assert_eq!(waiting().await, 1);
+    let copy = copies.peers[2].dir.path().join("copy");
+    fs::write(&copy, &copies.good[0])?;
+    copies.stores[2].with_store(|s| s.mend(&copies.path(2), &copy))?;
+    waiting().await;
+    assert_eq!(waiting().await, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_check_carries_on_after_a_restart_and_a_peer_alone_reports_what_it_finds() -> Result<()> {
+    let copies = Copies::new(3).await?;
+    let service = &copies.peers[1].service;
+    let alone = offers(&[copies.peers[1].id()]);
+    service.keep.refresh(alone);
+    let last = copies.files[2].path(copies.peers[1].dir.path());
+    let pause = service.check_next().await?;
+    assert!(pause > Duration::from_secs(5 * 86400), "{pause:?}");
+    service.check_next().await?;
+    fs::write(&last, b"damaged")?;
+    assert_eq!(copies.health(1), [0; 3]);
+    service
+        .chunks
+        .replace(Chunks::open(copies.peers[1].dir.path()));
+    service.check_next().await?;
+    service.mend_damaged().await;
+    assert_eq!(copies.health(1), [1, 0, 1]);
+    assert_eq!(fs::read(last)?, b"damaged");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_segment_that_refused_a_chunk_catches_up_after_the_repair() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    copies.damage(1)?;
+    copies.check(1).await?;
+    let first = &copies.stores[0];
+    let page = prepare_capture(first, "https://example.com/next", 0);
+    first.with_store(|s| s.archive_group(&[page]))?;
+    first.with_store(|s| s.seal_site(SITE))?;
+    let second = &copies.peers[1].service;
+    let store = &copies.stores[1];
+    let followed = second.follow(SITE, copies.peers[0].id(), false).await;
+    assert!(followed.is_err());
+    second.mend_damaged().await;
+    let rows = store.with_store(|s| s.captures(&Segment::from_key(SITE)))?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(store.with_store(|s| s.verify())?, 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_indexer_fetches_a_damaged_input_again() -> Result<()> {
+    let copies = Copies::new(2).await?;
+    let indexer = &copies.peers[3].service;
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    copies.damage(3)?;
+    copies.check(3).await?;
+    indexer.mend_damaged().await;
+    assert_eq!(copies.health(3), [1, 1, 0]);
+    assert_eq!(fs::read(copies.path(3))?, copies.good[0]);
+    assert!(copies.stores[3].with_store(|s| s.transient(SITE)));
+    Ok(())
+}

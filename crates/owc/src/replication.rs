@@ -1,4 +1,5 @@
 mod capture;
+mod chunks;
 mod crawl;
 mod crawls;
 mod disk;
@@ -100,7 +101,8 @@ pub(crate) struct Replication {
     pub(crate) browser_recheck: Notify,
     pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
-    checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
+    checked: Mutex<BTreeMap<SealedChunk, (disk::Stamp, tokio::time::Instant)>>,
+    chunks: chunks::Chunks,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
     index_bytes: AtomicU64,
@@ -249,6 +251,7 @@ impl Replication {
             own_contribution: Mutex::default(),
             neighbours: Mutex::default(),
             checked: Mutex::default(),
+            chunks: chunks::Chunks::open(dir),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             used: Arc::new(AtomicU64::new(used)),
             index_bytes: AtomicU64::new(index_bytes),
@@ -311,7 +314,9 @@ impl Replication {
             self.run_dispatch(),
             self.follow_crawls(),
             self.share_views(),
-            self.keep_measuring_index()
+            self.keep_measuring_index(),
+            self.check_chunks(),
+            self.mend_chunks()
         );
     }
 
@@ -353,7 +358,8 @@ impl Replication {
                 "damaged archive"
             );
         }
-        if self.checked.lock().unwrap().get(&chunk) == Some(&stamp) {
+        let checked = self.checked.lock().unwrap().get(&chunk).cloned();
+        if checked.is_some_and(|(checked, _)| checked == stamp) {
             return Ok((path, stamp.size()));
         }
         let network_id = self.fleets.own.binding.network_id;
@@ -369,7 +375,7 @@ impl Replication {
             })?;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
-        self.checked.lock().unwrap().insert(chunk, checked);
+        self.note_read(chunk, checked);
         Ok((path, stamp.size()))
     }
 }

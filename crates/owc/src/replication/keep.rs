@@ -32,7 +32,7 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const RETRY_OFFERS: Duration = Duration::from_secs(10);
-const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
+pub(super) const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 const MAX_METHOD_CACHES: usize = 256;
 type Opening = (EndpointId, Arc<feed::Feed>);
 type Board = owc_ranking::Board<String>;
@@ -1122,6 +1122,15 @@ impl Keep {
         }
     }
 
+    pub(super) async fn after_repair(&self, peer: &Replication, site: &str) {
+        self.announcements.committed(site, false);
+        if self.archivers(site).contains(&peer.endpoint.id()) {
+            self.repair(peer, site).await;
+        } else {
+            self.catch_up(peer, site, None).await;
+        }
+    }
+
     pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
         let (ranks, order) = self.holders_and_order(Job::Archive, site);
@@ -1615,7 +1624,7 @@ fn inventory(files: &[ArchiveChunk]) -> Hash {
     Hash::from_bytes(*hash.finalize().as_bytes())
 }
 
-fn chunk(file: ArchiveChunk) -> SealedChunk {
+pub(super) fn chunk(file: ArchiveChunk) -> SealedChunk {
     SealedChunk {
         day: chrono::DateTime::from_timestamp_nanos(file.id as i64).date_naive(),
         hash: Hash::from_bytes(file.hash),
@@ -1844,6 +1853,24 @@ impl Replication {
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
         if !keeps {
             return keep.passed_on(self, &site, conn.remote_id(), &files);
+        }
+        let mut files = files;
+        let own = self.endpoint.id();
+        if inputs.is_none() && holders.contains(&conn.remote_id()) && !holders.contains(&own) {
+            let asked = known.iter().copied().collect();
+            let read = self.check_held(
+                conn.remote_id(),
+                vec![(site.clone(), asked)],
+                Request::Staying,
+            );
+            let read = read.await?.remove(&site).unwrap_or_default();
+            if read.len() < known.len() {
+                let mut unconfirmed = keep.unconfirmed.lock().unwrap();
+                let sites = unconfirmed.entry(conn.remote_id()).or_default();
+                sites.insert(site.clone());
+            }
+            files.retain(|file| read.contains(&chunk(*file).hash));
+            known = read;
         }
         if self.leaving.load(super::Ordering::Acquire)
             && holders.contains(&conn.remote_id())
@@ -2172,8 +2199,9 @@ impl Replication {
         let own = self.endpoint.id();
         let view = self.keep.board_view();
         let writer = self.archive_writer()?;
-        let held = blocking(move || {
+        let (mut sites, held) = blocking(move || {
             let board = view.borrow();
+            let mut held = Vec::new();
             writer.with_store(|store| {
                 sites.retain_mut(|(site, hashes)| {
                     if store.is_broken()
@@ -2182,16 +2210,24 @@ impl Replication {
                     {
                         return false;
                     }
-                    let Ok(files) = store.archived_hashes(site) else {
+                    let Ok(files) = store.sealed_chunks(site) else {
                         return false;
                     };
-                    hashes.retain(|hash| files.contains(hash.as_bytes()));
+                    let files = files.into_iter().map(chunk);
+                    let files = files.filter(|file| hashes.contains(&file.hash));
+                    held.extend(files);
                     !hashes.is_empty()
                 });
-                sites
+                (sites, held)
             })
         })
         .await?;
+        let read = self.read_lately(held).await;
+        for (_, hashes) in &mut sites {
+            hashes.retain(|hash| read.contains(hash));
+        }
+        sites.retain(|(_, hashes)| !hashes.is_empty());
+        let held = sites;
         Ok(
             if !held.is_empty() && !self.leaving.load(super::Ordering::Acquire) {
                 Reply::Staying(held)

@@ -20,7 +20,8 @@ pub(crate) async fn examine(
     let checkpoints = replication.dispatch_keys().await;
     let files = Arc::clone(&replication);
     let dir = replication.dir().to_owned();
-    let (captures, sql_segments, sealed, problems) = tokio::task::spawn_blocking(move || {
+    let damaged_store = store.clone();
+    let (captures, sql_segments, sealed, mut problems) = tokio::task::spawn_blocking(move || {
         let _one = one;
         let mut problems = Vec::new();
         if store.is_broken() {
@@ -87,6 +88,21 @@ pub(crate) async fn examine(
     })
     .await
     .map_err(|error| error.to_string())??;
+    replication.mend_damaged().await;
+    let still = damaged_store.with_store(|s| s.damaged_chunks());
+    for file in sealed.iter().filter(|file| !file.intact) {
+        if still
+            .iter()
+            .all(|(_, path)| path.display().to_string() != file.path)
+        {
+            for problem in &mut problems {
+                if problem.what == file.path || problem.detail.contains(&file.path) {
+                    problem.next = crate::replication::health::MENDED.into();
+                }
+            }
+        }
+    }
+    report.chunks = replication.chunk_health();
     report.captures = captures;
     report.sql_segments = sql_segments;
     report.sealed = sealed;
