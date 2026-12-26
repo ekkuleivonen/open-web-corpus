@@ -356,6 +356,138 @@ async fn takeover_reaches_the_next_holder_after_catching_up_or_shortening() -> R
     Ok(())
 }
 
+fn hashes(files: Vec<owc_store::ArchiveChunk>) -> BTreeSet<[u8; 32]> {
+    files.into_iter().map(|file| file.hash).collect()
+}
+
+fn cut_short(source: &CrawlStore, next: &CrawlStore) -> Result<[owc_store::ArchiveChunk; 2]> {
+    append(source, 1)?;
+    let short = append(source, 2)?;
+    copy_open(source, next)?;
+    next.with_store(|s| s.seal_site(SITE))?;
+    let later = append(next, 4)?;
+    next.with_store(|s| s.seal_site(SITE))?;
+    Ok([short, later])
+}
+
+#[tokio::test]
+async fn an_indexer_takes_every_later_chunk_after_its_own_was_cut_short() -> Result<()> {
+    for state in ["open", "sealed", "dropped"] {
+        let network = Network::new(None).unwrap();
+        let (peers, board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        let [writer, archiver, indexer] = [&peers[0], &peers[1], &peers[3]];
+        let source = writer.attach()?;
+        let next = archiver.attach()?;
+        let tables = indexer.attach()?;
+        let [short, later] = cut_short(&source, &next)?;
+        let long = append(&source, 3)?;
+        tables.with_store(|s| s.select_storage(SITE, false))?;
+        copy_open(&source, &tables)?;
+        if state != "open" {
+            tables.with_store(|s| s.seal_followed(SITE, long))?;
+        }
+        if state == "dropped" {
+            owc_store::build_missing_rows(indexer.dir.path(), &Default::default())?;
+            assert!(tables.with_store(|s| s.drop_inputs(SITE, |_| true))? > 0);
+        }
+        indexer.service.follow(SITE, archiver.id(), false).await?;
+        let known = hashes(tables.with_store(|s| s.known_inputs(SITE))?);
+        assert!(
+            known.contains(&short.hash) && known.contains(&later.hash),
+            "{state}"
+        );
+        assert_eq!(
+            tables
+                .with_store(|s| s.records(&Segment::from_key(SITE)))?
+                .len(),
+            4
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_archivers_that_took_over_the_same_chunk_end_with_the_same_files() -> Result<()> {
+    for (first, second) in [(8, 6), (6, 8)] {
+        let network = Network::new(None).unwrap();
+        let (peers, board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        let source = peers[2].attach()?;
+        let stores = [peers[0].attach()?, peers[1].attach()?];
+        for n in 1..=8 {
+            append(&source, n)?;
+            for (store, pages) in stores.iter().zip([first, second]) {
+                if n == pages {
+                    copy_open(&source, store)?;
+                    store.with_store(|s| s.seal_site(SITE))?;
+                    append(store, 10 + pages)?;
+                    store.with_store(|s| s.seal_site(SITE))?;
+                }
+            }
+        }
+        for _ in 0..3 {
+            let _ = peers[0].service.follow(SITE, peers[1].id(), false).await;
+            let _ = peers[1].service.follow(SITE, peers[0].id(), false).await;
+        }
+        let [one, other] = [&stores[0], &stores[1]].map(|store| {
+            assert_eq!(store.with_store(|s| s.verify()).unwrap(), 10);
+            hashes(store.with_store(|s| s.sealed_chunks(SITE)).unwrap())
+        });
+        assert_eq!(one, other, "{first} and {second}");
+        assert!(peers[0].service.follow(SITE, peers[1].id(), false).await?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_archiver_that_keeps_its_longer_chunk_still_takes_the_later_ones() -> Result<()> {
+    for written in [false, true] {
+        let network = Network::new(None).unwrap();
+        let (peers, board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        let [first, second, third] = [&peers[0], &peers[1], &peers[2]];
+        let source = first.attach()?;
+        let next = second.attach()?;
+        let [_, later] = cut_short(&source, &next)?;
+        let long = append(&source, 3)?;
+        source.with_store(|s| s.record_receipt(SITE, long, third.id()))?;
+        source.with_store(|s| s.seal_site(SITE))?;
+        if !written {
+            for name in ["written", "receipts"] {
+                std::fs::remove_file(
+                    first
+                        .dir
+                        .path()
+                        .join(format!("locations/{name}-{}", long.id)),
+                )?;
+            }
+        }
+        for _ in 0..2 {
+            first.service.follow(SITE, second.id(), false).await?;
+            second.service.follow(SITE, first.id(), false).await?;
+        }
+        let mine = hashes(source.with_store(|s| s.sealed_chunks(SITE))?);
+        assert!(
+            mine.contains(&later.hash) && mine.contains(&long.hash),
+            "{written}"
+        );
+        assert_eq!(
+            mine,
+            hashes(next.with_store(|s| s.sealed_chunks(SITE))?),
+            "{written}"
+        );
+        assert_eq!(source.with_store(|s| s.verify())?, 4);
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn empty_takeover_sets_aside_the_returning_writers_file() -> Result<()> {
     for recovered in [false, true] {
@@ -557,6 +689,11 @@ async fn returning_follower(state: Return) -> Result<()> {
     }
     let full = append(&source, 8)?;
     source.with_store(|s| s.seal())?;
+    let whole = |store: &CrawlStore| {
+        assert!(store.with_store(|s| s.sealed_chunks(SITE))?.contains(&full));
+        assert_eq!(store.with_store(|s| s.verify())?, 8);
+        anyhow::Ok(())
+    };
     let mut receipts = a.service.keep.receipts(SITE);
     b.service.follow(SITE, a.id(), false).await?;
     drop(
@@ -592,7 +729,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     lookup.add_endpoint_info(c.service.endpoint.addr());
     let (a, source) = if matches!(state, Return::Partitioned) {
         assert!(!a.service.follow(SITE, c.id(), false).await?);
-        assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [full]);
+        whole(&source)?;
         drop(source);
         let a = with_board(a, &board, &net, &lookup).await?;
         let source = a.attach()?;
@@ -605,7 +742,7 @@ async fn returning_follower(state: Return) -> Result<()> {
     }
     if matches!(state, Return::Partitioned) {
         assert!(!a.service.follow(SITE, c.id(), false).await?);
-        assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [full]);
+        whole(&source)?;
         c.service.follow(SITE, a.id(), false).await?;
     } else {
         connect(&a.service, c.id());
@@ -617,10 +754,10 @@ async fn returning_follower(state: Return) -> Result<()> {
         c.service.seal_followed_due().await?;
         assert_eq!(last.with_store(|s| s.sealed_chunks(SITE))?, [full]);
     }
-    assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?, [full]);
+    whole(&source)?;
     c.service.follow(SITE, b.id(), false).await?;
     for store in [&source, &middle] {
-        assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?, [full]);
+        whole(store)?;
     }
     assert!(
         last.with_store(|s| s.sealed_chunks(SITE))?

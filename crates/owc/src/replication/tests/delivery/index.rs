@@ -151,7 +151,7 @@ async fn separate(
     ))
 }
 
-async fn ranked_peers(
+pub(super) async fn ranked_peers(
     network: &Network,
     lookup: &MemoryLookup,
     site: &str,

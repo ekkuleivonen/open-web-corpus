@@ -414,7 +414,7 @@ fn finish_retirement(dir: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
 
-fn remove_file(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
     removed(path, fs::remove_file(path))
 }
 

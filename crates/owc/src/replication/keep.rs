@@ -1715,9 +1715,8 @@ impl Replication {
                 && remote.end < local.end
                 && !known.contains(&chunk(local).hash)
             {
-                replaced |= self
-                    .take_seal(&site, conn.remote_id(), local, remote)
-                    .await?;
+                let taken = self.take_seal(&site, conn.remote_id(), local, remote);
+                replaced |= taken.await.unwrap_or(false);
             }
         }
         if replaced {
@@ -1742,9 +1741,14 @@ impl Replication {
                 && resume
                     .or_else(|| ends.get(&file.id).map(|(f, _)| *f))
                     .is_some_and(|f| f.end > file.end);
+            let mut suffix = None;
+            if !ahead && let Some(open) = resume {
+                let input = tokio::fs::File::open(chunk(file).path(&self.dir)).await?;
+                suffix = check_prefix(input, file, open).await.ok();
+            }
             let mut header = vec![if ahead {
                 4
-            } else if resume.is_some() {
+            } else if suffix.is_some() {
                 1
             } else {
                 2
@@ -1756,10 +1760,8 @@ impl Replication {
             header.extend(file.end.to_le_bytes());
             header.extend(file.hash);
             tx.write_all(&header).await?;
-            if !ahead && let Some(open) = resume {
+            if let (Some(input), Some(open)) = (suffix, resume) {
                 use tokio::io::AsyncReadExt;
-                let input = tokio::fs::File::open(chunk(file).path(&self.dir)).await?;
-                let input = check_prefix(input, file, open).await?;
                 let length = file.end - open.end;
                 ensure!(
                     timeout(
@@ -1777,6 +1779,10 @@ impl Replication {
             }
             let mut ack = [0; 48];
             timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
+            if ahead && ack == [0; 48] {
+                timeout(TRANSFER, self.provide(&conn, chunk(file))).await??;
+                timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
+            }
             ensure!(ack == header[1..]);
             self.saved(&site, conn.remote_id(), file, keeps).await?;
             known.insert(chunk(file).hash);
@@ -1887,26 +1893,31 @@ impl Replication {
                 return Ok(false);
             }
             let previous = open.filter(|f| f.id == file.id);
-            let start = previous.map_or(0, |f| f.end);
             if header[0] == 4 {
                 let old = previous
                     .or_else(|| sealed.iter().find(|f| f.id == file.id).copied())
                     .context("missing longer archive")?;
                 ensure!(old.end > file.end);
-                if !self.take_seal(site, writer, old, file).await? {
-                    return Ok(false);
+                let taken = self.take_seal(site, writer, old, file);
+                if taken.await.unwrap_or(false) {
+                    if previous.is_some() {
+                        open = None;
+                    }
+                    ack.write_all(&header[1..]).await?;
+                    if finish_previous {
+                        return Ok(false);
+                    }
+                    continue;
                 }
-                if previous.is_some() {
-                    open = None;
-                }
-                ack.write_all(&header[1..]).await?;
                 if finish_previous {
                     return Ok(false);
                 }
-                continue;
+                ack.write_all(&[0; 48]).await?;
+                header[0] = 2;
             }
             let takeover = header[0] & TAKEOVER != 0;
             header[0] &= !TAKEOVER;
+            let start = previous.filter(|_| header[0] == 1).map_or(0, |f| f.end);
 
             ensure!((matches!(header[0], 1 | 2)) && start <= file.end);
             let blob = header[0] == 2;
@@ -1918,7 +1929,6 @@ impl Replication {
                 "finish the open chunk before catch-up"
             );
             let length = file.end - start;
-            ensure!(!blob || start == 0);
             let space = length * (1 + u64::from(blob) + u64::from(indexing))
                 + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(space));

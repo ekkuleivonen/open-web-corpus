@@ -560,9 +560,6 @@ impl Writer {
         let path = sealed(root, self.id, hash);
         let day = path.parent().unwrap();
         make_dirs(day)?;
-        if path.try_exists()? {
-            return Err(corrupt(format!("refusing to overwrite {}", path.display())));
-        }
         make_dirs(&root.join("locations"))?;
         let folder = self
             .active
@@ -578,6 +575,18 @@ impl Writer {
                 }
                 _ => error,
             });
+        }
+        if let Some(key) = &self.active.segment_key {
+            let mut files = segment_files(root, key)?.into_iter();
+            if let Some(same) = files.find(|file| file.hash == hash) {
+                fs::rename(&open, &same.path)?;
+                sync_dir(same.path.parent().unwrap())?;
+                crate::store::remove_file(&takeover(root, self.id))?;
+                crate::store::remove_file(&receipts(root, self.id))?;
+                self.remove_state(root)?;
+                sync_dir(&root.join("archive"))?;
+                return Ok(same.path);
+            }
         }
         let location = manifest(root, self.id);
         if !self.following() {

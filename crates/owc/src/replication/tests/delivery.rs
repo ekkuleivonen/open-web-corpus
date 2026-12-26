@@ -1847,7 +1847,7 @@ async fn interrupted_forwarding(stop: bool) -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
+async fn a_chunk_with_a_different_start_is_taken_whole_beside_the_open_one() -> Result<()> {
     use owc_store::ArchiveChunk;
     use std::sync::atomic::Ordering::Relaxed;
     let [a, b, c] = chain().await?;
@@ -1878,9 +1878,11 @@ async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
         drop(first.wait_for(|r| r.get(&c.id()) == Some(&next)).await?);
         assert_eq!(b.service.keep.received.load(Relaxed), 0);
         source.with_store(|s| s.seal())?;
-        assert!(b.service.follow(site, a.id(), true).await.is_err());
-        assert_eq!(b.service.keep.received.load(Relaxed), 0);
-        assert_eq!(middle.with_store(|s| s.open_chunk(site)), Some(wrong));
+        b.service.follow(site, a.id(), false).await?;
+        let files = middle.with_store(|s| s.sealed_chunks(site))?;
+        assert!(files.contains(&wrong) && files.iter().any(|file| file.hash == next.hash));
+        assert_eq!(b.service.keep.received.load(Relaxed), next.end);
+        assert_eq!(middle.with_store(|s| s.verify())?, 3);
         Ok(())
     };
     tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(8),check)=>result? }

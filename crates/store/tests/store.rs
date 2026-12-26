@@ -1006,6 +1006,28 @@ fn two_sealed_ends_of_one_file_keep_each_capture_once_in_either_order() -> std::
 }
 
 #[test]
+fn a_capture_saved_again_after_its_chunk_was_sealed_does_not_stop_the_segment()
+-> std::io::Result<()> {
+    let home = test_peer::folder()?;
+    let site = "example.com";
+    let mut store = Store::open(home.path())?;
+    let mut page = CaptureRecord::new("https://example.com/", 1, "r1");
+    page.http_status = Some(200);
+    let page = store.prepare(page, Some(b"page"), None)?;
+    for _ in 0..3 {
+        store.archive_group(std::slice::from_ref(&page))?;
+        store.seal_site(site)?;
+    }
+    assert_eq!(store.sealed_chunks(site)?.len(), 2);
+    record_pages(&mut store, &[("/next", 2)]);
+    store.seal_site(site)?;
+    drop(store);
+    let store = Store::open(home.path())?;
+    assert_eq!((store.sealed_chunks(site)?.len(), store.verify()?), (3, 2));
+    Ok(())
+}
+
+#[test]
 fn takeover_checks_the_boundary_and_keeps_the_suffix_once() -> std::io::Result<()> {
     let a = test_peer::folder()?;
     let c = test_peer::folder()?;

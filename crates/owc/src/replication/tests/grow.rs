@@ -279,8 +279,8 @@ async fn two_groups_that_grew_a_site_while_apart_agree_when_they_meet() -> Resul
     running(&peers, work).await
 }
 
-async fn settle(peers: &[Peer], stores: &[Arc<CrawlStore>], count: u32) -> Result<bool> {
-    let mut whole = true;
+async fn settle(peers: &[Peer], stores: &[Arc<CrawlStore>], count: u32) -> Result<Vec<String>> {
+    let mut failed = Vec::new();
     for key in (0..count).map(|number| segment_key(SITE, number)) {
         let keep = &peers[0].service.keep;
         let (archivers, indexers) = (keep.archivers(&key), keep.indexers(&key));
@@ -293,13 +293,17 @@ async fn settle(peers: &[Peer], stores: &[Arc<CrawlStore>], count: u32) -> Resul
             }
             for id in &archivers {
                 let offer = peer.service.keep.offer_sealed(&peer.service, *id, &key);
-                whole &= offer.await.is_ok();
+                if let Err(error) = offer.await {
+                    failed.push(format!("offering {key}: {error:#}"));
+                }
             }
         }
         for peer in peers {
             if archivers.contains(&peer.id()) || indexers.contains(&peer.id()) {
                 for id in archivers.iter().filter(|id| **id != peer.id()) {
-                    whole &= peer.service.follow(&key, *id, false).await.is_ok();
+                    if let Err(error) = peer.service.follow(&key, *id, false).await {
+                        failed.push(format!("following {key}: {error:#}"));
+                    }
                 }
             }
         }
@@ -308,7 +312,7 @@ async fn settle(peers: &[Peer], stores: &[Arc<CrawlStore>], count: u32) -> Resul
         owc_store::build_missing_rows(peer.dir.path(), &Default::default())?;
         build_text(peer, store)?;
     }
-    Ok(whole)
+    Ok(failed)
 }
 
 struct Random(u64);
@@ -332,7 +336,7 @@ async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> R
     let mut random = Random(seed.unwrap_or(11));
     let work = async {
         let mut count = 1;
-        let (mut sent, mut complete, mut failed, mut stuck) = (Vec::new(), 0, 0, 0);
+        let (mut sent, mut complete, mut failed) = (Vec::new(), 0, 0);
         let mut current = BTreeMap::<String, (i64, String)>::new();
         for round in 0..24 {
             let calm = round % 8 == 7;
@@ -377,7 +381,7 @@ async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> R
                 let (author, page, saved) = &mut sent[at];
                 *saved |= peers[*author].service.deliver_capture(page).await.is_ok();
             }
-            let mut whole = false;
+            let mut stuck = Vec::new();
             for _ in 0..if calm { 6 } else { 1 } {
                 for (author, page, saved) in sent.iter_mut().filter(|(.., saved)| calm && !saved) {
                     peers[*author].service.deliver_capture(page).await?;
@@ -386,9 +390,9 @@ async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> R
                 for peer in &peers {
                     peer.service.repair_segments(SITE, None).await;
                 }
-                whole = settle(&peers, &stores, count).await?;
+                stuck = settle(&peers, &stores, count).await?;
             }
-            stuck += usize::from(calm && !whole);
+            assert!(stuck.is_empty() || !calm, "round {round}: {stuck:#?}");
             for (_, page, _) in &sent {
                 let (url, at) = (page.record().url.clone(), page.record().observed_at);
                 let id = owc_store::hex(&page.id());
@@ -429,7 +433,7 @@ async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> R
                     let urls: BTreeSet<_> = found.iter().map(|(url, _)| url).collect();
                     assert_eq!(urls.len(), found.len(), "{what}");
                 }
-                if calm && whole {
+                if calm {
                     let named = |address: &str| !filter.contains("url") || address == url;
                     let expected: BTreeSet<_> = if table == "captures" {
                         let pages = sent.iter().filter(|(_, page, _)| named(&page.record().url));
@@ -450,7 +454,7 @@ async fn no_question_counts_twice_or_shows_an_old_page_while_a_site_grows() -> R
             }
         }
         println!(
-            "{count} segments, {} captures, {complete} checked whole, {failed} failed, {stuck} not settled",
+            "{count} segments, {} captures, {complete} checked whole, {failed} failed",
             sent.len()
         );
         assert!(count >= 3);
