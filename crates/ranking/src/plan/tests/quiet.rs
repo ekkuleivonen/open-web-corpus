@@ -402,7 +402,7 @@ impl Network {
         }
     }
 
-    fn run(&self) -> (u64, Vec<Option<u16>>) {
+    fn run(&self) -> (u64, Vec<Option<u16>>, usize) {
         let count = self.offers.len();
         let mut segments = self.segments.clone();
         if self.splits_at.is_some() {
@@ -480,7 +480,16 @@ impl Network {
             before = Some(holders);
         }
         let totals = (0..count).map(|p| run.computers[p].board[p].as_ref()?.total);
-        (last, totals.collect())
+        let stored = |segment| {
+            let computers = run.computers.iter();
+            let archive = computers
+                .clone()
+                .filter(|c| c.archive.contains_key(&segment));
+            let tables = computers.filter(|c| c.tables.contains(&segment));
+            archive.count().min(tables.count())
+        };
+        let most = (0..run.segments.len()).map(stored).max().unwrap();
+        (last, totals.collect(), most)
     }
 
     fn some_only_by_day(seed: u64) -> Self {
@@ -556,14 +565,9 @@ fn settles(name: &str, networks: u64, network: fn(u64) -> Network) -> u64 {
             scope.spawn(move || {
                 for seed in (thread..networks).step_by(4) {
                     let network = network(seed);
-                    let (last, totals) = network.run();
+                    let (last, totals, most) = network.run();
                     assert!(last < SETTLED, "{name} {seed} moves data in hour {last}");
-                    let mut offers = network.offers.clone();
-                    for (offer, total) in offers.iter_mut().zip(&totals) {
-                        offer.total_step = *total;
-                    }
-                    let copies = Plan::new(&offers).copies;
-                    extra.fetch_add(u64::from(copies != [FEWEST; 2]), Ordering::Relaxed);
+                    extra.fetch_add(u64::from(most > 3), Ordering::Relaxed);
                     let mut totals: Vec<_> = totals.into_iter().flatten().collect();
                     totals.sort_unstable();
                     let middle = total_bytes(totals[(totals.len() - 1) / 2]).max(MIB);
@@ -594,12 +598,12 @@ fn quiet_networks_settle_and_then_move_nothing() {
 fn networks_that_are_on_for_a_few_hours_settle_with_more_than_three_copies() {
     let network = Network::on_for_a_few_hours_each_evening;
     let extra = settles("network on in the evening", 300, network);
-    assert!(extra > 150, "{extra} of 300 have extra copies");
+    assert!(extra > 150, "{extra} of 300 stored extra copies");
 }
 
 #[test]
 fn larger_peers_that_are_on_by_day_keep_what_they_took_over() {
-    let (last, totals) = Network::day_and_night().run();
+    let (last, totals, _) = Network::day_and_night().run();
     assert!(last < 24, "{last}");
     let copy = total_bytes(totals[0].unwrap());
     assert!((750 * MIB..1250 * MIB).contains(&copy), "{copy}");
@@ -624,7 +628,7 @@ fn two_peers_never_on_at_their_renewal_hour() -> Network {
 
 #[test]
 fn two_peers_that_are_never_on_at_their_renewal_hour_follow_the_data() {
-    let (last, totals) = two_peers_never_on_at_their_renewal_hour().run();
+    let (last, totals, _) = two_peers_never_on_at_their_renewal_hour().run();
     assert!(last < SETTLED, "{last}");
     for total in totals {
         let copy = total_bytes(total.unwrap());
@@ -636,7 +640,7 @@ fn two_peers_that_are_never_on_at_their_renewal_hour_follow_the_data() {
 fn two_peers_that_are_never_on_at_their_renewal_hour_forget_deleted_data() {
     let mut network = two_peers_never_on_at_their_renewal_hour();
     network.deleted_at = Some(2 * 24);
-    let (_, totals) = network.run();
+    let (_, totals, _) = network.run();
     assert_eq!(totals, [Some(0); 2]);
 }
 
@@ -648,7 +652,7 @@ fn a_split_settles_within_four_days() {
             (rhythm.from, rhythm.hours) = (0, 24);
         }
         network.splits_at = Some(SETTLED);
-        let (last, _) = network.run();
+        let (last, ..) = network.run();
         assert!((SETTLED..SETTLED + 96).contains(&last), "{seed} {last}");
     }
 }
