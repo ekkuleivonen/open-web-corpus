@@ -80,6 +80,8 @@ export type Selection =
   | { kind: "json"; path: string; arrayIndices: number[]; raw: string }
   | { kind: "csv"; rowIndex: number; columnIndex: number; value: string };
 
+export type SimilarCapture = { captureId: string; url: string };
+
 export type AgentPromptContext =
   | {
       kind: "browse";
@@ -90,6 +92,8 @@ export type AgentPromptContext =
       observedAt?: string | null;
       row?: { table: string; fields: Record<string, string> } | null;
       selections?: Selection[];
+      excerpt?: string;
+      similar?: SimilarCapture[];
     }
   | {
       kind: "sql";

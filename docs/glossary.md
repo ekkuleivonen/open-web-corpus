@@ -186,9 +186,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Selection** — What you highlighted in **Content** in **Browse**: text, JSON values or CSV cells. It says where in the page the thing sits, as far as Browse can tell.
 
-**Twins** — The other things on a page built the same way as your **selection**, such as the 19 other books in a list of 20. Browse finds them from the page’s structure, without AI, and tints the matching words in each. For a page about one thing, its twins are on other pages of the site.
+**Twins** — The other things on a page built the same way as your **selection**, such as the 19 other books in a list of 20. Without AI, Browse looks for them by the page’s structure alone. For a page about one thing, its twins are on other pages of the site.
 
-**View proposal** — SQL that a local **AI harness** suggests for a fleet **view** when you choose **Improve with AI** or **Find with AI** on a view made from **twins**. The harness can only read. You decide whether to save the view.
+**View proposal** — SQL that a local **AI harness** suggests for a new fleet **view** of a **selection** and its **twins**. It gets the HTML around the selection and a few saved pages with a similar layout, and checks other pages too. The harness can only read. You decide whether to save the view.
 
 **View** — A named, documented, plain (unmaterialised) SQL query saved by a **fleet** under the `views.*` schema and shared privately among its **peers**, queryable like any corpus table without storing extra rows.
 

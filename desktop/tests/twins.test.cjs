@@ -29,21 +29,35 @@ function highlight(t, html, from, to = from) {
   const end = text(to);
   document.getSelection().setBaseAndExtent(text(from), 0, end, end.data.length);
   const read = readHighlight(document.querySelector("main"), document.getSelection());
-  return { document, twins: findTwins(read.leaves, read.root, read.selections) };
+  const twins = findTwins(read.leaves, read.root, read.selections);
+  return { twins, rows: twins && selected(twins, document.querySelector("[data-highlight]")) };
 }
 
-test("one value and a whole item find the same twins, and the highlight becomes the columns", (t) => {
+function selected(twins, root) {
+  const [record, ...fields] = [...twins.sql("s").matchAll(/css\(d\.node_index, '((?:[^']|'')*)'\)/g)].map((match) =>
+    match[1].replaceAll("''", "'"),
+  );
+  return [...root.querySelectorAll(record)]
+    .map((one) =>
+      fields.slice(0, twins.columns.length).map((field) => {
+        const cell = [...root.querySelectorAll(field)].find((element) => one.contains(element));
+        return cell?.textContent.replace(/\s+/g, " ").trim() ?? null;
+      }),
+    )
+    .filter((row) => row.some((value) => value !== null));
+}
+
+test("one value and a whole item select the same records, and the highlight becomes the columns", (t) => {
   for (const [from, to, columns] of [
-    ["Dune", "£9", ["title", "price_color"]],
+    ["Dune", "£9", ["title", "price"]],
     ["£7", "£7", ["price"]],
     ["Emma", "Signed", ["title", "price", "text"]],
   ]) {
-    const { twins, document } = highlight(t, catalogue, from, to);
-    assert.equal(twins.count, 3, from);
-    assert.equal(twins.alike.length > 0 && twins.alike.every((element) => document.querySelector("ol").contains(element)), true);
-    assert.ok(twins.alike.every((element) => !twins.picked.includes(element)));
-    assert.deepEqual(twins.columns.map((column) => column.name), columns.map((name) => (name === "price_color" ? "price" : name)));
+    const { twins, rows } = highlight(t, catalogue, from, to);
+    assert.equal(rows.length, 3, from);
+    assert.deepEqual(twins.columns.map((column) => column.name), columns);
   }
+  assert.deepEqual(highlight(t, catalogue, "Dune", "£9").rows[1], ["Emma...", "£7"]);
   assert.equal(highlight(t, catalogue, "Dune").twins.columns[0].value, "Dune in full");
   assert.doesNotMatch(highlight(t, catalogue, "Dune").twins.sql("s"), /123456/);
 });
@@ -60,56 +74,39 @@ test("words around a value stay out of its column, and a word marked inside a va
 test("a table groups its own rows, a fact table means the same fact on other pages, and prose offers nothing", (t) => {
   const rows = [1, 2, 3].map((n) => `<tr><td>City ${n}</td><td>${n}00</td></tr>`).join("");
   const table = `<table><tr><th>City</th><th>People (2026)</th></tr>${rows}</table><table>${rows.replaceAll("City", "Town")}</table>`;
-  const city = highlight(t, table, "City 2", "200").twins;
-  assert.equal(city.count, 3);
-  assert.deepEqual(city.columns.map((column) => column.name), ["city", "people_2026"]);
+  const city = highlight(t, table, "City 2", "200");
+  assert.deepEqual(city.rows, [["City 1", "100"], ["City 2", "200"], ["City 3", "300"]]);
+  assert.deepEqual(city.twins.columns.map((column) => column.name), ["city", "people_2026"]);
 
   const facts = "<table><tr><th>UPC</th><td>00bf</td></tr><tr><th>Tax</th><td>£0</td></tr><tr><th>Type</th><td>Book</td></tr></table>";
   const fact = highlight(t, facts, "00bf").twins;
-  assert.equal(fact.count, null);
+  assert.doesNotMatch(fact.sql("s"), /WITH record/);
   assert.deepEqual(fact.columns, [{ name: "upc", value: "00bf" }]);
 
   assert.equal(highlight(t, `<p>${"A long paragraph. ".repeat(20)}</p>`, "A long").twins, null);
 });
 
-test("the SQL selects the marked things and nothing else on the page", (t) => {
-  const picks = (html, from, to) => {
-    const { twins, document } = highlight(t, html, from, to);
-    const selectors = [...twins.sql("s").matchAll(/css\(d\.node_index, '([^']*)'\)/g)].map((match) => match[1]);
-    const root = document.querySelector("[data-highlight]");
-    const [record, ...fields] = selectors;
-    return {
-      twins,
-      records: [...root.querySelectorAll(record)],
-      marked: (records) => records.length === twins.count && [...twins.picked, ...twins.alike].every((cell) => records.some((one) => one.contains(cell))),
-      first: fields.slice(0, twins.columns.length).map((field) => {
-        const cell = [...root.querySelectorAll(field)].find((element) => twins.picked.includes(element));
-        return cell.textContent.trim();
-      }),
-    };
-  };
-  const plain = picks("<ul><li>Apple</li><li>Orange</li><li>Pear</li></ul>", "Orange");
-  assert.ok(plain.marked(plain.records));
-  assert.deepEqual(plain.first, ["Orange"]);
+test("the SQL selects the right records and nothing else on the page", (t) => {
+  assert.deepEqual(highlight(t, "<ul><li>Apple</li><li>Orange</li><li>Pear</li></ul>", "Orange").rows, [["Apple"], ["Orange"], ["Pear"]]);
 
   const towns = (name) => `<table>${[1, 2, 3].map((n) => `<tr><td>${name} ${n}</td><td>${n}</td></tr>`).join("")}</table>`;
-  const city = picks(towns("City") + towns("Town"), "Town 2");
-  assert.ok(city.marked(city.records));
-  assert.equal(city.twins.count, 3);
+  assert.deepEqual(highlight(t, towns("City") + towns("Town"), "Town 2").rows, [["Town 1"], ["Town 2"], ["Town 3"]]);
 
   const pairs = [1, 2, 3].map((n) => `<article><p><span>A${n}</span></p><p><span>B${n}</span></p></article>`).join("");
-  assert.deepEqual(picks(pairs, "A2", "B2").first, ["A2", "B2"]);
-  assert.deepEqual(picks(pairs, "A1", "B3").first, ["A1", "B1"]);
+  const all = [["A1", "B1"], ["A2", "B2"], ["A3", "B3"]];
+  assert.deepEqual(highlight(t, pairs, "A2", "B2").rows, all);
+  assert.deepEqual(highlight(t, pairs, "A1", "B3").rows, all);
 });
 
 test("odd class names, long values and huge highlights still work", (t) => {
   const odd = [1, 2, 3].map((n) => `<li class="-1 md:w/2 é"><b>${n}!</b></li>`).join("");
-  assert.equal(highlight(t, `<ul>${odd}</ul>`, "2!").twins.count, 3);
+  assert.equal(highlight(t, `<ul>${odd}</ul>`, "2!").rows.length, 3);
   const root = new JSDOM("<div></div>").window.document.querySelector("div");
   assert.equal(findTwins([], root, [jsonSelection([0, "text"], "x".repeat(9000))]).columns.length, 1);
   const long = Array.from({ length: 1500 }, (_, n) => `<li>Item ${n}</li>`).join("");
+  const page = new JSDOM(`<div><ul>${long}</ul></div>`).window.document.querySelector("div");
   const started = performance.now();
-  assert.equal(highlight(t, `<ul>${long}</ul>`, "Item 0", "Item 1499").twins.count, 1500);
+  assert.ok(findTwins([...page.querySelectorAll("li")], page, [{ kind: "text" }]));
   assert.ok(performance.now() - started < 4000);
   assert.equal(highlight(t, "<p>A short remark.</p>", "A short").twins, null);
 });

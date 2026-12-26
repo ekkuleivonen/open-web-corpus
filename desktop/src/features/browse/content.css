@@ -1,10 +1,5 @@
-::highlight(owc-alike),
-::highlight(owc-table) {
-    background-color: color-mix(in srgb, var(--info-foreground) 11%, transparent);
-}
-
 ::highlight(owc-picked),
-::highlight(owc-source) {
+::highlight(owc-kept) {
     background-color: color-mix(in srgb, var(--info-foreground) 28%, transparent);
 }
 

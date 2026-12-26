@@ -2,9 +2,10 @@ import { type RefObject, useEffect, useState } from "react";
 import type { Selection } from "@/features/agent/bridge";
 import type { Anchor } from "./panel";
 import { type Highlighted, readHighlight } from "./selection";
+import { excerptAround } from "./surroundings";
 import { type Twins, findTwins } from "./twins";
 
-export type Pick = { selections: Selection[]; twins: Twins | null; anchor: Anchor };
+export type Pick = { selections: Selection[]; leaves: Element[]; twins: Twins | null; excerpt: () => string; parsed: boolean; anchor: Anchor };
 
 const SETTLE_MS = 100;
 const PAINT = "owc-picked";
@@ -27,10 +28,25 @@ function twinsOf(read: Highlighted): Twins | null {
   }
 }
 
-function paint(range: Range | null) {
+function paint(name: string, ranges: readonly Range[]) {
   if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
-  if (range) CSS.highlights.set(PAINT, new Highlight(range));
-  else CSS.highlights.delete(PAINT);
+  if (ranges.length > 0) CSS.highlights.set(name, new Highlight(...ranges));
+  else CSS.highlights.delete(name);
+}
+
+export function useKeptHighlight(leaves: readonly Element[]) {
+  useEffect(() => {
+    leaves[0]?.scrollIntoView({ block: "center" });
+    paint(
+      "owc-kept",
+      leaves.map((leaf) => {
+        const range = leaf.ownerDocument.createRange();
+        range.selectNodeContents(leaf);
+        return range;
+      }),
+    );
+    return () => paint("owc-kept", []);
+  }, [leaves]);
 }
 
 export function useHighlight(content: RefObject<HTMLElement | null>) {
@@ -60,7 +76,10 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
       setRange(next);
       setPick({
         selections: read.selections,
+        leaves: read.leaves,
         twins: twinsOf(read),
+        excerpt: () => excerptAround(read.leaves, read.root),
+        parsed: read.root.tagName !== "PRE",
         anchor: anchorOf(next, content.current),
       });
     };
@@ -88,7 +107,7 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
 
   useEffect(() => {
     if (!range) return;
-    paint(range);
+    paint(PAINT, [range]);
     const follow = () => {
       if (content.current) {
         const anchor = anchorOf(range, content.current);
@@ -98,7 +117,7 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
     window.addEventListener("scroll", follow, true);
     window.addEventListener("resize", follow);
     return () => {
-      paint(null);
+      paint(PAINT, []);
       window.removeEventListener("scroll", follow, true);
       window.removeEventListener("resize", follow);
     };

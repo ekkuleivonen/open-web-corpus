@@ -201,18 +201,18 @@ The harness’s model provider receives the SQL, its error, your fleet’s view 
 
 ### Make a view from a highlight
 
-Highlight one thing in **Browse → Content**, such as a book’s title and price. The same words in its [twins](glossary.md#reading-and-desktop), the other things on the page built the same way, get a light tint, and a tooltip offers two choices.
+Highlight one thing in **Browse → Content**, such as a book’s title and price. A tooltip offers two choices.
 
-- **Make into a view** opens a new view under the page, with your highlight first. The number beside it says how many OWC found on this page. What you highlighted becomes the columns. OWC looks through every saved page of the site, not only this one, using ordinary SQL and no AI. It says how many rows are on this page and how many on others, and shows the first 25 of each. On a page about one thing, such as a single product, you get one row for each page of that kind.
+- **Make into a view** gives you a [fleet view](schema.md#fleet-views) of everything like it. Your AI harness gets the page, the HTML around your highlight and a few saved pages with a similar layout. It works out what one record is and checks it on other pages of the site. This can take a minute. The view then opens under the page, with your highlight first, and says how many rows are on this page and how many on others. It shows the first 25 of each. On a page about one thing, such as a single product, you get one row for each page of that kind.
 - **Ask** attaches the highlight to this research’s **Agent** chat.
 
-Type a name and click **Save view** to share it with your computers as a [fleet view](schema.md#fleet-views). New saved pages appear in it by themselves.
+Type a name, or keep the suggested one, and click **Save view** to share it with your computers. New saved pages appear in it by themselves.
 
-- **If the view is wrong,** or OWC finds none, choose **Improve with AI** or **Find with AI**. Your AI harness starts from the SQL OWC worked out, checks several other pages and suggests a better one. It can only read, so it cannot save anything. Cancel to go back to the view you had. Closing it or leaving the page also stops the AI.
-- **No view for plain writing.** Ordinary paragraphs and plain text files have nothing to line up, so only **Ask** is offered. If the page could not be parsed, the panel says so.
-- **Busy front pages** often hold many separate lists. OWC tints the one your highlight belongs to, so look at the tint before you click.
+- **Without AI.** If you cancel, have no AI harness or it finds nothing, you see what OWC can work out from the page’s structure alone. That is often right on clear lists and tables. **Improve with AI** or **Find with AI** tries again.
+- **The harness cannot save.** It can only read. Closing the view or leaving the page stops it.
+- **When there is no view.** Plain text files offer only **Ask**. If the page could not be parsed, the panel says so. Ordinary paragraphs rarely make a useful view, and the harness says why.
 
-Highlighting alone sends nothing anywhere. A view sends its SQL to the peers that answer it, like any other query. The AI step also sends the highlighted values, the page’s address and title, the SQL, your fleet’s view names and descriptions, and the rows it reads to your harness’s model provider. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**, and it uses the harness’s default model.
+Highlighting alone sends nothing anywhere. **Make into a view** sends the highlighted values, the HTML around them, the page’s address and title, the addresses of the similar pages, your fleet’s view names and descriptions, and the rows it reads to your harness’s model provider, and its SQL to the peers that answer it, like any other query. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**, and it uses the harness’s default model.
 
 ## Read headings while a crawl runs
 

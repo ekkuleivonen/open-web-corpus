@@ -65,6 +65,7 @@ function loadBrowse(imports = {}) {
     "sql",
     "html-reader",
     "selection",
+    "surroundings",
     "twins",
     "panel",
     "use-highlight",

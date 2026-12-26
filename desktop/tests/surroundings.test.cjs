@@ -1,0 +1,46 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { JSDOM } = require("jsdom");
+const loader = require("./loader.cjs");
+const peer = require("./peer.cjs");
+
+const modules = { "@/lib/control": { control: {} } };
+const load = loader(modules);
+modules["./selection"] = load("@/features/browse/selection");
+const { excerptAround, similarSql } = load("@/features/browse/surroundings");
+
+function reader(t, html) {
+  const { window } = new JSDOM(`<div data-highlight="text">${html}</div>`);
+  t.after(() => window.close());
+  const root = window.document.querySelector("[data-highlight]");
+  return (...selectors) => excerptAround(selectors.map((selector) => root.querySelector(selector)), root);
+}
+
+test("the excerpt reaches past the highlight to its neighbours, as the page wrote them", (t) => {
+  const about = "about ".repeat(40);
+  const list = Array.from(
+    { length: 60 },
+    (_, n) => `<li class="pod"><h3 id="h${n}">Book ${n}</h3><p id="p${n}">$${n} $&amp; ${about}</p></li>`,
+  ).join("");
+  const excerpt = reader(t, `<section><ol class="shop">${list}</ol></section>`);
+  const middle = excerpt("#h30", "#p30");
+  assert.ok(middle.length < 5400, String(middle.length));
+  assert.ok(middle.startsWith('<ol class="shop">…'));
+  assert.ok(middle.endsWith("…</ol>"));
+  for (const part of ["Book 29<", "Book 30<", "Book 31<", "$30 $&amp; about"]) assert.ok(middle.includes(part), part);
+  assert.ok(excerpt("#h0").startsWith('<ol class="shop"><li class="pod"><h3 id="h0">'));
+
+  const whole = reader(
+    t,
+    `<main><details class="owc-folded"><summary>Aside</summary><aside><p id="a">One</p></aside></details>
+     <a href="/x" data-owc-url="/x"><span class="owc-img-placeholder">Cover</span></a></main>`,
+  )("#a");
+  for (const part of ["<main>", '<p id="a">One</p>', '<img alt="Cover">', "</main>"]) assert.ok(whole.includes(part), part);
+  assert.doesNotMatch(whole, /owc-|Aside/);
+});
+
+test("the search for pages with a similar layout runs on a peer", { skip: !process.env.OWC_TEST_PEER }, (t) => {
+  const owc = peer(t);
+  const page = { url: "https://o'neil.example/a", site: "o'neil.example", captureId: "it's", observedAt: "" };
+  for (const table of ["dom", "json"]) owc("sql", peer.empty(`SELECT * FROM (${similarSql(page, table)}) AS found`));
+});

@@ -4,10 +4,6 @@ import { isReaderFold } from "./selection";
 
 export type Column = { name: string; value: string | null };
 export type Twins = {
-  count: number | null;
-  picked: Element[];
-  alike: Element[];
-  source: Element | null;
   columns: Column[];
   sql: (site: string) => string;
 };
@@ -271,12 +267,6 @@ function htmlTwins(highlighted: readonly Element[], root: Element): Twins | null
     return `WITH record AS (\n  SELECT p.url, d.capture_id, d.node_index, d.subtree_end_index\n  ${from} ${matching([outer])}\n),\n${field}\nSELECT\n${columns.join(",\n")},\n  record.url\nFROM record JOIN field ON field.capture_id = record.capture_id\n  AND field.node_index BETWEEN record.node_index AND record.subtree_end_index\nGROUP BY record.url, record.capture_id, record.node_index`;
   };
   return {
-    count: record ? elements.length : null,
-    picked: leaves,
-    alike: elements
-      .filter((twin) => twin !== record)
-      .flatMap((twin) => fields.flatMap(({ inner }) => (inner === null ? twin : twin.querySelector(inner)) ?? [])),
-    source: record ?? leaves[0],
     columns: fields.map(({ name, value }) => ({ name, value })),
     sql,
   };
@@ -310,7 +300,7 @@ function jsonTwins(values: readonly Extract<Selection, { kind: "json" }>[]): Twi
     `SELECT\n${columns
       .map(({ name, path }) => `  max(coalesce(j.string_value, j.raw)) FILTER (WHERE j.path = ${quote(path)}) AS ${quoteIdentifier(name)}`)
       .join(",\n")},\n  p.url\nFROM pages p JOIN json j USING (capture_id)\nWHERE p.site = ${quote(site)} AND j.node_index IS NULL\n  AND j.path IN (${columns.map(({ path }) => quote(path)).join(", ")})\nGROUP BY p.url${each}`;
-  return { count: null, picked: [], alike: [], source: null, columns: columns.map(({ name, value }) => ({ name, value })), sql };
+  return { columns: columns.map(({ name, value }) => ({ name, value })), sql };
 }
 
 function csvTwins(values: readonly Extract<Selection, { kind: "csv" }>[], width: number): Twins | null {
@@ -319,7 +309,7 @@ function csvTwins(values: readonly Extract<Selection, { kind: "csv" }>[], width:
   const columns = [...cells].sort(([a], [b]) => a - b).map(([index, value]) => ({ index, name: `col_${index + 1}`, value: clean(value) }));
   const sql = (site: string) =>
     `SELECT\n${columns.map(({ index, name }) => `  c.cells[${index + 1}] AS ${name}`).join(",\n")},\n  p.url\nFROM pages p JOIN csv c USING (capture_id)\nWHERE p.site = ${quote(site)} AND array_length(c.cells) = ${width}`;
-  return { count: null, picked: [], alike: [], source: null, columns: columns.map(({ name, value }) => ({ name, value })), sql };
+  return { columns: columns.map(({ name, value }) => ({ name, value })), sql };
 }
 
 export function findTwins(leaves: readonly Element[], root: Element, selections: readonly Selection[]): Twins | null {

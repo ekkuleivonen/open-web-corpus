@@ -247,6 +247,7 @@ function loadAgentWorkspaceModules(imports = {}) {
     "sql",
     "html-reader",
     "selection",
+    "surroundings",
     "twins",
     "panel",
     "use-highlight",
@@ -935,7 +936,7 @@ function pricingPage() {
   return { hit, controlImpl };
 }
 
-async function highlightPrices(t, answer) {
+async function highlightPrices(t, answer, parseError = null) {
   const { hit, controlImpl } = pricingPage();
   const base = controlImpl.sql;
   const saved = [];
@@ -946,8 +947,14 @@ async function highlightPrices(t, answer) {
   };
   controlImpl.sql = async (sql, ...rest) => {
     const reply = { indexingUncertain: false, coverage: "1/1 indexers answered", elapsedMs: 1 };
+    if (sql.includes("WITH own AS")) {
+      return { ...reply, columns: ["capture_id", "url"], rows: [["cap-9", "https://acme.example/old"]] };
+    }
     if (sql.includes("AS found")) return { ...reply, ...(await answer(sql)) };
-    if (sql.includes("JOIN documents")) return { ...reply, columns: ["text", "parse_error"], rows: [[`<ul>${items}</ul>`, null]] };
+    if (sql.includes("JOIN documents")) {
+      const text = `<ul>${items}</ul><p>A closing remark.</p>`;
+      return { ...reply, columns: ["text", "parse_error"], rows: [[text, parseError]] };
+    }
     return base(sql, ...rest);
   };
   const ui = await mountAgentWorkspace(t, { controlImpl });
@@ -978,120 +985,147 @@ const tinted = (name) => [...(global.CSS.highlights.get(name)?.ranges ?? [])].ma
 const nameView = (ui, name) =>
   act(async () => ui.setInputValue(document.querySelector('input[aria-label="View name"]'), name));
 
-test("a highlight tints what is like it, one click makes a view without the AI, and saving it keeps that SQL", async (t) => {
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
+const viewReply = async (ui, text) => {
+  const { sessionId, tabId } = ui.mockAgent.calls.startViewProposal.at(-1);
+  await act(async () => {
+    ui.mockAgent.emit({ sessionId, tabId, event: { type: "textDelta", text } });
+    ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } });
   });
-  const { ui, hit, saved, highlight } = await highlightPrices(t, async (sql) => {
-    await held;
+  await flush();
+};
+const viewTable = () => document.querySelector('table[aria-label="Everything like the highlight"]')?.textContent;
+const viewName = () => document.querySelector('input[aria-label="View name"]').value;
+
+test("the AI makes a view from the page itself, and only a click starts it", async (t) => {
+  const { ui, hit, saved, highlight } = await highlightPrices(t, (sql) => {
     if (sql.includes("count(*) AS total")) return { columns: ["total", "pages", "here"], rows: [[557, 52, 3]] };
     const rows = sql.includes("url <>") ? [["Basic", "https://acme.example/old"]] : [["Free", hit.url], ["Team", hit.url]];
     return { columns: ["title", "url"], rows };
   });
-  assert.deepEqual(tinted("owc-alike"), ["Free", "Pro"]);
+  const { calls } = ui.mockAgent;
   assert.deepEqual(tinted("owc-picked"), ["Team"]);
+  assert.equal(calls.startViewProposal.length, 0);
   await ui.click("Make into a view");
-  const table = () => document.querySelector('table[aria-label="Everything like the highlight"]')?.textContent;
-  assert.equal(table(), undefined);
-  assert.match(ui.text(), /Looking through every saved page/);
+  assert.match(ui.text(), /Reading what you highlighted/);
+  assert.equal(viewTable(), undefined);
   assert.ok(ui.findButton("Save view").disabled);
-  release();
-  await flush();
+  assert.equal(calls.prompt.length, 1);
+  assert.doesNotMatch(calls.prompt[0].prompt, /Team/);
+  assert.equal(calls.prompt[0].contexts.length, 1);
+  const [context] = calls.prompt[0].contexts;
+  assert.equal(context.captureId, "cap-1");
+  assert.equal(context.selections[0].selectedText, "Team");
+  assert.match(context.excerpt, /<li class="plan"><h3>Free.*Team.*Pro/);
+  assert.deepEqual(context.similar, [{ captureId: "cap-9", url: "https://acme.example/old" }]);
+  assert.doesNotMatch(JSON.stringify(context), /SELECT/);
+
+  await viewReply(ui, "One row for each plan.\n\n```sql\n-- plans\nSELECT BETTER;\n```");
   assert.match(ui.text(), /557 rows.*3 on this page · 554 on 51 other pages/);
-  assert.match(table(), /titlesaved pageTeam.*Free.*Basic/);
-  assert.deepEqual([tinted("owc-alike"), tinted("owc-table"), tinted("owc-source")], [[], ["Free", "Pro"], ["Team"]]);
-  assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
+  assert.match(viewTable(), /titlesaved pageTeam.*Free.*Basic/);
+  assert.equal(ui.findButton("Improve with AI"), null);
+  assert.equal(viewName(), "plans");
   await nameView(ui, "Price plans");
   await ui.click("Save view");
-  assert.equal(saved.length, 1);
-  assert.equal(saved[0].name, "price_plans");
-  assert.equal(saved[0].create_only, true);
-  assert.match(saved[0].sql, /li\.plan h3/);
+  assert.deepEqual(
+    [saved[0].name, saved[0].sql, saved[0].description, saved[0].create_only],
+    ["price_plans", "SELECT BETTER", "One row for each plan.", true],
+  );
   assert.match(ui.text(), /Saved as views\.price_plans/);
+  assert.equal(calls.closeSession.length, 1);
+
   await highlight(0);
   await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  assert.deepEqual([tinted("owc-alike"), tinted("owc-table")], [[], ["Free", "Pro"]]);
+  assert.deepEqual([tinted("owc-picked"), tinted("owc-kept")], [[], ["Team"]]);
   await ui.click("Rows");
   await ui.click("Content");
   assert.equal(ui.findButton("Close view"), null);
-  assert.deepEqual(tinted("owc-table"), []);
+  assert.deepEqual(tinted("owc-kept"), []);
 });
 
-test("while the AI's table loads or a save runs, nothing else can be kept or changed", async (t) => {
+test("without an answer from the AI, what OWC worked out is shown and can be saved", async (t) => {
+  const { ui, saved } = await highlightPrices(t, (sql) =>
+    sql.includes("count(*) AS total")
+      ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
+      : { columns: ["title", "url"], rows: [["Team", "x"]] },
+  );
+  await ui.click("Make into a view");
+  await ui.click("Cancel");
+  assert.equal(ui.mockAgent.calls.closeSession.length, 1);
+  assert.match(ui.text(), /4 rows/);
+  await ui.click("Improve with AI");
+  await nameView(ui, "mine");
+  await viewReply(ui, "The pages differ too much.");
+  assert.match(ui.text(), /differ too much.*4 rows|4 rows.*differ too much/);
+  assert.equal(viewName(), "mine");
+  await ui.click("Save view");
+  assert.match(saved[0].sql, /li\.plan h3/);
+  assert.equal(ui.findButton("Improve with AI"), null);
+});
+
+test("a view that misses its own page, or is still loading, cannot be saved", async (t) => {
   let release;
   const held = new Promise((resolve) => {
     release = resolve;
   });
-  const { ui, saved } = await highlightPrices(t, async (sql) => {
+  const { ui } = await highlightPrices(t, async (sql) => {
     if (sql.includes("BETTER")) await held;
     return sql.includes("count(*) AS total")
-      ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
+      ? { columns: ["total", "pages", "here"], rows: [sql.includes("BETTER") ? [9, 3, 3] : [4, 1, 0]] }
       : { columns: ["title", "url"], rows: [["Team", "x"]] };
   });
   await ui.click("Make into a view");
-  await flush();
-  await ui.click("Improve with AI");
-  assert.match(ui.text(), /Reading what you highlighted/);
   await ui.click("Cancel");
-  assert.match(ui.text(), /4 rows/);
-  assert.equal(ui.mockAgent.calls.closeSession.length, 1);
-  await ui.click("Improve with AI");
-  await nameView(ui, "mine");
-  const { sessionId, tabId } = ui.mockAgent.calls.startViewProposal[1];
-  await act(async () => {
-    ui.mockAgent.emit({ sessionId, tabId, event: { type: "textDelta", text: "Plans.\n\n```sql\n-- better\nSELECT BETTER\n```" } });
-    ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } });
-  });
-  await flush();
-  assert.equal(document.querySelector('input[aria-label="View name"]').value, "mine");
-  assert.ok(ui.findButton("Save view").disabled);
-  release();
-  await flush();
-  await ui.click("Save view");
-  assert.equal(saved[0].sql, "SELECT BETTER");
-  assert.equal(ui.findButton("Improve with AI"), null);
-});
-
-test("a pattern that misses its own page cannot be kept, and the AI can replace it", async (t) => {
-  const { ui, saved } = await highlightPrices(t, (sql) =>
-    sql.includes("count(*) AS total")
-      ? { columns: ["total", "pages", "here"], rows: [sql.includes("BETTER") ? [9, 3, 3] : [4, 1, 0]] }
-      : { columns: ["plan", "url"], rows: [["Team", "x"]] },
-  );
-  const { calls } = ui.mockAgent;
-  await ui.click("Make into a view");
-  await flush();
   await nameView(ui, "plans");
   assert.match(ui.text(), /No view yet/);
   assert.ok(ui.findButton("Save view").disabled);
   await ui.click("Find with AI");
-  const reply = async (text) => {
-    const { sessionId, tabId } = calls.startViewProposal.at(-1);
-    await act(async () => {
-      ui.mockAgent.emit({ sessionId, tabId, event: { type: "textDelta", text } });
-      ui.mockAgent.emit({ sessionId, tabId, event: { type: "turnDone", stopReason: "end_turn" } });
-    });
-    await flush();
-  };
-  assert.doesNotMatch(calls.prompt[0].prompt, /Team/);
-  assert.deepEqual(calls.prompt[0].contexts.map((context) => context.kind), ["browse", "sql"]);
-  await reply("The pages differ too much.");
-  assert.match(ui.text(), /differ too much/);
-  await ui.click("Find with AI");
-  await reply("One row for each plan.\n\n```sql\n-- better_plans\nSELECT BETTER;\n```");
+  await viewReply(ui, "Plans.\n\n```sql\nSELECT BETTER\n```");
+  assert.ok(ui.findButton("Save view").disabled);
+  release();
+  await flush();
   assert.match(ui.text(), /9 rows/);
-  await ui.click("Save view");
-  assert.deepEqual([saved[0].name, saved[0].sql, saved[0].description], ["plans", "SELECT BETTER", "One row for each plan."]);
+  assert.equal(ui.findButton("Save view").disabled, false);
   await ui.click("Close view");
-  assert.equal(calls.closeSession.length, 2);
+  assert.equal(ui.mockAgent.calls.closeSession.length, 2);
+});
+
+test("the AI can make a view where OWC finds nothing alike by itself", async (t) => {
+  const { ui } = await highlightPrices(t, (sql) =>
+    sql.includes("count(*) AS total")
+      ? { columns: ["total", "pages", "here"], rows: [[7, 7, 1]] }
+      : { columns: ["remark", "url"], rows: [["A closing remark.", "x"]] },
+  );
+  await act(async () => {
+    document.getSelection().selectAllChildren(document.querySelector(".owc-reader > p"));
+    document.dispatchEvent(new window.Event("selectionchange"));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+  await ui.click("Make into a view");
+  await ui.click("Cancel");
+  assert.match(ui.text(), /found nothing built like your highlight by itself/);
+  await ui.click("Find with AI");
+  await viewReply(ui, "Remarks.\n\n```sql\nSELECT BETTER\n```");
+  assert.match(ui.text(), /7 rows/);
+});
+
+test("a page that could not be parsed never reaches the AI", async (t) => {
+  const { ui } = await highlightPrices(
+    t,
+    (sql) => (sql.includes("count(*) AS total") ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] } : { columns: ["title", "url"], rows: [] }),
+    "document_malformed",
+  );
+  await ui.click("Make into a view");
+  await flush();
+  assert.match(ui.text(), /could not be parsed \(document_malformed\)/);
+  assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
+  assert.equal(ui.findButton("Find with AI"), null);
 });
 
 test("Ask attaches each highlight to the chat, and Escape puts everything away", async (t) => {
   const { ui, highlight } = await highlightPrices(t, () => ({ columns: [], rows: [] }));
   await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   assert.equal(ui.findButton("Make into a view"), null);
-  assert.deepEqual(tinted("owc-alike"), []);
+  assert.deepEqual(tinted("owc-picked"), []);
   await highlight(0);
   await ui.click("Ask");
   await ui.click("Browse");

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingProgress } from "@/components/loading-progress";
@@ -12,7 +12,6 @@ import {
   type AgentTab,
   type SelectionsPage,
   buildSelectionsContextChip,
-  buildSqlContextChip,
   toPromptContexts,
 } from "@/features/agent/state";
 import { readSqlFixProposal } from "@/features/query/sql-fix-state";
@@ -20,11 +19,11 @@ import { useSaveView } from "@/features/views/queries";
 import { type Scope, type Value, control } from "@/lib/control";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
-import { useTwinTint } from "./highlight-menu";
 import { formatSqlCoverage } from "./history";
 import { parseDocumentContent } from "./sql";
+import { similarCaptures } from "./surroundings";
 import { type Column, countSql, rowsSql } from "./twins";
-import type { Pick } from "./use-highlight";
+import { type Pick, useKeptHighlight } from "./use-highlight";
 
 const MESSAGE_MS = 4_500;
 const AI_MESSAGES = [
@@ -51,7 +50,7 @@ export function readProposal(tab: AgentTab): Proposal | string {
   };
 }
 
-type Ai = { status: "idle" } | { status: "running"; startedAt: number } | { status: "none"; reason: string };
+type Ai = { status: "waiting" } | { status: "cancelled" } | { status: "done" } | { status: "running" } | { status: "none"; reason: string };
 
 function AiProgress({ startedAt, onCancel }: { startedAt: number; onCancel: () => void }) {
   const [message, setMessage] = useState(0);
@@ -92,14 +91,12 @@ export function ViewTray({
     name: "",
     description: `One row for each item like the one highlighted on ${page.url}, from the saved pages of ${page.site}.`,
   }));
-  const [ai, setAi] = useState<Ai>({ status: "idle" });
+  const [ai, setAi] = useState<Ai>({ status: "waiting" });
   const [name, setName] = useState("");
+  const [startedAt, setStartedAt] = useState(() => Date.now());
   const stop = useRef<(() => void) | null>(null);
   const save = useSaveView(scope);
-  useEffect(() => () => stop.current?.(), []);
-  useTwinTint("owc-table", pick.twins?.alike);
-  useTwinTint("owc-source", pick.twins?.picked);
-  useEffect(() => pick.twins?.source?.scrollIntoView({ block: "center" }), [pick.twins]);
+  useKeptHighlight(pick.leaves);
 
   const run = (sql: string) => ({
     queryKey: ["browse", "table", scope.generation, scope.networkId, sql],
@@ -107,6 +104,7 @@ export function ViewTray({
     networkMode: "always" as const,
     staleTime: 60_000,
     retry: false,
+    enabled: table.sql !== "",
   });
   const onPage = useQuery(run(rowsSql(table.sql, page.url, table.order, true)));
   const elsewhere = useQuery(run(rowsSql(table.sql, page.url, table.order, false)));
@@ -114,49 +112,68 @@ export function ViewTray({
   const source = useQuery(documentContentQueryOptions(scope, page.site, page.captureId, 0));
   const parseError = source.data ? parseDocumentContent(source.data.rows)?.parseError ?? null : null;
   const [total, pages, here] = (totals.data?.rows[0] ?? []).map(Number);
-  const loading = onPage.isPending || elsewhere.isPending || totals.isPending || source.isPending;
+  const unmatched = table.sql === "";
+  const loading = !unmatched && (onPage.isPending || elsewhere.isPending || totals.isPending) || source.isPending;
   const failed = onPage.error ?? elsewhere.error ?? totals.error ?? source.error;
-  const missing = !loading && !failed && (parseError !== null || here === 0);
+  const missing = !loading && !failed && (unmatched || parseError !== null || here === 0);
   const names = onPage.data?.columns ?? [];
   const urlColumn = names.indexOf("url");
   const first = columns[0]?.value ?? null;
-  const [openedAt] = useState(() => Date.now());
+  
   const rowsHere = [...(onPage.data?.rows ?? [])].sort((a, b) => Number(b.includes(first)) - Number(a.includes(first)));
   const rows = [...rowsHere, ...(elsewhere.data?.rows ?? [])];
   const pickedFirst = rowsHere[0]?.includes(first) ?? false;
-  const busy = loading || ai.status === "running";
+  const working = ai.status === "waiting" || ai.status === "running";
+  const busy = loading || working;
   const others = total - here;
   const otherPages = pages - Number(here > 0);
   const coverage = formatSqlCoverage([onPage.data, elsewhere.data, totals.data]);
 
   function improve() {
-    setAi({ status: "running", startedAt: Date.now() });
-    const contexts = [
-      buildSelectionsContextChip({ ...page, selections: pick.selections }),
-      buildSqlContextChip({ sql: table.sql, error: failed?.message }),
-    ];
-    stop.current = runOneShot({
+    setStartedAt(Date.now());
+    setAi({ status: "running" });
+    const looking = new AbortController();
+    const kind = pick.selections[0]?.kind;
+    const similar = similarCaptures(scope, page, kind === "text" ? "dom" : kind === "json" ? "json" : null, looking.signal);
+    const excerpt = pick.excerpt();
+    const cancel = runOneShot({
       queryClient,
       scope,
       preferredHarnessId: research.active.agent.harnessId,
       name: "view-proposal",
       startSession: agentBridge.startViewProposal,
-      send: (sessionId) =>
+      send: async (sessionId) =>
         agentBridge.prompt(
           sessionId,
-          "Make a view of everything like what I highlighted. The attached SQL was worked out automatically and may be wrong or incomplete.",
-          toPromptContexts(contexts),
+          "Make a view of everything like what I highlighted.",
+          toPromptContexts([
+            buildSelectionsContextChip({ ...page, selections: pick.selections, excerpt, similar: await similar }),
+          ]),
         ),
       onDone: (tab) => {
         const proposal = readProposal(tab);
         if (typeof proposal === "string") return setAi({ status: "none", reason: proposal });
         setTable({ ...proposal, order: [] });
         setName((current) => (current.trim() ? current : proposal.name));
-        setAi({ status: "idle" });
+        setAi({ status: "done" });
       },
       onFailed: (reason) => setAi({ status: "none", reason }),
     });
+    stop.current = () => {
+      looking.abort();
+      cancel();
+    };
   }
+
+  const start = useEffectEvent(() => {
+    if (parseError) setAi({ status: "cancelled" });
+    else improve();
+  });
+  useEffect(() => {
+    if (source.isPending) return;
+    start();
+    return () => stop.current?.();
+  }, [source.isPending]);
 
   function saveView() {
     save.mutate({
@@ -176,10 +193,8 @@ export function ViewTray({
     >
       <header className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
         <p role="status" className="flex min-w-0 items-center gap-2 whitespace-nowrap">
-          {loading ? (
+          {busy ? (
             <span className="font-medium">New view</span>
-          ) : ai.status === "running" ? (
-            <span className="font-medium">Improving this view</span>
           ) : failed || missing ? (
             <span className="font-medium">No view yet</span>
           ) : (
@@ -193,7 +208,7 @@ export function ViewTray({
           )}
         </p>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {!save.isSuccess && !save.isPending && !busy && !parseError && (
+          {!save.isSuccess && !save.isPending && !busy && !parseError && ai.status !== "done" && (
             <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={improve}>
               <AgentIcon />
               {failed || missing ? "Find with AI" : "Improve with AI"}
@@ -257,17 +272,17 @@ export function ViewTray({
       )}
 
       {busy ? (
-        ai.status === "running" ? (
+        working ? (
           <AiProgress
-            startedAt={ai.startedAt}
+            startedAt={startedAt}
             onCancel={() => {
               stop.current?.();
-              setAi({ status: "idle" });
+              setAi({ status: "cancelled" });
             }}
           />
         ) : (
           <LoadingProgress
-            startedAt={openedAt}
+            startedAt={startedAt}
             label={`Looking through every saved page of ${page.site}…`}
             onCancel={onClose}
           />
@@ -278,7 +293,9 @@ export function ViewTray({
             ? `This page could not be parsed (${parseError}), so there is nothing to make a view from.`
             : failed
               ? `Could not work this out: ${failed.message}`
-              : "The saved copy of this page has no rows that match your highlight, so the pattern is probably wrong."}
+              : unmatched
+                ? "OWC found nothing built like your highlight by itself. Your AI may still find it."
+                : "The saved copy of this page has no rows that match your highlight, so the pattern is probably wrong."}
         </p>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto">
