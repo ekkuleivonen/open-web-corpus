@@ -88,10 +88,11 @@ class DisplacedTables(RankedWorld):
             replies = [(at - changed, rows, complete, 'moving data' in str(status)) for at, rows, complete, status in answers[sql]]
             wrong = [reply for reply in replies if reply[1] != expected[sql]]
             warned = [at for at, _, _, moving in replies if moving]
-            during = [reply for reply in replies if warned and warned[0] <= reply[0] < settled - changed]
+            during = [reply for reply in replies if warned and warned[0] <= reply[0] <= warned[-1]]
             report[name] = {'asked': len(replies), 'missing pages': len(wrong),
                             'wrongly complete': sum(reply[2] for reply in wrong),
                             'during the move': len(during), 'without the warning': sum(not reply[3] for reply in during)}
+            self.assertGreater(warned[-1], settled - changed - 5)
             print(name, report[name], f'first warning after {warned[0]:.1f}s, last after {warned[-1]:.0f}s' if warned else None, flush=True)
         print(f'{len(sites)} sites. Tables {sum(size.values()) >> 10} KiB before, {largest >> 10} KiB at most, '
               f'{sum(tables.values()) >> 10} KiB after. Let go after {settled - changed:.0f}s', flush=True)
