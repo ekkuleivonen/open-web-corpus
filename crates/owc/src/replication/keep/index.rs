@@ -400,21 +400,31 @@ impl Keep {
             ))
         };
         let archivers = self.archivers(site);
-        let (mut reached, mut compared) = (false, false);
-        let mut lacking = [false; 2];
         let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
+        let mut reached = false;
+        let mut lacking = [false; 2];
+        let mut unheld = Vec::new();
         for id in sources {
             let archiver = archivers.contains(&id);
             if Some(id) == failed || (reached && (!archiver || silent.contains(&id))) {
                 continue;
             }
-            let followed = peer.follow(site, id, false).await;
-            reached |= followed.is_ok();
-            compared |= archiver && followed.is_ok();
-            lacking[usize::from(archiver)] |=
-                followed.is_err_and(|error| error.is::<super::copying::Lacking>());
+            let mut compared = Compared::default();
+            let followed = peer.compare(site, id, false, &mut compared).await.is_ok();
+            reached |= followed;
+            lacking[usize::from(archiver)] |= compared.lacking;
+            if archiver && followed {
+                unheld.push(compared.unheld);
+            }
         }
-        peer.note_lacking(site, lacking[1] || (lacking[0] && !compared));
+        peer.note_lacking(site, lacking[1] || (lacking[0] && unheld.is_empty()));
+        if !unheld.is_empty()
+            && unheld.iter().all(|unheld| *unheld)
+            && let Ok(writer) = peer.archive_writer()
+            && let Err(error) = writer.with_store(|s| s.seal_open(site))
+        {
+            tracing::warn!(%site, %error, "cannot seal an input that no archiver has");
+        }
         self.offer_unknown_inputs(peer, site).await;
     }
 

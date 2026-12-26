@@ -48,15 +48,6 @@ impl Keep {
     }
 }
 
-#[derive(Debug)]
-pub(super) struct Lacking;
-
-impl std::fmt::Display for Lacking {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.write_str("could not get a chunk")
-    }
-}
-
 impl Replication {
     pub(super) fn note_lacking(&self, site: &str, lacking: bool) {
         let mut copying = self.keep.copying.lock().unwrap();

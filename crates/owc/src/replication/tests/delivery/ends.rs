@@ -607,6 +607,43 @@ async fn the_first_archiver_that_answers_passes_on_the_open_chunk() -> Result<()
 }
 
 #[tokio::test]
+async fn an_open_chunk_that_only_an_indexer_still_has_reaches_the_others() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, mut board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        for other in &peers {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+    }
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    append(&stores[0], 1)?;
+    stores[4].with_store(|s| s.select_storage(SITE, false))?;
+    copy_open(&stores[0], &stores[4])?;
+    let writer = peers[0].id().to_string();
+    board.iter_mut().find(|p| p.id == writer).unwrap().no_answer = true;
+    for peer in &peers[1..] {
+        peer.service.keep.hurry.store(true, Ordering::Relaxed);
+        peer.service.keep.refresh(board.clone());
+    }
+    let run = futures::future::join_all(peers[1..].iter().map(|p| p.service.run()));
+    let arrived = async {
+        for store in [&stores[1], &stores[3]] {
+            wait_for(store, |s| {
+                s.records(&Segment::from_key(SITE))
+                    .is_ok_and(|rows| rows.len() == 1)
+            })
+            .await?;
+        }
+        Ok(())
+    };
+    tokio::select! {
+        _ = run => unreachable!(),
+        arrived = arrived => arrived,
+    }
+}
+
+#[tokio::test]
 async fn an_archiver_that_keeps_its_longer_chunk_still_takes_the_later_ones() -> Result<()> {
     for written in [false, true] {
         let network = Network::new(None).unwrap();

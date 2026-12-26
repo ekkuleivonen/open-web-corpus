@@ -1121,12 +1121,11 @@ impl Keep {
             if other == own || silent.contains(&other) {
                 continue;
             }
-            let same = match peer.follow(site, other, false).await {
-                Ok(same) => same,
-                Err(error) => {
-                    lacking |= error.is::<copying::Lacking>();
-                    continue;
-                }
+            let mut compared = Compared::default();
+            let same = peer.compare(site, other, false, &mut compared).await;
+            lacking |= compared.lacking;
+            let Ok(same) = same else {
+                continue;
             };
             let Ok(writer) = peer.archive_writer() else {
                 return;
@@ -1579,6 +1578,12 @@ async fn check_prefix(
 
 const TAKEOVER: u8 = 0x80;
 
+#[derive(Default)]
+struct Compared {
+    lacking: bool,
+    unheld: bool,
+}
+
 fn archive_end(bytes: &[u8]) -> Result<ArchiveChunk> {
     let file = ArchiveChunk {
         id: u64::from_le_bytes(bytes[..8].try_into()?),
@@ -1697,16 +1702,18 @@ impl Replication {
         let mut ends = BTreeMap::new();
         let writer = self.archive_writer()?;
         let name = site.clone();
-        let (mut sealed, inputs) = blocking(move || {
+        let (mut sealed, inputs, open) = blocking(move || {
             writer.with_store(|s| {
                 let inputs = s
                     .transient(&name)
                     .then(|| s.known_inputs(&name))
                     .transpose()?;
-                Ok::<_, io::Error>((s.sealed_chunks(&name)?, inputs))
+                Ok::<_, io::Error>((s.sealed_chunks(&name)?, inputs, s.open_chunk(&name)))
             })
         })
         .await??;
+        let here = |file: ArchiveChunk| sealed.iter().chain(&open).any(|f| f.id == file.id);
+        let unheld = prefix.is_some_and(|file| !here(file));
         let advertised = inputs.as_deref().unwrap_or(&sealed);
         let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
@@ -1814,6 +1821,7 @@ impl Replication {
             );
         }
         let mut end = [3; 49];
+        end[1] = u8::from(unheld);
         end[17..].copy_from_slice(inventory(advertised).as_bytes());
         tx.write_all(&end).await?;
         tx.finish()?;
@@ -1847,13 +1855,24 @@ impl Replication {
         writer: EndpointId,
         finish_previous: bool,
     ) -> Result<bool> {
-        let mut taking = false;
-        let followed = self.follow_files(site, writer, finish_previous, &mut taking);
+        let mut compared = Compared::default();
+        self.compare(site, writer, finish_previous, &mut compared)
+            .await
+    }
+
+    async fn compare(
+        &self,
+        site: &str,
+        writer: EndpointId,
+        finish_previous: bool,
+        compared: &mut Compared,
+    ) -> Result<bool> {
+        let followed = self.follow_files(site, writer, finish_previous, compared);
         let result = timeout(TRANSFER, followed).await;
         let result = result.unwrap_or_else(|late| Err(late.into()));
-        if result.is_err() && taking {
+        compared.lacking &= result.is_err();
+        if compared.lacking {
             self.note_lacking(site, true);
-            return result.context(copying::Lacking);
         }
         result
     }
@@ -1863,7 +1882,7 @@ impl Replication {
         site: &str,
         writer: EndpointId,
         finish_previous: bool,
-        taking: &mut bool,
+        compared: &mut Compared,
     ) -> Result<bool> {
         #[cfg(test)]
         self.keep.followed.lock().unwrap().push(writer);
@@ -1909,6 +1928,7 @@ impl Replication {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
+                compared.unheld = header[1] == 1;
                 if indexing || keep.archivers(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
@@ -1926,7 +1946,7 @@ impl Replication {
                 ensure!(keep.archivers(site).contains(&own));
             }
             let file = archive_end(&header[1..])?;
-            *taking = true;
+            compared.lacking = true;
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
                 return Ok(false);
             }
