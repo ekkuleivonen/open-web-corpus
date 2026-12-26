@@ -177,7 +177,11 @@ impl Replication {
             }
             failed[group] = unanswered.len();
             asked.extend(&ask);
-            for reply in futures::future::join_all(ask.into_iter().map(&read)).await {
+            let mut waiting = ask.len();
+            let mut replies =
+                stream::iter(ask.into_iter().map(&read)).buffer_unordered(MOST_HOLDERS);
+            while let Some(reply) = replies.next().await {
+                waiting -= 1;
                 match reply {
                     Ok(Some(record)) if !record.witnesses.is_empty() => {
                         found = found.into_iter().chain([record]).max_by_key(|r| r.count);
@@ -185,6 +189,9 @@ impl Replication {
                     Ok(Some(_)) => whole += 1,
                     Ok(None) => unknown += usize::from(group == 0),
                     Err(_) => failed[group] += 1,
+                }
+                if found.is_some() && failed[group] + waiting <= 1 {
+                    break;
                 }
             }
         }
@@ -420,9 +427,11 @@ impl Replication {
         let expected = ranks.clone();
         let key = key.to_owned();
         let record = self
-            .save_segments(site, &ranks, incoming, move |board, _, _| {
+            .save_segments(site, &ranks, incoming, move |board, _, incoming| {
                 ensure!(
-                    expected.contains(&sender) || keep::holders(board, &key).contains(&sender),
+                    expected.contains(&sender)
+                        || (incoming.count <= segment + 2
+                            && keep::holders(board, &key).contains(&sender)),
                     "not an archiver of this site"
                 );
                 Ok(())

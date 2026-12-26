@@ -85,7 +85,7 @@ async fn only_holders_can_raise_and_only_higher_ranks_can_copy() -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_lone_copy_is_not_durable_and_a_restarted_holder_catches_up() -> Result<()> {
+async fn a_restarted_holder_catches_up_and_an_only_archiver_can_raise_the_count() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [first, second, third, _] = ranked(&net, &lookup).await;
@@ -105,8 +105,7 @@ async fn a_lone_copy_is_not_durable_and_a_restarted_holder_catches_up() -> Resul
         }) => result?,
     }
     first.service.keep.refresh(offers(&[first.id()]));
-    assert!(first.service.raise_segment_count(SITE, 8).await.is_err());
-    assert_eq!(first.service.segment_count(SITE).await?, 8);
+    assert_eq!(first.service.raise_segment_count(SITE, 8).await?, 8);
     Ok(())
 }
 
@@ -115,19 +114,14 @@ async fn an_existing_segment_can_raise_the_count_and_a_new_first_holder_learns_i
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let [first, second, third, other] = ranked(&net, &lookup).await;
-    let segment = (1..128)
-        .map(|n| owc_ranking::segment_key(SITE, n))
-        .find(|key| first.service.keep.archivers(key).contains(&other.id()))
+    let (number, segment) = (1..128)
+        .map(|n| (n, owc_ranking::segment_key(SITE, n)))
+        .find(|(_, key)| first.service.keep.archivers(key).contains(&other.id()))
         .unwrap();
-    assert!(
-        other
-            .service
-            .raise_segment_count(&segment, 256)
-            .await
-            .is_err()
-    );
-    first.service.raise_segment_count(SITE, 128).await?;
-    assert_eq!(other.service.raise_segment_count(&segment, 256).await?, 256);
+    let next = number + 2;
+    let raise = async |count| other.service.raise_segment_count(&segment, count).await;
+    assert!(raise(next + 1).await.is_err());
+    assert_eq!(raise(next).await?, next);
     first.service.raise_segment_count("small.org", 4).await?;
     let board = offers(&[other.id(), first.id(), second.id()]);
     for peer in [&first, &second, &third, &other] {
@@ -136,7 +130,7 @@ async fn an_existing_segment_can_raise_the_count_and_a_new_first_holder_learns_i
     assert_eq!(other.service.keep.archivers(SITE)[0], other.id());
     assert_eq!(local(&other).await?, 1);
     first.service.reconcile_segments(None).await;
-    assert_eq!(local(&other).await?, 256);
+    assert_eq!(local(&other).await?, next);
     assert_eq!(other.service.segment_count("small.org").await?, 4);
     Ok(())
 }
@@ -406,7 +400,7 @@ async fn a_displaced_archiver_keeps_the_only_signed_count_until_every_rank_has_i
     for peer in [&a, &d, &e, &f] {
         peer.service.keep.refresh(offers(&[a.id()]));
     }
-    assert!(a.service.raise_segment_count(SITE, 8).await.is_err());
+    a.service.raise_segment_count(SITE, 8).await?;
     a.router.shutdown().await?;
     let board = [d.id(), e.id(), f.id()];
     for peer in [&d, &e, &f] {

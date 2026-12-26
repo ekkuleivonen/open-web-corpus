@@ -577,3 +577,22 @@ async fn a_page_moved_in_with_a_later_segment_is_counted_before_it_is_confirmed(
     };
     running(&peers, work).await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reading_a_signed_count_does_not_wait_for_the_only_silent_archiver() -> Result<()> {
+    for silent in 0..3 {
+        let (peers, _stores) = grown(1 << 30).await?;
+        let work = async {
+            peers[0].service.raise_segment_count(SITE, 2).await?;
+            peers[silent].service.endpoint.close().await;
+            let asker = &peers[4].service;
+            let board = asker.keep.board();
+            let read = asker.read_segments(SITE, &board);
+            let (record, confirmed) = timeout(Duration::from_secs(3), read).await??;
+            assert_eq!((record.count, confirmed), (2, true));
+            Ok(())
+        };
+        running(&peers, work).await?;
+    }
+    Ok(())
+}
