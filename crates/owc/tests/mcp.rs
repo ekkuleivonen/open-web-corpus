@@ -161,35 +161,45 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert!(names.contains(&"save_view"), "{names:?}");
     assert!(names.contains(&"delete_view"), "{names:?}");
 
-    let bad_pattern = client
-        .call_tool(
-            CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                "pattern": "*small.co.uk/*",
-                "limit": 5,
-            }))),
-        )
-        .await
-        .unwrap();
-    assert_eq!(bad_pattern.is_error, Some(true), "{bad_pattern:?}");
+    let ask_crawls = async |crawls: Value| {
+        let arguments = args_map(json!({ "crawls": crawls }));
+        client
+            .call_tool(CallToolRequestParams::new("crawl").with_arguments(arguments))
+            .await
+            .unwrap()
+    };
+    let refused = json!({ "pattern": "*small.co.uk/*", "limit": 5 });
+    let good = json!({ "pattern": pattern_for(&server, "*.small.co.uk/*"), "limit": 5 });
+
+    for count in [0, 21] {
+        let wrong_count = ask_crawls(json!(vec![&good; count])).await;
+        assert_eq!(wrong_count.is_error, Some(true), "{wrong_count:?}");
+        let text = result_text(&wrong_count);
+        assert!(
+            text.contains(&format!("not {count}. No crawl was started.")),
+            "{text}"
+        );
+    }
+
+    let all_refused = ask_crawls(json!([refused])).await;
+    assert_eq!(all_refused.is_error, Some(true), "{all_refused:?}");
     assert!(
-        result_text(&bad_pattern).contains("*.small.co.uk/*"),
+        result_text(&all_refused).contains("*.small.co.uk/*"),
         "{}",
-        result_text(&bad_pattern)
+        result_text(&all_refused)
     );
 
-    let crawl_res = client
-        .call_tool(
-            CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                "pattern": pattern_for(&server, "*.small.co.uk/*"),
-                "limit": 5,
-            }))),
-        )
-        .await
-        .unwrap();
+    let crawl_res = ask_crawls(json!([refused, good])).await;
     assert_eq!(crawl_res.is_error, Some(false), "{crawl_res:?}");
     let crawl_json: Value = serde_json::from_str(&result_text(&crawl_res)).unwrap();
-    assert_eq!(crawl_json["state"], "accepted", "{crawl_json}");
-    let crawl_key = crawl_json["crawl"].as_str().unwrap().to_owned();
+    assert_eq!(crawl_json["crawls"][0]["state"], "failed", "{crawl_json}");
+    assert_eq!(crawl_json["crawls"][0]["pattern"], refused["pattern"]);
+    assert_eq!(crawl_json["crawls"][1]["state"], "accepted", "{crawl_json}");
+    assert_eq!(crawl_json["crawls"][1]["pattern"], good["pattern"]);
+    let crawl_key = crawl_json["crawls"][1]["crawl"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(crawl_key.starts_with("small.co.uk/"), "{crawl_json}");
 
     wait::until("mcp crawl to finish and index", || {
@@ -223,6 +233,7 @@ async fn mcp_crawl_status_and_sql_end_to_end() {
     assert_eq!(overview.is_error, Some(false), "{overview:?}");
     let overview_text = result_text(&overview);
     let overview_json: Value = serde_json::from_str(&overview_text).unwrap();
+    assert_eq!(overview_json["total_crawls"], 1, "{overview_json}");
     assert!(
         overview_json["network"]["connected_peer_active_crawls"].is_u64(),
         "{overview_json}"
@@ -807,8 +818,7 @@ async fn mcp_read_only_hides_and_blocks_crawl() {
     let outcome = client
         .call_tool(
             CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                "pattern": "example.com/*",
-                "limit": 5,
+                "crawls": [{ "pattern": "example.com/*", "limit": 5 }],
             }))),
         )
         .await;
@@ -894,8 +904,7 @@ async fn mcp_isolates_crawl_and_view_flags_across_all_four_combinations() {
             let outcome = client
                 .call_tool(
                     CallToolRequestParams::new("crawl").with_arguments(args_map(json!({
-                        "pattern": "example.com/*",
-                        "limit": 5,
+                        "crawls": [{ "pattern": "example.com/*", "limit": 5 }],
                     }))),
                 )
                 .await;

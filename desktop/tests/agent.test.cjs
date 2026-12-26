@@ -207,6 +207,9 @@ function loadAgentWorkspaceModules(imports = {}) {
   const researchSidebar = load("@/app/research-sidebar");
   map["./research-sidebar"] = researchSidebar;
   map["@/app/research-sidebar"] = researchSidebar;
+  const crawlRequest = load("@/features/agent/crawl-request");
+  map["./crawl-request"] = crawlRequest;
+  map["@/features/agent/crawl-request"] = crawlRequest;
   const outputsIsland = load("@/features/agent/outputs-island");
   map["./outputs-island"] = outputsIsland;
   map["@/features/agent/outputs-island"] = outputsIsland;
@@ -666,7 +669,7 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     type: "permissionRequest",
     requestId: "perm-1",
     toolName: "mcp__owc__crawl",
-    rawInput: { pattern: "books.example/*", from: "https://books.example/", limit: 25 },
+    rawInput: { crawls: [{ pattern: "books.example/*", from: "https://books.example/", limit: 25 }] },
   });
   tab = updateAgentPermissionState(tab, "perm-1", "approved");
   tab = applyAgentEvent(tab, {
@@ -675,9 +678,7 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     name: "mcp__owc__crawl",
     status: "completed",
     outputText: JSON.stringify({
-      state: "accepted",
-      crawl: "books.example/c1",
-      message: "Crawl accepted.",
+      crawls: [{ state: "accepted", crawl: "books.example/c1", message: "Crawl accepted." }],
     }),
   });
   const crawlItem = tab.items.find((item) => item.kind === "crawl-status");
@@ -1134,9 +1135,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
         requestId: "req-approve",
         toolName: "mcp__owc__crawl",
         rawInput: {
-          from: "https://acme.example/docs/",
-          pattern: "acme.example/docs/*",
-          limit: 10,
+          crawls: [{ from: "https://acme.example/docs/", pattern: "acme.example/docs/*", limit: 10 }],
         },
       },
     });
@@ -1147,10 +1146,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
         type: "permissionRequest",
         requestId: "req-decline",
         toolName: "mcp__owc__crawl",
-        rawInput: {
-          pattern: "acme.example/blog/*",
-          limit: 50,
-        },
+        rawInput: { crawls: [{ pattern: "acme.example/blog/*", limit: 50 }] },
       },
     });
   });
@@ -1198,9 +1194,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
         name: "mcp__owc__crawl",
         status: "completed",
         outputText: JSON.stringify({
-          state: "accepted",
-          crawl: "acme.example/crawl-1",
-          message: "Crawl accepted.",
+          crawls: [{ state: "accepted", crawl: "acme.example/crawl-1", message: "Crawl accepted." }],
         }),
       },
     });
@@ -1420,7 +1414,7 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
         type: "permissionRequest",
         requestId: "req-1",
         toolName: "mcp__owc__crawl",
-        rawInput: { pattern: "acme.example/*", limit: 5 },
+        rawInput: { crawls: [{ pattern: "acme.example/*", limit: 5 }] },
       },
     });
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
@@ -1931,7 +1925,7 @@ test("off-screen pending crawl approval shows Review crawl request pill that jum
         type: "permissionRequest",
         requestId: "perm-offscreen",
         toolName: "mcp__owc__crawl",
-        rawInput: { pattern: "books.example/*", limit: 20 },
+        rawInput: { crawls: [{ pattern: "books.example/*", limit: 20 }] },
       },
     });
   });
@@ -2136,11 +2130,9 @@ test("watched crawl waits for indexing, wakes agent once on finish, and shows 2x
         id: "crawl-watch-1",
         name: "mcp__owc__crawl",
         status: "completed",
-        rawInput: { pattern: "books.toscrape.com/*", limit: 50 },
+        rawInput: { crawls: [{ pattern: "books.toscrape.com/*", limit: 50 }] },
         outputText: JSON.stringify({
-          state: "accepted",
-          crawl: "books.toscrape.com/k9f2a1",
-          message: "Crawl accepted.",
+          crawls: [{ pattern: "books.toscrape.com/*", limit: 50, state: "accepted", crawl: "books.toscrape.com/k9f2a1", message: "Crawl accepted." }],
         }),
       },
     });
@@ -2228,7 +2220,7 @@ test("an unwatched crawl refreshes only on the open Agent screen and a watched o
         id: "crawl-off",
         name: "mcp__owc__crawl",
         status: "completed",
-        outputText: JSON.stringify({ state: "accepted", crawl: "site.one/c1" }),
+        outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "site.one/c1" }] }),
       },
     });
     ui.mockAgent.emit({
@@ -2239,7 +2231,7 @@ test("an unwatched crawl refreshes only on the open Agent screen and a watched o
         id: "crawl-busy",
         name: "mcp__owc__crawl",
         status: "completed",
-        outputText: JSON.stringify({ state: "accepted", crawl: "site.two/c2" }),
+        outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "site.two/c2" }] }),
       },
     });
   });
@@ -2355,7 +2347,7 @@ test("a crawl the agent saw finished in status does not wake it, and any other f
         id: `crawl-${key}`,
         name: "mcp__owc__crawl",
         status: "completed",
-        outputText: JSON.stringify({ state: "accepted", crawl: key }),
+        outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: key }] }),
       });
     }
   });
@@ -2443,7 +2435,7 @@ test("the agent wakes once, after its last watched crawl ends, and queued messag
       id: `crawl-${key}`,
       name: "mcp__owc__crawl",
       status: "completed",
-      outputText: JSON.stringify({ state: "accepted", crawl: key }),
+      outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: key }] }),
     })),
   );
   await finish(keys[0]);
@@ -2469,6 +2461,137 @@ test("the agent wakes once, after its last watched crawl ends, and queued messag
   assert.equal(prompts.length, 3);
 });
 
+test("one approval covers a list of crawls, which share a card, an outputs entry and a wake-up", async (t) => {
+  const patterns = Array.from({ length: 7 }, (_, index) => `https://site-${index % 2}.example/page-${index}`);
+  const crawls = patterns.map((pattern) => ({ pattern, limit: 1 }));
+  const keys = patterns.map((_, index) => (index === 6 ? null : `site-${index % 2}.example/c${index}`));
+  const collecting = makeCrawlStatus({ limit: 1, places: 0, captures: 0, ready_captures: 0 });
+  const ended = makeCrawlStatus({ state: "limit_reached", limit: 1, places: 1, captures: 1, ready_captures: 1 });
+  const states = Object.fromEntries(keys.filter(Boolean).map((key) => [key, collecting]));
+  const ui = await mountAgentWorkspace(t, {
+    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 2000 },
+    controlImpl: { crawlStatus: async (_scope, key) => states[key] },
+  });
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+  const tabId = ui.getResearch().active.id;
+  await act(async () => {
+    ui.setInputValue(document.querySelector('textarea[aria-label="Ask Agent"]'), "Compare seven pages");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+  const emit = async (event) => {
+    await act(async () => {
+      ui.mockAgent.emit({ sessionId, tabId, event });
+    });
+    await flush();
+  };
+  const settle = async () => {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    await flush();
+  };
+  const shown = (section) => patterns.filter((pattern) => section.textContent.includes(pattern.replace("https://", "")));
+
+  await emit({ type: "permissionRequest", requestId: "list", toolName: "mcp__owc__crawl", rawInput: { crawls } });
+  const approval = document.querySelector('section[aria-label="Crawl approval"]');
+  assert.match(approval.textContent, /Approve 7 crawls/);
+  assert.match(approval.textContent, /Up to 7 pages on 2 hosts/);
+  assert.doesNotMatch(approval.textContent, /robots\.txt/);
+  assert.equal(shown(approval).length, 5);
+  await ui.click("See 2 more");
+  assert.equal(shown(approval).length, 7);
+  await ui.click("Approve & start 7 crawls");
+  assert.deepEqual(ui.mockAgent.calls.respondPermission, [{ sessionId, requestId: "list", allow: true }]);
+
+  const outputText = JSON.stringify({
+    crawls: crawls.map((crawl, index) =>
+      keys[index]
+        ? { ...crawl, state: "accepted", crawl: keys[index] }
+        : { ...crawl, state: "failed", error: "that address is private" },
+    ),
+  });
+  await emit({ type: "toolCallUpdate", id: "list-call", name: "mcp__owc__crawl", status: "completed", outputText });
+  assert.equal(document.querySelector('section[aria-label="Crawl approval"]'), null);
+  const card = document.querySelector('section[aria-label="7 crawls"]');
+  assert.match(card.textContent, /Approved/);
+  assert.match(card.textContent, /1 of 7 ended/);
+  const firstLine = card.querySelector("li").textContent;
+  assert.match(firstLine, /page-6/);
+  assert.match(firstLine, /Could not start/);
+  assert.match(firstLine, /that address is private/);
+
+  const island = document.querySelector('aside[data-outputs-island="true"]');
+  assert.match(island.textContent, /7 crawls on 2 hosts/);
+  assert.doesNotMatch(island.textContent, /site-0\.example\/c0/);
+  await act(async () => {
+    island.querySelector('button[aria-label="Show 7 crawls on 2 hosts"]').click();
+  });
+  assert.match(island.textContent, /site-0\.example\/c0/);
+
+  await ui.click("Resume when all are done");
+  await emit({ type: "toolCallUpdate", id: "list-call", name: "mcp__owc__crawl", status: "completed", outputText });
+  assert.ok(ui.getResearch().active.agent.items.every((item) => item.watch !== "watching"));
+  await ui.click("Resume when all are done");
+
+  await emit({ type: "turnDone", stopReason: "end_turn" });
+  for (const key of keys.slice(0, 5)) states[key] = ended;
+  await settle();
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  states[keys[5]] = makeCrawlStatus({ state: "gone", limit: 1, places: 0, captures: 0, ready_captures: 0 });
+  await settle();
+  assert.equal(ui.mockAgent.calls.prompt.length, 2);
+  assert.equal(ui.mockAgent.calls.prompt[1].contexts.length, 6);
+  assert.match(card.textContent, /5 collected · 5 ready to query · 1 could not start/);
+  assert.match(card.querySelector("li").textContent, /page-5.*Gone/);
+});
+
+test("a crawl request with no readable address cannot be approved, and a refused list shows why", async (t) => {
+  const ui = await mountAgentWorkspace(t);
+  await act(async () => {
+    ui.getResearch().openAgent();
+  });
+  await flush();
+  const tabId = ui.getResearch().active.id;
+  await act(async () => {
+    ui.setInputValue(document.querySelector('textarea[aria-label="Ask Agent"]'), "Crawl");
+  });
+  await ui.click("Send");
+  const sessionId = ui.mockAgent.calls.startSession[0].sessionId;
+  const emit = async (event) => {
+    await act(async () => {
+      ui.mockAgent.emit({ sessionId, tabId, event });
+    });
+    await flush();
+  };
+  for (const [requestId, rawInput] of [
+    ["none", null],
+    ["blank", { crawls: [{ pattern: "a.example/", limit: 1 }, { limit: 1 }] }],
+  ]) {
+    await emit({ type: "permissionRequest", requestId, toolName: "mcp__owc__crawl", rawInput });
+  }
+  const sections = [...document.querySelectorAll('section[aria-label="Crawl approval"]')];
+  assert.equal(sections.length, 2);
+  for (const section of sections) {
+    assert.match(section.textContent, /did not say what to crawl/);
+    assert.ok(![...section.querySelectorAll("button")].some((button) => button.textContent.startsWith("Approve")));
+  }
+
+  await emit({
+    type: "toolCallUpdate",
+    id: "too-many",
+    name: "mcp__owc__crawl",
+    status: "failed",
+    rawInput: { crawls: Array.from({ length: 21 }, () => ({ pattern: "a.example/", limit: 1 })) },
+    outputText: "Ask for 1 to 20 crawls in one call, not 21. No crawl was started.",
+  });
+  assert.equal(document.querySelectorAll('section[aria-label="Crawl failed"]').length, 1);
+  assert.match(ui.text(), /not 21\. No crawl was started/);
+});
+
 async function waitingAgent(t, initial) {
   let status = initial;
   const ui = await mountAgentWorkspace(t, {
@@ -2492,7 +2615,7 @@ async function waitingAgent(t, initial) {
     id: "books",
     name: "mcp__owc__crawl",
     status: "completed",
-    outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+    outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }] }),
   };
   const update = async (next = status) => {
     status = next;
@@ -2510,7 +2633,7 @@ test("two crawls settling together wake the Agent for one turn", async (t) => {
   await emit({
     ...accepted,
     id: "other",
-    outputText: JSON.stringify({ state: "accepted", crawl: "other.test/second" }),
+    outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "other.test/second" }] }),
   });
   const done = { type: "turnDone", stopReason: "end_turn" };
   const { sessionId, tabId } = ui.mockAgent.calls.startSession[0];
@@ -2681,7 +2804,7 @@ for (const lastKnown of [false, true]) {
           id: "crawl-stall",
           name: "mcp__owc__crawl",
           status: "completed",
-          outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+          outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }] }),
         },
       });
       ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
@@ -2732,7 +2855,7 @@ test("equal last known counts wait for confirmation before the stall timeout", a
         id: "crawl-stall",
         name: "mcp__owc__crawl",
         status: "completed",
-        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+        outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }] }),
       },
     });
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
@@ -2786,7 +2909,7 @@ test("a hidden window wakes the waiting Agent once while another research is ope
         id: "bg-crawl",
         name: "mcp__owc__crawl",
         status: "completed",
-        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+        outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }] }),
       },
     });
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
@@ -2840,7 +2963,7 @@ test("inactive Agent tab shows watching dot while crawl runs and green dot when 
         id: "bg-crawl",
         name: "mcp__owc__crawl",
         status: "completed",
-        outputText: JSON.stringify({ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }),
+        outputText: JSON.stringify({ crawls: [{ state: "accepted", crawl: "books.toscrape.com/k9f2a1" }] }),
       },
     });
     ui.mockAgent.emit({ sessionId, tabId: agentTabId, event: { type: "turnDone", stopReason: "end_turn" } });
