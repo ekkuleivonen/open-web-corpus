@@ -54,7 +54,8 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
         if prefix.is_none() {
             remove_file(&manifest(root, old.id))?;
         }
-        if extra.is_none_or(|f| f.hash != old.hash) {
+        let mut files = writer::segment_files(root, &site)?.into_iter();
+        if !files.any(|file| file.hash.as_bytes() == &old.hash) {
             remove_file(&sealed(root, old.id, old.hash.into()))?;
         }
         remove_file(&writer::written(root, old.id))?;

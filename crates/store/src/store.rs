@@ -1617,9 +1617,9 @@ impl Store {
     }
 
     pub fn sealed_chunks(&self, site: &str) -> io::Result<Vec<crate::ArchiveChunk>> {
-        let mut files = Vec::new();
+        let (mut files, mut seen) = (Vec::new(), HashSet::new());
         for file in crate::writer::segment_files(&self.dir, site)? {
-            if self.damage.contains(&file.path) {
+            if !seen.insert(file.hash) || self.damage.contains(&file.path) {
                 continue;
             }
             files.push(crate::ArchiveChunk {

@@ -1575,9 +1575,7 @@ fn archive_end(bytes: &[u8]) -> Result<ArchiveChunk> {
 
 fn inventory(files: &[ArchiveChunk]) -> Hash {
     let mut hash = blake3::Hasher::new();
-    let mut hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
-    hashes.sort_unstable();
-    for value in hashes {
+    for value in files.iter().map(|file| file.hash).collect::<BTreeSet<_>>() {
         hash.update(&value);
     }
     Hash::from_bytes(*hash.finalize().as_bytes())

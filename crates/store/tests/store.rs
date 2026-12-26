@@ -1006,6 +1006,43 @@ fn two_sealed_ends_of_one_file_keep_each_capture_once_in_either_order() -> std::
 }
 
 #[test]
+fn a_chunk_shortened_to_one_that_is_already_here_counts_as_one_file() -> std::io::Result<()> {
+    let source = test_peer::folder()?;
+    let mut writer = Store::open(source.path())?;
+    let site = "example.com";
+    record_pages(&mut writer, &[("/one", 1), ("/two", 1)]);
+    let short = writer.open_chunk(site).unwrap();
+    record_pages(&mut writer, &[("/three", 1)]);
+    let long = writer.open_chunk(site).unwrap();
+    let bytes = fs::read(writer.seal()?.unwrap())?;
+    for indexing in [false, true] {
+        let home = test_peer::folder()?;
+        let mut holder = Store::open(home.path())?;
+        holder.receive_sealed(site, long, &bytes)?;
+        holder.receive_sealed(site, short, &bytes[..short.end as usize])?;
+        holder.take_seal(site, short)?;
+        drop(holder);
+        let mut holder = Store::open(home.path())?;
+        let files = holder.sealed_chunks(site)?;
+        let hashes: std::collections::BTreeSet<_> = files.iter().map(|file| file.hash).collect();
+        assert_eq!((files.len(), hashes.len()), (2, 2));
+        assert_eq!(holder.verify()?, 3);
+        if indexing {
+            owc_store::build_missing_rows(home.path(), &Default::default())?;
+            holder.retain_index(site, &files)?;
+            assert!(holder.drop_inputs(site, |file| file.hash == short.hash)? > 0);
+            assert_eq!(holder.sealed_chunks(site)?.len(), 1);
+            assert_eq!(holder.known_inputs(site)?.len(), 2);
+            assert!(holder.drop_inputs(site, |_| true)? > 0);
+        } else {
+            assert!(holder.let_go(site, &files)? > 0);
+        }
+        assert!(holder.sealed_chunks(site)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn a_capture_saved_again_after_its_chunk_was_sealed_does_not_stop_the_segment()
 -> std::io::Result<()> {
     let home = test_peer::folder()?;
