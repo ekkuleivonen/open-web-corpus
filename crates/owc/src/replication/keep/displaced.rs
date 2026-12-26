@@ -3,13 +3,11 @@ use crate::replication::{Ordering, Reply, Request, disk, sql::LISTED};
 use owc_store::{ReadView, Segment, Store};
 
 const ASK_AGAIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const AFTER_SPLIT: Duration = Duration::from_secs(if cfg!(test) { 12 } else { 24 * 60 * 60 });
 const FILE: &str = "displaced.json";
 
-type Inputs = (u32, Vec<Hash>);
+type Inputs = Vec<Hash>;
 
 struct Tables {
-    unsettled: Instant,
     spare: bool,
     dropped: Option<Inputs>,
 }
@@ -33,7 +31,6 @@ impl Displaced {
 
     fn keep(&mut self, site: String, dropped: Option<Inputs>) {
         self.tables.entry(site).or_insert(Tables {
-            unsettled: Instant::now(),
             spare: false,
             dropped,
         });
@@ -45,13 +42,13 @@ impl Displaced {
         disk::save(&dir.join(FILE), &dropped.collect::<BTreeMap<_, _>>())
     }
 
-    fn count(&self, s: &Store, site: &str) -> Option<Option<u32>> {
+    fn readable(&self, s: &Store, site: &str) -> Option<bool> {
         let archive = self.archives.contains(site) && s.has_site(site) && !s.transient(site);
         let tables = self.tables.get(site);
         (archive || tables.is_some()).then(|| {
-            tables.filter(|tables| tables.dropped.is_none() && !tables.spare)?;
-            s.known_count(site)
-                .filter(|_| s.indexed(site) && !s.damaged(site))
+            tables.is_some_and(|tables| tables.dropped.is_none() && !tables.spare)
+                && s.indexed(site)
+                && !s.damaged(site)
         })
     }
 }
@@ -59,8 +56,7 @@ impl Displaced {
 fn sealed_inputs(s: &Store, site: &str) -> Option<Inputs> {
     let files = s.known_inputs(site).ok()?;
     let hashes = files.into_iter().map(|file| chunk(file).hash).collect();
-    let count = s.known_count(site).unwrap_or(1);
-    s.open_chunk(site).is_none().then_some((count, hashes))
+    s.open_chunk(site).is_none().then_some(hashes)
 }
 
 impl Replication {
@@ -105,7 +101,8 @@ impl Replication {
     pub(in crate::replication) fn has_displaced(&self) -> bool {
         self.displaced(|displaced, s| {
             let mut archives = displaced.archives.iter();
-            !displaced.tables.is_empty() || archives.any(|site| displaced.count(s, site).is_some())
+            !displaced.tables.is_empty()
+                || archives.any(|site| displaced.readable(s, site).is_some())
         })
         .unwrap_or(false)
     }
@@ -125,7 +122,7 @@ impl Replication {
     pub(in crate::replication) fn for_others(
         &self,
         mut sites: Vec<String>,
-    ) -> Result<Vec<(String, Option<u32>)>> {
+    ) -> Result<Vec<(String, bool)>> {
         self.displaced(|displaced, s| {
             if sites.is_empty() {
                 sites = displaced.tables.keys().cloned().collect();
@@ -133,7 +130,7 @@ impl Replication {
             let sites = sites.into_iter();
             let mut bytes = 0;
             sites
-                .filter_map(|site| displaced.count(s, &site).map(|count| (site, count)))
+                .filter_map(|site| displaced.readable(s, &site).map(|has| (site, has)))
                 .take_while(|(site, _)| {
                     bytes += site.len() + 20;
                     bytes <= LISTED
@@ -154,7 +151,8 @@ impl Replication {
         let has_site = self.displaced(|displaced, s| {
             let mut kept = displaced.tables.keys().chain(&displaced.archives);
             kept.any(|site| {
-                roots.contains(owc_ranking::root_site(site)) && displaced.count(s, site).is_some()
+                roots.contains(owc_ranking::root_site(site))
+                    && displaced.readable(s, site).is_some()
             })
         });
         let moving = if all {
@@ -222,22 +220,19 @@ impl Replication {
         let tables: Vec<_> = self.displaced(|displaced, _| {
             let tables = displaced.tables.iter();
             tables
-                .map(|(site, t)| {
-                    let waited = t.unsettled.elapsed() >= AFTER_SPLIT;
-                    (site.clone(), t.dropped.clone(), waited)
-                })
+                .map(|(site, t)| (site.clone(), t.dropped.clone()))
                 .collect()
         })?;
         let writer = self.archive_writer()?;
-        let read = move |(site, dropped, waited): (String, Option<_>, bool)| {
+        let read = move |(site, dropped): (String, Option<_>)| {
             let inputs = dropped.or_else(|| writer.with_store(|s| sealed_inputs(s, &site)))?;
-            Some((site, inputs, waited))
+            Some((site, inputs))
         };
         let sites =
             blocking(move || tables.into_iter().filter_map(read).collect::<Vec<_>>()).await?;
         let view = self.keep.board();
         let mut asks = BTreeMap::<_, Vec<_>>::new();
-        for (site, (_, hashes), _) in &sites {
+        for (site, hashes) in &sites {
             for id in view.try_now(Job::Index, site, Purpose::Handover).0 {
                 let asked = (site.clone(), hashes.clone());
                 asks.entry(id).or_default().push(asked);
@@ -251,31 +246,23 @@ impl Replication {
             .buffer_unordered(super::super::routes::CONTACTS)
             .collect()
             .await;
-        for (site, inputs, waited) in sites {
+        for (site, inputs) in sites {
             let (ask, silent) = view.try_now(Job::Index, &site, Purpose::Handover);
             let spare = !ask.is_empty()
                 && ask.iter().all(|id| {
                     let held = held[id].get(&site);
-                    held.is_some_and(|held| inputs.1.iter().all(|hash| held.contains(hash)))
+                    held.is_some_and(|held| inputs.iter().all(|hash| held.contains(hash)))
                 });
-            let settled = silent.is_empty() && !view.copying(&site);
-            let split = waited && settled && !spare && {
-                let count = self.saved_segment_count(owc_ranking::root_site(&site));
-                count.await.is_ok_and(|count| count > Some(inputs.0))
-            };
             self.displaced(|displaced, s| {
                 let unchanged = self.keep.indexers(&site) == view.indexes(&site);
                 let Some(tables) = displaced.tables.get_mut(&site).filter(|_| unchanged) else {
                     return Ok(());
                 };
                 tables.spare = spare;
-                if !settled {
-                    tables.unsettled = Instant::now();
-                }
                 let confirmed = spare
                     && silent.is_empty()
                     && (tables.dropped.is_some() || sealed_inputs(s, &site) == Some(inputs));
-                if !confirmed && !split {
+                if !confirmed {
                     return Ok(());
                 }
                 displaced.tables.remove(&site);

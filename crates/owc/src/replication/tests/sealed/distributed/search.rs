@@ -15,7 +15,7 @@ fn add_to(store: &CrawlStore, segment: &Segment, url: &str, at: i64, html: &str)
     Ok(())
 }
 
-pub(super) fn build_text(peer: &Peer, store: &CrawlStore) -> Result<()> {
+pub(in crate::replication::tests) fn build_text(peer: &Peer, store: &CrawlStore) -> Result<()> {
     let running = AtomicBool::new(false);
     Ok(owc_store::build_missing_text(
         peer.dir.path(),
@@ -161,7 +161,7 @@ async fn an_indexer_that_cannot_search_is_passed_over_and_never_counts_as_no_mat
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_page_appears_once_while_its_old_segment_still_holds_it_after_a_split() -> Result<()> {
+async fn a_search_never_finds_a_page_by_an_older_version_in_an_earlier_segment() -> Result<()> {
     let ([a, b, reader], stores) = peers().await?;
     let holders = [&a, &b];
     share(&[&a, &b, &reader], &holders);
@@ -171,20 +171,18 @@ async fn a_page_appears_once_while_its_old_segment_still_holds_it_after_a_split(
             fleets.admit(other.id(), other.service.fleets.own)?;
         }
     }
-    let moved = (0..)
-        .map(|n| format!("https://site.test/{n}"))
-        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
-        .unwrap();
+    let page = "https://site.test/page";
     for (peer, store) in holders.into_iter().zip(&stores) {
         for (key, at, words) in [
             ("site.test", 1, "words before"),
             ("site.test/1", 2, "words after"),
         ] {
-            add_to(store, &Segment::from_key(key), &moved, at, words)?;
+            add_to(store, &Segment::from_key(key), page, at, words)?;
         }
         build(peer, store, RowsPolicy::default()).await?;
         build_text(peer, store)?;
     }
+    a.service.raise_segment_count("site.test", 2).await?;
     let everywhere = "SELECT url, score FROM search('words')";
     let without_a_count = collect(start(&reader, everywhere).await?).await?.0;
     assert_eq!(without_a_count.len(), 1);
@@ -193,9 +191,6 @@ async fn a_page_appears_once_while_its_old_segment_still_holds_it_after_a_split(
         let found = collect(start(&reader, &sql).await?).await?.0;
         assert_eq!(found.len(), expected, "{word}");
     }
-    a.service.raise_segment_count("site.test", 2).await?;
-    let with_a_count = collect(start(&reader, everywhere).await?).await?.0;
-    assert_eq!(with_a_count, without_a_count);
     for site in ["", " WHERE site = 'site.test'"] {
         for (words, expected) in [("words", 1), ("after", 1), ("before", 0)] {
             for peer in [&a, &b, &reader] {
@@ -349,14 +344,9 @@ async fn a_new_first_archiver_hides_no_page_and_reports_no_empty_segment_as_miss
         peer.service.keep.refresh(offers(&[a.id(), b.id()]));
     }
     a.service.raise_segment_count(SITE, 4).await?;
-    let addresses = |segment| {
-        (0..)
-            .map(|n| format!("https://example.com/{n}"))
-            .filter(move |url| owc_ranking::segment_of_address(url, 4) == segment)
-    };
     for segment in 0..2 {
         let key = owc_ranking::segment_key(SITE, segment);
-        let url = addresses(segment).next().unwrap();
+        let url = format!("https://example.com/{segment}");
         for store in &stores[..2] {
             add_to(store, &Segment::from_key(&key), &url, 1, "words")?;
         }
@@ -371,7 +361,7 @@ async fn a_new_first_archiver_hides_no_page_and_reports_no_empty_segment_as_miss
     let sql = "SELECT count(*) FROM search('words') WHERE site = 'example.com'";
     for holds_a_capture in [false, true] {
         if holds_a_capture {
-            add(&stores[2], &addresses(0).nth(1).unwrap(), 1, "other")?;
+            add(&stores[2], "https://example.com/other", 1, "other")?;
         }
         let run = start(&reader, sql).await?;
         let QueryStatus::Holders { missing, .. } = run.status.clone() else {

@@ -108,14 +108,13 @@ impl Keep {
         &self,
         writer: &owc_crawl::CrawlStore,
         site: &str,
-        count: u32,
         id: EndpointId,
         files: &[ArchiveChunk],
     ) {
         let mut segments = self.segments.lock().unwrap();
         let segment = segments.entry(site.into()).or_default();
         for file in files {
-            segment.forwarded.insert((count, file.hash), id);
+            segment.forwarded.insert(file.hash, id);
         }
         drop(segments);
         if writer.with_store(|s| s.transient(site)) {
@@ -216,12 +215,11 @@ impl Keep {
                             announcements.archive.push(&site, Change::Sealed, None);
                             return Ok(0);
                         }
-                        let count = s.compacted_count(&site)?;
                         let confirmed = |file: &ArchiveChunk| {
                             archived.contains(&chunk(*file).hash)
                                 && (rest.is_empty()
                                     || forwarded
-                                        .get(&(count, file.hash))
+                                        .get(&file.hash)
                                         .is_some_and(|id| rest.contains(id)))
                         };
                         let bytes = s.drop_inputs(&site, confirmed)?;
@@ -235,7 +233,7 @@ impl Keep {
                         }
                         if bytes > 0 {
                             for file in kept {
-                                forwarded.remove(&(count, file.hash));
+                                forwarded.remove(&file.hash);
                             }
                         }
                         return Ok(bytes);
@@ -312,10 +310,7 @@ impl Keep {
         if change == Change::Sealed {
             self.announcements.cleanup.push(site);
         }
-        let taking_over =
-            failed.is_none() && self.announcements.start_index.lock().unwrap().remove(site);
-        let primary =
-            (taking_over && archives.contains(&own)) || self.feeds_index(peer, site, &archives);
+        let primary = self.feeds_index(peer, site, &archives);
         let onward = after(&indexes, own).unwrap_or_default();
         let overlap_failed =
             failed.is_some_and(|id| downstream(&archives, own, id) && indexes.contains(&id));

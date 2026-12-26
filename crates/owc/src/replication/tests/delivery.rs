@@ -65,7 +65,11 @@ pub(super) async fn ready(peer: &Replication, count: u64) -> Result<()> {
 }
 
 pub(super) fn prepare_capture(store: &CrawlStore, url: &str, at: i64) -> SignedCapture {
-    let mut record = CaptureRecord::new(url, at, "terms");
+    prepare_in(store, url, at, 0)
+}
+
+pub(super) fn prepare_in(store: &CrawlStore, url: &str, at: i64, segment: u32) -> SignedCapture {
+    let mut record = CaptureRecord::new(url, at, "terms").in_segment(segment);
     record.http_status = Some(200);
     record.format = Some("html".into());
     let body = b"<h2>Cancellation</h2>";
@@ -154,7 +158,7 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     let mut leaving = a.service.leave(a.id()).await.unwrap();
     let first = store.with_store(|s| s.sealed_chunks(site))?;
     let hash = first[0].hash;
-    keep.confirm(&a.service, site, b, 1, first).await?;
+    keep.confirm(&a.service, site, b, first).await?;
     let waiting = async |guard: &mut management::Leaving| {
         let owc_control::fleet::Reply::Details(details) = guard.progress().await else {
             panic!()
@@ -169,7 +173,6 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
         &a.service,
         site,
         c,
-        1,
         files
             .iter()
             .copied()
@@ -178,7 +181,7 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     )
     .await?;
     assert_eq!(waiting(&mut leaving).await, 0);
-    keep.confirm(&a.service, site, b, 1, files.clone()).await?;
+    keep.confirm(&a.service, site, b, files.clone()).await?;
     assert_eq!(waiting(&mut leaving).await, 0);
     let copied = keep.handover(&a.service)?;
     assert_eq!(copied.one_copy, 1);
@@ -192,7 +195,7 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     keep.refresh(offers(&[b, d]));
     assert_eq!(waiting(&mut leaving).await, 1);
     for id in [b, d] {
-        keep.confirm(&a.service, site, id, 1, files.clone()).await?;
+        keep.confirm(&a.service, site, id, files.clone()).await?;
     }
     assert_eq!(waiting(&mut leaving).await, 0);
     assert_eq!(a.service.sites_held(), Some(0));
@@ -214,7 +217,7 @@ async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Resu
     for site in &sites[..21] {
         store.with_store(|s| s.seal_site(site))?;
         let files = store.with_store(|s| s.sealed_chunks(site))?;
-        keep.confirm(&a.service, site, b, 1, files).await?;
+        keep.confirm(&a.service, site, b, files).await?;
     }
     let progress = keep.handover(&a.service)?;
     assert_eq!(progress.one_copy, 21);
@@ -233,11 +236,8 @@ async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Resu
             .iter()
             .all(|site| sites[21..].contains(site))
     );
-    let url = (0..)
-        .map(|n| format!("http://{}/{n}", sites[0]))
-        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
-        .unwrap();
-    let extra = prepare_capture(&store, &url, 2);
+    let url = format!("http://{}/more", sites[0]);
+    let extra = prepare_in(&store, &url, 2, 1);
     let segment = format!("{}/1", sites[0]);
     store.with_store(|s| s.archive_group_in(&segment, &[extra]))?;
     let split = keep.handover(&a.service)?;
@@ -274,20 +274,20 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
         )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [0]);
-    keep.confirm(&a.service, site, b.id(), 1, files.clone())
+    keep.confirm(&a.service, site, b.id(), files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.sealed_chunks(site))?, files);
-    keep.confirm(&a.service, site, c.id(), 1, files[..1].to_vec())
+    keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
     let newcomer = SecretKey::generate().public();
     keep.refresh(offers(&[newcomer, b.id(), c.id()]));
-    keep.confirm(&a.service, site, c.id(), 1, files.clone())
+    keep.confirm(&a.service, site, c.id(), files.clone())
         .await?;
-    keep.confirm(&a.service, site, newcomer, 1, files.clone())
+    keep.confirm(&a.service, site, newcomer, files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    keep.confirm(&a.service, site, b.id(), 1, files).await?;
+    keep.confirm(&a.service, site, b.id(), files).await?;
     assert_eq!(store.with_store(|s| s.verify())?, 0);
     assert!(store.with_store(|s| s.sealed_chunks(site))?.is_empty());
     Ok(())
@@ -336,14 +336,14 @@ async fn a_new_plan_step_or_number_of_copies_moves_an_archive_only_after_every_h
         let holders = keep.archivers(&site);
         assert!(holders.len() == 3 && !holders.contains(&a.id()));
         for holder in &holders[..2] {
-            keep.confirm(&a.service, &site, *holder, 1, files.clone())
+            keep.confirm(&a.service, &site, *holder, files.clone())
                 .await?;
         }
         keep.refresh(before);
         keep.refresh(after);
         for holder in [2, 0, 1] {
             assert_eq!(store.with_store(|s| s.sealed_chunks(&site))?, files);
-            keep.confirm(&a.service, &site, holders[holder], 1, files.clone())
+            keep.confirm(&a.service, &site, holders[holder], files.clone())
                 .await?;
         }
         assert!(store.with_store(|s| s.sealed_chunks(&site))?.is_empty());
@@ -601,6 +601,7 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
             linked: url.parse()?,
             crawl: String::new(),
             follows: None,
+            segment: 0,
             render_hint: None,
         }),
         1,
@@ -2201,7 +2202,7 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     let hash = files[0].hash.into();
     a.service
         .keep
-        .confirm(&a.service, site, b.id(), 1, files)
+        .confirm(&a.service, site, b.id(), files)
         .await?;
     assert_eq!(a.service.keep.handover(&a.service)?.without_copy, 0);
     let backup = b.dir.path().join("saved");

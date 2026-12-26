@@ -73,7 +73,7 @@ impl Default for Service {
 
 pub(super) struct Report {
     statistics: Statistics,
-    role: &'static str,
+    pub(super) role: &'static str,
     pub(super) pattern: &'static str,
     pub(super) outcome: &'static str,
     pub(super) started: Instant,

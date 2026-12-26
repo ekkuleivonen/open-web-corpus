@@ -15,7 +15,7 @@ use owc_crawl::{
     frontier::{MAX_REDIRECTS, Tally},
     work::CaptureReport,
 };
-use owc_ranking::{place_of_address, segment_key, segment_of_place};
+use owc_ranking::segment_key;
 use owc_store::SavedCrawl;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -45,7 +45,7 @@ struct Summary {
     ready_last_known: bool,
 }
 
-type Captures = BTreeMap<String, Vec<(u64, [u8; 32])>>;
+type Captures = BTreeMap<String, Vec<[u8; 32]>>;
 
 struct Entry {
     checking: Option<Shared<BoxFuture<'static, ()>>>,
@@ -296,11 +296,7 @@ impl Crawls {
                 entry.last_known = true;
                 return;
             };
-            entry
-                .captures
-                .entry(site)
-                .or_default()
-                .push((place_of_address(page.address.as_str()), id));
+            entry.captures.entry(site).or_default().push(id);
             let summary = &mut entry.summary;
             summary.ready_last_known = true;
             summary.tally.captured += 1;
@@ -523,10 +519,7 @@ impl Replication {
                         }
                         return;
                     };
-                    captures
-                        .entry(site)
-                        .or_default()
-                        .push((place_of_address(address), *id.as_bytes()));
+                    captures.entry(site).or_default().push(*id.as_bytes());
                 }
             }
         }
@@ -573,20 +566,12 @@ impl Replication {
 
     async fn ready_to_query(&self, captures: &Captures) -> Result<u64> {
         let mut total = 0;
-        for (site, list) in captures {
-            let count = self.segment_count_to_read(site).await?;
-            let mut parts = BTreeMap::<u32, Vec<_>>::new();
-            for &(place, id) in list {
-                parts
-                    .entry(segment_of_place(place, count))
-                    .or_default()
-                    .push(id);
-            }
-            for (number, ids) in parts {
+        for (site, ids) in captures {
+            for number in 0..self.segment_count_to_read(site).await? {
                 let key = segment_key(site, number);
                 let mut ready = None;
                 for id in self.keep.board().read_indexers(key.as_bytes()) {
-                    if let Ok(count) = self.index_progress(id, &key, &ids).await {
+                    if let Ok(count) = self.index_progress(id, &key, ids).await {
                         ready = Some(count);
                         break;
                     }

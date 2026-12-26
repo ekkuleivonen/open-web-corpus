@@ -34,8 +34,6 @@ use wire::{Budget, Wire};
 
 pub(super) const MIN_MEMORY: u64 = 32 << 20;
 
-pub(super) type SegmentCounts = BTreeMap<String, u32>;
-
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Indexer {
     pub weight: owc_ranking::Weight,
@@ -49,7 +47,7 @@ pub(super) struct Indexers {
     pub peers: BTreeMap<EndpointId, Indexer>,
 }
 
-pub(super) type Displaced = BTreeMap<EndpointId, BTreeMap<String, u32>>;
+pub(super) type Displaced = BTreeMap<EndpointId, BTreeSet<String>>;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
@@ -71,14 +69,12 @@ struct Tasks {
     segments: Vec<owc_store::SegmentFiles>,
     guard: Arc<owc_store::ReaderGuard>,
     work: BTreeMap<EndpointId, (EndpointAddr, Work)>,
-    segment_counts: SegmentCounts,
     status: QueryStatus,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Job {
     pub work: Work,
-    pub segment_counts: SegmentCounts,
     pub fragments: Vec<Fragment>,
     pub message_bytes: usize,
 }
@@ -339,7 +335,6 @@ impl Replication {
             segments,
             guard,
             work,
-            segment_counts,
             mut status,
         } = tasks;
         let own = self.endpoint.id();
@@ -362,7 +357,6 @@ impl Replication {
         for (_, (address, work)) in work {
             let request = Session::Sql(Job {
                 work,
-                segment_counts: segment_counts.clone(),
                 fragments: plan.fragments.clone(),
                 message_bytes: buffer,
             });
@@ -493,7 +487,6 @@ impl Replication {
                 let (segments, progress) = self
                     .site_inputs(
                         job.work,
-                        &job.segment_counts,
                         job.fragments.iter().any(|fragment| fragment.searches),
                         &guard,
                     )

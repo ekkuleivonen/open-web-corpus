@@ -55,7 +55,6 @@ pub(super) enum FrontierRequest {
 pub(super) struct Follower {
     pub known: super::Hash,
     pub open: Option<owc_store::ArchiveChunk>,
-    pub count: u32,
     pub keeps: bool,
 }
 
@@ -64,7 +63,6 @@ pub(super) enum Session {
     #[serde(skip)]
     Feed,
     Follow(String, Follower),
-    Split(super::keep::Delivery),
     Requests,
     Sql(super::sql::Job),
 }
@@ -100,7 +98,7 @@ pub(super) enum Reply {
     Staying(Vec<(String, Vec<super::Hash>)>),
     Available(Vec<String>),
     Partial(Vec<String>, Vec<String>),
-    Displaced(bool, Vec<(String, Option<u32>)>),
+    Displaced(bool, Vec<(String, bool)>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
@@ -683,10 +681,7 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, SendStream, RecvStream)> {
-        let _opening = if matches!(
-            request,
-            Session::Feed | Session::Follow(..) | Session::Split(_)
-        ) {
+        let _opening = if matches!(request, Session::Feed | Session::Follow(..)) {
             Some(self.requests.opening(peer.id, Place::Opening).await)
         } else {
             None
@@ -702,11 +697,7 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(
-                    request,
-                    Session::Feed | Session::Follow(..) | Session::Split(_)
-                ) =>
-                {
+                ) if matches!(request, Session::Feed | Session::Follow(..)) => {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     Ok::<_, anyhow::Error>(self.endpoint.connect(addr, ALPN).await?)
                 }
@@ -964,7 +955,6 @@ impl Replication {
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
-            Session::Split(delivery) => self.accept_split(conn, tx, delivery).await,
             Session::Follow(site, follower) => self.serve_follow(conn, tx, site, follower).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,

@@ -344,109 +344,24 @@ fn hourly_captures_do_not_leave_a_file_per_table_per_hour() {
 }
 
 #[test]
-fn splitting_keeps_signed_bodies_and_new_arrivals_and_replaces_published_rows()
--> std::io::Result<()> {
-    let dir = test_peer::folder()?;
-    let scratch = tempfile::tempdir()?;
-    let mut store = Store::open(dir.path())?;
-    let site = "example.com";
-    let address = |number| {
-        (0..)
-            .map(|i| format!("https://example.com/{i}"))
-            .find(|url| owc_ranking::segment_of_address(url, 4) == number)
-            .unwrap()
-    };
-    let mut captures = Vec::new();
-    for p in 0..4 {
-        let mut record = CaptureRecord::new(&address(p), 1, "crawl");
-        record.http_status = Some(200);
-        record.format = Some("html".into());
-        let body = page("/a");
-        let signed = store.prepare(record, Some(body.as_bytes()), Some(body.as_bytes()))?;
-        store.archive(&segment(), &signed)?;
-        captures.push(signed);
-    }
-    let one = Segment::from_key("example.com/1");
-    assert!(store.archive(&one, &captures[0]).is_err());
-    assert!(
-        store
-            .archive(&Segment::from_key("other.net/1"), &captures[1])
-            .is_err()
-    );
-    build_missing_rows(dir.path(), &AtomicBool::new(false))?;
-    assert_eq!(links_in(&files(dir.path())), 4);
-    let split = store.prepare_split(site, 2, scratch.path())?;
-    assert_eq!(store.records(&segment())?.len(), 4);
-    assert!(split.divides());
-    let original = store.sealed_chunks(site)?[0];
-    let pre_split = fs::read(&store.sealed_files(site)?[0])?;
-    assert_eq!(store.sealed_chunk_bytes(site)?, pre_split.len() as u64);
-    let (file, path) = &split.moving[&one.site][0];
-    let bytes = fs::read(path)?;
-    assert!(store.receive_split(&one.site, 4, *file, &bytes).is_err());
-    store.receive_split(&one.site, 2, *file, &bytes)?;
-    assert_eq!(store.receive_split(&one.site, 2, *file, &bytes)?, 0);
-    store.record_response(
-        &segment(),
-        CaptureRecord::new(&address(0), 2, "new"),
-        None,
-        None,
-    )?;
-    store.compact_split(&split)?;
-    assert!(store.receive_sealed(site, original, &pre_split).is_err());
-    assert_eq!(store.records(&segment())?.len(), 3);
-    assert!(!store.indexed(site));
-    build_missing_rows(dir.path(), &AtomicBool::new(false))?;
-    assert_eq!(links_in(&files(dir.path())), 2);
-    for source in [site, &one.site] {
-        let split = store.prepare_split(source, 4, scratch.path())?;
-        for (key, files) in &split.moving {
-            for (file, path) in files {
-                store.receive_split(key, 4, *file, &fs::read(path)?)?;
-            }
-        }
-        store.compact_split(&split)?;
-    }
-    drop(store);
-    let store = Store::open(dir.path())?;
-    assert_eq!(store.verify()?, 5);
-    assert_eq!(store.compacted_count(site)?, 4);
-    for (p, signed) in captures.iter().enumerate() {
-        let rows = store.captures(&Segment::from_key(&owc_ranking::segment_key(
-            site, p as u32,
-        )))?;
-        assert_eq!(rows[0].signature, *signed.signature());
-        assert_eq!(rows[0].capture_id, signed.id());
-        assert_eq!(rows[0].document.as_deref(), Some(signed.body()));
-    }
-    Ok(())
-}
-
-#[test]
 fn missing_staying_capture_discards_uncommitted_replacement() -> std::io::Result<()> {
     let dir = test_peer::folder()?;
     let mut store = Store::open(dir.path())?;
     let site = "example.com";
-    let url = (0..)
-        .map(|i| format!("https://example.com/{i}"))
-        .find(|url| owc_ranking::segment_of_address(url, 2) == 0)
-        .unwrap();
-    store.record_response(&segment(), CaptureRecord::new(&url, 1, "crawl"), None, None)?;
+    let url = "https://example.com/";
+    store.record_response(&segment(), CaptureRecord::new(url, 1, "crawl"), None, None)?;
     store.seal_site(site)?;
     let incoming = [(
         store.sealed_chunks(site)?[0],
         store.sealed_files(site)?.remove(0),
     )];
-    store.record_response(&segment(), CaptureRecord::new(&url, 2, "crawl"), None, None)?;
+    store.record_response(&segment(), CaptureRecord::new(url, 2, "crawl"), None, None)?;
     store.seal_site(site)?;
     let original = store.sealed_chunks(site)?;
     let error = store
-        .replace_segment(site, 2, &original, &incoming, false)
+        .replace_segment(site, &original, &incoming, false)
         .unwrap_err();
-    assert!(
-        error.to_string().contains("missing staying capture"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("missing capture"), "{error}");
     assert!(!dir.path().join("compacting.tmp").exists());
     assert!(!dir.path().join("compacting").exists());
     assert_eq!(store.sealed_chunks(site)?, original);

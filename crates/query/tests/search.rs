@@ -461,11 +461,8 @@ async fn the_index_check_reads_the_files_on_disk_even_without_a_list_of_them() {
 #[tokio::test]
 async fn a_page_held_only_by_a_later_segment_is_found_in_the_store() {
     let mut pages = Pages::new();
-    let url = (0..)
-        .map(|n| format!("https://site.test/{n}"))
-        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
-        .unwrap();
-    let mut record = CaptureRecord::new(&url, 1, "search");
+    let url = "https://site.test/later";
+    let mut record = CaptureRecord::new(url, 1, "search");
     record.format = Some("html".into());
     record.http_status = Some(200);
     let body = Some(b"words".as_slice());
@@ -481,7 +478,7 @@ async fn a_page_held_only_by_a_later_segment_is_found_in_the_store() {
 async fn a_cancelled_count_stops_before_it_reads_the_pages() {
     let pages = legal();
     for word in ["absent", "privacy"] {
-        let segments = [(Segment::from_key("a.test"), 1)];
+        let segments = [Segment::from_key("a.test")];
         let guard = pages.readers.enter();
         let counts = owc_query::count_words(&[word.into()], &segments, &guard, &|| false);
         assert!(counts.is_err(), "{counts:?}");

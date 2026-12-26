@@ -230,7 +230,7 @@ impl Metadata {
         let record = self.decode_record()?;
         if let Some((segment, _)) = expected
             && segment.site.contains('/')
-            && !crate::capture::belongs_to(&record.url, &segment.site)?
+            && crate::capture::segment_of(&record)?.site != segment.site
         {
             return Err(corrupt(format!("{at} belongs to a different segment")));
         }

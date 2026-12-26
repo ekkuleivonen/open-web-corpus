@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io;
@@ -271,7 +271,7 @@ impl TextView {
     fn choose(
         &self,
         reader: &SegmentReader,
-        wanted: &HashMap<String, (u32, u32)>,
+        wanted: &HashSet<String>,
         carry_on: &dyn Fn() -> bool,
     ) -> tantivy::Result<Option<(Vec<bool>, u64, u64)>> {
         let mut chosen = vec![false; reader.max_doc() as usize];
@@ -279,15 +279,14 @@ impl TextView {
         let Some(segments) = fast.str("segment")? else {
             return Ok(Some((chosen, 0, 0)));
         };
-        let mut keep = vec![None; segments.num_terms()];
+        let mut keep = vec![false; segments.num_terms()];
         let mut names = segments.dictionary().stream()?;
         while names.advance() {
             keep[names.term_ord() as usize] = std::str::from_utf8(names.key())
                 .ok()
-                .and_then(|name| wanted.get(name));
+                .is_some_and(|name| wanted.contains(name));
         }
         let kinds = fast.u64("kind")?;
-        let places = fast.u64("place")?;
         let lengths = reader.get_fieldnorms_reader(self.fields.text)?;
         let (mut pages, mut words) = (0, 0);
         for (seen, doc) in reader.doc_ids_alive().enumerate() {
@@ -295,14 +294,8 @@ impl TextView {
                 return Ok(None);
             }
             let segment = segments.ords().first(doc);
-            let Some(&(number, count)) = segment.and_then(|at| keep[at as usize]) else {
-                continue;
-            };
-            if kinds.first(doc) == Some(PAGE)
-                && places
-                    .first(doc)
-                    .is_some_and(|place| owc_ranking::segment_of_place(place, count) == number)
-            {
+            let kept = segment.is_some_and(|at| keep[at as usize]);
+            if kept && kinds.first(doc) == Some(PAGE) {
                 chosen[doc as usize] = true;
                 pages += 1;
                 words += u64::from(lengths.fieldnorm(doc));
@@ -389,18 +382,12 @@ fn read<T>(readers: &Readers, work: impl FnOnce() -> tantivy::Result<T>) -> io::
 impl SearchedPages {
     pub fn open(
         guard: &ReaderGuard,
-        segments: &[(Segment, u32)],
+        segments: &[Segment],
         carry_on: &dyn Fn() -> bool,
     ) -> io::Result<Self> {
         let readers = guard.readers();
         let view = guard.text().map_err(io::Error::other)?;
-        let wanted: HashMap<String, (u32, u32)> = segments
-            .iter()
-            .filter_map(|(segment, count)| {
-                let (_, number) = owc_ranking::split_segment_key(&segment.site)?;
-                Some((segment.to_string(), (number, *count)))
-            })
-            .collect();
+        let wanted = segments.iter().map(Segment::to_string).collect();
         let mut chosen = Vec::new();
         let (mut pages, mut words) = (0, 0);
         let finished = read(readers, || {

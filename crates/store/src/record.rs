@@ -57,6 +57,8 @@ pub struct CaptureRecord {
     pub fleet_signature: ByteArray<64>,
     #[n(23)]
     pub fetch_browser: Option<String>,
+    #[n(24)]
+    pub segment: Option<u32>,
 }
 
 impl CaptureRecord {
@@ -86,7 +88,13 @@ impl CaptureRecord {
             network_id: [0; 32].into(),
             fleet_signature: [0; 64].into(),
             fetch_browser: None,
+            segment: None,
         }
+    }
+
+    pub fn in_segment(mut self, number: u32) -> Self {
+        self.segment = (number > 0).then_some(number);
+        self
     }
 
     pub(crate) fn has_valid_fetch_method(&self) -> bool {

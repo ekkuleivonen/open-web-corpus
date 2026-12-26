@@ -61,7 +61,7 @@ async fn deliver(refuse: Option<usize>) -> Result<()> {
             sender.service.deliver_capture(&capture),
         )
         .await??;
-        assert_eq!(saved, (ranks[first], 1, 1));
+        assert_eq!(saved, (ranks[first], 1));
         let file = stores[first].with_store(|s| s.open_chunk(SITE)).unwrap();
         assert_eq!(stores[next].with_store(|s| s.open_chunk(SITE)), None);
         let mut receipts = peers[first].service.keep.receipts(SITE);
@@ -147,7 +147,7 @@ async fn write_refusal_falls_back_when_stored_plus_capture_exceeds_disk_bytes() 
             sender.service.deliver_capture(&capture),
         )
         .await??;
-        assert_eq!(saved, (b.id(), 1, 1));
+        assert_eq!(saved, (b.id(), 1));
         assert_eq!(stores[0].with_store(|s| s.verify())?, 0);
         assert_eq!(stores[1].with_store(|s| s.verify())?, 1);
         Ok(())
@@ -205,7 +205,7 @@ async fn write_refusal_enforces_startup_storage_baseline_when_disk_bytes_is_omit
             sender.service.deliver_capture(&capture),
         )
         .await??;
-        assert_eq!(saved, (b.id(), 1, 1));
+        assert_eq!(saved, (b.id(), 1));
         assert_eq!(stores[0].with_store(|s| s.verify())?, 0);
         assert_eq!(stores[1].with_store(|s| s.verify())?, 1);
         Ok(())
@@ -219,7 +219,7 @@ async fn a_lone_archive_saves_locally_without_building_tables() -> Result<()> {
     peer.service.keep.refresh(offers(&[peer.id()]));
     let store = peer.attach()?;
     let capture = prepare_capture(&store, TERMS, 1);
-    tokio::select! { _=peer.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),peer.service.deliver_capture(&capture))=>assert_eq!(result??,(peer.id(), 1, 1)) }
+    tokio::select! { _=peer.service.run()=>unreachable!(), result=timeout(Duration::from_secs(5),peer.service.deliver_capture(&capture))=>assert_eq!(result??,(peer.id(), 1)) }
     assert_eq!(store.with_store(|s| s.verify())?, 1);
     assert_eq!(
         store.with_store(|s| s.captures(&capture.segment().unwrap()))?[0].capture_id,
@@ -283,7 +283,7 @@ async fn an_unranked_holder_another_version_or_a_different_signer_cannot_confirm
         assert_eq!(store.with_store(|s| s.verify())?, 0);
         assert_eq!(
             sender.service.deliver_capture(&signed).await?,
-            (holder.id(), 1, 1)
+            (holder.id(), 1)
         );
         Ok(())
     };
@@ -314,7 +314,7 @@ async fn a_group_that_seals_during_commit_is_copied_after_saved() -> Result<()> 
             a.service.deliver_capture(&one),
             a.service.deliver_capture(&two)
         )?;
-        assert_eq!((first, second), ((a.id(), 1, 1), (a.id(), 1, 1)));
+        assert_eq!((first, second), ((a.id(), 1), (a.id(), 1)));
         assert_eq!(source.with_store(|s| s.sealed_chunks(SITE))?.len(), 2);
         ends::wait_for(&target, |s| s.sealed_chunks(SITE).unwrap().len() == 2).await?;
         assert_eq!(target.with_store(|s| s.verify())?, 2);
@@ -484,7 +484,7 @@ async fn an_unanswered_feed_passes_the_capture_to_the_next_archiver() -> Result<
     let _blocked = b.service.live_bytes.acquire_many(LIVE_BYTES as u32).await?;
     let work = async {
         let page = prepare_capture(&source, TERMS, 1);
-        assert_eq!(a.service.deliver_capture(&page).await?, (a.id(), 1, 1));
+        assert_eq!(a.service.deliver_capture(&page).await?, (a.id(), 1));
         while b.service.keep.received.load(Ordering::Relaxed) == 0 {
             tokio::task::yield_now().await;
         }

@@ -919,6 +919,7 @@ impl Replication {
             linked: address.linked,
             follows: address.follows,
             crawl: crawl.to_owned(),
+            segment: 0,
             render_hint: None,
         };
         self.visit(job, keep, lending).await.map(|v| v.0)
@@ -940,10 +941,10 @@ impl Replication {
         };
         ensure!(self.renders_pages(), self.browser_check().refusal());
         if keep {
-            let (holder, segments, copies) = self.deliver_capture(&signed).await?;
+            let (holder, copies) = self.deliver_capture(&signed).await?;
             page.capture.archive = Archive::Saved {
                 holder,
-                segments,
+                segment: signed.record().segment.unwrap_or(0),
                 copies,
             };
         } else {
@@ -960,6 +961,7 @@ impl Replication {
     ) -> Result<(ResultPage, Outcome)> {
         let helper = self.helper.get().context("fetcher not running")?;
         let name = site(&job.address).context("no site")?;
+        job.segment = self.delivery_count(&name).await? - 1;
         let own = self.endpoint.id();
         let dispatching = || -> Result<()> {
             ensure!(

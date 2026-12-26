@@ -1,5 +1,5 @@
 mod parity;
-mod search;
+pub(in crate::replication::tests) mod search;
 
 use super::super::super::sql::Running;
 use super::*;
@@ -126,7 +126,6 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         work: Work::Sites {
             sites: [SITE.to_string()].into(),
         },
-        segment_counts: Default::default(),
         fragments: owc_query::distributed::question(SQL, QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap()
@@ -788,19 +787,16 @@ async fn a_named_site_without_any_readable_holder_is_not_an_empty_answer() -> Re
 }
 
 async fn four_segments() -> Result<(Vec<Peer>, Vec<Arc<CrawlStore>>)> {
-    use owc_ranking::{segment_key, segment_of_address};
+    use owc_ranking::segment_key;
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
-    let peers = split::network(&net, &lookup).await?;
+    let peers = grow::network(&net, &lookup).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     peers[0].service.raise_segment_count(SITE, 4).await?;
     for p in 0..4 {
         let key = segment_key(SITE, p);
-        let url = (0..)
-            .map(|i| format!("https://example.com/{i}"))
-            .find(|url| segment_of_address(url, 4) == p)
-            .unwrap();
-        let signed = delivery::prepare_capture(&stores[0], &url, 2);
+        let url = format!("https://example.com/{p}");
+        let signed = delivery::prepare_in(&stores[0], &url, 2, p);
         for store in &stores {
             store.with_store(|s| s.archive(&Segment::from_key(&key), &signed))?;
             store.with_store(|s| s.seal_site(&key))?;
@@ -908,18 +904,12 @@ async fn split_site_queries_and_status_count_each_segment_once_after_index_failu
         assert_eq!((status.captures, status.ready_captures), (4, 4));
         assert!(!status.ready_last_known);
     }
-    let seg2_url = (0..)
-        .map(|i| format!("https://example.com/{i}"))
-        .find(|url| owc_ranking::segment_of_address(url, 4) == 2)
-        .unwrap();
-    let single_sql = format!(
-        "SELECT url, http_status FROM captures WHERE site = 'example.com' AND url = '{seg2_url}'"
-    );
-    let run = start(reader, &single_sql).await?;
+    let single_sql = "SELECT url, http_status FROM captures WHERE url = 'https://example.com/2'";
+    let run = start(reader, single_sql).await?;
     let QueryStatus::Holders { holders, .. } = &run.status else {
         panic!()
     };
-    assert_eq!(holders.len(), 1, "{holders:?}");
+    assert_eq!(holders.len(), 4, "{holders:?}");
     assert!(holders.contains_key(&key), "{holders:?}");
     assert_eq!(collect(run).await?.0.len(), 1);
     let pages_run = start(
@@ -946,7 +936,7 @@ async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_ret
     assert_eq!((report.captures, report.sealed.len()), (4, 4));
     let path = reader.dir.path().join("pieces/-example.com");
     let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path)?)?;
-    for count in [3, 8] {
+    for count in [0, 8] {
         record["count"] = count.into();
         fs::write(&path, serde_json::to_vec(&record)?)?;
         assert_eq!(reader.doctor().await?.problems.len(), 1);
@@ -984,11 +974,7 @@ async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_s
     let run = start(reader, COUNT_SITE).await?;
     assert!(matches!(&run.status, QueryStatus::Holders { missing, .. } if missing.is_empty()));
     assert_eq!(collect(run).await?.0, [vec![Value::Integer(1)]]);
-    let url = (0..)
-        .map(|i| format!("https://example.com/{i}"))
-        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
-        .unwrap();
-    let signed = delivery::prepare_capture(&store, &url, 2);
+    let signed = delivery::prepare_in(&store, "https://example.com/later", 2, 1);
     let key = owc_ranking::segment_key(SITE, 1);
     last_store.with_store(|s| s.archive(&Segment::from_key(&key), &signed))?;
     for stopped in [false, true] {

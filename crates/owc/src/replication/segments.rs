@@ -127,14 +127,6 @@ pub(super) fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
     }
 }
 
-pub(super) fn local_count(dir: &Path, fleets: &Fleets, site: &str) -> Result<u32> {
-    match stored(dir, fleets, site) {
-        Stored::Missing => Ok(1),
-        Stored::Valid(record) => Ok(record.count),
-        Stored::Corrupt => bail!("corrupt segment count for {site}"),
-    }
-}
-
 pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
     let dir = dir.join("pieces");
     let mut sizes = BTreeMap::new();
@@ -157,11 +149,6 @@ impl Replication {
 
     pub(super) async fn segment_count_to_read(&self, site: &str) -> Result<u32> {
         Ok(self.read_segments(site, &self.keep.board()).await?.0.count)
-    }
-
-    pub(super) async fn saved_segment_count(&self, site: &str) -> Result<Option<u32>> {
-        let (record, _) = self.read_segments(site, &self.keep.board()).await?;
-        Ok((!record.witnesses.is_empty()).then_some(record.count))
     }
 
     pub(super) async fn read_segments(
