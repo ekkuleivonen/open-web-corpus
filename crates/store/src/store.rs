@@ -919,8 +919,8 @@ impl Store {
     }
 
     pub fn archive(&mut self, segment: &Segment, signed: &SignedCapture) -> io::Result<Kept> {
-        if segment.parser().is_some() && !signed.belongs_to(segment)? {
-            return Err(corrupt("capture belongs to a different segment".into()));
+        if segment.parser().is_some() && !signed.is_from_site_of(segment)? {
+            return Err(corrupt("capture belongs to a different site".into()));
         }
         self.seal_due()?;
         self.commit(
@@ -1004,8 +1004,8 @@ impl Store {
         let segment = Segment::from_key(site);
         let captures: Vec<_> = captures.into_iter().collect();
         for capture in &captures {
-            if !capture.belongs_to(&segment)? {
-                return Err(corrupt("a group must belong to one segment".into()));
+            if !capture.is_from_site_of(&segment)? {
+                return Err(corrupt("a group must belong to one site".into()));
             }
         }
         self.check_writer(&segment.site, None)?;
@@ -1109,7 +1109,7 @@ impl Store {
             ));
         }
         if (segment.site.contains('/') || self.archive_sites.contains(&segment.site))
-            && !crate::capture::is_from_site_of(&signed.record, segment)?
+            && !signed.is_from_site_of(segment)?
         {
             return Err(corrupt("capture belongs to a different site".into()));
         }
@@ -1524,7 +1524,7 @@ impl Store {
                 document: None,
             };
             if *signed.record.network_id != self.fleet.network_id
-                || !crate::capture::is_from_site_of(&signed.record, &segment)?
+                || !signed.is_from_site_of(&segment)?
             {
                 return Err(corrupt("wrong network or site".into()));
             }

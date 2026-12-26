@@ -200,8 +200,8 @@ impl SignedCapture {
         segment_of(&self.record)
     }
 
-    pub(crate) fn belongs_to(&self, segment: &crate::Segment) -> io::Result<bool> {
-        Ok(self.segment()?.site == segment.site)
+    pub(crate) fn is_from_site_of(&self, segment: &crate::Segment) -> io::Result<bool> {
+        is_from_site_of(&self.record, segment)
     }
 
     pub fn record(&self) -> &CaptureRecord {

@@ -238,3 +238,40 @@ async fn an_indexer_fetches_a_damaged_input_again() -> Result<()> {
     assert!(copies.stores[3].with_store(|s| s.transient(SITE)));
     Ok(())
 }
+
+#[tokio::test]
+async fn a_site_split_by_an_older_version_is_copied_read_and_repaired() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let key = "example.com/1";
+    let writer = &copies.stores[8];
+    let page = prepare_capture(writer, "https://example.com/moved", 0);
+    assert_eq!(page.record().segment, None);
+    let (file, bytes) = writer.with_store(|s| {
+        s.archive_group_in(key, &[page])?;
+        s.seal_site(key)?;
+        let bytes = fs::read(&s.sealed_files(key)?[0])?;
+        Ok::<_, std::io::Error>((s.sealed_chunks(key)?[0], bytes))
+    })?;
+    let archivers = copies.peers[0].service.keep.archivers(key);
+    let place = |id| copies.peers.iter().position(|p| p.id() == id).unwrap();
+    let [first, second, third] = archivers.iter().copied().map(place).collect::<Vec<_>>()[..]
+    else {
+        panic!("{archivers:?}")
+    };
+    copies.stores[first].with_store(|s| s.receive_sealed(key, file, &bytes))?;
+    for at in [second, third] {
+        let service = &copies.peers[at].service;
+        service.follow(key, archivers[0], false).await?;
+        let rows = copies.stores[at].with_store(|s| s.captures(&Segment::from_key(key)))?;
+        assert_eq!(rows.len(), 1);
+    }
+    let path = chunk(file).path(copies.peers[second].dir.path());
+    fs::write(&path, b"damaged")?;
+    while copies.health(second)[0] == 0 {
+        copies.peers[second].service.check_next().await?;
+        copies.peers[second].service.mend_damaged().await;
+    }
+    assert_eq!(copies.health(second), [1, 1, 0]);
+    assert_eq!(fs::read(path)?, bytes);
+    Ok(())
+}
