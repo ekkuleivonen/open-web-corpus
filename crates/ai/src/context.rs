@@ -13,11 +13,12 @@ const MAX_ROW_FIELDS_BYTES: usize = 4 * 1024;
 pub(crate) const MAX_SQL_CONTEXT_BYTES: usize = 4 * 1024;
 const MAX_SQL_ERROR_BYTES: usize = 2 * 1024;
 const MAX_VIEW_DESCRIPTION_BYTES: usize = 512;
-pub const MAX_SELECTIONS: usize = 20;
+pub const MAX_SELECTIONS: usize = 100;
 const MAX_SELECTIONS_BYTES: usize = 12 * 1024;
-const MAX_SELECTION_BYTES: usize = 3 * 1024;
-const MAX_SELECTION_TEXT_BYTES: usize = 600;
+const MAX_SELECTION_BYTES: usize = 8 * 1024;
+const MAX_SELECTION_TEXT_BYTES: usize = 4 * 1024;
 const MAX_ANCESTORS: usize = 12;
+const MAX_ARRAY_INDICES: usize = 64;
 const MAX_CLASSES: usize = 8;
 const MAX_ELEMENT_NAME_BYTES: usize = 64;
 const CONTEXT_TRUNCATION_NOTE: &str =
@@ -456,14 +457,20 @@ fn format_selection(selection: &Selection) -> String {
         } => {
             let indices: Vec<String> = array_indices
                 .iter()
-                .take(MAX_ANCESTORS)
+                .take(MAX_ARRAY_INDICES)
                 .map(u64::to_string)
                 .collect();
+            let omitted = array_indices.len() - indices.len();
             format!(
-                "json value {}; path {}; array_indices [{}]",
+                "json value shown as {}; path {}; array_indices [{}]{}",
                 quoted(raw),
                 bounded_inline(path, MAX_SELECTION_TEXT_BYTES),
-                indices.join(",")
+                indices.join(","),
+                if omitted > 0 {
+                    format!(" and {omitted} more left out")
+                } else {
+                    String::new()
+                }
             )
         }
         Selection::Csv {
@@ -686,7 +693,7 @@ mod tests {
         );
         assert_eq!(
             lines[3],
-            r#"  Selection 2: json value "\"Cook\""; path ["jobs",null,"title"]; array_indices [3]"#
+            r#"  Selection 2: json value shown as "\"Cook\""; path ["jobs",null,"title"]; array_indices [3]"#
         );
         assert_eq!(
             lines[4],
@@ -719,6 +726,14 @@ mod tests {
                 ],
             }])
         };
+        let whole_card = long(1, 1_900);
+        assert!(whole_card.contains(&"é".repeat(1_900)));
+        let deep = format_selection(&Selection::Json {
+            path: "[]".into(),
+            array_indices: (0..70).collect(),
+            raw: "1".into(),
+        });
+        assert!(deep.ends_with(",63] and 6 more left out"), "{deep}");
         let large = long(MAX_SELECTIONS, 5_000);
         assert!(large.len() <= MAX_CONTEXT_ENVELOPE_BYTES, "{}", large.len());
         assert!(large.contains("  Selection 1: "));

@@ -8,15 +8,13 @@ import { type Column, DataTable } from "@/components/data-table";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import type { Selection } from "@/features/agent/bridge";
-import { buildRowContextChip, rowFields } from "@/features/agent/state";
+import { buildRowContextChip } from "@/features/agent/state";
 import { control, type OmniboxHit, type Scope, type Value } from "@/lib/control";
 import { toCsv } from "@/lib/csv";
 import { exportCsv } from "@/lib/native";
 import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatSqlCoverage } from "./history";
-import { MAX_SELECTIONS, selectionKey } from "./selection";
 import {
   ROWS_PAGE_SIZE,
   type RowsTable,
@@ -134,20 +132,9 @@ export type RowsViewProps = {
   hit: OmniboxHit;
   capture: TimelineCapture;
   refreshTick?: number;
-  selections?: readonly Selection[];
-  onSelectionsChange?: (selections: Selection[]) => void;
 };
 
-const NO_SELECTIONS: readonly Selection[] = [];
-
-export function RowsView({
-  scope,
-  hit,
-  capture,
-  refreshTick = 0,
-  selections = NO_SELECTIONS,
-  onSelectionsChange,
-}: RowsViewProps) {
+export function RowsView({ scope, hit, capture, refreshTick = 0 }: RowsViewProps) {
   const research = useOptionalResearch();
   const openQuery = useOpenQuery("/browse", scope);
   const baseTable = rowsTableForFormat(capture.format);
@@ -223,43 +210,18 @@ export function RowsView({
   }, [pageRows, filterText]);
 
   const columnSpecs = TABLE_COLUMNS[activeTable];
-  const columns = useMemo<Column<IndexedRow>[]>(() => {
-    const names = columnSpecs.map((spec) => spec.name);
-    const kept = new Set(selections.map(selectionKey));
-    const indexCell = (row: IndexedRow) => {
-      const value = <Cell value={row.values[0]} />;
-      if (!onSelectionsChange) return value;
-      const selection: Selection = { kind: "row", table: activeTable, fields: rowFields(names, row.values) };
-      const key = selectionKey(selection);
-      const checked = kept.has(key);
-      return (
-        <span className="flex items-center justify-between gap-2">
-          <input
-            type="checkbox"
-            aria-label={`Select ${activeTable} row ${String(row.values[0])} to extract`}
-            checked={checked}
-            disabled={!checked && selections.length >= MAX_SELECTIONS}
-            onMouseDown={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-            onChange={() =>
-              onSelectionsChange(
-                checked ? selections.filter((item) => selectionKey(item) !== key) : [...selections, selection],
-              )
-            }
-          />
-          {value}
-        </span>
-      );
-    };
-    return columnSpecs.map((spec, columnIndex) => ({
+  const columns = useMemo<Column<IndexedRow>[]>(
+    () =>
+      columnSpecs.map((spec, columnIndex) => ({
         key: `${activeTable}:${spec.name}`,
         header: spec.name,
         align: spec.align,
         fill: spec.fill,
         className: spec.className,
-        cell: columnIndex === 0 ? indexCell : (row) => <Cell value={row.values[columnIndex]} />,
-      }));
-  }, [activeTable, columnSpecs, selections, onSelectionsChange]);
+        cell: (row) => <Cell value={row.values[columnIndex]} />,
+      })),
+    [activeTable, columnSpecs],
+  );
 
   const selectedRow = selectedIndex === null ? null : rows.find((row) => row.index === selectedIndex) ?? null;
 
@@ -611,10 +573,10 @@ export function RowsView({
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-1.5 text-xs text-muted-foreground">
             <span>
               {filterText.trim()
-                ? `${count(rows.length, "match", "matches")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
+                ? `${count(rows.length, "match")} in rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`
                 : `Rows ${formatNumber(offset + 1)}–${formatNumber(offset + pageRows.length)}`}
               {activeCount !== null ? ` of ${formatNumber(activeCount)}` : ""}
-              <span className="ml-2 text-[11px] text-muted-foreground/80">· Select a row to inspect{onSelectionsChange ? ", or tick rows to extract" : ""}</span>
+              <span className="ml-2 text-[11px] text-muted-foreground/80">· Select a row to inspect</span>
             </span>
             {(offset > 0 || hasMore) && (
               <div className="flex items-center gap-1.5">

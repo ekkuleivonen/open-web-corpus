@@ -51,6 +51,25 @@ pub fn mcp_instructions() -> String {
     MCP_INSTRUCTIONS.to_owned()
 }
 
+fn instructions_for(tools: &[String]) -> String {
+    let mentions = |line: &str, tool: &str| {
+        line.contains(&format!("`{tool}`")) || (tool == "crawl" && line.contains("crawl"))
+    };
+    let named: Vec<String> = tools.iter().map(|tool| format!("`{tool}`")).collect();
+    let rules = MCP_INSTRUCTIONS.lines().skip(1).filter(|line| {
+        !TOOL_NAMES
+            .iter()
+            .any(|name| !tools.iter().any(|tool| tool == name) && mentions(line, name))
+    });
+    std::iter::once(format!(
+        "You are connected to Open Web Corpus (OWC) through its MCP tools ({}).",
+        named.join(", ")
+    ))
+    .chain(rules.map(str::to_owned))
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
 pub fn format_fleet_views_markdown(views: &[ViewInfo]) -> String {
     if views.is_empty() {
         return "## Fleet views (views.*)\n\nNo fleet views are currently saved.".to_owned();
@@ -669,6 +688,7 @@ pub struct OwcMcp {
     data_flag: Option<PathBuf>,
     allow_crawl: bool,
     allow_views: bool,
+    only_tools: Option<Vec<String>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -688,6 +708,7 @@ impl OwcMcp {
                 self.tool_router.disable_route(name);
             }
         }
+        self.only_tools = Some(tools.to_vec());
         self
     }
 
@@ -710,6 +731,7 @@ impl OwcMcp {
             data_flag,
             allow_crawl,
             allow_views,
+            only_tools: None,
             tool_router,
         }
     }
@@ -1218,7 +1240,10 @@ impl ServerHandler for OwcMcp {
                 .build(),
         )
         .with_server_info(Implementation::new("owc", env!("CARGO_PKG_VERSION")))
-        .with_instructions(mcp_instructions())
+        .with_instructions(match &self.only_tools {
+            Some(tools) => instructions_for(tools),
+            None => mcp_instructions(),
+        })
     }
 
     async fn list_resources(

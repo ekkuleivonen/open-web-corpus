@@ -7,8 +7,7 @@ import { StateDot, type Tone } from "@/components/state-dot";
 import { CoverageStamp } from "@/components/tile-meters";
 import { Timestamp } from "@/components/timestamp";
 import { Button } from "@/components/ui/button";
-import type { Selection } from "@/features/agent/bridge";
-import { buildBrowseContextChip, buildSelectionsContextChip } from "@/features/agent/state";
+import { buildBrowseContextChip } from "@/features/agent/state";
 import type { OmniboxHit, QueryResult, Scope } from "@/lib/control";
 import { count } from "@/lib/text";
 import { CaptureMenu } from "./capture-menu";
@@ -17,14 +16,10 @@ import type { BrowseFetchOptions } from "./fetch-now";
 import { type CoverageSummary, type PageTab, displayTitle, formatHttpStatus } from "./history";
 import { LinksView } from "./links-view";
 import { RowsView } from "./rows-view";
-import { SelectionBar } from "./selection-bar";
 import { type TimelineCapture, defaultCapture } from "./sql";
 import { TimelineRail, timelineQueryKey, useTimeline } from "./timeline";
 
 export type { PageTab };
-
-const EXTRACT_PROMPT = "Extract these fields from every matching page into a fleet view.";
-const NO_SELECTIONS: readonly Selection[] = [];
 
 const PAGE_TABS: readonly { id: PageTab; label: string }[] = [
   { id: "content", label: "Content" },
@@ -94,11 +89,6 @@ export function PageView({
     key: targetKey,
     captureId: null,
   });
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const [picked, setPicked] = useState<{ key: string; selections: readonly Selection[] }>({
-    key: targetKey,
-    selections: NO_SELECTIONS,
-  });
   const tabRefs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
 
   const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
@@ -107,32 +97,6 @@ export function PageView({
   const selectedCapture =
     (activeSelectionId ? timeline.captures.find((item) => item.id === activeSelectionId) : null) ??
     preferredCapture;
-
-  const pickedKey = `${targetKey}:${selectedCapture?.id ?? ""}`;
-  const selections = picked.key === pickedKey ? picked.selections : NO_SELECTIONS;
-
-  function handleSelectionsChange(next: readonly Selection[]) {
-    setPicked({ key: pickedKey, selections: next });
-  }
-
-  function handleExtract(capture: TimelineCapture, chosen: Selection[], newResearch: boolean) {
-    research?.openAgent({
-      task: "viewAuthor",
-      contexts: [
-        buildSelectionsContextChip({
-          url: hit.url,
-          site: hit.site,
-          title: hit.title,
-          captureId: capture.id,
-          observedAt: capture.observedAt,
-          selections: chosen,
-        }),
-      ],
-      draft: EXTRACT_PROMPT,
-      send: true,
-      newResearch,
-    });
-  }
 
   function handleSelectCapture(captureId: string) {
     setSelection({ key: targetKey, captureId });
@@ -326,7 +290,6 @@ export function PageView({
         </div>
 
         <div
-          ref={contentRef}
           id={`${idPrefix}-page-panel-${tab}`}
           role="tabpanel"
           aria-labelledby={`${idPrefix}-page-tab-${tab}`}
@@ -376,20 +339,9 @@ export function PageView({
               hit={hit}
               capture={selectedCapture}
               refreshTick={refreshTick}
-              selections={selections}
-              onSelectionsChange={research ? handleSelectionsChange : undefined}
             />
           )}
         </div>
-        {research && selectedCapture && (
-          <SelectionBar
-            key={`${pickedKey}:${tab}`}
-            content={contentRef}
-            selections={selections}
-            onChange={handleSelectionsChange}
-            onExtract={(chosen, newResearch) => handleExtract(selectedCapture, chosen, newResearch)}
-          />
-        )}
       </section>
     </div>
   );
