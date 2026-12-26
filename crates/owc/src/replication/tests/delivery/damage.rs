@@ -582,3 +582,27 @@ async fn copies_are_asked_about_only_after_the_last_reader_has_finished() -> Res
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn an_archiver_lets_go_when_the_one_failed_copy_is_confirmed_again() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let files = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+    let (displaced, store) = (&copies.peers[6].service, &copies.stores[6]);
+    store.with_store(|s| s.receive_sealed(SITE, files[0], &copies.good[0]))?;
+    copies.damage(1)?;
+    let confirm = async |at: usize| {
+        let id = copies.peers[at].id();
+        displaced
+            .keep
+            .confirm(displaced, SITE, id, files.clone())
+            .await
+    };
+    for at in 0..3 {
+        confirm(at).await?;
+    }
+    assert!(store.with_store(|s| s.has_site(SITE)));
+    copies.peers[1].service.mend_damaged().await;
+    confirm(1).await?;
+    assert!(!store.with_store(|s| s.has_site(SITE)));
+    Ok(())
+}

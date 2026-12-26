@@ -1553,7 +1553,6 @@ impl Keep {
             {
                 return Ok(());
             }
-            segment.confirmed.clear();
         }
         loop {
             wait_for_readers(&writer).await?;
