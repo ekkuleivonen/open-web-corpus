@@ -818,3 +818,27 @@ async fn whoever_keeps_a_later_segment_has_it_counted_when_two_groups_meet() -> 
     };
     running(&peers, work).await
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_sealed_bytes_fill_a_segment() -> Result<()> {
+    let (peers, stores) = grown(2500).await?;
+    let work = async {
+        for n in 0..6 {
+            let url = format!("https://example.com/{n}");
+            let page = delivery::prepare_in(&stores[5], &url, n, 0);
+            peers[5].service.deliver_capture(&page).await?;
+        }
+        for sealed in [false, true] {
+            for (peer, store) in peers.iter().zip(&stores).take(3) {
+                if sealed {
+                    store.with_store(|s| s.seal_open(SITE))?;
+                }
+                peer.service.begin_next_segment(SITE).await?;
+            }
+            let count = peers[5].service.segment_count(SITE).await?;
+            assert_eq!(count, 1 + u32::from(sealed));
+        }
+        Ok(())
+    };
+    running(&peers, work).await
+}

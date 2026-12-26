@@ -511,6 +511,11 @@ fn the_size_of_a_checkpoint_is_never_measured_too_small() {
     let written = serde_json::to_vec(&checkpoint).unwrap().len();
     assert!(written > 200_000);
     assert!(checkpoint.size() >= written, "{written}");
+    checkpoint.pending.clear();
+    let first = |kept: &mut Option<Kept>| *kept = Some(Kept::First(Hash::from([255; 32])));
+    checkpoint.visited.values_mut().for_each(first);
+    let written = serde_json::to_vec(&checkpoint).unwrap().len();
+    assert!(checkpoint.size() < written + 300, "{written}");
 }
 
 #[tokio::test]

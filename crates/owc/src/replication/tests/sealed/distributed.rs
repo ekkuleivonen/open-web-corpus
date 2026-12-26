@@ -925,8 +925,8 @@ async fn queries_and_status_count_each_segment_once_after_index_failure() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_retires() -> Result<()>
-{
+async fn doctor_checks_the_archives_and_signed_counts_of_a_grown_site_after_a_witness_retires()
+-> Result<()> {
     let (peers, _stores) = four_segments().await?;
     let reader = &peers[0];
     let service = &reader.service;
@@ -953,7 +953,7 @@ async fn doctor_checks_split_site_archives_and_signed_counts_after_a_witness_ret
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn split_site_requires_archive_confirmation_before_omitting_an_unindexed_segment()
+async fn a_grown_site_requires_archive_confirmation_before_omitting_an_unindexed_segment()
 -> Result<()> {
     let peers = holders(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
     for peer in &peers {
@@ -1614,7 +1614,7 @@ async fn a_clock_lock_keeps_the_index_and_a_changed_board_warns_without_losing_t
 }
 
 #[tokio::test]
-async fn one_silent_archiver_cannot_hide_a_split_but_two_can() -> Result<()> {
+async fn one_silent_archiver_cannot_hide_a_later_segment_but_two_can() -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let a = Peer::new(&net, &lookup).await;

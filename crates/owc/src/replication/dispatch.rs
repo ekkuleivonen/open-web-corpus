@@ -127,7 +127,14 @@ fn written(address: &str) -> usize {
 
 impl Checkpoint {
     pub fn size(&self) -> usize {
-        let visited = self.visited.keys().map(|address| written(address) + 85);
+        let visited = self.visited.iter().map(|(address, kept)| {
+            written(address)
+                + if matches!(kept, Some(Kept::Later(..))) {
+                    85
+                } else {
+                    72
+                }
+        });
         let pending = self.pending.iter();
         let pending = pending.map(|p| written(p.linked.as_str()) + 160);
         visited.chain(pending).sum()
