@@ -96,7 +96,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Site** — A group of hosts under the same registered domain, ignoring private suffix entries. An IP address or a host consisting entirely of a registry suffix is its own site.
 
-**Segment** — A fixed part of a site, shared by the archive and index. A site starts with one segment. As it grows, the count doubles to 2, 4, 8 and so on. A hash of the URL determines the segment, so all captures of one address stay together.
+**Segment** — A fixed part of a site, shared by the archive and index. A site starts with one segment. When the newest one is full, new captures go to the next. A capture stays in the segment it was made for.
 
 **Capture** — A snapshot recorded from one attempt to retrieve a URL, including a redirect, a failure or an attempt with no response. To **capture** a page is to record a fresh snapshot of it through the ranking. The site’s dispatcher supplies the clock, even when another peer performs the fetch. Copies share the same **capture ID**. Capturing the same URL again creates a new capture. The `captures` table contains indexed captures.
 

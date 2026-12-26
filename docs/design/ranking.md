@@ -597,19 +597,13 @@ A delivery uses the first answer in the order to ask. An archiver that knows bet
 
 We considered cutting the archive into fewer segments. With one count, Index 1 can follow Archive 1 for the whole segment, without testing each address or keeping a second count.
 
-**The count only ever doubles:** 1, 2, 4, 8 and so on as the site outgrows its segments. The segment of an address is `hash(address) % count`. All captures of that address stay together. Segment 0 keeps the key `example.com`, so it stays with the root archivers. Each higher segment `p` has the key `example.com/<p>`.
+**Trial, 26 December 2026: segments never move.** When the sealed bytes of a site’s newest segment reach the target, its archivers ask the root archivers to raise the signed count by one. New captures go to the new segment. Nothing that is saved moves, and earlier segments keep their holders.
 
-```
- 1 → 2     0 ──┬── 0   example.com
-               └── 1   example.com/1
-
- 2 → 4     0 ──┬── 0   example.com
-               └── 2   example.com/2
-           1 ──┬── 1   example.com/1
-               └── 3   example.com/3
-```
-
-**Half stays and half moves.** When `N` doubles to `2N`, segments `0` to `N−1` keep their keys and holders. One more bit of the hash tells whether an address stays in segment `p` or moves to `p + N`. The holders split the captures into new sealed chunks and send the moving half to the holders of segments `N` to `2N−1`. They drop that half only once the new holders have confirmed it. A peer that was away during the split [does the same](#9-keeping-copies-the-same) when it is back. A question needs only the current count, never the old ones.
+- **The dispatcher names the segment when it asks for a page, and the fetcher signs it into the capture.** So a capture belongs to one segment for ever, however often it is sent and whoever sends it. A dispatcher that hasn’t heard of the newest segment uses an older one, and that is fine. The first segment isn’t written down, so captures of a site with one segment are exactly as before.
+- **Any segment can have captures of an address.** A question about one address asks one indexer for each segment of the site, like a question about the whole site.
+- **The asker picks the current capture.** Each holder sends its newest capture of an address and the asker compares them. For a text search on a site with several segments, the asker first looks up the current captures of the pages it found, from the same peers, and leaves older ones out.
+- **The asker takes the highest signed count any root archiver has.** Two archivers save every raised count. If two or more root archivers don’t answer, the answer warns that the count is unconfirmed.
+- **Two groups that grew a site while apart** end up with the higher count when they meet. Segments with the same number are merged like any other copy, so some can be bigger than the target.
 
 Most sites are never cut. In a simulation of 6,000 sites with a few very large ones, 137 were.
 
