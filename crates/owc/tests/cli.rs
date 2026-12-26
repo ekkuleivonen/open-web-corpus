@@ -1607,6 +1607,71 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
 }
 
 #[tokio::test]
+async fn a_newer_invitation_adds_its_contacts_and_changes_nothing_else() {
+    let [laptop, alice, bob] = std::array::from_fn(|_| Computer(short_dir()));
+    laptop.run(&["network", "create", "--yes"]).await;
+    let ticket = laptop.run(&["network", "invite"]).await;
+    laptop.run(&["peer", "stop"]).await;
+    let joins = [&alice, &bob].map(|computer| computer.join(&ticket, &["--yes"]));
+    for joined in futures::future::join_all(joins).await {
+        assert!(joined.status.success());
+        let printed = String::from_utf8(joined.stdout).unwrap();
+        assert!(printed.contains("None of the contacts in your invitation has answered"));
+    }
+    let before = alice.status().await;
+    let id = bob.status().await["peerId"].as_str().unwrap().to_owned();
+    let newer = bob.run(&["network", "invite"]).await;
+    let folder = tempfile::tempdir().unwrap();
+    let private = folder.path().join("fleet.invitation");
+    let private = private.to_str().unwrap();
+    bob.run(&["fleet", "invite", private]).await;
+    let other_fleet = fs::read_to_string(private).unwrap();
+    for (ticket, arguments, reason) in [
+        (&other_fleet, vec!["--yes"], "another fleet"),
+        (&newer, vec!["--yes", "--replace"], "only adds contacts"),
+        (&newer, vec!["--yes", "--reviewed", "changed"], "changed"),
+    ] {
+        let refused = alice.join(ticket, &arguments).await;
+        assert!(!refused.status.success());
+        let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert!(error.contains(reason), "{error}");
+    }
+    let review = alice.join(&newer, &["--review"]).await;
+    let review: serde_json::Value = serde_json::from_slice(&review.stdout).unwrap();
+    assert_eq!(review["action"], "contacts");
+    assert!(
+        alice.status().await["neighbours"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    let own = alice.run(&["network", "invite"]).await;
+    let fingerprint = review["fingerprint"].as_str().unwrap();
+    let added = alice
+        .join(&newer, &["--yes", "--reviewed", fingerprint])
+        .await;
+    assert_eq!(
+        String::from_utf8(added.stdout).unwrap().trim(),
+        before["peerId"].as_str().unwrap()
+    );
+    alice.sees(&id, None).await;
+    for repeated in [&newer, &own, &ticket] {
+        let added = alice.join(repeated, &["--yes"]).await;
+        assert!(added.status.success(), "{added:?}");
+        let printed = String::from_utf8(added.stdout).unwrap();
+        assert!(printed.contains("Contacts added"), "{printed}");
+    }
+    let after = alice.status().await;
+    for unchanged in ["peerId", "fleetId", "networkId"] {
+        assert_eq!(after[unchanged], before[unchanged]);
+    }
+    assert_eq!(
+        (&before["contacts"], &after["contacts"]),
+        (&1.into(), &2.into())
+    );
+}
+
+#[tokio::test]
 async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membership() {
     let help = run_cli(&["fleet", "invite", "--help"]).await;
     assert!(help.status.success());

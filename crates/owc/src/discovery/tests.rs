@@ -214,6 +214,46 @@ async fn a_restart_after_a_hundred_contacts_dials_only_recent_peers_and_the_invi
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_peer_alone_keeps_trying_every_contact_of_several_invitations() {
+    use crate::network::Membership;
+    use iroh_tickets::endpoint::EndpointTicket;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let dials = Arc::default();
+    let builder = Endpoint::builder(presets::Minimal).hooks(Dials(Arc::clone(&dials)));
+    let network = Network::new(None).unwrap();
+    let topic = network.topic;
+    network.initialise(dir).unwrap();
+    let mut saved = Membership::load(dir).unwrap().0;
+    let ids: BTreeSet<_> = (0..12).map(|_| SecretKey::generate().public()).collect();
+    let tickets = Vec::from_iter(ids.iter().map(|id| {
+        let addr = EndpointAddr::new(*id).with_ip_addr("127.0.0.1:9000".parse().unwrap());
+        EndpointTicket::new(addr)
+    }));
+    for invitation in tickets.chunks(4) {
+        let mut newer = Network::new(None).unwrap();
+        newer.topic = topic;
+        newer.bootstrap = Some(invitation[0].clone());
+        newer.contacts = invitation[1..].to_vec();
+        newer.contacts.push(EndpointTicket::new(saved.peer.into()));
+        saved.add_contacts(dir, newer).unwrap();
+    }
+    let network = Membership::load(dir).unwrap().0.network;
+    let peer = Discovery::with_builder(dir, network, builder)
+        .await
+        .unwrap();
+    assert_eq!(peer.status(0).contacts, 12);
+    let running = timeout(Duration::from_secs(300), peer.exchange(dir)).await;
+    assert!(running.is_err());
+    let attempts = dials.lock().unwrap();
+    for id in ids {
+        let tried = attempts.iter().filter(|dialled| **dialled == id).count();
+        assert!(tried >= 4, "{tried}");
+    }
+}
+
 #[test]
 fn contact_hints_are_private_to_one_network_and_do_not_keep_credentials() {
     let dir = tempfile::tempdir().unwrap();

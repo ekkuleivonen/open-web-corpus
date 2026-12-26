@@ -30,6 +30,7 @@ use crate::replication::{
 };
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
+const REMEMBERED_BY_GOSSIP: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Neighbours {
@@ -533,6 +534,15 @@ impl Discovery {
                 _ = sleep_until(refresh) => {
                     refresh = next_refresh();
                     self.refresh_contacts(dir).await;
+                    if self.neighbours().connected.is_empty() {
+                        let contacts = self.contacts.lock().await;
+                        let routes = contacts.routes(&self.network, fleets);
+                        let ids: BTreeSet<_> = routes.map(|addr| addr.id).collect();
+                        drop(contacts);
+                        if ids.len() > REMEMBERED_BY_GOSSIP {
+                            sender.join_peers(ids.into_iter().collect()).await?;
+                        }
+                    }
                 }
             }
             let mut own = self

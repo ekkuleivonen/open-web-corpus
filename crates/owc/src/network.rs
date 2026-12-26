@@ -136,6 +136,16 @@ impl Membership {
         self.save(dir)
     }
 
+    pub fn add_contacts(&mut self, dir: &Path, newer: Network) -> Result<(), String> {
+        for contact in newer.bootstrap.into_iter().chain(newer.contacts) {
+            let addr = contact.endpoint_addr();
+            if addr.id != self.peer && !self.network.contacts().any(|known| known == addr) {
+                self.network.contacts.push(contact);
+            }
+        }
+        self.save(dir)
+    }
+
     fn save(&self, dir: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         replace_private(&dir.join(FILE), &bytes).map_err(|e| e.to_string())

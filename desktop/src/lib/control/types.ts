@@ -63,6 +63,7 @@ export type PeerStatus = {
   peerId: string;
   activeCrawls: number;
   boardPeers: number;
+  contacts: number;
   browser: BrowserCheck | null;
   fetchMemory?: FetchMemory | null;
   softwareVersion?: string | null;
@@ -230,7 +231,7 @@ export type Moves = {
   archiveBytes: number;
 };
 export type SetupReview = {
-  action: "create" | "promote" | "network" | "fleet" | "recover";
+  action: "create" | "promote" | "network" | "fleet" | "recover" | "contacts";
   name: string;
   fingerprint: string;
   recommended: Contribution;

@@ -37,6 +37,23 @@ class InvitationContacts(WorldTest):
         self.wait_for_neighbours(newcomer, {ids[steady]}, 90)
         self.wait_for_a_page(newcomer)
 
+    def test_a_newer_invitation_connects_a_peer_that_keeps_everything(self):
+        steady, inviter, newcomer, other = self.world.peers
+        ids, ticket = self.start_network(steady, inviter)
+        self.world.join(other, ticket)
+        self.board([steady, inviter, other])
+        self.stop(steady, inviter)
+        self.world.join(newcomer, ticket)
+        self.world.owc(newcomer, 'crawl', 'http://other.test/landing', '--limit', '1')
+        self.world.owc(newcomer, 'view', 'save', '--description', 'Mine', 'mine', 'SELECT url FROM pages')
+        before = self.status(newcomer)
+        self.assertEqual(before['neighbours'], {})
+        self.world.join(newcomer, self.world.owc(other, 'network', 'invite').strip())
+        after = self.wait_for_neighbours(newcomer, {self.status(other)['peerId']}, 30)
+        for unchanged in ('peerId', 'fleetId', 'networkId'):
+            self.assertEqual(after[unchanged], before[unchanged])
+        self.wait_for_a_page(newcomer, "SELECT count(*) FROM views.mine WHERE url LIKE '%other.test/landing'")
+
     def start_network(self, steady, inviter):
         self.world.start_lookup()
         self.world.test_settings = {'uptime_days': [24] * 30}

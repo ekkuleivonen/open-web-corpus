@@ -590,6 +590,63 @@ impl Start {
         .await
     }
 
+    async fn add_contacts(
+        self,
+        data: &Path,
+        data_flag: Option<&Path>,
+        mut saved: Membership,
+        newer: Network,
+        fingerprint: blake3::Hash,
+        found: &Found,
+    ) -> Result<Option<String>, String> {
+        let fingerprint =
+            blake3::hash(&[fingerprint.as_bytes(), found.key().as_bytes()].concat()).to_string();
+        if self.review {
+            return Ok(Some(
+                json!({
+                    "name": super::reads::network_label(saved.network.name.as_deref()),
+                    "action": "contacts",
+                    "recommended": Limits::recommended(data),
+                    "fingerprint": fingerprint,
+                    "replaces": null,
+                })
+                .to_string(),
+            ));
+        }
+        if self.reviewed.as_ref().is_some_and(|id| *id != fingerprint) {
+            return Err("the setup details changed; review again".into());
+        }
+        let setup_lock = replace::lock_setup(data)?;
+        let lock = replace::stop_and_lock(data, found).await?;
+        saved.add_contacts(&peer_dir(data), newer)?;
+        drop(lock);
+        drop(setup_lock);
+        let quiet = self.quiet || self.reviewed.is_some();
+        let started = if self.no_start {
+            Some(format!(
+                "Start it with `{}`.",
+                start_command_hint(data_flag)
+            ))
+        } else {
+            let peers = if quiet {
+                super::Peers::Unwatched
+            } else {
+                super::Peers::Known
+            };
+            super::run_peer_start(data, peers)
+                .await
+                .map_err(|e| format!("contacts added; start the peer with `owc peer start`: {e}"))?
+        };
+        if quiet {
+            return Ok(Some(saved.peer.to_string()));
+        }
+        Ok(Some(format!(
+            "{} Contacts added. This peer keeps its ID, fleet, pages and saved views.\n{}",
+            Theme::for_stdout().ok("✓"),
+            started.unwrap_or_default()
+        )))
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn finish(
         mut self,
@@ -609,9 +666,21 @@ impl Start {
             .and_then(|found| found.same_network(&network.id()))
             && !self.again
         {
-            return Err(format!(
-                "this computer’s peer is already in {current}; start it with `owc peer start`"
-            ));
+            let (saved, _) = Membership::load(&folder)?;
+            if fleet.is_some_and(|fleet| fleet.key.public() != saved.fleet_id) {
+                return Err(format!(
+                    "this computer’s peer is already in {current} with another fleet"
+                ));
+            }
+            if self.replace || self.limits != Limits::default() {
+                return Err(format!(
+                    "this computer’s peer is already in {current}; a newer invitation only adds contacts to it"
+                ));
+            }
+            let found = existing.as_ref().unwrap();
+            return self
+                .add_contacts(data, data_flag, saved, network, fingerprint, found)
+                .await;
         }
         let moving = !solo
             && !self.replace
