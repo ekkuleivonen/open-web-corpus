@@ -1270,8 +1270,8 @@ async fn an_indexer_with_an_old_board_never_confirms_an_original_it_does_not_kee
         indexer.service.follow(site, displaced.id(), false).await?;
         for peer in peers {
             if peer.id() != indexer.id() && current.contains(&peer.id()) {
-                if !stores.contains_key(&peer.id()) {
-                    stores.insert(peer.id(), peer.attach()?);
+                if let std::collections::btree_map::Entry::Vacant(place) = stores.entry(peer.id()) {
+                    place.insert(peer.attach()?);
                 }
                 peer.service.keep.refresh(change.after.clone());
                 peer.service.follow(site, displaced.id(), false).await?;
