@@ -52,7 +52,7 @@ lint: version-check site-check comment-check
 	cargo clippy --workspace --all-targets -- -D warnings
 
 slow-test: browser
-	OWC_DIRECT_ONLY=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace -- --ignored --nocapture
+	OWC_DIRECT_ONLY=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --workspace --no-fail-fast -- --ignored --nocapture
 
 simulate:
 	cargo build --release -p owc-ranking
