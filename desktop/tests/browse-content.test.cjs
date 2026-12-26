@@ -337,6 +337,7 @@ test("each layout rule applies only where the page's own markup is clear", () =>
   for (const plain of [
     beside('<div><img alt="Logo" width="40" height="40"></div>'),
     beside('<div><img alt=""></div>'),
+    beside("<div><img></div>"),
     beside(`<div><img alt="Map"><p>${"A long story. ".repeat(20)}</p></div>`),
     beside('<nav><img alt="Acme"></nav>'),
     beside('<div><img alt="Dune"></div>', "<h1>Dune</h1>"),
@@ -355,6 +356,35 @@ test("each layout rule applies only where the page's own markup is clear", () =>
   assert.equal(railroad.querySelectorAll("[data-owc-ground]").length, 1);
   assert.deepEqual([...railroad.querySelector("path").attributes].map(({ name, value }) => [name, value]), [["d", "M0 0h9"], ["fill", "none"], ["stroke", "currentColor"]]);
 
+  const specs = `<ul id="specs">${"<li>Released in 2023</li>".repeat(9)}</ul>`;
+  const below = (gap) => `<section><div><h1>Phone</h1>${gap}</div><div id="body"><div id="photo"><img alt="Phone"></div>${specs}</div></section>`;
+  assert.deepEqual(marked(below("<p>Share</p>"), "side"), ["photo", "specs"]);
+  assert.deepEqual(marked(below(`<p>${"An introduction. ".repeat(20)}</p>`), "side"), []);
+
+  const named = (title, heading) => marked(`<title>${title}</title><h2 id="film">${heading}</h2><h2 id="cast">Cast</h2>`, "title");
+  assert.deepEqual(named("The Third Man (1949) — Films", "The Third Man <i>(1949)</i>"), ["film"]);
+  assert.deepEqual(named("Films", "The Third Man"), []);
+  assert.deepEqual(marked("<title>Cast</title><h1>Film</h1><h2>Cast</h2>", "title"), []);
+
+  const story = (n, media = `<img alt="" width="600" height="400"><img alt="" width="300" height="200">`) =>
+    `<div id="s${n}"><div>${media}</div><div><h3><a href="/${n}">Story ${n}</a></h3><p>What happened.</p></div></div><hr>`;
+  assert.deepEqual(marked([1, 2, 3].map((n) => story(n)).join(""), "teaser"), ["s1", "s2", "s3"]);
+  assert.equal(read([1, 2, 3].map((n) => story(n)).join("")).querySelectorAll("[data-owc-repeat]").length, 3);
+  assert.deepEqual(marked([1, 2].map((n) => story(n)).join(""), "teaser"), []);
+  const forecast = ["Sat", "Sun", "Mon"].map((day) => `<div><b>${day}</b><img alt="light rain" width="90" height="90"><i>Temperature 7° and rain</i></div>`).join("");
+  assert.deepEqual(marked([1, 2, 3].map((n) => story(n, `<div id="f${n}">${forecast}</div>`)).join(""), "teaser"), []);
+  assert.deepEqual(marked(story(1, `<div id="days">${forecast}</div>`), "row"), ["days"]);
+  assert.deepEqual(marked(`<div><div><b>One</b><i>a</i></div><div><i>b</i><b>Two</b></div><div><b>Three</b><i>c</i></div></div>`, "row"), []);
+
+  const tile = (items) => `<li><a href="/">Computers<ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul></a></li>`;
+  const short = ["Laptops", "Tablets", "Parts"];
+  assert.deepEqual(marked(`<ul id="grid">${tile(short).repeat(3)}</ul><ul id="rest">${tile(short)}</ul>`, "tiles"), ["grid", "rest"]);
+  assert.deepEqual(marked(`<ul>${tile(short).repeat(2)}</ul><ul>${tile([...short, "A long point about computers"]).repeat(3)}</ul>`, "tiles"), []);
+
+  const table = (rows) => `<table>${"<tr><td>1</td><td>2</td></tr>".repeat(rows)}</table>`;
+  assert.deepEqual(marked(`<div id="joined">${table(5)}<div><div>${table(5)}</div></div></div>`, "joined"), ["joined"]);
+  assert.deepEqual(marked(`<div>${table(5)}${table(6)}</div><div>${table(5)}<div>Away ${table(5)}</div></div><div>${table(5)}<p>x</p>${table(5)}</div>`, "joined"), []);
+
   const direction = (html) => readPage(html, "https://acme.example/", window).dir;
   assert.equal(direction('<html lang="he"><body><p>שלום לכולם</p><p>OK</p></body></html>'), "rtl");
   assert.equal(direction("<p>The Hebrew word שלום means peace</p>"), "");
@@ -366,6 +396,7 @@ test("each layout rule applies only where the page's own markup is clear", () =>
   for (const plain of [
     list([book("Dune"), book("Emma")]),
     list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img alt="">'))),
+    list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img width="48" height="48">'))),
     list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img alt="Avatar" width="32" height="32">'))),
     list([book("Dune"), book("Emma"), book("Ulysses"), book("Notes") + "word ".repeat(100)]),
     `<nav>${list([book("Dune"), book("Emma"), book("Ulysses")])}</nav>`,

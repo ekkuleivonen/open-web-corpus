@@ -53,6 +53,7 @@ const BUTTON_WORDS: Record<string, string> = { submit: "Submit", reset: "Reset",
 const ELEMENT_NODE = 1;
 const TEXT_NODE = 3;
 const SHOW_TEXT = 4;
+const FOLLOWING = 4;
 const FARTHEST_TITLE_PIXELS = 700;
 const SPACER_PIXELS = 2;
 const LARGEST_IMAGE_PIXELS = 480;
@@ -67,7 +68,7 @@ const CHROME = "nav, header, footer, aside, [role=navigation]";
 const INLINE = "a, button, span, label, time, b, strong, i, em, small";
 const LONG_LIST = 60;
 const MOST_CRUMBS = 9;
-const SMALLEST_PICTURE_PIXELS = 72;
+const SMALLEST_PICTURE_PIXELS = 64;
 const FARTHEST_ABOVE_TITLE = 6;
 const MOST_WORDS_BY_PICTURE = 120;
 const SHORTEST_DETAIL = 3;
@@ -84,6 +85,18 @@ const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Sc
 const DIRECTION_SAMPLE = 20_000;
 const SVG = "http://www.w3.org/2000/svg";
 const SVG_STYLES = /(?:^|;)\s*(fill|stroke|stroke-width|stroke-dasharray|stroke-linejoin|text-anchor)\s*:\s*([\w\s#.,()%-]+?)\s*(?=;|$)/gi;
+const LEVELS_AROUND_TITLE = 3;
+const FEWEST_DETAILS = 40;
+const MOST_WORDS_TO_PICTURE = 120;
+const FEWEST_TEASERS = 3;
+const MOST_TEASER_PARTS = 4;
+const LONGEST_TEASER = 500;
+const LONGEST_TEASER_CAPTION = 60;
+const LONGEST_CELL = 40;
+const FEWEST_TILES = 3;
+const LONGEST_TILE = 160;
+const SHORT_ITEM = 20;
+const FEWEST_JOINED_ROWS = 4;
 const PAINTS = ["fill", "stroke", "stop-color"];
 const KEPT_PAINT = /^(?:none|transparent|inherit|url\(#[^)]*\))$/i;
 
@@ -263,7 +276,8 @@ function partWords(root: Element) {
     if (before?.nodeType !== ELEMENT_NODE || !(before as Element).matches(INLINE) || !/[\p{L}\p{N}.!?)]$/u.test(before.textContent ?? "") || element.closest("pre")) continue;
     if (!/^[\p{L}\p{N}(]/u.test(element.textContent ?? "")) continue;
     const phrases = /\p{Ll}$/u.test(words(before)) && /^\p{Lu}/u.test(words(element)) && `${words(before)}${words(element)}`.includes(" ");
-    if (element.localName !== "span" || phrases || (before as Element).matches("a, button")) element.setAttribute("data-owc-gap", "");
+    const counted = /\p{L}{3}$/u.test(words(before)) && /^\d/.test(words(element));
+    if (element.localName !== "span" || phrases || counted || (before as Element).matches("a, button")) element.setAttribute("data-owc-gap", "");
   }
 }
 
@@ -281,9 +295,14 @@ function pictures(element: Element): Element[] {
   const images = element.matches("img") ? [element] : [...element.querySelectorAll("img")];
   return images.filter((image) => {
     const [width, height] = [pixels(image, "width"), pixels(image, "height")];
-    if (!width && !height && !image.getAttribute("alt")?.trim()) return false;
+    if (!width && !height && image.hasAttribute("alt") && !image.getAttribute("alt")!.trim()) return false;
     return Math.min(width ?? Infinity, height ?? Infinity) >= SMALLEST_PICTURE_PIXELS;
   });
+}
+
+function describesPicture(element: Element): boolean {
+  const picture = mainPicture(element);
+  return Boolean(picture && (picture.getAttribute("alt")?.trim() || pixels(picture, "width") || pixels(picture, "height")));
 }
 
 function mainPicture(element: Element): Element | undefined {
@@ -292,28 +311,130 @@ function mainPicture(element: Element): Element | undefined {
   return width && height && width / height > WIDEST_MAIN_PICTURE ? undefined : first;
 }
 
+function holdsOnlyPicture(element: Element | null | undefined): element is Element {
+  return Boolean(
+    element?.matches("div, figure, section, picture, img, a, span") &&
+      !element.querySelector("h1, h2, h3, p, table, nav") &&
+      words(element).length <= MOST_WORDS_BY_PICTURE &&
+      mainPicture(element),
+  );
+}
+
+function pair(picture: Element, details: Element) {
+  const first = picture.nextElementSibling === details ? picture : details;
+  picture.parentElement!.setAttribute("data-owc-pair", "");
+  first.setAttribute("data-owc-side", "start");
+  (first === picture ? details : picture).setAttribute("data-owc-side", "end");
+  mainPicture(picture)!.setAttribute("data-owc-main", "");
+}
+
+function markTitle(root: Element, name: string) {
+  const shown = (heading: Element) => words(heading) !== "" && !heading.closest(HIDDEN);
+  if ([...root.querySelectorAll("h1")].some(shown)) return;
+  const plain = (text: string) => text.replace(/\s+/g, "").toLowerCase();
+  const named = [...root.querySelectorAll("h2")].filter(
+    (heading) => shown(heading) && !heading.closest(CHROME) && plain(name).startsWith(plain(words(heading))),
+  );
+  if (named.length === 1) named[0].setAttribute("data-owc-title", "");
+}
+
 function pairPictureWithTitle(root: Element) {
-  const title = [...root.querySelectorAll("h1")].find((heading) => words(heading) && !heading.closest(HIDDEN));
+  const title = [...root.querySelectorAll("h1, [data-owc-title]")].find((heading) => words(heading) && !heading.closest(HIDDEN));
   if (!title || (title.closest("header") && !title.closest("main, article"))) return;
   let side = title.parentElement;
   for (let level = 0; side && side !== root && side.parentElement && level < FARTHEST_ABOVE_TITLE; level += 1) {
     const details = side;
     const beside = [details.previousElementSibling, details.nextElementSibling].find(
-      (other) =>
-        other?.matches("div, figure, section, picture, img") &&
-        !other.querySelector("h1, h2, h3, p, table, nav") &&
-        words(other).length <= MOST_WORDS_BY_PICTURE &&
-        mainPicture(other) !== undefined,
+      (other) => holdsOnlyPicture(other) && describesPicture(other),
     );
     if (beside && words(details).length > words(title).length + SHORTEST_DETAIL) {
-      const first = beside === details.previousElementSibling ? beside : details;
-      details.parentElement!.setAttribute("data-owc-pair", "");
-      first.setAttribute("data-owc-side", "start");
-      (first === beside ? details : beside).setAttribute("data-owc-side", "end");
-      mainPicture(beside)!.setAttribute("data-owc-main", "");
+      pair(beside, details);
       return;
     }
     side = details.parentElement;
+  }
+  let around = title.parentElement;
+  for (let level = 0; around && around !== root && level < LEVELS_AROUND_TITLE; level += 1, around = around.parentElement) {
+    for (const picture of around.querySelectorAll("div, figure")) {
+      const details = picture.nextElementSibling;
+      if (!(title.compareDocumentPosition(picture) & FOLLOWING) || !holdsOnlyPicture(picture) || !describesPicture(picture)) continue;
+      const between = root.ownerDocument.createRange();
+      between.setStartAfter(title);
+      between.setEndBefore(picture);
+      if (between.toString().replace(/\s+/g, " ").length > MOST_WORDS_TO_PICTURE) return;
+      if (!details || words(details).length < FEWEST_DETAILS || details.querySelector("h1, h2, h3, article")) return;
+      pair(picture, details);
+      return;
+    }
+  }
+}
+
+function layOutTeasers(root: Element) {
+  const teasers: [Element, Element][] = [];
+  for (const holder of root.querySelectorAll("div, article, li, section, a")) {
+    const parts = [...holder.children];
+    if (parts.length < 2 || parts.length > MOST_TEASER_PARTS || !holder.querySelector("img")) continue;
+    if (holder.closest(`${CHROME}, table, [data-owc-cards], [data-owc-pair]`) || words(holder).length > LONGEST_TEASER) continue;
+    const picture = parts.find((part) => holdsOnlyPicture(part) && words(part).length <= LONGEST_TEASER_CAPTION);
+    if (!picture || holder.querySelectorAll("h2, h3, h4").length !== 1) continue;
+    if (parts.some((part) => part !== picture && (part.matches("h2, h3, h4") || part.querySelector("h2, h3, h4")))) teasers.push([holder, picture]);
+  }
+  if (teasers.length < FEWEST_TEASERS) return;
+  for (const [holder, picture] of teasers) {
+    holder.setAttribute("data-owc-teaser", "");
+    picture.setAttribute("data-owc-side", "start");
+    mainPicture(picture)!.setAttribute("data-owc-main", "");
+  }
+}
+
+function hideRepeatedPictures(root: Element) {
+  for (const holder of root.querySelectorAll("figure, a, [data-owc-side], [data-owc-cards] > *")) {
+    const main = holder.querySelector("img[data-owc-main]");
+    if (!main) continue;
+    const alt = main.getAttribute("alt")?.trim() ?? "";
+    for (const image of holder.querySelectorAll("img:not([data-owc-main])")) {
+      const same = image.getAttribute("alt")?.trim() ?? "";
+      if ((same === "" || same === alt) && pictures(image).length > 0) image.setAttribute("data-owc-repeat", "");
+    }
+  }
+}
+
+function rowCells(root: Element) {
+  const shape = (cell: Element) => [...cell.children].map(({ localName }) => localName).join();
+  for (const group of root.querySelectorAll("div, ul")) {
+    const cells = [...group.children];
+    if (cells.length < 3 || cells[0].children.length < 2 || group.closest("pre, table, [data-owc-cards]")) continue;
+    if (words(group).length > LONGEST_ROW || group.querySelector("h1, h2, h3, h4, p, button, input")) continue;
+    if (cells.every((cell) => cell.localName === cells[0].localName && shape(cell) === shape(cells[0]) && words(cell).length <= LONGEST_CELL)) {
+      group.setAttribute("data-owc-row", "cells");
+    }
+  }
+}
+
+function layOutTiles(root: Element) {
+  for (const list of root.querySelectorAll("ul")) {
+    const tiles = [...list.children];
+    if (tiles.length < FEWEST_TILES && !list.previousElementSibling?.matches("[data-owc-tiles]")) continue;
+    if (list.closest(CHROME) || list.closest("[data-owc-tiles]")) continue;
+    const inner = tiles.map((tile) => tile.querySelector("ul"));
+    const short = (sub: Element | null) =>
+      sub !== null && !sub.querySelector("ul") && sub.children.length > 1 && [...sub.children].every((item) => words(item).length <= SHORT_ITEM);
+    if (inner.filter(short).length * 4 < tiles.length * 3 || tiles.some((tile) => words(tile).length > LONGEST_TILE)) continue;
+    list.setAttribute("data-owc-tiles", "");
+    for (const sub of inner) sub?.setAttribute("data-owc-row", "");
+  }
+}
+
+function joinTables(root: Element) {
+  for (const table of root.querySelectorAll("table")) {
+    let left: Element = table;
+    while (left.parentElement && left.parentElement !== root && !left.nextElementSibling && !left.previousElementSibling) left = left.parentElement;
+    const right = left.nextElementSibling;
+    const other = right?.matches("table") ? right : right?.querySelector("table");
+    if (!right || !other || left.parentElement!.children.length !== 2 || right.querySelectorAll("table").length > 1) continue;
+    const rows = (table as HTMLTableElement).rows.length;
+    if (rows < FEWEST_JOINED_ROWS || rows !== (other as HTMLTableElement).rows.length || words(right) !== words(other)) continue;
+    left.parentElement!.setAttribute("data-owc-joined", "");
   }
 }
 
@@ -414,7 +535,7 @@ function holdsWords(template: HTMLTemplateElement): boolean {
 }
 
 export function openingPlace(root: Element): Element | null {
-  const title = [...root.querySelectorAll("h1")].find(
+  const title = [...root.querySelectorAll("h1, [data-owc-title]")].find(
     (heading) => words(heading) && !heading.closest(HIDDEN) && (!heading.closest("header") || heading.closest("main, article, [role=main]")),
   );
   const main = root.querySelector("main, [role=main]");
@@ -437,10 +558,12 @@ export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window 
   const purify = createDOMPurify(targetWindow as unknown as WindowLike);
   const styled = new Set<Node>();
   let embedded = 0;
+  let name = "";
   purify.addHook("uponSanitizeElement", (node, { tagName }) => {
     if (node.nodeType !== ELEMENT_NODE) return;
     const element = node as Element;
     keepSvgStyle(element);
+    if (tagName === "title" && element.namespaceURI !== SVG) name ||= words(element);
     if (HIDING_STYLE.test(element.getAttribute("style") ?? "")) styled.add(element);
     if (tagName === "template" && element.hasAttribute("shadowrootmode") && holdsWords(element as HTMLTemplateElement)) embedded += 1;
   });
@@ -462,9 +585,15 @@ export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window 
   repaintIcons(body);
   rowControls(body);
   rowLinkLists(body);
+  rowCells(body);
+  layOutTiles(body);
+  joinTables(body);
   markCrumbs(body);
+  markTitle(body, name);
   pairPictureWithTitle(body);
   layOutCards(body);
+  layOutTeasers(body);
+  hideRepeatedPictures(body);
   drawStars(body);
   gatherMenus(body);
   markToldPictures(body);
