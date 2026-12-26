@@ -252,13 +252,13 @@ impl Change {
         assert!(!self.nodes[n].peer.service.admits(bytes));
     }
 
-    fn limit(&self, n: usize) -> Result<()> {
+    fn limit(&self, n: usize, room: u64) -> Result<()> {
         let peer = &self.nodes[n].peer;
         Limits {
-            disk_bytes: Some(peer.service.used() + 1),
+            disk_bytes: Some(peer.service.used() + room),
             ..Default::default()
         }
-        .save(peer.dir.path())?;
+        .replace(peer.dir.path())?;
         Ok(())
     }
 
@@ -270,7 +270,7 @@ impl Change {
         self.build(8..9, &others);
         until(|| self.held(3, &self.sites) == 1 && self.held(8, &others) == others.len()).await?;
         new.peer.service.measure_index().await?;
-        self.limit(8)?;
+        self.limit(8, 1)?;
         let capture = prepare_capture(&old.store, &format!("https://{site}/9"), 9);
         old.store.with_store(|s| {
             s.select_storage(site, true)?;
@@ -504,7 +504,7 @@ async fn a_full_peer_drops_one_spare_segment_first_and_warns_after_a_restart() -
     let file = full.peer.dir.path().join("displaced.json");
     let _ = std::fs::remove_file(&file);
     std::fs::create_dir(&file)?;
-    change.limit(3)?;
+    change.limit(3, 1)?;
     change.refuse(3, 2);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(
@@ -570,6 +570,27 @@ async fn waiting_never_replaces_a_confirmation_when_nothing_was_split() -> Resul
     assert_eq!(change.chunks(8, &one[0]), 1);
     assert_eq!(change.held(3, one), 1);
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_tables_count_as_moving_until_every_chunk_they_had_is_confirmed() -> Result<()> {
+    let change = Change::prepare().await?;
+    change.apply().await?;
+    let site = &change.sites[0];
+    change.miss_a_chunk(site).await?;
+    let service = &change.nodes[3].peer.service;
+    service.measure_index().await?;
+    change.limit(3, 1)?;
+    until(|| {
+        change.refuse(3, 1 << 50);
+        change.held(3, &change.sites) == 0
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(change.chunks(8, site), 1);
+    assert_eq!(change.listed(3), [(site.clone(), None)]);
+    change.limit(8, 1 << 30)?;
+    until(|| !service.has_displaced()).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
