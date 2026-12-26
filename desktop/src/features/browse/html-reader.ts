@@ -46,6 +46,8 @@ const FORBID_ATTR = [
 const INERT = "form, button, input, select, optgroup, option, textarea, img";
 const INERT_NAMESPACE = "urn:owc:inert";
 export const STAND_IN = "owc-stand-in";
+export const HIDDEN = "[data-owc-hidden]";
+const HIDING_STYLE = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)/i;
 
 const BUTTON_WORDS: Record<string, string> = { submit: "Submit", reset: "Reset", button: "", image: "Submit" };
 const ELEMENT_NODE = 1;
@@ -251,7 +253,7 @@ function pictures(element: Element): Element[] {
 }
 
 function pairPictureWithTitle(root: Element) {
-  const title = [...root.querySelectorAll("h1")].find((heading) => words(heading) && !heading.closest("[hidden]"));
+  const title = [...root.querySelectorAll("h1")].find((heading) => words(heading) && !heading.closest(HIDDEN));
   if (!title || (title.closest("header") && !title.closest("main, article"))) return;
   let side = title.parentElement;
   for (let level = 0; side && side !== root && side.parentElement && level < FARTHEST_ABOVE_TITLE; level += 1) {
@@ -339,9 +341,40 @@ function markToldPictures(root: Element) {
   }
 }
 
+function hideMarked(root: Element, styled: ReadonlySet<Node>): number {
+  for (const element of root.querySelectorAll("*")) {
+    const ways = [
+      element.hasAttribute("hidden") && "hidden",
+      element.matches("dialog:not([open])") && "dialog",
+      styled.has(element) && "style",
+    ].filter(Boolean);
+    if (ways.length === 0) continue;
+    element.setAttribute("data-owc-hidden", ways.join(" "));
+    element.removeAttribute("hidden");
+    if (ways.includes("dialog")) element.setAttribute("open", "");
+  }
+  return [...root.querySelectorAll(HIDDEN)].filter((element) => words(element) && !element.parentElement!.closest(HIDDEN)).length;
+}
+
+export function asWritten(copy: Element) {
+  for (const added of copy.querySelectorAll(STAND_IN)) added.remove();
+  for (const element of [copy, ...copy.querySelectorAll("*")]) {
+    const ways = element.getAttribute("data-owc-hidden") ?? "";
+    if (ways.includes("hidden")) element.setAttribute("hidden", "");
+    if (ways.includes("dialog")) element.removeAttribute("open");
+    for (const name of element.getAttributeNames()) if (name.startsWith("data-owc-")) element.removeAttribute(name);
+  }
+}
+
+function holdsWords(template: HTMLTemplateElement): boolean {
+  const copy = template.content.cloneNode(true) as DocumentFragment;
+  for (const code of copy.querySelectorAll("script, style")) code.remove();
+  return words(copy) !== "";
+}
+
 export function openingPlace(root: Element): Element | null {
   const title = [...root.querySelectorAll("h1")].find(
-    (heading) => words(heading) && !heading.closest("[hidden]") && (!heading.closest("header") || heading.closest("main, article, [role=main]")),
+    (heading) => words(heading) && !heading.closest(HIDDEN) && (!heading.closest("header") || heading.closest("main, article, [role=main]")),
   );
   const main = root.querySelector("main, [role=main]");
   if (!title || !main || !main.contains(title)) return title ?? main;
@@ -351,10 +384,19 @@ export function openingPlace(root: Element): Element | null {
   return top(title) - top(place) > FARTHEST_TITLE_PIXELS ? title : place;
 }
 
-export type ReadPage = { nodes: ChildNode[]; lang: string; dir: string };
+export type ReadPage = { nodes: ChildNode[]; lang: string; dir: string; hidden: number; embedded: number };
 
 export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window = window): ReadPage {
-  const page = createDOMPurify(targetWindow as unknown as WindowLike).sanitize(rawHtml, {
+  const purify = createDOMPurify(targetWindow as unknown as WindowLike);
+  const styled = new Set<Node>();
+  let embedded = 0;
+  purify.addHook("uponSanitizeElement", (node, { tagName }) => {
+    if (node.nodeType !== ELEMENT_NODE) return;
+    const element = node as Element;
+    if (HIDING_STYLE.test(element.getAttribute("style") ?? "")) styled.add(element);
+    if (tagName === "template" && element.hasAttribute("shadowrootmode") && holdsWords(element as HTMLTemplateElement)) embedded += 1;
+  });
+  const page = purify.sanitize(rawHtml, {
     USE_PROFILES: { html: true, svg: true },
     CUSTOM_ELEMENT_HANDLING: { tagNameCheck: (name: string) => name.includes("-") && !name.startsWith("owc-") },
     FORBID_TAGS,
@@ -365,8 +407,9 @@ export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window 
     RETURN_DOM: true,
   }) as HTMLElement | null;
   const body = page?.querySelector("body");
-  if (!page || !body) return { nodes: [], lang: "", dir: "" };
+  if (!page || !body) return { nodes: [], lang: "", dir: "", hidden: 0, embedded };
 
+  const hidden = hideMarked(body, styled);
   rewriteLinks(body, baseUrl);
   repaintIcons(body);
   rowControls(body);
@@ -385,5 +428,5 @@ export function readPage(rawHtml: string, baseUrl: string, targetWindow: Window 
     if (inert.localName === "button") nameButton(inert);
     if (["input", "select", "textarea"].includes(inert.localName)) fillField(inert);
   }
-  return { nodes: [...body.childNodes], lang: page.lang || body.lang, dir: page.dir || body.dir };
+  return { nodes: [...body.childNodes], lang: page.lang || body.lang, dir: page.dir || body.dir, hidden, embedded };
 }

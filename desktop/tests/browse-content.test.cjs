@@ -372,6 +372,46 @@ test("each layout rule applies only where the page's own markup is clear", () =>
   window.close();
 });
 
+test("text the page hides stays hidden until asked for, and embedded text is only counted", async (t) => {
+  const sqlMod = loader({})("@/features/browse/sql");
+  const hit = {
+    url: "https://acme.example/", site: "acme.example", title: "Acme", format: "html",
+    observedAt: "2026-12-20T10:00:00Z", captures: 1, snippet: null,
+  };
+  const html = `<h1>Acme</h1><p hidden>Cookies accepted <i style="display: none">twice</i></p>
+    <div style="color: red; Display:NONE">Old price</div><p style="--display: none; visibility: visible">Shown</p>
+    <dialog>Sign in</dialog><dialog open>Open</dialog><div hidden></div>
+    <x-card><template shadowrootmode="open"><style>p { color: red }</style><x-in><template shadowrootmode="open">Inner</template></x-in></template></x-card>
+    <x-card><template shadowrootmode="open"><style>p { color: red }</style></template></x-card><template>Unused</template>`;
+  const ui = await mountPageView(t, {
+    hit,
+    sqlHandler: async (sql) => {
+      if (sql === sqlMod.timelineSql(hit.site, hit.url, 0)) return { rows: [makeCaptureRow({ previousHash: null })], coverage: null, indexingUncertain: false };
+      if (sql === sqlMod.documentContentSql(hit.site, "cap-1")) return { rows: [[html, null]], coverage: null, indexingUncertain: false };
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+  });
+  const reader = document.querySelector(".owc-reader");
+  const ways = () => [...reader.querySelectorAll("[data-owc-hidden]")].map((element) => element.dataset.owcHidden);
+  assert.match(ui.text(), /The page marks 3 pieces of text as hidden\./);
+  assert.match(ui.text(), /1 component with more text can only be read in Rows\./);
+  assert.doesNotMatch(reader.textContent, /Inner|Unused/);
+  assert.deepEqual(ways(), ["hidden", "style", "style", "dialog", "hidden"]);
+  assert.equal(reader.hasAttribute("data-owc-revealed"), false);
+
+  const { readHighlight } = loader({ "./html-reader": loader({})("@/features/browse/html-reader") })("@/features/browse/selection");
+  const highlighted = () => {
+    document.getSelection().selectAllChildren(reader);
+    return readHighlight(document.body, document.getSelection()).selections[0].selectedText;
+  };
+  assert.equal(highlighted(), "Acme Shown Open");
+  await ui.click("Show");
+  assert.equal(reader.hasAttribute("data-owc-revealed"), true);
+  assert.equal(highlighted(), "Acme Cookies accepted twice Old price Shown Sign in Open");
+  await ui.click("Hide");
+  assert.equal(highlighted(), "Acme Shown Open");
+});
+
 test("the reader shows the whole page with nothing that can run, send or load", () => {
   const { readPage } = loader({})("@/features/browse/html-reader");
   const { window } = new JSDOM("");

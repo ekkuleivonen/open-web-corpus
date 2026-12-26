@@ -41,6 +41,13 @@ test("the excerpt reaches past the highlight to its neighbours, as the page wrot
   const excerptOfPage = whole("#a");
   for (const part of ["<main>", '<p id="a">One</p>', '<img alt="Cover">', "</main>"]) assert.ok(excerptOfPage.includes(part), part);
   assert.doesNotMatch(excerptOfPage, /owc-/);
+
+  const hiding = reader(t, "<main></main>");
+  const written = '<p id="b">Two</p><p hidden="">Three</p><dialog>Four</dialog><dialog open="">Five</dialog>';
+  hiding.root.querySelector("main").append(
+    ...modules["./html-reader"].readPage(written, "https://x.example/", hiding.root.ownerDocument.defaultView).nodes,
+  );
+  assert.equal(hiding("#b"), `<main>${written}</main>`);
 });
 
 test("the excerpt always holds the highlight, whatever surrounds it", (t) => {

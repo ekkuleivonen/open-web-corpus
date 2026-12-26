@@ -32,8 +32,15 @@
         animation: none;
     }
 
-    :where([hidden], svg title, svg desc) {
+    &:not([data-owc-revealed]) [data-owc-hidden],
+    svg title,
+    svg desc {
         display: none !important;
+    }
+
+    &[data-owc-revealed] [data-owc-hidden] {
+        outline: 1px dashed color-mix(in srgb, var(--info-foreground) 55%, transparent);
+        outline-offset: -1px;
     }
 
     dialog {

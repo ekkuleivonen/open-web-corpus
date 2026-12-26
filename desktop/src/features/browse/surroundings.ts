@@ -2,7 +2,7 @@ import type { SimilarCapture } from "@/features/agent/bridge";
 import type { SelectionsPage } from "@/features/agent/state";
 import { type Scope, control } from "@/lib/control";
 import { quote } from "@/lib/sql";
-import { STAND_IN } from "./html-reader";
+import { asWritten } from "./html-reader";
 
 const MAX_EXCERPT_BYTES = 5_000;
 const BEFORE_WORDS = 500;
@@ -11,10 +11,7 @@ const SIMILAR_PAGES = 5;
 
 function original(element: Element): string {
   const copy = element.cloneNode(true) as Element;
-  for (const added of copy.querySelectorAll(STAND_IN)) added.remove();
-  for (const node of [copy, ...copy.querySelectorAll("*")]) {
-    for (const name of node.getAttributeNames()) if (name.startsWith("data-owc-")) node.removeAttribute(name);
-  }
+  asWritten(copy);
   return copy.outerHTML.replace(/<\/(?:img|input)>/g, "").replace(/\s+/g, " ");
 }
 

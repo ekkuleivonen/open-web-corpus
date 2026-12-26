@@ -1,5 +1,5 @@
 import type { SelectedElement, Selection } from "@/features/agent/bridge";
-import { STAND_IN } from "./html-reader";
+import { HIDDEN, STAND_IN } from "./html-reader";
 
 const MAX_SELECTIONS = 101;
 const MAX_TEXT_LENGTH = 5000;
@@ -69,6 +69,7 @@ function selectedText(range: Range, node: Text): string {
 function isShown(node: Text): boolean {
   const parent = node.parentElement;
   if (!parent || parent.closest("[hidden], dialog:not([open]), datalist")) return false;
+  if (parent.closest(HIDDEN) && !parent.closest("[data-owc-revealed]")) return false;
   if (typeof parent.checkVisibility === "function" && !parent.checkVisibility()) return false;
   for (let fold: HTMLDetailsElement | null | undefined = parent.closest("details"); fold; fold = fold.parentElement?.closest("details")) {
     const summary = fold.querySelector(":scope > summary");
