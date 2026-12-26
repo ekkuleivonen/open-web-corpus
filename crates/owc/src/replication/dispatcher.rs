@@ -36,6 +36,22 @@ const LOAN_MEMORY: u32 = u32::MAX - 1;
 const LOAN_REFUSED: u32 = u32::MAX;
 const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
+const SHORTEST_SAVE_WAIT: Duration = Duration::from_millis(50);
+const LONGEST_SAVE_WAIT: Duration = Duration::from_secs(10);
+
+fn wait_after_saving(took: Duration) -> Duration {
+    took.saturating_mul(10)
+        .clamp(SHORTEST_SAVE_WAIT, LONGEST_SAVE_WAIT)
+}
+
+#[test]
+fn slower_saves_wait_longer_but_never_more_than_ten_seconds() {
+    let waits = [1, 5, 30, 300, 1_000, 60_000].map(|took| {
+        let wait = wait_after_saving(Duration::from_millis(took));
+        wait.as_millis()
+    });
+    assert_eq!(waits, [50, 50, 300, 3_000, 10_000, 10_000]);
+}
 
 fn waiting_for_fetcher(count: usize, short: usize, available: u64) -> Waiting {
     if count > 0 && short == count {
@@ -737,7 +753,7 @@ impl Replication {
         let mut pending = FuturesUnordered::new();
         let mut dirty = false;
         let mut full = false;
-        let mut flush = Instant::now() + Duration::from_millis(50);
+        let mut flush = Instant::now() + SHORTEST_SAVE_WAIT;
         'collecting: loop {
             changes.borrow_and_update();
             while !lending.stopped() && links.is_empty() && pending.len() < parallel {
@@ -761,6 +777,7 @@ impl Replication {
                     || (dirty && pending.is_empty() && !links.is_empty()))
             {
                 let save = dirty || done;
+                let started = Instant::now();
                 let checkpoint = |dispatch: &mut DispatchState| -> Result<()> {
                     let c = &mut dispatch.checkpoint;
                     c.count(&registration.tally);
@@ -835,7 +852,7 @@ impl Replication {
                     dirty = false;
                     break;
                 }
-                flush = Instant::now() + Duration::from_millis(50);
+                flush = Instant::now() + wait_after_saving(started.elapsed());
             }
             if done {
                 break;
