@@ -923,3 +923,37 @@ async fn a_damaged_list_of_views_recovers_from_the_fleet_without_deleting_its_vi
     assert_eq!(fs::read(kept)?, bytes);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_move_takes_only_files_of_its_own_fleet_and_reads_none_when_nobody_waits() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Move, Reply};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let mine = Peer::new(&net, &lookup).await;
+    let stranger = Peer::new(&net, &lookup).await;
+    let (store, theirs) = (mine.attach()?, stranger.attach()?);
+    for (site, own) in [
+        ("a.test", [true, false]),
+        ("b.test", [false, true]),
+        ("c.test", [true, true]),
+    ] {
+        let pages = [0, 1].map(|n| {
+            let author = if own[n] { &store } else { &theirs };
+            super::delivery::prepare_capture(author, &format!("https://{site}/{n}"), n as i64)
+        });
+        store.with_store(|s| s.archive_group(&pages))?;
+        store.with_store(|s| s.seal_site(site))?;
+        assert_eq!(store.with_store(|s| s.sealed_files(site))?.len(), 1);
+    }
+    let mut leaving = mine.service.leave(mine.id()).await.unwrap();
+    mine.service.post_for_test();
+    let lost = leaving.request_on(Move, std::future::ready(())).await;
+    assert!(matches!(lost, Reply::Failed(_)));
+    assert!(mine.service.own_files.lock().unwrap().is_empty());
+    let Reply::Details(details) = leaving.request(Move).await else {
+        panic!()
+    };
+    let handover = details.handover.unwrap();
+    assert_eq!(handover.without_copy_sites, ["a.test", "b.test"]);
+    Ok(())
+}

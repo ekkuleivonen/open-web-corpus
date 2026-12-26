@@ -36,6 +36,8 @@ pub struct Add {
         help = "Which network to keep when both computers share one with others"
     )]
     keep: Option<Keep>,
+    #[arg(long, help = "Move the computer even if pages would be lost")]
+    discard: bool,
     #[arg(long, hide = true, conflicts_with = "reviewed")]
     review: bool,
     #[arg(long, hide = true)]
@@ -242,7 +244,7 @@ impl Add {
         )
         .await?;
         let invitation = std::str::from_utf8(&invitation).map_err(|_| remote::INVALID)?;
-        Start::quiet(Limits::default())
+        Start::quiet(Limits::default(), self.discard)
             .join_with(data, None, invitation.trim(), None, replace::found(data)?)
             .await?;
         Ok(peer_id)
@@ -265,6 +267,7 @@ impl Add {
             computer: check.computer,
             peer_id: check.peer.take().map(|peer| peer.peer_id),
             again,
+            discard: self.discard,
         };
         if !request.computer.installed {
             self.step("installing");
@@ -281,7 +284,7 @@ impl Add {
             .await?
             .ok_or(remote::LOST)?;
         if let Some(name) = name {
-            Start::quiet(Limits::default())
+            Start::quiet(Limits::default(), false)
                 .create(data, None, Some(name), false)
                 .await?;
         }
@@ -317,6 +320,8 @@ pub struct Remove {
     discard: bool,
     #[arg(long, hide = true)]
     steps: bool,
+    #[arg(skip)]
+    moving: bool,
 }
 
 pub(super) struct HandedOver {
@@ -391,12 +396,14 @@ impl Remove {
         files: &Path,
         steps: bool,
         discard: bool,
+        moving: bool,
     ) -> Result<HandedOver, String> {
         Self {
             peer_id: peer.into(),
             over: None,
             discard,
             steps,
+            moving,
         }
         .hand_over(folder, &files.display().to_string())
         .await
@@ -472,7 +479,9 @@ impl Remove {
     fn step(&self, step: Value) {
         if self.steps {
             write_stdout(&step.to_string());
-        } else if let Some(sites) = step["sites"].as_u64() {
+        } else if let Some(sites) = step["sites"].as_u64()
+            && io::stderr().is_terminal()
+        {
             write_stderr(&format!("Sites left to copy: {sites}"));
         }
     }
@@ -516,7 +525,11 @@ impl Remove {
             }
             let stream = connection.as_mut().unwrap();
             let progress = match stream
-                .handover(HandoverRequest::Progress)
+                .handover(if self.moving {
+                    HandoverRequest::Move
+                } else {
+                    HandoverRequest::Progress
+                })
                 .await
                 .map_err(|e| e.to_string())?
             {
@@ -561,6 +574,10 @@ impl Remove {
                     "Pages from {names} have no confirmed copy elsewhere. The files are in {files}."
                 )
             };
+            if progress.unreachable && !progress.alone {
+                message =
+                    format!("OWC could not reach another computer in this network. {message}");
+            }
             if let Some(warning) = warning(&progress) {
                 message.push_str(&format!(" {warning}"));
             }

@@ -1576,6 +1576,13 @@ impl Store {
         Ok(())
     }
 
+    pub fn seal_open(&mut self, site: &str) -> io::Result<()> {
+        match self.open_chunk(site) {
+            Some(file) if self.following(site) => self.seal_followed(site, file).map(drop),
+            _ => self.seal_site(site),
+        }
+    }
+
     pub fn seal_followed(&mut self, site: &str, file: crate::ArchiveChunk) -> io::Result<PathBuf> {
         if self.open_chunk(site) != Some(file) || !self.writers[&file.id].following() {
             return Err(corrupt("wrong archive end or hash".into()));

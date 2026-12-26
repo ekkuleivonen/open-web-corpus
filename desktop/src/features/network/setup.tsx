@@ -121,7 +121,7 @@ export function JoinNetwork({
       setChecking(false);
     }
   }
-  function join() {
+  function join(discard = false) {
     if (!review || busy) return;
     setError("");
     change.mutate(
@@ -135,6 +135,7 @@ export function JoinNetwork({
             review.moves ? {} : confirmedLimits({}, review.recommended),
             review.replaces != null,
             generation,
+            discard,
           );
         } catch (reason) {
           for (const { peerId } of follow) await control.markComputers(peerId, null);
@@ -144,6 +145,7 @@ export function JoinNetwork({
       { onSuccess: joined },
     );
   }
+  const stalled = handoverProblem(change.error);
   const names = (list: typeof others) => list.map(({ name }) => name).join(", ");
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-4">
@@ -169,9 +171,15 @@ export function JoinNetwork({
             )}
           </dl>
           <p className="text-muted-foreground">Others in {review.name} can store and search your pages.</p>
-          <Button size="lg" variant="outline" onClick={join}>
-            {change.isPending ? "Joining…" : "Join"}
-          </Button>
+          {stalled && <p role="alert" className="wrap-anywhere select-text">{stalled}</p>}
+          <div className="flex gap-2">
+            <Button size="lg" variant="outline" onClick={() => join()}>
+              {change.isPending ? "Joining…" : stalled ? "Wait" : "Join"}
+            </Button>
+            {stalled && !change.isPending && (
+              <Button size="lg" variant="destructive" onClick={() => join(true)}>Delete anyway</Button>
+            )}
+          </div>
         </>
       ) : (
         <>
@@ -181,7 +189,7 @@ export function JoinNetwork({
         </>
       )}
       {checking && <p role="status">Reading the invitation…</p>}
-      {(error || change.error) && (
+      {(error || (change.error && !stalled)) && (
         <p role="alert" className="text-destructive-foreground select-text">
           {error || String(change.error)}
         </p>

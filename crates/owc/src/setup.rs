@@ -34,11 +34,7 @@ pub struct Start {
         help = "With --yes, delete a peer or older data already in the data folder"
     )]
     replace: bool,
-    #[arg(
-        long,
-        requires = "replace",
-        help = "Delete the old peer even if pages would be lost"
-    )]
+    #[arg(long, help = "Delete the old peer even if pages would be lost")]
     discard: bool,
     #[command(flatten)]
     limits: Limits,
@@ -316,12 +312,12 @@ pub(super) fn confirm(
 }
 
 impl Start {
-    pub fn quiet(limits: Limits) -> Self {
+    pub fn quiet(limits: Limits, discard: bool) -> Self {
         Self {
             yes: true,
             no_start: false,
             replace: false,
-            discard: false,
+            discard,
             limits,
             review: false,
             reviewed: None,
@@ -719,7 +715,7 @@ impl Start {
                     write_stderr(&format!(
                         "\n{}",
                         stderr_theme.muted(wrap_prose(
-                            "The pages your computers fetched and your saved views will move into this network. Pages other people fetched stay behind. Crawl history won’t transfer.",
+                            "The pages your computers fetched and your saved views will move into this network. Pages other people fetched stay in the old network. OWC checks that another computer there has them. Crawl history won’t transfer.",
                             width
                         ))
                     ));
@@ -778,6 +774,11 @@ impl Start {
         }
         let saved = if moving {
             let found = existing.as_ref().unwrap();
+            let mut handover = if found.is_solo() {
+                None
+            } else {
+                found.hand_over(data, false, self.discard, true).await?
+            };
             let setup_lock = replace::lock_setup(data)?;
             let staged = staged_dir(data);
             if staged.try_exists().map_err(|e| e.to_string())? {
@@ -786,7 +787,10 @@ impl Start {
                         .into(),
                 );
             }
-            let lock = replace::stop_and_lock(data, found).await?;
+            let lock = match handover.as_mut() {
+                Some(done) => Some(replace::lock_handed_over(data, found, done).await?.0),
+                None => replace::stop_and_lock(data, found).await?,
+            };
             let (source_saved, _) = Membership::load(&folder)?;
             let stage = tempfile::Builder::new()
                 .prefix(replace::STAGE_PREFIX)
@@ -833,6 +837,7 @@ impl Start {
                 .and_then(|dir| dir.sync_all())
                 .map_err(|e| format!("peer created; check `owc status` before continuing: {e}"))?;
             drop(setup_lock);
+            super::computers::finish_handover(handover, true, false);
             target_saved
         } else {
             let mut handover = match &existing {
@@ -840,7 +845,7 @@ impl Start {
                     if self.yes && self.reviewed.is_none() {
                         write_stderr(&stderr_theme.warn(found.describe()));
                     }
-                    found.hand_over(data, false, self.discard).await?
+                    found.hand_over(data, false, self.discard, false).await?
                 }
                 _ => None,
             };

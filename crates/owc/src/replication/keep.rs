@@ -102,6 +102,18 @@ impl View {
         owc_ranking::candidates(board, Job::Index).any(|(offer, _)| offer.id == id)
     }
 
+    fn has_files_for_others(&self, id: EndpointId) -> bool {
+        let id = id.to_string();
+        let mut offers = self.board.iter();
+        offers.any(|offer| offer.id == id && (offer.displaced || offer.storage == 0))
+    }
+
+    pub(super) fn accepts_pages(&self, id: EndpointId) -> bool {
+        let id = id.to_string();
+        let mut offers = self.board.iter();
+        offers.any(|offer| offer.id == id && offer.storage > 0)
+    }
+
     pub(super) fn moving(&self, site: &str) -> bool {
         self.copying(site) || self.any_holder(site, |p| p.displaced)
     }
@@ -1008,15 +1020,8 @@ impl Keep {
                         if ranks.is_empty() || !s.has_site(&name) {
                             return Ok(None);
                         }
-                        if !ranks.contains(&own)
-                            && !s.transient(&name)
-                            && let Some(file) = s.open_chunk(&name)
-                        {
-                            if s.following(&name) {
-                                s.seal_followed(&name, file)?;
-                            } else {
-                                s.seal_site(&name)?;
-                            }
+                        if !ranks.contains(&own) && !s.transient(&name) {
+                            s.seal_open(&name)?;
                         }
                         let build = previous.is_some_and(|old| {
                             !s.indexed(&name)
@@ -1038,7 +1043,9 @@ impl Keep {
                 if build {
                     peer.start_copying(&site, false, true);
                 }
-                self.announcements.split.push(&site);
+                if holders.contains(&peer.endpoint.id()) {
+                    self.announcements.split.push(&site);
+                }
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
                     if only.is_some_and(|p| !holders.contains(&p)) {
@@ -1250,12 +1257,7 @@ impl Keep {
         let own = peer.endpoint.id();
         let id = own.to_string();
         let mut changes = self.board_view();
-        let stopped = |view: &View| {
-            !view
-                .board
-                .iter()
-                .any(|offer| offer.id == id && offer.storage > 0)
-        };
+        let stopped = |view: &View| !view.accepts_pages(own);
         let mut check = async || {
             let before = timeout(HANDSHAKE, changes.wait_for(stopped))
                 .await
@@ -1365,7 +1367,7 @@ impl Keep {
                         .is_some_and(|hashes| hashes.contains(&Hash::from_bytes(*file)))
                 })?
             };
-            if result.without_copy == 0 {
+            if result.without_copy == 0 && !peer.moving_away() {
                 peer.fleets
                     .while_member(requester, || {
                         owc_keys::replace_private_if(
@@ -1399,6 +1401,7 @@ impl Keep {
                 .known_peers()
                 .iter()
                 .all(|(id, _, removed)| *id == own || *removed),
+            unreachable: peer.neighbours.lock().unwrap().ids().next().is_none(),
             ..Default::default()
         };
         ensure!(!store.is_broken(), "The store needs to be opened again.");
@@ -1413,7 +1416,8 @@ impl Keep {
             let mut waiting = false;
             for part in group {
                 let key = &part.site;
-                let files = store.hashes_to_keep(key)?;
+                let mut files = store.hashes_to_keep(key)?;
+                files.retain(|file| !peer.comes_along(file));
                 let open = store.open_chunk(key).is_some() || store.paused(key).is_some();
                 if files.is_empty() && !open && !store.damaged(key) {
                     continue;
@@ -1709,6 +1713,9 @@ impl Replication {
         })
         .await??;
         let advertised = inputs.as_deref().unwrap_or(&sealed);
+        if remote_count > count {
+            keep.announcements.split.push(&site);
+        }
         ensure!(
             remote_count.is_power_of_two() && remote_count <= count,
             "old archive generation"

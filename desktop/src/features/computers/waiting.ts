@@ -1,7 +1,9 @@
 import { useEffect, useEffectEvent, useRef } from "react";
-import { waiting } from "@/features/computers/list";
+import { refusals, waiting } from "@/features/computers/list";
+import { handoverProblem } from "@/features/computers/steps";
 import { useChangeConnection, useChoices } from "@/features/network/queries";
 import { control } from "@/lib/control";
+import { useStore } from "@/lib/store";
 
 const RETRY_MS = 30_000;
 
@@ -10,14 +12,16 @@ export function useWaitingComputers() {
   const change = useChangeConnection();
   const busy = useRef(false);
   const next = useRef(0);
-  const some = waiting(saved).length > 0;
+  const refused = useStore(refusals);
+  const list = waiting(saved).filter(({ target }) => refused[target.ssh!]?.discard !== false);
+  const some = list.length > 0;
 
   const tryNext = useEffectEvent(async () => {
-    const list = waiting(saved);
     if (busy.current || !list.length) return;
     busy.current = true;
     const { target, pending } = list[next.current++ % list.length];
     const ssh = target.ssh!;
+    const discard = refused[ssh]?.discard ?? false;
     try {
       const review = await control.reviewComputer(ssh);
       if (pending === "remove" && !review.peer) {
@@ -25,15 +29,18 @@ export function useWaitingComputers() {
         return;
       }
       const added = await change.mutateAsync(() =>
-        control.addComputer(ssh, review, review.direction === "ask" ? "mine" : null),
+        control.addComputer(ssh, discard ? { ...review, discard } : review, review.direction === "ask" ? "mine" : null),
       );
       const peerId = added.saved.find((connection) => connection.target.ssh === ssh)?.peerId;
       if (pending === "remove" && peerId) {
         await change.mutateAsync(() => control.markComputers(peerId, "remove"));
-        await change.mutateAsync(() => control.removeComputer(peerId, ssh, false));
+        await change.mutateAsync(() => control.removeComputer(peerId, ssh, discard));
       }
-    } catch {
-      return;
+      const { [ssh]: _, ...others } = refusals.get();
+      refusals.set(others);
+    } catch (error) {
+      const reason = handoverProblem(error);
+      if (reason) refusals.set({ ...refusals.get(), [ssh]: { reason, discard: false } });
     } finally {
       busy.current = false;
     }

@@ -303,6 +303,7 @@ export type SignIn =
 export type ComputerReview = {
   suggestedName?: string;
   networkName?: string;
+  discard?: boolean;
   computer: { ssh: string; hostname: string; installed: boolean };
   cores: number;
   storageMb: number;

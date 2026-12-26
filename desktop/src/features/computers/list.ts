@@ -21,6 +21,14 @@ export type Computer = {
 export type OpenDialog = { add: string | null } | { peerId: string } | null;
 export const openDialog = createStore<OpenDialog>(null);
 
+export type Refusal = { reason: string; discard: boolean };
+export const refusals = createStore<Record<string, Refusal>>({});
+
+export function refusal(computer: Computer) {
+  const refused = computer.pending && computer.ssh ? refusals.get()[computer.ssh] : undefined;
+  return refused && !refused.discard ? refused.reason : null;
+}
+
 export function parseAddress(text: string) {
   const words = text.trim().replace(/^ssh\s+/, "").split(/\s+/).filter(Boolean);
   let port: string | null = null;
@@ -122,6 +130,7 @@ function clock(at: number) {
 }
 
 export function summary(computer: Computer) {
+  if (refusal(computer)) return "Has the only copy of some pages";
   if (computer.pending === "move") return "Moves when it’s back";
   if (computer.pending === "remove") return "Resets when it’s back";
   if (!computer.mine) return "Not added yet";
@@ -133,6 +142,7 @@ export function summary(computer: Computer) {
 }
 
 export function tone(computer: Computer) {
+  if (refusal(computer)) return "warning";
   if (computer.pending) return "info";
   if (computer.state === "running" && computer.mine) return "success";
   return computer.state === "update" || computer.state === "problem" ? "warning" : "idle";

@@ -66,6 +66,7 @@ exec /usr/bin/perl -e 'use Fcntl ":flock"; open(my $dir, "<&=", $ARGV[0]) or exi
             computer,
             peer_id: None,
             again: false,
+            discard: false,
         }
     }
 }
