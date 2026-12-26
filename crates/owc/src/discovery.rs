@@ -250,7 +250,8 @@ impl Discovery {
     }
 
     pub fn invite(&self) -> String {
-        self.network.invite(self.router.endpoint())
+        let contacts = self.replication.contacts();
+        self.network.invite(self.router.endpoint(), contacts)
     }
 
     pub fn newer_fleet_version(&self, current: &str) -> Option<String> {
@@ -273,6 +274,7 @@ impl Discovery {
             fleet_ids,
             removed,
             board_peers: self.replication.board_peers(),
+            contacts: self.network.contacts().count() as u32,
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
             pid: Some(std::process::id()),

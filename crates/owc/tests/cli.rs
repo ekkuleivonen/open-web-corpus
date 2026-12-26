@@ -1584,7 +1584,7 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
         alice
             .run(&["status"])
             .await
-            .contains("looking for other peers")
+            .contains("none of the contacts in your invitation has answered")
     );
     assert!(
         bob.join(&ticket, &["--yes", "--no-start"])

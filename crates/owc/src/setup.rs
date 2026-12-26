@@ -900,10 +900,8 @@ impl Start {
         } else {
             let peers = if self.reviewed.is_some() || solo {
                 super::Peers::Unwatched
-            } else if action == "create" {
-                super::Peers::Known
             } else {
-                super::Peers::Expected
+                super::Peers::Known
             };
             super::run_peer_start(data, peers).await.map_err(|e| format!("peer created; check `owc status` and use `owc peer start` if stopped, not setup: {e}"))?
         };

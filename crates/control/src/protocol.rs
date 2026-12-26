@@ -176,6 +176,9 @@ pub struct StatusInfo {
     pub damaged_files: Vec<(String, String)>,
     #[n(22)]
     pub uptime: Option<Uptime>,
+    #[n(23)]
+    #[cbor(default)]
+    pub contacts: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]

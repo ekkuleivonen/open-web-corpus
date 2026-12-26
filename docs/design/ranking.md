@@ -939,7 +939,7 @@ The slow clock applies only while several holders remain.
 **Decided 17 December 2026.** A person installs OWC, accepts or changes what it offers, and the peer starts helping by itself.
 
 ```
- (k310, new) ── opens its invitation: where the board is, and one peer to contact ──▶ (a120)
+ (k310, new) ── opens its invitation: which network, and up to four contacts ──▶ (a120)
              ◀── the whole board ──
  (k310) ── posts its report: 200 GiB offered, FI, CPU and memory offered ──▶ the board
 
@@ -949,7 +949,9 @@ The slow clock applies only while several holders remain.
 ```
 
 - **The person creating a network chooses its name once.** In the app and at an interactive prompt, OWC suggests a name from the local account and shows it for editing before creation. Unattended creation without a name leaves the network unnamed.
-- **An invitation tells a peer where the board is and whom to contact.** People who receive it see the network’s name if it has one.
+- **An invitation tells a peer which network to join and whom to contact.** People who receive it see the network’s name if it has one.
+- **It names the inviter and up to three contacts from [the ranking](#contacts).** It gives addresses for the inviter only, and just the peer IDs of the others, because it can be published. A new peer looks up their addresses when it joins. Only the inviter signs, so the others can be off when it is made.
+- **A new peer starts from all its contacts at once and saves them.** While it has no neighbour it keeps trying them, says that none has answered and connects by itself when one returns.
 - **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. The same error stops a running peer. If the computer cannot measure a positive share of each resource, the peer refuses to start.
 - **CPU and memory limit how many tables a peer gets.** [The plan](#the-plan) sets the limit, and section 15 gives the weights. The tables took 4.2 times the space of the archive on 125 saved pages (section 6), about four parts to one.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.

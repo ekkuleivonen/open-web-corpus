@@ -96,6 +96,14 @@ impl View {
         ids(owc_ranking::try_now(order, Purpose::Handover).ask)
     }
 
+    pub(super) fn contacts(&self, inviter: EndpointId) -> Vec<EndpointId> {
+        let invitation: [u8; 32] = rand::random();
+        owc_ranking::contacts(&self.board, &invitation, &inviter.to_string())
+            .iter()
+            .map(|id| id.parse().unwrap())
+            .collect()
+    }
+
     fn offers(&self, id: EndpointId) -> bool {
         let id = id.to_string();
         let board = &self.board;

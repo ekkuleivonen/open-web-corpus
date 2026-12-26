@@ -41,6 +41,15 @@ impl Contacts {
         saved
     }
 
+    pub(super) fn routes<'a>(
+        &'a self,
+        network: &'a Network,
+        fleets: &'a Fleets,
+    ) -> impl Iterator<Item = &'a EndpointAddr> {
+        let routes = network.contacts().chain(&self.recent);
+        routes.filter(|route| !fleets.removed(route.id))
+    }
+
     pub(super) fn seed(
         &self,
         network: &Network,
@@ -51,13 +60,7 @@ impl Contacts {
         for id in ids.drain(..) {
             lookup.remove_endpoint_info(id);
         }
-        for route in network
-            .bootstrap
-            .iter()
-            .map(|ticket| ticket.endpoint_addr())
-            .chain(&self.recent)
-            .filter(|route| !fleets.removed(route.id))
-        {
+        for route in self.routes(network, fleets) {
             ids.push(route.id);
             lookup.add_endpoint_info(route.clone());
         }

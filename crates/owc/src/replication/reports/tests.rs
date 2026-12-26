@@ -1,3 +1,4 @@
+mod contacts;
 mod scale;
 
 const FRESH: u64 = 3 * 86400;

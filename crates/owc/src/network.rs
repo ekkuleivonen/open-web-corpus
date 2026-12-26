@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use iroh::{Endpoint, EndpointId, SecretKey, Signature};
+use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, Signature};
 use iroh_tickets::{ParseError, Ticket, endpoint::EndpointTicket};
 use owc_control::{MAX_INVITATION, check_network_name};
 use owc_keys::{FleetSecret, replace_private, save_private};
@@ -52,6 +52,8 @@ pub struct Network {
     pub(crate) topic: [u8; 32],
     pub name: Option<String>,
     pub(crate) bootstrap: Option<EndpointTicket>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) contacts: Vec<EndpointTicket>,
 }
 
 pub(crate) fn startup_error(error: impl std::fmt::Display) -> String {
@@ -131,6 +133,10 @@ impl Membership {
         uptime::begin(dir).map_err(|e| e.to_string())?;
         self.network.name = name;
         self.solo = false;
+        self.save(dir)
+    }
+
+    fn save(&self, dir: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         replace_private(&dir.join(FILE), &bytes).map_err(|e| e.to_string())
     }
@@ -147,6 +153,7 @@ impl Network {
             topic: rand::random(),
             name,
             bootstrap: None,
+            contacts: Vec::new(),
         })
     }
 
@@ -265,13 +272,22 @@ impl Network {
         Ok(ticket)
     }
 
-    pub(crate) fn invite(&self, endpoint: &Endpoint) -> String {
+    pub(crate) fn contacts(&self) -> impl Iterator<Item = &EndpointAddr> {
+        let contacts = self.bootstrap.iter().chain(&self.contacts);
+        contacts.map(EndpointTicket::endpoint_addr)
+    }
+
+    pub(crate) fn invite(&self, endpoint: &Endpoint, contacts: Vec<EndpointId>) -> String {
         let network = Network {
             #[cfg(test)]
             test_settings: Default::default(),
             topic: self.topic,
             name: self.name.clone(),
             bootstrap: Some(EndpointTicket::new(endpoint.addr())),
+            contacts: contacts
+                .into_iter()
+                .map(|id| EndpointTicket::new(id.into()))
+                .collect(),
         };
         Invitation::sign(network, None, endpoint.secret_key())
     }

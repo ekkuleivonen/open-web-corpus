@@ -476,7 +476,6 @@ fn ignore_hangup() {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Peers {
-    Expected,
     Known,
     Unwatched,
 }
@@ -584,7 +583,7 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
             if peers == Peers::Unwatched || info.is_solo() {
                 return Ok(Some(started));
             }
-            if peers == Peers::Known && !others {
+            if !others && info.contacts == 0 {
                 return Ok(Some(format!(
                     "{started}\nNo other peers yet. Invite someone with `owc network invite`."
                 )));
@@ -593,7 +592,11 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
                 write_stderr(&Theme::for_stderr().muted("Looking for other peers…"));
             }
             let neighbours = wait_for_neighbours(&peer_dir, info.neighbours.len()).await;
-            return Ok(Some(if neighbours == 0 {
+            return Ok(Some(if neighbours == 0 && info.contacts > 0 {
+                format!(
+                    "{started}\nNone of the contacts in your invitation has answered yet. OWC keeps trying and connects by itself when one is back. You can also paste a newer invitation with `owc join`."
+                )
+            } else if neighbours == 0 {
                 format!(
                     "{started}\nStill looking for other peers in the background. Check with `owc status`."
                 )

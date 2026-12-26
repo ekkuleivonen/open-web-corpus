@@ -572,6 +572,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                             fleet_ids: BTreeMap::new(),
                             removed: Vec::new(),
                             board_peers: 0,
+                            contacts: 0,
                             fetch_memory: None,
                             browser: Default::default(),
                             software_version: None,
