@@ -534,7 +534,7 @@ impl Store {
         takeover::finish(dir).map_err(|e| at_path(&dir.join("takeover"), e))?;
         let unfinished = dir.join("compacting");
         if unfinished.try_exists()? {
-            let error = corrupt("version 0.1.31 did not finish splitting a site here".into());
+            let error = corrupt("version 0.1.31 stopped while splitting a site. Start 0.1.31 with this folder once so that it can finish, then update".into());
             return Err(at_path(&unfinished, error));
         }
         let mut broken_rows = BTreeMap::new();

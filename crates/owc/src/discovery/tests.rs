@@ -679,5 +679,7 @@ async fn startup_names_unusable_shared_files_and_says_how_to_protect_the_data() 
                 && reason.contains("backup"),
             "{reason}"
         );
+        let old = "Start 0.1.31 with this folder once so that it can finish, then update. Keep";
+        assert_eq!(reason.contains(old), name == "compacting", "{reason}");
     }
 }
