@@ -71,6 +71,8 @@ pub(super) enum Request {
     EmptySegment(String),
     Archived(String, Vec<super::Hash>),
     Staying(Vec<(String, Vec<super::Hash>)>),
+    IndexedChunks(Vec<(String, Vec<super::Hash>)>),
+    Displaced(Vec<String>),
     AdmitGossip,
     ConfirmGossip([u8; 16], [u8; 32]),
     BoardDigest,
@@ -90,6 +92,7 @@ pub(super) enum Reply {
     Staying(Vec<(String, Vec<super::Hash>)>),
     Available(Vec<String>),
     Partial(Vec<String>, Vec<String>),
+    Displaced(bool, Vec<(String, Option<u32>)>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
@@ -395,6 +398,8 @@ impl Request {
                 | Self::EmptySegment(_)
                 | Self::Archived(..)
                 | Self::Staying(_)
+                | Self::IndexedChunks(_)
+                | Self::Displaced(_)
         )
     }
 
@@ -863,7 +868,7 @@ impl Replication {
         Ok(reply)
     }
 
-    async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
+    pub(super) async fn reply(&self, peer: EndpointId, request: Request) -> Result<Reply> {
         Ok(match request {
             Request::Segments(key, action) => self.answer_segments(peer, &key, action).await?,
             Request::Dispatch(msg) => self.receive_dispatch(*msg).await?,
@@ -884,6 +889,8 @@ impl Replication {
             Request::EmptySegment(key) => self.empty_segment(&key).await,
             Request::Archived(site, hashes) => self.archived(site, hashes).await?,
             Request::Staying(sites) => self.staying(sites).await?,
+            Request::IndexedChunks(sites) => self.indexed_chunks(sites).await?,
+            Request::Displaced(sites) => self.has_for_others(sites),
             Request::PeerReports(entries) => self.report_reply(peer, entries)?,
             Request::CheckFleetUpdates(entries) => {
                 ensure!(self.neighbours.lock().unwrap().contains(&peer));

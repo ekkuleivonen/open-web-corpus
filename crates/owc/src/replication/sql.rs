@@ -2,7 +2,7 @@ use super::routes::CONTACTS;
 use std::sync::Weak;
 mod grpc;
 mod sites;
-pub(super) use sites::{Count, Counted, Progress};
+pub(super) use sites::{Count, Counted, LISTED, Progress};
 mod stats;
 mod wire;
 
@@ -49,6 +49,8 @@ pub(super) struct Indexers {
     pub peers: BTreeMap<EndpointId, Indexer>,
 }
 
+pub(super) type Displaced = BTreeMap<EndpointId, BTreeMap<String, u32>>;
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
 pub(super) enum Work {
@@ -59,6 +61,8 @@ pub(super) enum Work {
         indexers: Arc<Indexers>,
         #[serde(default)]
         retry_read: bool,
+        #[serde(default)]
+        displaced: Arc<Displaced>,
     },
 }
 
@@ -269,6 +273,7 @@ impl Replication {
         .await
         {
             Ok(Ok((answer, remotes, status))) => {
+                report.moving = status.moving_warning().is_some();
                 report.costs.push(answer.cost.clone());
                 Ok(Running {
                     status,
@@ -606,7 +611,7 @@ impl std::fmt::Display for Refusal {
 }
 
 async fn ready(rx: impl AsyncRead + Unpin, budget: &Budget) -> Result<Progress> {
-    let max = 128;
+    let max = 512;
     let mut input = BufReader::new(budget.reader(rx));
     let mut bytes = Vec::new();
     (&mut input)

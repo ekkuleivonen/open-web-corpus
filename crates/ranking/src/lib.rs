@@ -102,6 +102,7 @@ pub struct Offer<I> {
     pub total_step: Option<u16>,
     pub holds_index: Option<bool>,
     pub holds_archive: Option<bool>,
+    pub displaced: bool,
     pub not_ready: Vec<Job>,
     pub no_answer: bool,
     pub data_centre: bool,
@@ -399,7 +400,7 @@ fn for_question<I>(board: &Board<I>, job: Job, peers: &mut Vec<&Offer<I>>) {
         .iter()
         .any(|p| p.holds(job) == Some(true) && p.takes(job) && p.weight(job) > 0)
     {
-        peers.retain(|p| p.holds(job) != Some(false));
+        peers.retain(|p| p.holds(job) != Some(false) || job == Job::Index && p.displaced);
     }
 }
 
@@ -411,6 +412,16 @@ pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
     let mut holders = job_order(board, job, key);
     for_question(board, job, &mut holders);
     for_work(holders, job)
+}
+
+pub fn displaced<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a Board<I>,
+    job: Job,
+    key: &[u8],
+) -> Vec<&'a Offer<I>> {
+    let mut order = ranked_offers(board, job, key);
+    order.retain(|p| p.displaced);
+    ask_first(order)
 }
 
 pub fn candidates<I>(board: &Board<I>, job: Job) -> impl Iterator<Item = (&Offer<I>, Weight)> {
@@ -431,20 +442,36 @@ pub struct Indexer {
     pub not_ready: bool,
 }
 
+fn ranked_indexers<'a>(indexers: &'a [Indexer], key: &[u8]) -> Vec<&'a Indexer> {
+    let peers = indexers.iter();
+    rank(
+        peers.map(|p| (p, p.id.as_bytes(), p.weight)),
+        &Job::Index.key(key),
+    )
+}
+
 pub fn answering_indexer<'a>(
     indexers: &'a [Indexer],
     copies: usize,
     key: &[u8],
 ) -> Option<&'a str> {
-    rank(
-        indexers.iter().map(|p| (p, p.id.as_bytes(), p.weight)),
-        &Job::Index.key(key),
-    )
-    .into_iter()
-    .take(copies)
-    .filter(|p| p.taking_part)
-    .min_by_key(|p| p.not_ready)
-    .map(|p| p.id.as_str())
+    ranked_indexers(indexers, key)
+        .into_iter()
+        .take(copies)
+        .filter(|p| p.taking_part)
+        .min_by_key(|p| p.not_ready)
+        .map(|p| p.id.as_str())
+}
+
+pub fn first_with_tables<'a>(
+    indexers: &'a [Indexer],
+    key: &[u8],
+    has_tables: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    ranked_indexers(indexers, key)
+        .into_iter()
+        .find(|p| p.taking_part && has_tables(&p.id))
+        .map(|p| p.id.as_str())
 }
 
 fn rank<'a, T>(peers: impl Iterator<Item = (T, &'a [u8], Weight)>, key: &[u8]) -> Vec<T> {
@@ -622,6 +649,7 @@ mod tests {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            displaced: false,
             connection: None,
             slow_disk: false,
         }
@@ -675,6 +703,33 @@ mod tests {
                 .taking_part = false;
         }
         assert_eq!(answering_indexer(&indexers, 3, key), None);
+    }
+
+    #[test]
+    fn a_peer_with_segments_for_others_is_asked_but_keeps_nothing_more() {
+        let mut board = ["a", "b", "c", "d", "e"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let order = ranking_for(on(&board), Job::Index, key);
+        let indexers = board.clone().map(|p| Indexer {
+            id: p.id.to_owned(),
+            weight: (REST, p.weight(Job::Index)),
+            taking_part: p.id != order[3],
+            not_ready: false,
+        });
+        for peer in &mut board {
+            peer.holds_index = Some(peer.id == order[0]);
+            peer.displaced = [order[1], order[4], order[3]].contains(&peer.id);
+            peer.no_answer = peer.id == order[1];
+        }
+        let ids = |peers: Vec<&Offer<&'static str>>| peers.iter().map(|p| p.id).collect::<Vec<_>>();
+        let others = ids(displaced(on(&board), Job::Index, key));
+        assert_eq!(others, [order[3], order[4], order[1]]);
+        assert_eq!(peers_for_everything(on(&board), Job::Index).len(), 4);
+        assert_eq!(ids(job_order(on(&board), Job::Index, key)), order[..3]);
+        let first = |has: &[&str]| first_with_tables(&indexers, key, |id| has.contains(&id));
+        assert_eq!(first(&others), Some(order[1]));
+        assert_eq!(first(&others[..2]), Some(order[4]));
+        assert_eq!(first(&[]), None);
     }
 
     #[test]
@@ -1130,6 +1185,7 @@ mod tests {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            displaced: false,
             connection: None,
             slow_disk: false,
         }];

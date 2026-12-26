@@ -85,6 +85,8 @@ const JOBS: [(Job, &str); 4] = [
     (Job::Fetch, "Fetch"),
 ];
 const HOLDS_INDEX: &str = "holds_index";
+const DISPLACED: &str = "displaced";
+const HOLDS: [&str; 3] = [HOLDS_ARCHIVE, HOLDS_INDEX, DISPLACED];
 const RELIABILITY_STEP: &str = "reliability_step";
 const TOTAL_STEP: &str = "total_step";
 const SKETCH: &str = "sketch";
@@ -352,8 +354,7 @@ impl Reports {
             old.leaving() != report.leaving()
                 || old.handed_over() != report.handed_over()
                 || old.not_ready() != report.not_ready()
-                || old.flag(HOLDS_INDEX) != report.flag(HOLDS_INDEX)
-                || old.flag(HOLDS_ARCHIVE) != report.flag(HOLDS_ARCHIVE)
+                || HOLDS.map(|held| old.flag(held)) != HOLDS.map(|held| report.flag(held))
         });
         self.latest.insert(id, report);
     }
@@ -503,6 +504,7 @@ impl Replication {
                         holds_index: report.flag(HOLDS_INDEX),
                         not_ready: report.not_ready(),
                         data_centre: report.data_centre(),
+                        displaced: report.flag(DISPLACED) == Some(true),
                         connection: report.connection().map(connection::level),
                         slow_disk: report.flag(SLOW_DISK) == Some(true),
                         no_answer: noted.contains(&no_answer_note(*id, report.renewal_number())),
@@ -577,6 +579,7 @@ impl Replication {
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
                     data_centre: report.data_centre().then_some(true),
+                    displaced: report.flag(DISPLACED),
                     slow_disk: report.flag(SLOW_DISK),
                     not_ready: report
                         .not_ready()
@@ -664,10 +667,11 @@ impl Replication {
         Ok(counter)
     }
 
-    fn holds_data(&self) -> Option<(bool, bool)> {
+    fn holds_data(&self) -> Option<[bool; 3]> {
         let writer = self.archive_writer().ok()?;
         self.check_copies(&writer);
-        Some(writer.with_store(|s| (s.holds_archive(), s.holds_index())))
+        let displaced = self.has_displaced();
+        Some(writer.with_store(|s| [s.holds_archive(), s.holds_index(), displaced]))
     }
 
     fn archive_sketch(&self) -> Option<Box<Sketch>> {
@@ -726,7 +730,7 @@ impl Replication {
         mut contribution: Contribution,
         usage: Usage,
         post: Post,
-        holds: Option<(bool, bool)>,
+        holds: Option<[bool; 3]>,
     ) {
         if self.settings.read().is_err() {
             return;
@@ -768,7 +772,10 @@ impl Replication {
             stored_bytes: self.used(),
             ..Default::default()
         };
-        let holds = report.flag(HOLDS_ARCHIVE).zip(report.flag(HOLDS_INDEX));
+        let [archive, index, displaced] = HOLDS.map(|held| report.flag(held));
+        let holds = archive
+            .zip(index)
+            .map(|(archive, index)| [archive, index, displaced == Some(true)]);
         self.post(
             &mut reports,
             at.seconds,
@@ -786,7 +793,7 @@ impl Replication {
         mut contribution: Contribution,
         usage: Usage,
         post: Post,
-        holds: Option<(bool, bool)>,
+        holds: Option<[bool; 3]>,
     ) {
         if self.leaving.load(super::Ordering::Acquire) {
             contribution.disk_bytes = Some(0);
@@ -829,11 +836,9 @@ impl Replication {
         if self.data_centre() {
             fields.insert(DATA_CENTRE.into(), "yes".into());
         }
-        for (field, flag) in [
-            (HOLDS_ARCHIVE, holds.map(|(archive, _)| archive)),
-            (HOLDS_INDEX, holds.map(|(_, index)| index)),
-            (SLOW_DISK, slow_disk),
-        ] {
+        let held = HOLDS.into_iter().enumerate();
+        let held = held.map(|(n, field)| (field, holds.map(|holds| holds[n])));
+        for (field, flag) in held.chain([(SLOW_DISK, slow_disk)]) {
             if let Some(flag) = flag {
                 fields.insert(field.into(), if flag { "yes" } else { "no" }.into());
             }
@@ -1444,10 +1449,7 @@ impl Discovery {
                     })
                     || clear
                     || own.is_some_and(|r| {
-                        holds.is_some_and(|(archive, index)| {
-                            r.flag(HOLDS_ARCHIVE) != Some(archive)
-                                || r.flag(HOLDS_INDEX) != Some(index)
-                        })
+                        holds.is_some_and(|holds| HOLDS.map(|held| r.flag(held)) != holds.map(Some))
                     })
                     || handover_changed)
                     && !replication.fleets.removed(replication.endpoint.id());

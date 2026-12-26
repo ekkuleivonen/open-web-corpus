@@ -1,4 +1,5 @@
 mod copying;
+mod displaced;
 mod end;
 mod feed;
 mod index;
@@ -84,6 +85,31 @@ impl View {
         ids(owc_ranking::read_order(&self.board, Job::Index, key))
     }
 
+    pub(super) fn displaced(&self) -> Vec<EndpointId> {
+        let order = owc_ranking::displaced(&self.board, Job::Index, &[]);
+        ids(owc_ranking::try_now(order, Purpose::Handover).ask)
+    }
+
+    fn offers(&self, id: EndpointId) -> bool {
+        let id = id.to_string();
+        let board = &self.board;
+        owc_ranking::candidates(board, Job::Index).any(|(offer, _)| offer.id == id)
+    }
+
+    pub(super) fn moving(&self, site: &str) -> bool {
+        self.copying(site) || self.any_holder(site, |p| p.displaced)
+    }
+
+    fn copying(&self, site: &str) -> bool {
+        self.any_holder(site, |p| p.not_ready.contains(&Job::Index))
+    }
+
+    fn any_holder(&self, site: &str, fact: impl Fn(&Offer<String>) -> bool) -> bool {
+        let jobs = [Job::Archive, Job::Index].into_iter();
+        jobs.flat_map(|job| job_order(&self.board, job, site.as_bytes()))
+            .any(fact)
+    }
+
     pub(super) fn has_holders(&self) -> bool {
         !owc_ranking::peers_for_everything(&self.board, Job::Index).is_empty()
     }
@@ -162,6 +188,7 @@ fn the_same_board_in_any_order_names_the_same_holders_in_order() {
             not_ready: Vec::new(),
             no_answer: false,
             data_centre: false,
+            displaced: false,
             connection: None,
             slow_disk: false,
             id: iroh::SecretKey::from_bytes(&[i; 32]).public().to_string(),
@@ -308,6 +335,8 @@ struct Pending {
 
 pub(super) struct Keep {
     copying: Mutex<copying::Copying>,
+    displaced: Mutex<displaced::Displaced>,
+    pub(super) refused: AtomicU64,
     pub(super) delivery_counts: Mutex<BTreeMap<String, (u32, Instant)>>,
     #[cfg(test)]
     pub(super) feed_yielded: tokio::sync::Notify,
@@ -417,6 +446,7 @@ impl Keep {
         let (dial, openings) = mpsc::channel(super::routes::MAX_ROOTS);
         let (send, receive) = mpsc::channel(1024);
         let (submit, submissions) = mpsc::channel(super::routes::MAX_ROOTS);
+        let view = watch::Sender::default();
         Self {
             #[cfg(test)]
             feed_yielded: Default::default(),
@@ -433,10 +463,12 @@ impl Keep {
             #[cfg(test)]
             received: Default::default(),
             copying: Mutex::default(),
+            displaced: displaced::Displaced::new(&view),
+            refused: AtomicU64::default(),
             links: Mutex::default(),
             dial,
             openings: Mutex::new(Some(openings)),
-            view: watch::Sender::default(),
+            view,
             dispatch_changed: Default::default(),
             segments: Mutex::default(),
             method_caches: Mutex::default(),
@@ -1182,6 +1214,7 @@ impl Keep {
             self.repeat_offers(peer, limit),
             self.repair_segment_counts(peer),
             self.cleanup_indexes(peer),
+            peer.hand_over_tables(),
         );
     }
 
@@ -1285,7 +1318,10 @@ impl Keep {
             }
             let staying = futures::future::join_all(relied_on.into_iter().map(
                 |(holder, sites)| async move {
-                    let held = peer.check_staying(holder, sites).await.unwrap_or_default();
+                    let held = peer
+                        .check_held(holder, sites, Request::Staying)
+                        .await
+                        .unwrap_or_default();
                     (holder, held)
                 },
             ));
@@ -1463,15 +1499,16 @@ impl Keep {
         let site = site.to_owned();
         let used = peer.used.clone();
         let view = self.view.subscribe();
+        let keeps_tables = peer.keeps_tables(&site);
         let announcements = self.announcements.clone();
         blocking(move || {
             free_space(&writer, &used, || {
                 let current = view.borrow();
-                if self::holders(&current, &site) != holders {
+                if current.has_changed() || self::holders(&current, &site) != holders {
                     return Ok(None);
                 }
                 writer.with_store(|s| {
-                    if current.indexes(&site).contains(&own) {
+                    if keeps_tables || current.indexes(&site).contains(&own) {
                         s.retain_index(&site, &files)?;
                         if s.transient(&site) {
                             announcements.index.push(&site, Change::Sealed, None);
@@ -2025,17 +2062,21 @@ fn failed_handovers_wait_for_later_sites_before_the_next_round() {
 }
 
 impl Replication {
-    async fn check_staying(
+    pub(super) async fn check_held(
         &self,
         holder: EndpointId,
         sites: Vec<(String, Vec<Hash>)>,
+        request: fn(Vec<(String, Vec<Hash>)>) -> Request,
     ) -> Result<BTreeMap<String, BTreeSet<Hash>>> {
         let addr = self.address(holder).await;
         let mut held = BTreeMap::<String, BTreeSet<Hash>>::new();
         let mut ask = async |batch| {
-            if let Reply::Staying(confirmed) =
-                self.ask(addr.clone(), Request::Staying(batch)).await?
-            {
+            let reply = if holder == self.endpoint.id() {
+                self.reply(holder, request(batch)).await?
+            } else {
+                self.ask(addr.clone(), request(batch)).await?
+            };
+            if let Reply::Staying(confirmed) = reply {
                 for (site, hashes) in confirmed {
                     held.entry(site).or_default().extend(hashes);
                 }
@@ -2043,10 +2084,12 @@ impl Replication {
             Ok::<_, anyhow::Error>(())
         };
         let mut batch = Vec::new();
-        let overhead = serde_json::to_vec(&Request::Staying(Vec::new()))?.len();
+        let overhead = serde_json::to_vec(&request(Vec::new()))?.len();
         let mut bytes = overhead;
         for (site, hashes) in sites {
-            for files in hashes.chunks(super::protocol::MAX_METADATA / 128) {
+            let none = hashes.is_empty().then_some(&hashes[..]);
+            let some = hashes.chunks(super::protocol::MAX_METADATA / 128);
+            for files in none.into_iter().chain(some) {
                 let size = serde_json::to_vec(&(&site, files))?.len() + 1;
                 if bytes + size > super::protocol::MAX_METADATA {
                     ask(std::mem::take(&mut batch)).await?;

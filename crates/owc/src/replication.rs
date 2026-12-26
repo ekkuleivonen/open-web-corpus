@@ -269,6 +269,9 @@ impl Replication {
             traffic: Mutex::default(),
         };
         replication.keep.resume_copying(dir);
+        replication.resume_displaced().unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read which tables were dropped");
+        });
         replication.load_board();
         Ok(replication)
     }

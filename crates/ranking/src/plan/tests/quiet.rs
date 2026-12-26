@@ -55,6 +55,7 @@ fn offer(
         not_ready: Vec::new(),
         no_answer: false,
         data_centre: false,
+        displaced: false,
         connection: None,
         slow_disk: false,
     }

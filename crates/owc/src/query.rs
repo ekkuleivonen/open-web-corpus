@@ -141,6 +141,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
             handing_over,
             unconfirmed_segments,
             different_indexers,
+            moving,
             damaged,
             captures,
             ..
@@ -150,6 +151,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
             handing_over: other,
             unconfirmed_segments: uncertain,
             different_indexers: different,
+            moving: also_moving,
             damaged: other_damage,
             captures: additional,
             ..
@@ -159,6 +161,7 @@ fn add_missing(status: &mut QueryStatus, counted: &QueryStatus) {
         *handing_over = (*handing_over).max(*other);
         *unconfirmed_segments |= *uncertain;
         *different_indexers |= *different;
+        *moving |= *also_moving;
         if damaged.is_none() {
             damaged.clone_from(other_damage);
         }
@@ -996,6 +999,7 @@ mod tests {
             handing_over: 0,
             unconfirmed_segments: false,
             different_indexers: false,
+            moving: false,
             damaged: None,
             expected: 1 + missing.len() as u64,
             answered: 1,

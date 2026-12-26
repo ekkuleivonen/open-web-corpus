@@ -1,5 +1,5 @@
 use super::{
-    Replication,
+    Ordering, Replication,
     protocol::{HANDSHAKE, blocking},
 };
 use crate::discovery::Discovery;
@@ -45,13 +45,19 @@ impl Replication {
     }
 
     pub(super) fn admits(&self, bytes: u64) -> bool {
-        self.settings.write_limits().is_ok_and(|limits| {
-            limits.fits_in_memory(bytes)
-                && limits
-                    .after_storing(self.used())
-                    .space(&self.dir)
-                    .is_some_and(|n| n >= bytes)
-        })
+        let fits = self.space().is_some_and(|space| space >= bytes);
+        if !fits {
+            self.keep.refused.fetch_max(bytes, Ordering::Relaxed);
+        }
+        fits && self
+            .settings
+            .write_limits()
+            .is_ok_and(|limits| limits.fits_in_memory(bytes))
+    }
+
+    pub(super) fn space(&self) -> Option<u64> {
+        let limits = self.settings.write_limits().ok()?;
+        limits.after_storing(self.used()).space(&self.dir)
     }
 
     fn remember_count(&self, site: &str, count: u32) -> u32 {

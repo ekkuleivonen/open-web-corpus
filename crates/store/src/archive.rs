@@ -534,6 +534,7 @@ fn document(
 
 #[derive(Clone)]
 pub(crate) struct Cursor {
+    pub file: u64,
     pub offset: u64,
     pub next: u64,
     pub hash: Sha256,
@@ -589,7 +590,8 @@ impl Records {
         let file = archive
             .file()
             .map_err(|e| Self::offset_error(segment, archive, e))?;
-        let size = file.metadata()?.len();
+        let meta = file.metadata()?;
+        let size = meta.len();
         let end = archive.length.unwrap_or(size);
         if size < end {
             return Err(Self::offset_error(
@@ -605,6 +607,7 @@ impl Records {
             source: None,
             end,
             cursor: Cursor {
+                file: std::os::unix::fs::MetadataExt::ino(&meta),
                 next: archive.name.first,
                 offset: 0,
                 hash: Sha256::new(),

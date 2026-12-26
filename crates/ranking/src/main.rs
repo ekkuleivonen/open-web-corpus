@@ -76,6 +76,7 @@ fn offer(line: &str) -> io::Result<Offer<String>> {
         not_ready: Vec::new(),
         no_answer: false,
         data_centre: false,
+        displaced: false,
         connection: None,
         slow_disk: false,
     };
@@ -83,6 +84,7 @@ fn offer(line: &str) -> io::Result<Offer<String>> {
         match fact.split_once('=') {
             None if *fact == "renders" => offer.renders_pages = true,
             None if *fact == "data-centre" => offer.data_centre = true,
+            None if *fact == "displaced" => offer.displaced = true,
             None if *fact == "slow-disk" => offer.slow_disk = true,
             Some(("connection", connection)) => {
                 offer.connection = Some(connection.parse().map_err(invalid)?);

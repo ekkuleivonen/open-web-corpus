@@ -18,6 +18,7 @@ fn peer(id: &'static str, disk: u64, cores: u64, memory: u64, step: u8) -> Offer
         not_ready: Vec::new(),
         no_answer: false,
         data_centre: false,
+        displaced: false,
         connection: None,
         slow_disk: false,
     }

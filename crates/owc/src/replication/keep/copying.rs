@@ -58,7 +58,12 @@ impl Replication {
         self.start_copying(site, archive, index)
     }
 
-    pub(super) fn start_copying(&self, site: &str, archive: bool, index: bool) -> Option<Arc<()>> {
+    pub(in crate::replication) fn start_copying(
+        &self,
+        site: &str,
+        archive: bool,
+        index: bool,
+    ) -> Option<Arc<()>> {
         if !archive && !index {
             return None;
         }

@@ -6,15 +6,17 @@ Every `site` column, including `captures.site`, gives the root site name. Even w
 
 ## Coverage and remote work
 
-`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per needed segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. Equality or `IN` on `url` routes only to the specific segment or segments that hash to those addresses. For each needed segment the asker tries one holder at a time in Index ranking order until one answers. Ready peers come first. Peers with a no-answer note come last in each group. A holder with none of the segment’s files cannot answer.
+`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per needed segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. Equality or `IN` on `url` routes only to the specific segment or segments that hash to those addresses. For each needed segment the asker tries one holder at a time in Index ranking order until one answers. Ready peers come first. Peers with a no-answer note come last in each group. A holder with none of the segment’s files cannot answer. A [displaced](glossary.md) indexer that still has the site for others answers first.
 
-For both kinds of question the Index ranking skips peers that report no tables, unless nobody eligible reports tables yet. It keeps peers whose reports lack that field. A question about everything expects a reply from each peer the ranking names. The ranking leaves out peers with a [no-answer note](glossary.md) unless they all have one. Those left out count as unanswered. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Each segment counts once. The first ready indexer taking part counts it. If none is ready, the first indexer taking part counts it. All use the asker’s list of indexers, weights and readiness.
+For both kinds of question the Index ranking skips peers that report no tables, unless nobody eligible reports tables yet. It keeps peers whose reports lack that field. A question about everything expects a reply from each peer the ranking names. The ranking leaves out peers with a [no-answer note](glossary.md) unless they all have one. Those left out count as unanswered. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Each segment counts once. The first ready indexer taking part counts it. If none is ready, the first indexer taking part counts it. While tables move to other indexers, a [displaced](glossary.md) indexer that still has them reads the segment instead. All use the asker’s list of indexers, weights and readiness.
 
 A stopped peer can still appear on the board until its report expires. Check the peer count and the coverage of archived captures. Neither proves every site was present.
 
 A [leaving peer](glossary.md) is outside the count of expected replies. While it may still hold pages, even a named-site answer is incomplete. `owc sql --json` reports `complete: false` and the number of computers still copying pages in `handingOver`. MCP calls that count `handing_over`.
 
 A named site may have more than one segment. Without a signed count, a question can read one segment but warn that pages may be missing. This happens if at least two current root archivers did not answer, or if one has nothing yet and a displaced archiver asked in its place did not answer. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
+
+While computers copy pages or tables or pass them on, `owc sql --json` shows `movingData: true` and `complete: false`, even if every row is there. MCP calls this `moving_data`. A question about named sites shows it only if the peers that keep those sites are moving data.
 
 When a question covers the whole collection, all the expected peers may answer but disagree about which peers index the sites or what their Index weights are. Some pages may be missing. In that case `owc sql --json` shows `differentIndexers: true` and `complete: false`. MCP calls the warning `different_indexers`.
 
@@ -48,7 +50,7 @@ The requester and each holder separately limit SQL traffic in both directions co
 
 If a query runs out of memory, temporary space, transfer allowance or time, try a narrower question. **Discard any partial answer after an error.** For errors building or reading parsed rows, [check the saved data](running-a-peer.md#recover-a-damaged-parsed-index). Zero matches describe only the rows covered by this query.
 
-For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures, how many computers are handing over pages, whether a segment count is unconfirmed and, for named sites, the answering peer ID by segment key in `holders`. `Local` means the question read no collection data.
+For Rust clients, `Client::sql` returns `QueryStatus` only after the last batch. Discard earlier batches if the call fails. `Holders` reports the replies expected and received, missing sites, ready and archived captures, how many computers are handing over pages, whether data is moving, whether a segment count is unconfirmed and, for named sites, the answering peer ID by segment key in `holders`. `Local` means the question read no collection data.
 
 ## Reading the tables
 
