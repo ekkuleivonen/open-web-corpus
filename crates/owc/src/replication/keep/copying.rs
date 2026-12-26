@@ -5,7 +5,7 @@ use std::path::Path;
 
 const FILE: &str = "copying.json";
 
-type Lacking = BTreeMap<String, BTreeMap<Hash, (u64, BTreeSet<EndpointId>)>>;
+type Lacking = BTreeMap<String, BTreeMap<Hash, BTreeSet<EndpointId>>>;
 
 #[derive(Default)]
 pub(super) struct Copying {
@@ -65,16 +65,14 @@ impl Replication {
         if !self.keep.indexers(site).contains(&self.endpoint.id()) {
             missing.clear();
         }
-        let now = self.report_time().seconds;
         let mut copying = self.keep.copying.lock().unwrap();
         let previous = copying.state();
         let lacking = copying.lacking.entry(site.into()).or_default();
-        lacking.retain(|hash, (_, sources)| {
+        lacking.retain(|hash, sources| {
             missing.contains(hash) || !sources.remove(&source) || !sources.is_empty()
         });
         for hash in missing {
-            let (_, sources) = lacking.entry(hash).or_insert((now, BTreeSet::new()));
-            sources.insert(source);
+            lacking.entry(hash).or_default().insert(source);
         }
         copying.lacking.retain(|_, missing| !missing.is_empty());
         copying.save(&self.dir, previous);
@@ -91,21 +89,27 @@ impl Replication {
         copying.save(&self.dir, previous);
     }
 
-    pub(super) fn settle_lacking(&self, site: &str, nobody_has_them: bool) -> Result<()> {
-        if !self.keep.copying.lock().unwrap().lacking.contains_key(site) {
+    pub(super) fn settle_lacking(&self, site: &str) -> Result<()> {
+        let board = self.keep.board();
+        if !self.keep.copying.lock().unwrap().lacking.contains_key(site)
+            || !board.offers(self.endpoint.id())
+        {
             return Ok(());
         }
         let writer = self.archive_writer()?;
         let known = writer.with_store(|s| s.known_inputs(site))?;
         let known: BTreeSet<_> = known.into_iter().map(|file| chunk(file).hash).collect();
-        let indexes = self.keep.indexers(site).contains(&self.endpoint.id());
-        let now = self.report_time().seconds;
+        let mut holders = board.indexes(site);
+        let indexes = holders.contains(&self.endpoint.id());
+        holders.extend(self::holders(&board, site));
+        let displaced = board.board.iter().filter(|offer| offer.displaced);
+        holders.extend(displaced.filter_map(|offer| offer.id.parse::<EndpointId>().ok()));
         let mut copying = self.keep.copying.lock().unwrap();
         let previous = copying.state();
         if let Some(missing) = copying.lacking.get_mut(site) {
-            missing.retain(|hash, (since, _)| {
-                let ended = nobody_has_them && now.saturating_sub(*since) >= self.stay_up();
-                indexes && !known.contains(hash) && !ended
+            missing.retain(|hash, sources| {
+                sources.retain(|source| holders.contains(source));
+                indexes && !known.contains(hash) && !sources.is_empty()
             });
         }
         copying.lacking.retain(|_, missing| !missing.is_empty());

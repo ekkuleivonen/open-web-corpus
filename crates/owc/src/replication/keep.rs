@@ -1138,7 +1138,7 @@ impl Keep {
             return;
         }
         let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
-        let (mut told, mut answered) = (false, 1);
+        let mut told = false;
         for other in order {
             if other == own || silent.contains(&other) {
                 continue;
@@ -1148,7 +1148,6 @@ impl Keep {
             let Ok(same) = same else {
                 continue;
             };
-            answered += 1;
             let Ok(writer) = peer.archive_writer() else {
                 return;
             };
@@ -1163,7 +1162,7 @@ impl Keep {
                 self.tell(peer, site, Change::Live, None, None).await;
             }
         }
-        if let Err(error) = peer.settle_lacking(site, answered == ranks.len()) {
+        if let Err(error) = peer.settle_lacking(site) {
             tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
         }
     }

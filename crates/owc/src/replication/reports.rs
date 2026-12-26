@@ -311,14 +311,14 @@ pub(super) struct Reports {
     counter: u64,
     clearing: Option<Clearing>,
     #[cfg(test)]
-    pub(super) time: Option<u64>,
+    time: Option<u64>,
     #[cfg(test)]
     posts: usize,
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ReportTime {
-    pub(super) seconds: u64,
+struct ReportTime {
+    seconds: u64,
     confirmed: bool,
 }
 
@@ -382,7 +382,7 @@ impl Reports {
 }
 
 impl Replication {
-    pub(super) fn stay_up(&self) -> u64 {
+    fn stay_up(&self) -> u64 {
         self.policy.report_stay_up_seconds.get().into()
     }
 
@@ -396,7 +396,7 @@ impl Replication {
         u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
     }
 
-    pub(super) fn report_time(&self) -> ReportTime {
+    fn report_time(&self) -> ReportTime {
         let (time, confirmed) = self.report_now();
         let seconds = time.as_secs();
         #[cfg(test)]

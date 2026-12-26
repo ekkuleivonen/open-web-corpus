@@ -416,8 +416,7 @@ impl Keep {
                 unheld.push(compared.unheld);
             }
         }
-        let all = !archivers.is_empty() && unheld.len() == archivers.len();
-        if let Err(error) = peer.settle_lacking(site, all) {
+        if let Err(error) = peer.settle_lacking(site) {
             tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
         }
         if !unheld.is_empty()

@@ -328,8 +328,7 @@ async fn an_archiver_asks_again_before_it_lets_go_whatever_was_confirmed_earlier
 }
 
 #[tokio::test]
-async fn an_indexer_remembers_a_missing_chunk_until_it_has_it_or_nobody_has_had_it_for_days()
--> Result<()> {
+async fn an_indexer_remembers_a_missing_chunk_until_its_source_is_off_the_board() -> Result<()> {
     let copies = Copies::new(1).await?;
     let (first, indexer) = (&copies.peers[0], &copies.peers[5].service);
     let page = prepare_capture(&copies.stores[0], "https://example.com/next", 0);
@@ -351,30 +350,19 @@ async fn an_indexer_remembers_a_missing_chunk_until_it_has_it_or_nobody_has_had_
     restarted.resume_copying(copies.peers[5].dir.path());
     assert!(restarted.lacking().contains(SITE));
 
-    let later = |days: u64| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        let at = now.unwrap().as_secs() + days * 86_400;
-        indexer.peer_reports.lock().unwrap().time = Some(at);
-    };
-    later(4);
-    indexer.keep.catch_up(indexer, SITE, None).await;
-    assert!(lacks());
     let mut board = copies.board.clone();
     board.retain(|offer| offer.id != first.id().to_string());
     for peer in &copies.peers {
         peer.service.keep.refresh(board.clone());
     }
-    for (at, ends) in [(1, false), (4, true)] {
-        later(at);
-        assert!(
-            indexer
-                .keep
-                .archivers(SITE)
-                .contains(&indexer.endpoint.id())
-        );
-        indexer.keep.repair(indexer, SITE).await;
-        assert_eq!(lacks(), !ends, "day {at}");
-    }
+    assert!(
+        indexer
+            .keep
+            .archivers(SITE)
+            .contains(&indexer.endpoint.id())
+    );
+    indexer.keep.repair(indexer, SITE).await;
+    assert!(!lacks());
     Ok(())
 }
 
@@ -516,5 +504,37 @@ async fn a_missing_chunk_is_forgotten_when_its_source_no_longer_keeps_it() -> Re
         indexer.follow(SITE, copies.peers[at].id(), false).await?;
     }
     assert!(!lacks());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_missing_chunk_is_forgotten_when_its_source_has_nothing_left_for_others() -> Result<()> {
+    let copies = Copies::new(1).await?;
+    let (first, indexer) = (&copies.peers[0], &copies.peers[5].service);
+    super::ends::room(&copies.peers[5], 1)?;
+    assert!(indexer.follow(SITE, first.id(), false).await.is_err());
+    for store in &copies.stores[1..3] {
+        let files = store.with_store(|s| s.sealed_chunks(SITE))?;
+        store.with_store(|s| s.let_go(SITE, &files))?;
+    }
+    first.router.shutdown().await?;
+    for displaced in [true, false] {
+        let mut board = copies.board.clone();
+        let source = board.iter_mut().find(|p| p.id == first.id().to_string());
+        let source = source.unwrap();
+        (source.storage, source.displaced) = (0, displaced);
+        indexer.keep.refresh(board);
+        assert!(!indexer.keep.archivers(SITE).contains(&first.id()));
+        if indexer
+            .keep
+            .archivers(SITE)
+            .contains(&indexer.endpoint.id())
+        {
+            indexer.keep.repair(indexer, SITE).await;
+        } else {
+            indexer.keep.catch_up(indexer, SITE, None).await;
+        }
+        assert_eq!(indexer.keep.lacking().contains(SITE), displaced);
+    }
     Ok(())
 }
