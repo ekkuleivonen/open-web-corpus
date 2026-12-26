@@ -888,7 +888,7 @@ impl Keep {
         ensure!(self.archivers(&site).contains(&own));
         peer.count_segment(&site).await?;
         let receipts = self.receipts(&site);
-        match self.enqueue(capture, site, permit).await? {
+        match self.enqueue(capture, site.clone(), permit).await? {
             Receipt::Saved((file, end)) => {
                 let copies = receipts
                     .borrow()
@@ -897,7 +897,12 @@ impl Keep {
                     .count();
                 Ok(Receipt::Saved(1 + copies as u8))
             }
-            Receipt::DamagedFile => Ok(Receipt::DamagedFile),
+            Receipt::DamagedFile => {
+                if let Err(error) = peer.begin_next_segment(&site).await {
+                    tracing::warn!(%site, error = format!("{error:#}"), "cannot begin the next segment");
+                }
+                Ok(Receipt::DamagedFile)
+            }
         }
     }
 
@@ -949,8 +954,16 @@ impl Keep {
                             if store.following(&site) {
                                 store.seal_site(&site)?;
                             }
-                            let kept = store
-                                .archive_group_in(&site, group.iter().map(|item| &item.capture))?;
+                            let captures = group.iter().map(|item| &item.capture);
+                            let kept = match store.archive_group_in(&site, captures) {
+                                Err(error) if owc_store::is_unchecked(&error) => {
+                                    for item in group.drain(..) {
+                                        let _ = item.reply.send(Ok(Receipt::DamagedFile));
+                                    }
+                                    return Ok(Vec::new());
+                                }
+                                kept => kept?,
+                            };
                             space.commit(kept.iter().map(|k| k.warc_bytes).sum());
                             announcements.committed(&site, store.open_chunk(&site).is_some());
                             Ok(kept)
