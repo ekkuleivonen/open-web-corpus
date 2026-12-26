@@ -409,15 +409,19 @@ pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
     job: Job,
     key: &[u8],
 ) -> Vec<&'a Offer<I>> {
-    let mut holders = ranked_offers(board, job, key);
-    let others = holders.split_off(holders.len().min(board.plan.copies));
+    let mut holders = job_order(board, job, key);
     for_question(board, job, &mut holders);
-    let displaced = others
-        .into_iter()
-        .filter(|p| job == Job::Index && p.displaced);
-    let mut order = for_work(holders, job);
-    order.extend(ask_first(displaced.collect()));
-    order
+    for_work(holders, job)
+}
+
+pub fn displaced<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a Board<I>,
+    job: Job,
+    key: &[u8],
+) -> Vec<&'a Offer<I>> {
+    let mut order = ranked_offers(board, job, key);
+    order.retain(|p| p.displaced);
+    ask_first(order)
 }
 
 pub fn candidates<I>(board: &Board<I>, job: Job) -> impl Iterator<Item = (&Offer<I>, Weight)> {
@@ -462,13 +466,12 @@ pub fn answering_indexer<'a>(
 pub fn first_with_tables<'a>(
     indexers: &'a [Indexer],
     key: &[u8],
-    sure: impl Fn(&str) -> Option<bool>,
-) -> Option<(&'a str, bool)> {
+    has_tables: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
     ranked_indexers(indexers, key)
         .into_iter()
-        .filter(|p| p.taking_part)
-        .filter_map(|p| Some((p.id.as_str(), sure(&p.id)?)))
-        .min_by_key(|&(_, sure)| !sure)
+        .find(|p| p.taking_part && has_tables(&p.id))
+        .map(|p| p.id.as_str())
 }
 
 fn rank<'a, T>(peers: impl Iterator<Item = (T, &'a [u8], Weight)>, key: &[u8]) -> Vec<T> {
@@ -703,50 +706,30 @@ mod tests {
     }
 
     #[test]
-    fn the_first_in_the_whole_ranking_with_tables_reads_a_displaced_segment() {
+    fn a_peer_with_segments_for_others_is_asked_but_keeps_nothing_more() {
         let mut board = ["a", "b", "c", "d", "e"].map(|id| offer(id, 64, 1, 2));
         let key = b"example.com";
         let order = ranking_for(on(&board), Job::Index, key);
-        board.sort_by_key(|p| order.iter().position(|id| id == &p.id).unwrap());
-        let mut indexers = board.map(|p| Indexer {
+        let indexers = board.clone().map(|p| Indexer {
             id: p.id.to_owned(),
             weight: (REST, p.weight(Job::Index)),
-            taking_part: true,
-            not_ready: p.id != order[0],
+            taking_part: p.id != order[3],
+            not_ready: false,
         });
-        let first = |indexers: &[Indexer], sure: &[usize], unsure: &[usize]| {
-            let has = |peers: &[usize], id: &str| peers.iter().any(|&n| order[n] == id);
-            first_with_tables(indexers, key, |id| {
-                has(sure, id)
-                    .then_some(true)
-                    .or(has(unsure, id).then_some(false))
-            })
-            .map(|(id, sure)| (order.iter().position(|p| *p == id).unwrap(), sure))
-        };
-        assert_eq!(first(&indexers, &[4, 3, 1], &[0]), Some((1, true)));
-        assert_eq!(first(&indexers, &[4, 3], &[]), Some((3, true)));
-        assert_eq!(first(&indexers, &[], &[2, 1]), Some((1, false)));
-        indexers[3].taking_part = false;
-        assert_eq!(first(&indexers, &[4, 3], &[]), Some((4, true)));
-        assert_eq!(first(&indexers, &[3], &[]), None);
-    }
-
-    #[test]
-    fn a_peer_with_displaced_segments_is_asked_even_without_tables_but_keeps_nothing_more() {
-        let mut board = ["a", "b", "c", "d", "e"].map(|id| offer(id, 64, 1, 2));
-        let key = b"example.com";
-        let order = ranking_for(on(&board), Job::Index, key);
         for peer in &mut board {
             peer.holds_index = Some(peer.id == order[0]);
-            peer.displaced = peer.id == order[4];
+            peer.displaced = [order[1], order[4], order[3]].contains(&peer.id);
+            peer.no_answer = peer.id == order[1];
         }
         let ids = |peers: Vec<&Offer<&'static str>>| peers.iter().map(|p| p.id).collect::<Vec<_>>();
-        let mut asked = vec![order[0], order[4]];
-        assert_eq!(ids(read_order(on(&board), Job::Index, key)), asked);
-        asked.sort_unstable();
-        assert_eq!(ids(peers_for_everything(on(&board), Job::Index)), asked);
+        let others = ids(displaced(on(&board), Job::Index, key));
+        assert_eq!(others, [order[3], order[4], order[1]]);
+        assert_eq!(peers_for_everything(on(&board), Job::Index).len(), 4);
         assert_eq!(ids(job_order(on(&board), Job::Index, key)), order[..3]);
-        assert_eq!(read_order(on(&board), Job::Archive, key).len(), 3);
+        let first = |has: &[&str]| first_with_tables(&indexers, key, |id| has.contains(&id));
+        assert_eq!(first(&others), Some(order[1]));
+        assert_eq!(first(&others[..2]), Some(order[4]));
+        assert_eq!(first(&[]), None);
     }
 
     #[test]

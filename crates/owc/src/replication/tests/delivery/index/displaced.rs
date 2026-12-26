@@ -1,5 +1,4 @@
 use super::*;
-use crate::replication::keep::Listed;
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -169,16 +168,13 @@ impl Change {
             change.seal(site)?;
         }
         change.wait(3..6, true).await?;
-        until(|| {
-            let mut nodes = change.nodes[3..6].iter();
-            nodes.all(|node| !node.peer.service.keep.transferring())
-        })
-        .await?;
+        tokio::time::sleep(Duration::from_millis(500)).await;
         for node in &change.nodes {
             let dir = node.peer.dir.path();
             disk::save(&dir.join("copying.json"), &[false, false])?;
             node.peer.service.keep.resume_copying(dir);
         }
+        until(|| change.quiet()).await?;
         Ok(change)
     }
 
@@ -218,22 +214,24 @@ impl Change {
         .await?;
         until(|| {
             let board = self.nodes[0].peer.service.keep.board();
-            board.has_displaced() || !self.deaf.lock().unwrap().is_empty()
+            !board.displaced().is_empty() || !self.deaf.lock().unwrap().is_empty()
         })
         .await
     }
 
-    fn listed(&self, n: usize) -> Vec<Listed> {
-        match self.nodes[n].peer.service.can_answer(vec![]) {
-            Reply::Indexer { displaced, .. } => displaced,
+    fn listed(&self, n: usize) -> Vec<(String, Option<u32>)> {
+        match self.nodes[n].peer.service.has_for_others(vec![]) {
+            Reply::Displaced(_, sites) => sites,
             _ => Vec::new(),
         }
     }
 
-    fn confirmed(&self, by: usize, n: usize, site: &str) -> bool {
-        let id = self.nodes[n].id();
-        let mut listed = self.listed(by).into_iter();
-        listed.any(|(listed, _, _, ready)| listed == site && ready.contains(&id))
+    fn quiet(&self) -> bool {
+        let mut nodes = self.nodes.iter();
+        let board = self.nodes[0].peer.service.keep.board();
+        nodes.all(|node| !node.peer.service.moving())
+            && board.displaced().is_empty()
+            && !self.sites.iter().any(|site| board.moving(site))
     }
 
     fn held(&self, n: usize, sites: &[String]) -> usize {
@@ -302,48 +300,31 @@ impl Change {
             .collect()
     }
 
-    async fn ask(&self) -> Result<()> {
-        let run = start(&self.nodes[0].peer, PER_SITE).await?;
-        let status = run.status.clone();
-        assert_eq!(collect(run).await?.0, self.expected(), "{status}");
-        let owc_control::QueryStatus::Holders {
-            answered, expected, ..
-        } = status
-        else {
-            unreachable!()
-        };
-        let settling = status.indexer_warning().is_some() || answered < expected;
+    async fn ask(&self) -> Result<bool> {
+        let (rows, status) = self.rows(0).await?;
+        assert_eq!(rows, self.expected(), "{status}");
         assert!(Self::missing(&status).is_empty(), "{status}");
-        assert!(status.is_complete() || settling, "{status}");
-        Ok(())
+        Ok(status.is_complete())
     }
 
-    async fn ask_named(&self, holder: usize) -> Result<()> {
+    async fn ask_named(&self) -> Result<(Vec<Vec<Value>>, owc_control::QueryStatus)> {
         let run = start(&self.nodes[0].peer, &self.named()).await?;
         let status = run.status.clone();
-        assert_eq!(collect(run).await?.0, [[Value::Integer(2)]], "{status}");
-        assert!(status.is_complete(), "{status}");
-        let from = self.nodes[holder..holder + 3].iter().map(Node::id);
-        assert!(
-            from.into_iter()
-                .any(|id| status.to_string().contains(&id.to_string())),
-            "{status}"
-        );
-        Ok(())
+        Ok((collect(run).await?.0, status))
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn answers_stay_complete_while_all_three_indexers_are_replaced() -> Result<()> {
+async fn no_answer_is_called_complete_while_all_three_indexers_are_replaced() -> Result<()> {
     let change = Change::prepare().await?;
-    change.ask().await?;
-    assert!((0..9).all(|n| change.listed(n).is_empty()));
-    assert!(!change.nodes[0].peer.service.keep.board().has_displaced());
+    assert!(change.ask().await? && change.ask_named().await?.1.is_complete());
     change.apply().await?;
     let stop = Instant::now() + Duration::from_secs(3);
     while Instant::now() < stop {
-        change.ask().await?;
-        change.ask_named(3).await?;
+        assert!(!change.ask().await?);
+        let (rows, status) = change.ask_named().await?;
+        assert_eq!(rows, [[Value::Integer(2)]], "{status}");
+        assert!(status.moving_warning().is_some(), "{status}");
     }
     change.build(6..9, &change.sites);
     let gone = change.wait(3..6, false);
@@ -351,13 +332,17 @@ async fn answers_stay_complete_while_all_three_indexers_are_replaced() -> Result
     loop {
         tokio::select! {
             result = &mut gone => break result?,
-            result = change.ask() => result?,
+            complete = change.ask() => { complete?; }
         }
     }
-    until(|| !change.nodes[0].peer.service.keep.board().has_displaced()).await?;
-    change.ask().await?;
-    change.ask_named(6).await?;
-    assert!((0..9).all(|n| change.listed(n).is_empty()));
+    for node in &change.nodes {
+        let dir = node.peer.dir.path();
+        disk::save(&dir.join("copying.json"), &[false, false])?;
+        node.peer.service.keep.resume_copying(dir);
+    }
+    until(|| change.quiet()).await?;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(change.ask().await? && change.ask_named().await?.1.is_complete());
     assert!(!change.nodes[3].store.with_store(|s| s.holds_index()));
     for node in &change.nodes[..3] {
         assert!(change.sites.iter().all(|site| {
@@ -365,18 +350,41 @@ async fn answers_stay_complete_while_all_three_indexers_are_replaced() -> Result
                 .with_store(|s| s.sealed_chunks(site).unwrap().len() == 1)
         }));
     }
-    let asked = change.nodes[0].peer.service.traffic.lock().unwrap().len();
-    let missing = start(
+    let service = &change.nodes[0].peer.service;
+    let asked = service.traffic.lock().unwrap().len();
+    let unknown = start(
         &change.nodes[0].peer,
         "SELECT 1 FROM captures WHERE site='nobody.test'",
     );
-    assert!(missing.await.is_err());
-    let traffic = change.nodes[0].peer.service.traffic.lock().unwrap()[asked..].to_vec();
-    assert!(
-        !traffic
-            .iter()
-            .any(|(id, _)| change.nodes[3..6].iter().any(|n| n.id() == *id))
-    );
+    assert!(unknown.await.is_err());
+    let traffic = service.traffic.lock().unwrap()[asked..].to_vec();
+    let mut old = change.nodes[3..6].iter();
+    assert!(!old.any(|node| traffic.iter().any(|(id, _)| *id == node.id())));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_named_site_warns_only_when_its_own_holders_are_moving_data() -> Result<()> {
+    let change = Change::prepare().await?;
+    let service = &change.nodes[7].peer.service;
+    let copying = service.start_copying("other.test", false, true);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(change.ask_named().await?.1.is_complete());
+    drop(copying);
+    let holder = &change.nodes[4].peer.service;
+    let _copying = holder.start_copying("other.test", false, true);
+    let (rows, status) = change.ask_named().await?;
+    assert_eq!(rows, [[Value::Integer(2)]]);
+    until(|| {
+        let board = change.nodes[0].peer.service.keep.board();
+        board.moving(&change.sites[0])
+    })
+    .await?;
+    let reader = status
+        .to_string()
+        .contains(&change.nodes[4].id().to_string());
+    assert!(!reader || status.moving_warning().is_some(), "{status}");
+    assert!(change.ask_named().await?.1.moving_warning().is_some());
     Ok(())
 }
 
@@ -389,8 +397,19 @@ async fn indexers_that_have_not_heard_of_the_change_make_the_answer_incomplete()
     assert!(rows.len() < SITES);
     assert!(!status.is_complete(), "{status}");
     *change.deaf.lock().unwrap() = 0..0;
-    until(|| change.nodes[0].peer.service.keep.board().has_displaced()).await?;
-    change.ask().await
+    until(|| {
+        change.nodes[0]
+            .peer
+            .service
+            .keep
+            .board()
+            .displaced()
+            .first()
+            .is_some()
+    })
+    .await?;
+    change.ask().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -421,83 +440,44 @@ async fn another_displaced_indexer_answers_when_one_stops_halfway() -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_reader_that_lost_its_tables_is_replaced_even_if_it_usually_answers_or_asks() -> Result<()>
-{
-    let change = Change::prepare().await?;
-    change.apply().await?;
-    let site = &change.sites[0];
-    let usual = change.nodes[0].peer.service.keep.indexers(site)[0];
-    let n = (6..9).find(|&n| change.nodes[n].id() == usual).unwrap();
-    change.build(n..n + 1, &change.sites[..2]);
-    until(|| {
-        let board = change.nodes[0].peer.service.keep.board();
-        change.held(n, &change.sites[..2]) == 2 && board.peers_for_everything().0.contains(&usual)
-    })
-    .await?;
-    until(|| (3..6).all(|by| change.confirmed(by, n, site))).await?;
-    change.building.lock().unwrap().clear();
-    let store = &change.nodes[n].store;
-    until(|| store.with_store(|s| s.discard_tables(site)).is_ok()).await?;
-    for asker in [0, n] {
-        let (rows, status) = change.rows(asker).await?;
-        assert_eq!(rows, change.expected(), "{status}");
-        assert!(!status.is_complete(), "{status}");
-    }
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn confirmations_outlive_other_changes_and_silent_indexers_are_left_alone() -> Result<()> {
-    let change = Change::prepare().await?;
-    change.apply().await?;
-    let site = &change.sites[0];
-    change.build(6..7, std::slice::from_ref(site));
-    until(|| change.confirmed(3, 6, site)).await?;
-    let mut heard = change.nodes[3].peer.service.keep.board_view();
-    heard.mark_unchanged();
-    change.offers.lock().unwrap()[2].disk_bytes = Some(1 << 52);
-    until(|| heard.has_changed().unwrap()).await?;
-    assert!(change.confirmed(3, 6, site));
-    let service = &change.nodes[3].peer.service;
-    let silent = change.nodes[8].id();
-    until(|| {
-        service.no_answer(silent, service.renewal_number(silent));
-        !service
-            .keep
-            .try_now(
-                owc_ranking::Job::Index,
-                site,
-                owc_ranking::Purpose::Handover,
-            )
-            .0
-            .contains(&silent)
-    })
-    .await?;
-    let asked = || {
-        let traffic = service.traffic.lock().unwrap();
-        traffic.iter().filter(|(id, _)| *id == silent).count()
-    };
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let before = asked();
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(asked() <= before + 1);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn full_peers_drop_spare_tables_first_and_still_warn_after_a_restart() -> Result<()> {
+async fn a_full_peer_drops_one_spare_segment_first_and_warns_after_a_restart() -> Result<()> {
     let mut change = Change::prepare().await?;
     let (early, late) = change.sites.split_at(SITES / 2);
     change.apply().await?;
-    change.build(6..7, late);
-    until(|| late.iter().all(|site| change.confirmed(3, 6, site))).await?;
-    let service = &change.nodes[3].peer.service;
+    let full = &change.nodes[3];
+    let service = &full.peer.service;
+    let silent = change.nodes[8].id();
+    change.build(6..8, late);
+    let noting = service.clone();
+    let note = Task(tokio::spawn(async move {
+        loop {
+            noting.no_answer(silent, noting.renewal_number(silent));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }));
+    until(|| {
+        let listed = change.listed(3);
+        let left = |site: &String| listed.iter().any(|(s, n)| s == site && n.is_some());
+        early.iter().all(left) && !late.iter().any(left)
+    })
+    .await?;
     service.measure_index().await?;
+    let file = full.peer.dir.path().join("displaced.json");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file)?;
     Limits {
         disk_bytes: Some(service.used() + 1),
         ..Default::default()
     }
-    .save(change.nodes[3].peer.dir.path())?;
+    .save(full.peer.dir.path())?;
+    change.refuse(3, 2);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        change.held(3, &change.sites),
+        SITES,
+        "dropped without a record"
+    );
+    std::fs::remove_dir(&file)?;
     change.refuse(3, 2);
     until(|| change.held(3, late) < late.len() && service.admits(2)).await?;
     assert_eq!(change.held(3, early), early.len());
@@ -510,12 +490,9 @@ async fn full_peers_drop_spare_tables_first_and_still_warn_after_a_restart() -> 
     })
     .await?;
     until(|| (3..6).all(|n| !change.nodes[n].store.with_store(|s| s.holds_index()))).await?;
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let early = early.to_vec();
-    let late: Vec<_> = change.expected()[early.len()..].to_vec();
     let (rows, status) = change.rows(0).await?;
-    assert_eq!(rows, late, "{status}");
-    assert_eq!(Change::missing(&status), early, "{status}");
+    assert_eq!(rows, change.expected()[early.len()..], "{status}");
+    assert!(status.moving_warning().is_some(), "{status}");
     for node in &change.nodes[..3] {
         assert!(change.sites.iter().all(|site| {
             node.store
@@ -523,6 +500,7 @@ async fn full_peers_drop_spare_tables_first_and_still_warn_after_a_restart() -> 
         }));
     }
 
+    drop(note);
     let Node {
         task,
         _rows: rows,
@@ -534,101 +512,98 @@ async fn full_peers_drop_spare_tables_first_and_still_warn_after_a_restart() -> 
     let peer = peer.restart(&change.network, &change.lookup).await;
     let node = Node::new(peer, &[])?;
     assert!(node.peer.service.has_displaced());
-    let Reply::Indexer { displaced, .. } = node.peer.service.can_answer(vec![]) else {
-        unreachable!()
-    };
-    let listed: BTreeSet<_> = displaced
-        .into_iter()
-        .map(|(site, _, tables, _)| (site, tables))
-        .collect();
-    assert!(
-        early
-            .iter()
-            .all(|site| listed.contains(&(site.clone(), None)))
-    );
-
     change
         .services
         .lock()
         .unwrap()
         .insert(3, node.peer.service.clone());
     change.nodes.insert(3, node);
+    change.offers.lock().unwrap()[8].disk_bytes = Some(1 << 44);
     change.build(6..9, &change.sites);
-    change.wait(6..9, true).await?;
-    timeout(WAIT, async {
-        loop {
-            let (rows, status) = change.rows(0).await?;
-            assert_eq!(rows, change.expected());
-            if Change::missing(&status).is_empty() {
-                return Ok(());
-            }
-        }
-    })
-    .await?
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_indexer_between_two_transfers_never_passes_for_whole() -> Result<()> {
-    let change = Change::prepare().await?;
-    change.apply().await?;
-    change.build(6..9, &change.sites[..1]);
-    until(|| (6..9).all(|n| change.held(n, &change.sites[..1]) == 1)).await?;
-    for node in &change.nodes[6..] {
-        node.peer.service.check_copies(&node.store);
-    }
-    *change.deaf.lock().unwrap() = 0..9;
-    change.stop(3..6).await?;
-    let run = start(&change.nodes[0].peer, &change.named()).await?;
-    assert!(!run.status.is_complete(), "{}", run.status);
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unsure_displaced_indexer_answers_last_and_never_completely() -> Result<()> {
-    let change = Change::prepare().await?;
-    let service = &change.nodes[3].peer.service;
-    let half = &change.sites[0];
-    let copying = ["other.test", half].map(|site| service.start_copying(site, false, true));
-    change.apply().await?;
-    drop(copying);
-    for (site, _, tables, _) in change.listed(3) {
-        assert_eq!(tables, Some((1, site != *half)), "{site}");
-    }
+    until(|| !change.nodes[3].peer.service.has_displaced()).await?;
     change.ask().await?;
-    let saved = std::fs::read(change.nodes[3].peer.dir.path().join("displaced.json"))?;
-    assert!(String::from_utf8_lossy(&saved).contains(half));
-    change.stop(4..6).await?;
-    let (rows, status) = change.rows(0).await?;
-    assert_eq!(rows, change.expected(), "{status}");
-    assert_eq!(
-        Change::missing(&status),
-        std::slice::from_ref(half),
-        "{status}"
-    );
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_indexer_confirms_only_the_chunks_it_has() -> Result<()> {
+async fn a_displaced_archiver_says_that_it_has_segments_for_others() -> Result<()> {
     let change = Change::prepare().await?;
     let site = &change.sites[0];
-    let service = &change.nodes[3].peer.service;
-    let hashes: Vec<_> = change.nodes[3]
-        .store
-        .with_store(|s| s.known_inputs(site))?
-        .into_iter()
-        .map(|file| iroh_blobs::Hash::from_bytes(file.hash))
-        .collect();
-    let other = iroh_blobs::Hash::new(b"not here");
-    for (hashes, ready) in [(hashes.clone(), 1), ([hashes, vec![other]].concat(), 0)] {
-        let reply = service.has_tables(vec![(site.clone(), 1, hashes)]).await?;
-        assert!(matches!(reply, Reply::Available(sites) if sites.len() == ready));
-    }
+    let extra = &change.nodes[7];
+    let capture = prepare_capture(&extra.store, &format!("https://{site}/9"), 9);
+    change.stop(0..3).await?;
+    extra.store.with_store(|s| s.archive_group(&[capture]))?;
+    extra.store.with_store(|s| s.seal_site(site))?;
+    extra.peer.service.keep.reconnected();
+    assert!(extra.peer.service.has_displaced());
+    assert!(matches!(
+        extra.peer.service.has_for_others(vec![site.clone()]),
+        Reply::Displaced(true, has) if has == [(site.clone(), None)]
+    ));
+    until(|| {
+        change.nodes[4]
+            .peer
+            .service
+            .keep
+            .board()
+            .displaced()
+            .first()
+            .is_some()
+    })
+    .await?;
+    let run = start(&change.nodes[4].peer, PER_SITE).await?;
+    assert!(run.status.moving_warning().is_some(), "{}", run.status);
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_split_never_counts_a_capture_twice_while_tables_move() -> Result<()> {
+async fn an_indexer_confirms_only_the_chunks_it_has_however_many_are_asked() -> Result<()> {
+    let change = Change::prepare().await?;
+    let site = &change.sites[0];
+    let known = change.nodes[3].store.with_store(|s| s.known_inputs(site))?;
+    let known: Vec<_> = known
+        .iter()
+        .map(|f| iroh_blobs::Hash::from_bytes(f.hash))
+        .collect();
+    let others = (0..9000_u32).map(|n| iroh_blobs::Hash::new(n.to_le_bytes()));
+    let asked: Vec<_> = others.chain(known.iter().copied()).collect();
+    let service = &change.nodes[0].peer.service;
+    let held = service
+        .check_held(
+            change.nodes[3].id(),
+            vec![(site.clone(), asked)],
+            Request::IndexedChunks,
+        )
+        .await?;
+    assert_eq!(held[site], known.into_iter().collect());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tables_stay_until_the_open_chunk_is_sealed_and_confirmed() -> Result<()> {
+    let change = Change::prepare().await?;
+    change.apply().await?;
+    let site = &change.sites[0];
+    let old = &change.nodes[3];
+    let capture = prepare_capture(&old.store, &format!("https://{site}/9"), 9);
+    old.store.with_store(|s| {
+        s.select_storage(site, true)?;
+        s.archive_group(&[capture])
+    })?;
+    change.build(6..9, &change.sites);
+    until(|| change.held(3, &change.sites) == 1).await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(change.held(3, std::slice::from_ref(site)), 1);
+    old.store.with_store(|s| s.seal_site(site))?;
+    old.peer.service.archive_sealed(Some(site));
+    until(|| change.held(3, std::slice::from_ref(site)) == 0).await?;
+    let run = start(&change.nodes[0].peer, &change.named()).await?;
+    assert_eq!(collect(run).await?.0, [[Value::Integer(3)]]);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> Result<()> {
     let probe = Change::prepare().await?;
     let bytes = probe.sites.iter().map(|site| {
         let files = probe.nodes[3].store.with_store(|s| s.known_inputs(site));
@@ -660,39 +635,47 @@ async fn a_split_never_counts_a_capture_twice_while_tables_move() -> Result<()> 
     change.seal(&site)?;
     let segments = |s: &mut Store| s.compacted_count(&site).unwrap();
     until(|| {
-        change.nodes[..3]
-            .iter()
-            .all(|n| n.store.with_store(segments) == 2)
+        let mut archivers = change.nodes[..3].iter();
+        archivers.all(|n| n.store.with_store(segments) == 2)
     })
     .await?;
     change.build(6..9, &moved);
-    let mut seen = false;
     timeout(WAIT, async {
-        while !(6..9).any(|n| change.held(n, &moved) > 0) || !seen {
-            let (_, status) = ask().await?;
-            seen |= (6..9).any(|n| change.held(n, &moved) > 0) && !status.is_complete();
+        while (6..9).any(|n| change.held(n, &moved) == 0) {
+            assert!(!ask().await?.1.is_complete());
         }
         anyhow::Ok(())
     })
     .await??;
+    let first = change.nodes[6..]
+        .iter()
+        .map(|n| n.store.with_store(|s| s.known_count(&moved[0])));
+    assert!(first.into_iter().all(|count| count != Some(1)));
+    assert!(change.listed(3).contains(&(site.clone(), Some(1))));
     until(|| {
-        change.nodes[6..]
-            .iter()
-            .all(|n| n.store.with_store(segments) == 2)
+        let mut new = change.nodes[6..].iter();
+        new.all(|n| n.store.with_store(segments) == 2)
     })
     .await?;
     change.build(6..9, &change.sites);
-    let total = Value::Integer(2 * SITES as i64 + 2);
-    timeout(WAIT, async {
-        loop {
-            let (count, status) = ask().await?;
-            if status.is_complete() && (6..9).all(|n| change.held(n, &change.sites) == SITES) {
-                assert_eq!(count, total, "{status}");
-                return anyhow::Ok(());
-            }
-        }
-    })
-    .await?
+    until(|| (6..9).all(|n| change.held(n, std::slice::from_ref(&site)) == 1)).await?;
+    let built = Instant::now();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        change.held(3, std::slice::from_ref(&site)),
+        1,
+        "let go too early"
+    );
+    for node in &change.nodes {
+        let dir = node.peer.dir.path();
+        disk::save(&dir.join("copying.json"), &[false, false])?;
+        node.peer.service.keep.resume_copying(dir);
+    }
+    until(|| (3..6).all(|n| change.held(n, &change.sites) == 0)).await?;
+    assert!(built.elapsed() >= Duration::from_secs(6));
+    let (count, status) = ask().await?;
+    assert_eq!(count, Value::Integer(2 * SITES as i64 + 2), "{status}");
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -732,7 +715,7 @@ async fn every_segment_counts_once_under_random_boards() -> Result<()> {
         anyhow::Ok(())
     };
     let mut previous = Vec::new();
-    let (mut complete, mut moved) = (0, 0);
+    let (mut whole, mut moved) = (0, 0);
     for round in 0..40 {
         for offer in &mut board {
             offer.storage = 1 << (30 + next(4));
@@ -770,7 +753,7 @@ async fn every_segment_counts_once_under_random_boards() -> Result<()> {
         }
         if next(2) == 0 {
             for peer in &peers {
-                peer.service.ask_for_tables(sites.clone()).await?;
+                peer.service.hand_over().await?;
             }
         }
         let run = start(&peers[next(7)], PER_SITE).await?;
@@ -782,18 +765,12 @@ async fn every_segment_counts_once_under_random_boards() -> Result<()> {
             rows.iter().all(|row| row[1] == Value::Integer(1)),
             "{rows:?}"
         );
-        if !lagging {
-            assert!(status.is_complete(), "round {round}: {status}");
-        }
-        if status.is_complete() {
+        if status.is_complete() || !lagging {
             assert_eq!(rows.len(), sites.len(), "round {round}: {status}");
-            complete += 1;
+            whole += 1;
         }
         previous.clone_from(&board);
     }
-    assert!(
-        complete >= 20 && moved >= 20,
-        "{complete} complete, {moved} moved"
-    );
+    assert!(whole >= 20 && moved >= 20, "{whole} whole, {moved} moved");
     Ok(())
 }

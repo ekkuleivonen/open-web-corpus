@@ -174,6 +174,10 @@ fn coverage_summary(status: &QueryStatus) -> String {
                 text.push(' ');
                 text.push_str(warning);
             }
+            if let Some(warning) = status.moving_warning() {
+                text.push(' ');
+                text.push_str(warning);
+            }
             if let Some(warning) = status.handover_warning() {
                 text.push(' ');
                 text.push_str(&warning);
@@ -201,6 +205,7 @@ pub(crate) fn coverage_to_json(status: &QueryStatus) -> serde_json::Value {
             "handing_over": status.handing_over(),
             "unconfirmed_segments": status.segment_warning().is_some(),
             "different_indexers": status.indexer_warning().is_some(),
+            "moving_data": status.moving_warning().is_some(),
             "summary": coverage_summary(status),
             "answered": answered,
             "expected": expected,

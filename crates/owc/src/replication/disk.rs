@@ -222,13 +222,10 @@ pub(super) fn stored(dir: &Path) -> Result<u64> {
 }
 
 pub(super) fn index_bytes(dir: &Path) -> io::Result<u64> {
-    folder_bytes(dir, vec![dir.join("index"), dir.join("parts")])
-}
-
-pub(super) fn folder_bytes(dir: &Path, mut folders: Vec<PathBuf>) -> io::Result<u64> {
     let mut total = 0;
     let parts = dir.join("parts");
     let parsed = dir.join("index/parsed");
+    let mut folders = vec![dir.join("index"), parts.clone()];
     while let Some(folder) = folders.pop() {
         let mut visit = || -> io::Result<()> {
             let Some(entries) = existing(fs::read_dir(&folder))? else {

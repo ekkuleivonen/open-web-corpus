@@ -51,7 +51,7 @@ class DisplacedTables(RankedWorld):
         every = 'SELECT site, count(*) AS n FROM captures GROUP BY site ORDER BY site'
         named = "SELECT count(*) AS n FROM captures WHERE site='big.test'"
         deadline = time.monotonic() + 60
-        while not (before := {sql: self.ask(asker, sql) for sql in (every, named)})[every][2]:
+        while not all(reply[2] for reply in (before := {sql: self.ask(asker, sql) for sql in (every, named)}).values()):
             self.assertLess(time.monotonic(), deadline, before)
         expected = {sql: reply[1] for sql, reply in before.items()}
         self.assertEqual(len(expected[every]), len(sites))
@@ -82,12 +82,16 @@ class DisplacedTables(RankedWorld):
         self.wait_for_indexes(ids, sites)
         report = {}
         for name, sql in (('everything', every), ('named', named)):
-            wrong = [(round(at - changed, 1), rows, status) for at, rows, complete, status in answers[sql] if rows != expected[sql]]
-            called = [rows for _, rows, complete, _ in answers[sql] if complete and rows != expected[sql]]
-            report[name] = {'asked': len(answers[sql]), 'missing pages': len(wrong), 'wrongly complete': len(called),
-                            'incomplete': sum(not reply[2] for reply in answers[sql])}
-            print(name, report[name], 'last missing at', wrong[-1][0] if wrong else None, flush=True)
+            replies = [(at - changed, rows, complete, 'moving data' in str(status)) for at, rows, complete, status in answers[sql]]
+            wrong = [reply for reply in replies if reply[1] != expected[sql]]
+            warned = [at for at, _, _, moving in replies if moving]
+            during = [reply for reply in replies if warned and warned[0] <= reply[0] < settled - changed]
+            report[name] = {'asked': len(replies), 'missing pages': len(wrong),
+                            'wrongly complete': sum(reply[2] for reply in wrong),
+                            'during the move': len(during), 'without the warning': sum(not reply[3] for reply in during)}
+            print(name, report[name], f'first warning after {warned[0]:.1f}s, last after {warned[-1]:.0f}s' if warned else None, flush=True)
         print(f'{len(sites)} sites. Tables {sum(size.values()) >> 10} KiB before, {largest >> 10} KiB at most, '
               f'{sum(tables.values()) >> 10} KiB after. Let go after {settled - changed:.0f}s', flush=True)
         for name, counts in report.items():
-            self.assertEqual((counts['missing pages'], counts['wrongly complete']), (0, 0), (name, answers))
+            self.assertGreater(counts['during the move'], 0)
+            self.assertEqual((counts['missing pages'], counts['wrongly complete'], counts['without the warning']), (0, 0, 0), (name, answers))

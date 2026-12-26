@@ -12,7 +12,6 @@ use super::{
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
-pub(super) use displaced::{LISTED, Listed, tables_built};
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use iroh::{
     EndpointId,
@@ -86,8 +85,24 @@ impl View {
         ids(owc_ranking::read_order(&self.board, Job::Index, key))
     }
 
-    pub(super) fn has_displaced(&self) -> bool {
-        self.board.iter().any(|offer| offer.displaced)
+    pub(super) fn displaced(&self) -> Vec<EndpointId> {
+        let order = owc_ranking::displaced(&self.board, Job::Index, &[]);
+        ids(owc_ranking::try_now(order, Purpose::Handover).ask)
+    }
+
+    fn offers(&self, id: EndpointId) -> bool {
+        let id = id.to_string();
+        let board = &self.board;
+        owc_ranking::candidates(board, Job::Index).any(|(offer, _)| offer.id == id)
+    }
+
+    pub(super) fn moving(&self, site: &str) -> bool {
+        [Job::Archive, Job::Index].into_iter().any(|job| {
+            let holders = job_order(&self.board, job, site.as_bytes());
+            holders
+                .iter()
+                .any(|p| p.displaced || p.not_ready.contains(&Job::Index))
+        })
     }
 
     pub(super) fn has_holders(&self) -> bool {
@@ -1298,7 +1313,10 @@ impl Keep {
             }
             let staying = futures::future::join_all(relied_on.into_iter().map(
                 |(holder, sites)| async move {
-                    let held = peer.check_staying(holder, sites).await.unwrap_or_default();
+                    let held = peer
+                        .check_held(holder, sites, Request::Staying)
+                        .await
+                        .unwrap_or_default();
                     (holder, held)
                 },
             ));
@@ -1476,7 +1494,7 @@ impl Keep {
         let site = site.to_owned();
         let used = peer.used.clone();
         let view = self.view.subscribe();
-        let keeps_tables = peer.keeps_tables(&site).is_some();
+        let keeps_tables = peer.keeps_tables(&site);
         let announcements = self.announcements.clone();
         blocking(move || {
             free_space(&writer, &used, || {
@@ -2039,17 +2057,21 @@ fn failed_handovers_wait_for_later_sites_before_the_next_round() {
 }
 
 impl Replication {
-    async fn check_staying(
+    pub(super) async fn check_held(
         &self,
         holder: EndpointId,
         sites: Vec<(String, Vec<Hash>)>,
+        request: fn(Vec<(String, Vec<Hash>)>) -> Request,
     ) -> Result<BTreeMap<String, BTreeSet<Hash>>> {
         let addr = self.address(holder).await;
         let mut held = BTreeMap::<String, BTreeSet<Hash>>::new();
         let mut ask = async |batch| {
-            if let Reply::Staying(confirmed) =
-                self.ask(addr.clone(), Request::Staying(batch)).await?
-            {
+            let reply = if holder == self.endpoint.id() {
+                self.reply(holder, request(batch)).await?
+            } else {
+                self.ask(addr.clone(), request(batch)).await?
+            };
+            if let Reply::Staying(confirmed) = reply {
                 for (site, hashes) in confirmed {
                     held.entry(site).or_default().extend(hashes);
                 }
@@ -2057,10 +2079,12 @@ impl Replication {
             Ok::<_, anyhow::Error>(())
         };
         let mut batch = Vec::new();
-        let overhead = serde_json::to_vec(&Request::Staying(Vec::new()))?.len();
+        let overhead = serde_json::to_vec(&request(Vec::new()))?.len();
         let mut bytes = overhead;
         for (site, hashes) in sites {
-            for files in hashes.chunks(super::protocol::MAX_METADATA / 128) {
+            let none = hashes.is_empty().then_some(&hashes[..]);
+            let some = hashes.chunks(super::protocol::MAX_METADATA / 128);
+            for files in none.into_iter().chain(some) {
                 let size = serde_json::to_vec(&(&site, files))?.len() + 1;
                 if bytes + size > super::protocol::MAX_METADATA {
                     ask(std::mem::take(&mut batch)).await?;

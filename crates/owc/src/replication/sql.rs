@@ -610,7 +610,7 @@ impl std::fmt::Display for Refusal {
 }
 
 async fn ready(rx: impl AsyncRead + Unpin, budget: &Budget) -> Result<Progress> {
-    let max = 128;
+    let max = 512;
     let mut input = BufReader::new(budget.reader(rx));
     let mut bytes = Vec::new();
     (&mut input)

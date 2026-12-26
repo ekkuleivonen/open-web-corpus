@@ -579,6 +579,7 @@ impl Replication {
                     renders_pages: report.renders_pages(),
                     connection: report.connection(),
                     data_centre: report.data_centre().then_some(true),
+                    displaced: report.flag(DISPLACED),
                     slow_disk: report.flag(SLOW_DISK),
                     not_ready: report
                         .not_ready()

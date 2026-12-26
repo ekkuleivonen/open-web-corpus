@@ -354,6 +354,7 @@ fn status_json(status: &owc_control::QueryStatus) -> serde_json::Value {
             handing_over,
             unconfirmed_segments,
             different_indexers,
+            moving,
             damaged,
         } => serde_json::json!({
             "kind": "holders",
@@ -361,6 +362,7 @@ fn status_json(status: &owc_control::QueryStatus) -> serde_json::Value {
             "handingOver": handing_over,
             "unconfirmedSegments": unconfirmed_segments,
             "differentIndexers": different_indexers,
+            "movingData": moving,
             "damaged": damaged,
             "answered": answered,
             "expected": expected,

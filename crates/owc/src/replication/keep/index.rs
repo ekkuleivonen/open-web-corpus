@@ -88,7 +88,7 @@ impl Replication {
         let announcements = self.keep.announcements.clone();
         owc_store::RowsPolicy {
             index_site: Box::new(move |site| {
-                peer.keep.indexers(site).contains(&own) || peer.keeps_tables(site).is_some()
+                peer.keep.indexers(site).contains(&own) || peer.keeps_tables(site)
             }),
             published: Box::new(move |site| announcements.cleanup.push(site)),
             ..Default::default()
@@ -181,10 +181,7 @@ impl Keep {
         let writer = peer.archive_writer()?;
         let own = peer.endpoint.id();
         let view = self.view.subscribe();
-        let keeps_tables = peer.keeps_tables(&site).is_some();
-        if keeps_tables {
-            peer.refresh_displaced(&site);
-        }
+        let keeps_tables = peer.keeps_tables(&site);
         let used = peer.used.clone();
         let mut forwarded = self
             .segments

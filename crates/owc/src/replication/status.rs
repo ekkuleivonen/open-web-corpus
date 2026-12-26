@@ -36,11 +36,9 @@ impl Replication {
         permit: OwnedSemaphorePermit,
     ) -> Result<u64> {
         ensure!(owc_ranking::split_segment_key(key).is_some());
-        ensure!(match self.can_answer(vec![key.into()]) {
-            super::Reply::Available(names) => !names.is_empty(),
-            super::Reply::Partial(_, names) => !names.is_empty(),
-            _ => false,
-        });
+        ensure!(
+            matches!(self.can_answer(vec![key.into()]), super::Reply::Available(names) if !names.is_empty())
+        );
         let writer = self.archive_writer()?;
         let dir = self.dir.clone();
         let segment = Segment::from_key(key);
