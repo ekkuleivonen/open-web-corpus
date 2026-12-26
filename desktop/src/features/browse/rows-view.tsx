@@ -334,6 +334,15 @@ export function RowsView({ scope, hit, capture, refreshTick = 0, onPick }: RowsV
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-xs">
+        <Input
+          type="search"
+          aria-label="Filter these rows"
+          placeholder="Filter these rows…"
+          value={filterText}
+          onChange={(event) => setFilterState({ key: filterKey, text: event.target.value })}
+          className="h-7 w-44 text-xs"
+        />
+
         <div className="flex flex-wrap items-center gap-2">
           {showEmbeddedPill ? (
             <div role="tablist" aria-label="Indexed tables" className="flex shrink-0 rounded-md border bg-accent p-0.5">
@@ -385,17 +394,6 @@ export function RowsView({ scope, hit, capture, refreshTick = 0, onPick }: RowsV
               )}
             </span>
           )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="search"
-            aria-label="Filter these rows"
-            placeholder="Filter these rows…"
-            value={filterText}
-            onChange={(event) => setFilterState({ key: filterKey, text: event.target.value })}
-            className="h-7 w-44 text-xs"
-          />
           {rows.length > 0 && (
             <Button
               type="button"
