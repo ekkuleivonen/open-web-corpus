@@ -750,3 +750,18 @@ async fn a_count_only_displaced_archivers_know_is_found_when_copies_fall_from_si
     assert_eq!(read().await?, (2, true));
     Ok(())
 }
+
+#[tokio::test]
+async fn an_archiver_saves_a_count_before_it_signs_so_a_question_still_finds_it() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let [first, second, third, other] = ranked(&net, &MemoryLookup::new()).await;
+    assert_eq!(first.service.raise_segment_count(SITE, 2).await?, 2);
+    for peer in [&second, &third] {
+        peer.router.shutdown().await?;
+    }
+    assert!(first.service.raise_segment_count(SITE, 3).await.is_err());
+    assert_eq!(local(&first).await?, 3);
+    assert!(other.service.segment_count(SITE).await? < 3);
+    assert_eq!(other.service.segment_count_to_read(SITE).await?, 3);
+    Ok(())
+}

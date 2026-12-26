@@ -338,7 +338,6 @@ impl Replication {
         site: &str,
         ranks: &[EndpointId],
         mut record: SegmentRecord,
-        keep: bool,
         authorise: impl FnOnce(&keep::View, &Stored, &SegmentRecord) -> Result<()> + Send + 'static,
     ) -> Result<SegmentRecord> {
         let view = self.keep.board_view();
@@ -369,7 +368,7 @@ impl Replication {
                 }
             }
             record.sign(&fleets, &site, &secret, &ranks);
-            if !keep || matches!(current, Stored::Valid(old) if old == record) {
+            if matches!(current, Stored::Valid(old) if old == record) {
                 return Ok(record);
             }
             let path = dir.join("pieces").join(format!("-{site}"));
@@ -421,7 +420,7 @@ impl Replication {
             Action::Handover(record) => {
                 ensure!(record.count > 1 && !record.witnesses.is_empty());
                 return self
-                    .save_segments(site, &ranks, record, true, |_, current, incoming| {
+                    .save_segments(site, &ranks, record, |_, current, incoming| {
                         ensure!(match current {
                             Stored::Missing => true,
                             Stored::Valid(old) =>
@@ -438,21 +437,15 @@ impl Replication {
         let key = key.to_owned();
         let alone = ranks.len() == 1;
         let record = self
-            .save_segments(
-                site,
-                &ranks,
-                incoming,
-                copy || alone,
-                move |board, _, incoming| {
-                    ensure!(
-                        expected.contains(&sender)
-                            || (incoming.count <= segment + 2
-                                && keep::holders(board, &key).contains(&sender)),
-                        "not an archiver of this site"
-                    );
-                    Ok(())
-                },
-            )
+            .save_segments(site, &ranks, incoming, move |board, _, incoming| {
+                ensure!(
+                    expected.contains(&sender)
+                        || (incoming.count <= segment + 2
+                            && keep::holders(board, &key).contains(&sender)),
+                    "not an archiver of this site"
+                );
+                Ok(())
+            })
             .await?;
         for &next in rest {
             if let Ok(saved) = self
@@ -460,7 +453,7 @@ impl Replication {
                 .await
             {
                 let confirmed = self
-                    .save_segments(site, &ranks, saved, true, |_, _, _| Ok(()))
+                    .save_segments(site, &ranks, saved, |_, _, _| Ok(()))
                     .await?;
                 ensure!(confirmed.witnesses.len() >= 2);
                 return Ok(confirmed);
@@ -552,7 +545,7 @@ impl Replication {
                 }
                 let Some(record) = best else { return };
                 let Ok(saved) = self
-                    .save_segments(site, &ranks, record, true, |_, _, _| Ok(()))
+                    .save_segments(site, &ranks, record, |_, _, _| Ok(()))
                     .await
                 else {
                     return;
