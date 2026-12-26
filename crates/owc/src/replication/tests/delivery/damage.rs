@@ -403,6 +403,15 @@ async fn an_indexer_says_it_is_not_ready_while_no_archiver_it_reaches_has_its_in
             indexer.keep.catch_up(indexer, SITE, None).await;
         }
         assert_eq!(indexer.keep.lacking().contains(SITE), unheld);
+        if unheld {
+            let mut board = copies.board.clone();
+            let own = indexer.endpoint.id().to_string();
+            board.retain(|offer| offer.id == own);
+            indexer.keep.refresh(board);
+            indexer.keep.repair(indexer, SITE).await;
+            assert!(!indexer.keep.lacking().contains(SITE));
+            copies.note(&[0]);
+        }
     }
     assert_eq!(copies.stores[1].with_store(|s| s.verify())?, 2);
     Ok(())

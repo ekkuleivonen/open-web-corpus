@@ -1162,6 +1162,7 @@ impl Keep {
                 self.tell(peer, site, Change::Live, None, None).await;
             }
         }
+        peer.note_unheld(site, false);
         if let Err(error) = peer.settle_lacking(site) {
             tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
         }
