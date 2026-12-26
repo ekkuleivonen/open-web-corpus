@@ -329,7 +329,8 @@ async fn a_ranked_fetcher_archives_a_real_page_and_only_indexes_answer_sql() -> 
 }
 
 #[tokio::test]
-async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> Result<()> {
+async fn sealed_index_chain_starts_with_the_earlier_index_and_compares_with_every_archiver()
+-> Result<()> {
     let network = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
     let (peers, board) = ranked_peers(&network, &lookup, SITE).await?;
@@ -338,7 +339,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
         peer.service.keep.refresh(board.clone());
         stores.push(peer.attach()?);
     }
-    let [a, _, _, i, j, k, ..] = peers.as_slice() else {
+    let [a, b, c, i, j, k, ..] = peers.as_slice() else {
         unreachable!()
     };
     let seal = |at| -> Result<()> {
@@ -371,9 +372,10 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
             .index_reconcile(&p.service, SITE, None, false)
             .await;
     }
-    assert_eq!(sources(i), [a.id()]);
-    assert_eq!(sources(j), [i.id()]);
-    assert_eq!(sources(k), [j.id()]);
+    let archivers = [a.id(), b.id(), c.id()];
+    assert_eq!(sources(i), archivers);
+    assert_eq!(sources(j), [&[i.id()][..], &archivers].concat());
+    assert_eq!(sources(k), [&[j.id()][..], &archivers].concat());
     i.service
         .requests
         .other_version
@@ -389,7 +391,7 @@ async fn sealed_index_chain_uses_archives_only_after_earlier_indexes_fail() -> R
         .keep
         .index_reconcile(&k.service, SITE, None, false)
         .await;
-    assert_eq!(sources(k), [j.id()]);
+    assert_eq!(sources(k)[0], j.id());
     assert_eq!(stores[5].with_store(|s| s.known_inputs(SITE))?.len(), 2);
     Ok(())
 }

@@ -381,7 +381,7 @@ impl Keep {
         }
     }
 
-    pub(super) async fn catch_up(
+    pub(in crate::replication) async fn catch_up(
         &self,
         peer: &Replication,
         site: &str,
@@ -395,13 +395,44 @@ impl Keep {
                 &peer.endpoint.id().to_string(),
             ))
         };
+        let archivers = self.archivers(site);
+        let (mut reached, mut lacking) = (false, false);
         for id in sources {
-            if Some(id) != failed
-                && timeout(TRANSFER, peer.follow(site, id, false))
-                    .await
-                    .is_ok_and(|r| r.is_ok())
-            {
-                break;
+            if Some(id) != failed && (!reached || archivers.contains(&id)) {
+                match peer.follow(site, id, false).await {
+                    Ok(_) => reached = true,
+                    Err(error) => lacking |= error.is::<super::copying::Lacking>(),
+                }
+            }
+        }
+        peer.note_lacking(site, lacking);
+        self.offer_unknown_inputs(peer, site).await;
+    }
+
+    async fn offer_unknown_inputs(&self, peer: &Replication, site: &str) {
+        let Ok(writer) = peer.archive_writer() else {
+            return;
+        };
+        let name = site.to_owned();
+        let inputs = blocking(move || {
+            writer.with_store(|s| s.transient(&name).then(|| s.sealed_chunks(&name)))
+        });
+        let Ok(Some(Ok(inputs))) = inputs.await else {
+            return;
+        };
+        let mut unknown: Vec<_> = inputs.into_iter().map(|file| chunk(file).hash).collect();
+        let archivers = self.try_now(Job::Archive, site, Purpose::Handover).0;
+        for &id in &archivers {
+            if unknown.is_empty() {
+                return;
+            }
+            let confirmed = peer.confirmed_hashes(id, site, &unknown).await;
+            unknown.retain(|hash| !confirmed.contains(hash));
+        }
+        for id in archivers {
+            let offer = FrontierRequest::ArchiveOffer(site.into());
+            if unknown.is_empty() || self.offer_files(peer, id, site, offer, None).await.is_ok() {
+                return;
             }
         }
     }

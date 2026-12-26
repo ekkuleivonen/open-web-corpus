@@ -1103,12 +1103,14 @@ impl Keep {
         if !ranks.contains(&own) {
             return;
         }
-        for other in order {
-            if other == own {
-                continue;
-            }
-            let Ok(Ok(same)) = timeout(TRANSFER, peer.follow(site, other, false)).await else {
-                continue;
+        let (mut told, mut lacking) = (false, false);
+        for other in order.into_iter().filter(|other| *other != own) {
+            let same = match peer.follow(site, other, false).await {
+                Ok(same) => same,
+                Err(error) => {
+                    lacking |= error.is::<copying::Lacking>();
+                    continue;
+                }
             };
             let Ok(writer) = peer.archive_writer() else {
                 return;
@@ -1118,13 +1120,13 @@ impl Keep {
             if !self.archivers(site).contains(&own) {
                 return;
             }
-            if open.is_some() {
+            if open.is_none() && !same {
+                let _ = self.offer_sealed(peer, other, site).await;
+            } else if open.is_some() && !std::mem::replace(&mut told, true) {
                 self.tell(peer, site, Change::Live, None, None).await;
-            } else if !same && self.offer_sealed(peer, other, site).await.is_err() {
-                continue;
             }
-            break;
         }
+        peer.note_lacking(site, lacking);
     }
 
     async fn repair_segment_counts(&self, peer: &Replication) {
@@ -1144,6 +1146,13 @@ impl Keep {
         let mut segments = Vec::new().into_iter();
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
+            for site in self.lacking() {
+                if self.archivers(&site).contains(&peer.endpoint.id()) {
+                    self.repair(peer, &site).await;
+                } else {
+                    self.catch_up(peer, &site, None).await;
+                }
+            }
             let Ok(writer) = peer.archive_writer() else {
                 continue;
             };
@@ -1726,11 +1735,6 @@ impl Replication {
                 .with_store(|s| s.sealed_chunks(&site))?;
         }
         let files = sealed.clone();
-        if self.archive_writer()?.with_store(|s| s.transient(&site))
-            && holders.contains(&conn.remote_id())
-        {
-            ensure!(files.iter().all(|f| known.contains(&chunk(*f).hash)));
-        }
         if let Some(open) = prefix {
             sealed.sort_by_key(|f| f.id != open.id);
         }
@@ -1789,7 +1793,7 @@ impl Replication {
             known.insert(chunk(file).hash);
         }
         let advertised = inputs.as_deref().unwrap_or(&files);
-        if inputs.is_some() {
+        if inputs.is_some() && !holders.contains(&conn.remote_id()) {
             ensure!(
                 advertised.iter().all(|f| known.contains(&chunk(*f).hash)),
                 "index has retired a requested archive"
@@ -1828,6 +1832,24 @@ impl Replication {
         site: &str,
         writer: EndpointId,
         finish_previous: bool,
+    ) -> Result<bool> {
+        let mut taking = false;
+        let followed = self.follow_files(site, writer, finish_previous, &mut taking);
+        let result = timeout(TRANSFER, followed).await;
+        let result = result.unwrap_or_else(|late| Err(late.into()));
+        if result.is_err() && taking {
+            self.note_lacking(site, true);
+            return result.context(copying::Lacking);
+        }
+        result
+    }
+
+    async fn follow_files(
+        &self,
+        site: &str,
+        writer: EndpointId,
+        finish_previous: bool,
+        taking: &mut bool,
     ) -> Result<bool> {
         #[cfg(test)]
         self.keep.followed.lock().unwrap().push(writer);
@@ -1890,6 +1912,7 @@ impl Replication {
                 ensure!(keep.archivers(site).contains(&own));
             }
             let file = archive_end(&header[1..])?;
+            *taking = true;
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
                 return Ok(false);
             }

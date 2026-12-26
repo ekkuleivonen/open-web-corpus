@@ -12,12 +12,14 @@ pub(super) struct Copying {
     index: Option<Instant>,
     transfers: Arc<()>,
     tables: BTreeSet<String>,
+    lacking: BTreeSet<String>,
     restarted: bool,
 }
 
 impl Copying {
     fn jobs(&self) -> [bool; 2] {
-        [self.archive.is_some(), self.index.is_some()]
+        let index = self.index.is_some() || !self.lacking.is_empty();
+        [self.archive.is_some(), index]
     }
 
     fn save(&self, dir: &Path, previous: [bool; 2]) {
@@ -41,9 +43,33 @@ impl Keep {
     pub(in crate::replication) fn copying(&self) -> [bool; 2] {
         self.copying.lock().unwrap().jobs()
     }
+
+    pub(super) fn lacking(&self) -> BTreeSet<String> {
+        self.copying.lock().unwrap().lacking.clone()
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Lacking;
+
+impl std::fmt::Display for Lacking {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("could not get a chunk")
+    }
 }
 
 impl Replication {
+    pub(super) fn note_lacking(&self, site: &str, lacking: bool) {
+        let mut copying = self.keep.copying.lock().unwrap();
+        let previous = copying.jobs();
+        if lacking && self.keep.indexers(site).contains(&self.endpoint.id()) {
+            copying.lacking.insert(site.into());
+        } else {
+            copying.lacking.remove(site);
+        }
+        copying.save(&self.dir, previous);
+    }
+
     pub(in crate::replication) fn copying_segment(&self, site: &str) -> Option<Arc<()>> {
         let own = self.endpoint.id();
         let board = self.keep.board();

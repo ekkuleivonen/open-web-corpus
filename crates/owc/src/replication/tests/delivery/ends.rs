@@ -444,6 +444,99 @@ async fn two_archivers_that_took_over_the_same_chunk_end_with_the_same_files() -
     Ok(())
 }
 
+fn room(peer: &Peer, bytes: u64) -> Result<()> {
+    let limits = Limits {
+        disk_bytes: Some(bytes),
+        ..Default::default()
+    };
+    limits.replace(peer.dir.path())?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_indexer_gets_a_chunk_from_whichever_archiver_has_it() -> Result<()> {
+    for has in 0..3 {
+        let network = Network::new(None).unwrap();
+        let (peers, board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+        for peer in &peers {
+            peer.service.keep.refresh(board.clone());
+        }
+        let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+        append(&stores[has], 1)?;
+        stores[has].with_store(|s| s.seal_site(SITE))?;
+        let indexer = &peers[3].service;
+        indexer.keep.catch_up(indexer, SITE, None).await;
+        let known = stores[3].with_store(|s| s.known_inputs(SITE))?;
+        assert_eq!(known.len(), 1, "archiver {has}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_indexer_is_not_ready_while_an_archiver_has_a_chunk_it_could_not_get() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let service = &peers[3].service;
+    let ready = || {
+        let dir = peers[3].dir.path();
+        crate::replication::disk::save(&dir.join("copying.json"), &[false, false])?;
+        service.keep.resume_copying(dir);
+        service.check_copies(&stores[3]);
+        anyhow::Ok(!service.keep.copying()[1])
+    };
+    append(&stores[0], 1)?;
+    stores[0].with_store(|s| s.seal_site(SITE))?;
+    service.keep.catch_up(service, SITE, None).await;
+    owc_store::build_missing_rows(peers[3].dir.path(), &Default::default())?;
+    assert!(ready()?);
+    append(&stores[0], 2)?;
+    stores[0].with_store(|s| s.seal_site(SITE))?;
+    for full in [true, false] {
+        room(&peers[3], if full { 1 } else { 1 << 30 })?;
+        service.keep.catch_up(service, SITE, None).await;
+        owc_store::build_missing_rows(peers[3].dir.path(), &Default::default())?;
+        assert_eq!(ready()?, !full);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_input_that_no_archiver_has_goes_to_the_archivers() -> Result<()> {
+    let network = Network::new(None).unwrap();
+    let (peers, mut board) = index::ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
+    for peer in &peers {
+        for other in &peers {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+        peer.service.keep.refresh(board.clone());
+    }
+    let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
+    let [short, _] = cut_short(&stores[0], &stores[1])?;
+    let long = append(&stores[0], 3)?;
+    stores[3].with_store(|s| s.select_storage(SITE, false))?;
+    copy_open(&stores[0], &stores[3])?;
+    stores[3].with_store(|s| s.seal_followed(SITE, long))?;
+    let writer = peers[0].id().to_string();
+    board.iter_mut().find(|p| p.id == writer).unwrap().no_answer = true;
+    let service = &peers[3].service;
+    service.keep.refresh(board);
+    service.keep.catch_up(service, SITE, None).await;
+    let archived = hashes(stores[1].with_store(|s| s.sealed_chunks(SITE))?);
+    assert!(archived.contains(&short.hash) && archived.contains(&long.hash));
+    assert_eq!(stores[1].with_store(|s| s.verify())?, 4);
+    owc_store::build_missing_rows(peers[3].dir.path(), &Default::default())?;
+    let files = stores[3].with_store(|s| s.sealed_chunks(SITE))?;
+    let inputs: Vec<_> = files.iter().map(|f| Hash::from_bytes(f.hash)).collect();
+    let held = service.confirmed_hashes(peers[1].id(), SITE, &inputs).await;
+    assert_eq!(held.len(), inputs.len());
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_archiver_that_keeps_its_longer_chunk_still_takes_the_later_ones() -> Result<()> {
     for written in [false, true] {
@@ -813,7 +906,7 @@ async fn rejoin_between_two_holders_keeps_the_last_readable() -> Result<()> {
 }
 
 #[tokio::test]
-async fn repair_starts_at_the_top_and_only_falls_back_on_failure() -> Result<()> {
+async fn repair_compares_with_every_archiver_that_answers() -> Result<()> {
     let [a, b, c] = chain().await?;
     let source = a.attach()?;
     let middle = b.attach()?;
@@ -823,18 +916,15 @@ async fn repair_starts_at_the_top_and_only_falls_back_on_failure() -> Result<()>
     let second = append(&last, 2)?;
     last.with_store(|s| s.seal())?;
     b.service.note_other_version(&a.service);
-    for _ in 0..2 {
-        b.service.keep.repair(&b.service, SITE).await;
-        let files = middle.with_store(|s| s.sealed_chunks(SITE))?;
-        assert!(files.contains(&first) && !files.contains(&second));
-    }
-    a.router.shutdown().await?;
     b.service.keep.repair(&b.service, SITE).await;
-    assert!(
-        middle
-            .with_store(|s| s.sealed_chunks(SITE))?
-            .contains(&second)
-    );
+    let files = middle.with_store(|s| s.sealed_chunks(SITE))?;
+    assert!(files.contains(&first) && files.contains(&second));
+    a.router.shutdown().await?;
+    let third = append(&last, 3)?;
+    last.with_store(|s| s.seal())?;
+    b.service.keep.repair(&b.service, SITE).await;
+    let files = middle.with_store(|s| s.sealed_chunks(SITE))?;
+    assert!(files.contains(&third));
     Ok(())
 }
 
