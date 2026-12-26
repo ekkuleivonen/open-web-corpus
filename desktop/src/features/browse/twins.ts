@@ -18,6 +18,7 @@ const MAX_VALUE = 200;
 const MAX_LEAVES = 60;
 const MAX_TABLE_ROW = 1500;
 const NOT_A_RECORD = /^(TD|TH|TBODY|THEAD|TABLE|DT|DD|SPAN|B|I|EM|STRONG|BR|OPTION|P|H[1-6]|BLOCKQUOTE)$/;
+const INLINE = /^(A|ABBR|B|BDI|CITE|CODE|EM|I|KBD|MARK|Q|S|SMALL|SPAN|STRONG|SUB|SUP|TIME|U)$/;
 const MONEY = /^\s*(?:[£$€¥₩₹]\s?\d|\d[\d.,\s]*\s?(?:€|£|kr|zł|円|元|USD|EUR|GBP)\s*$)/;
 const CUT = /(?:…|\.\.\.)\s*$/;
 
@@ -209,7 +210,7 @@ function matching(selectors: readonly string[]): string {
 function mostlyWraps(element: Element, highlighted: readonly Element[]): boolean {
   const inside = highlighted.filter((other) => other !== element && element.contains(other));
   const own = [...element.childNodes].map((node) => (node.nodeType === 3 ? clean(node.textContent).length : 0));
-  return inside.some((other) => clean(other.textContent).length > Math.max(0, ...own));
+  return inside.some((other) => !INLINE.test(other.tagName) || clean(other.textContent).length > Math.max(0, ...own));
 }
 
 function found(highlighted: readonly Element[], root: Element): { record: Element; twins: Element[]; selector: string } | null {

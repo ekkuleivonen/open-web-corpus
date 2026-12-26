@@ -51,6 +51,9 @@ test("words around a value stay out of its column, and a word marked inside a va
   const quotes = [1, 2, 3].map((n) => `<div class="quote"><span class="text">Said <b>${n}</b></span><span>by <small class="author">Writer ${n}</small> (about)</span></div>`);
   const { twins } = highlight(t, quotes.join(""), "Said", "Writer 1");
   assert.deepEqual(twins.columns, [{ name: "text", value: "Said 1" }, { name: "author", value: "Writer 1" }]);
+  const shop = [1, 2, 3].map((n) => `<li><h3>Book ${n}</h3><div class="buy"><p class="price">£${n}</p><p class="stock">In</p>Add to basket now</div></li>`);
+  const several = highlight(t, `<ul>${shop.join("")}</ul>`, "Book 1", "Book 3").twins;
+  assert.deepEqual(several.columns.map((column) => column.value), ["Book 1", "£1", "In"]);
 });
 
 test("a table groups its own rows, a fact table means the same fact on other pages, and prose offers nothing", (t) => {
