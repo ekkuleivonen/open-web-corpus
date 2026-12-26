@@ -30,6 +30,8 @@ The running world's networks are isolated from the real internet and your machin
 
 Peers in the other tests of who holds what get a record of always being on. Without one a new peer counts as a laptop, and a small world would keep up to six copies.
 
+`make world-test TEST=test_damage` changes bytes in the sealed chunks of running peers. The chunks are replaced from the next archiver that has them. While nobody has a good copy the damaged files stay, and a displaced archiver keeps its good copy until the others are repaired.
+
 `make world-test TEST=test_connections_and_disks` gives five equal peers connections and disk levels. A direct peer gets more data and work than a relayed one, a slow disk gets fewer tables and more archive, and restarting moves nothing. One peer starts with 1.1 GB of older data, so it tests its real disk, first at rest and then while a large file is written.
 
 `make world-test TEST=test_invitation_contacts` checks who a new peer can reach while the computer that made its invitation is off. Iroh normally looks up a peer’s address from its ID through n0’s DNS server. `world.start_lookup()` runs a small DNS server on `server` instead and points every peer at it. `world.publish(peer)` writes the record that Iroh would have published, with the peer’s address in the test world. There is no relay, so this works for open peers only. The program itself runs with its normal settings.

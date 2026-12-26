@@ -3,8 +3,9 @@ use super::*;
 use crate::replication::dispatch::Kept;
 
 mod archive;
+mod damage;
 mod dispatch;
-mod ends;
+pub(super) mod ends;
 mod index;
 mod pace;
 mod resume;
@@ -248,6 +249,21 @@ async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Resu
     Ok(())
 }
 
+fn copy_archive(from: &CrawlStore, to: &CrawlStore, site: &str) -> Result<()> {
+    let files = from.with_store(|s| s.sealed_chunks(site))?;
+    let paths = from.with_store(|s| s.sealed_files(site))?;
+    for path in paths {
+        let bytes = fs::read(path)?;
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let file = *files.iter().find(|file| file.hash == hash).unwrap();
+        to.with_store(|s| {
+            s.select_storage(site, true)?;
+            s.receive_sealed(site, file, &bytes)
+        })?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> Result<()> {
     let net = Network::new(None).unwrap();
@@ -255,10 +271,11 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
+    let d = Peer::new(&net, &lookup).await;
     let a = with_board(a, &[b.id(), c.id()], &net, &lookup).await?;
     let c = with_board(c, &[b.id()], &net, &lookup).await?;
     let store = a.attach()?;
-    let _other = c.attach()?;
+    let others = [b.attach()?, c.attach()?, d.attach()?];
     let site = "example.com";
     let keep = &a.service.keep;
     for n in 1..=2 {
@@ -281,8 +298,13 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    let newcomer = SecretKey::generate().public();
-    keep.refresh(offers(&[newcomer, b.id(), c.id()]));
+    let newcomer = d.id();
+    let board = offers(&[newcomer, b.id(), c.id()]);
+    keep.refresh(board.clone());
+    for (peer, other) in [&b, &c, &d].iter().zip(&others) {
+        peer.service.keep.refresh(board.clone());
+        copy_archive(&store, other, site)?;
+    }
     keep.confirm(&a.service, site, c.id(), files.clone())
         .await?;
     keep.confirm(&a.service, site, newcomer, files.clone())
@@ -303,7 +325,13 @@ async fn a_new_plan_step_or_number_of_copies_moves_an_archive_only_after_every_h
     let store = a.attach()?;
     let keep = &a.service.keep;
     let mut ids = vec![a.id()];
-    ids.extend((0..3).map(|_| SecretKey::generate().public()));
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        let peer = Peer::new(&net, &lookup).await;
+        ids.push(peer.id());
+        let other = peer.attach()?;
+        others.push((peer, other));
+    }
     let board = |own_step, other_step, total| {
         let mut board = offers(&ids);
         for offer in &mut board {
@@ -336,6 +364,10 @@ async fn a_new_plan_step_or_number_of_copies_moves_an_archive_only_after_every_h
         keep.refresh(after.clone());
         let holders = keep.archivers(&site);
         assert!(holders.len() == 3 && !holders.contains(&a.id()));
+        for (peer, other) in &others {
+            peer.service.keep.refresh(after.clone());
+            copy_archive(&store, other, &site)?;
+        }
         for holder in &holders[..2] {
             keep.confirm(&a.service, &site, *holder, files.clone())
                 .await?;
@@ -2310,7 +2342,9 @@ fn damage_file(store: &CrawlStore, site: &str, file: &std::path::Path) -> Result
     bytes[0] ^= 1;
     fs::write(file, bytes)?;
     let stamp = owc_store::Stamp::read(file)?;
-    store.with_store(|s| s.report_damage(file, stamp));
+    let dir = file.ancestors().nth(3).unwrap();
+    let kept = owc_store::kept_file(dir, store.with_store(|s| s.segments()), file);
+    store.with_store(|s| s.report_damage(&kept.unwrap(), Some(stamp)));
     assert!(store.with_store(|s| s.damaged(site)));
     Ok(original)
 }

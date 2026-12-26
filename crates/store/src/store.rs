@@ -1,5 +1,4 @@
 mod index;
-mod replace;
 mod takeover;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -213,6 +212,7 @@ struct SegmentState {
     latest: Option<Commit>,
     newest: Option<i64>,
     writable: bool,
+    unchecked: bool,
 }
 
 type ArchiveDeadline = Box<dyn Fn(Option<SystemTime>, u64, Option<&str>) + Send>;
@@ -263,6 +263,40 @@ pub(crate) fn corrupt(what: String) -> io::Error {
 
 pub(crate) fn at_path(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+pub struct KeptFile {
+    site: String,
+    path: PathBuf,
+    location: PathBuf,
+}
+
+pub fn kept_file(dir: &Path, segments: Vec<Segment>, path: &Path) -> Option<KeptFile> {
+    segments.into_iter().find_map(|Segment { site, .. }| {
+        let files = crate::writer::segment_files(dir, &site).ok()?;
+        let crate::writer::SegmentFile { path, location, .. } =
+            files.into_iter().find(|file| file.path == path)?;
+        Some(KeptFile {
+            site,
+            path,
+            location,
+        })
+    })
+}
+
+#[derive(Debug)]
+struct Unchecked;
+
+impl std::error::Error for Unchecked {}
+
+impl std::fmt::Display for Unchecked {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a damaged file hides which captures are already here")
+    }
+}
+
+pub fn is_unchecked(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|error| error.is::<Unchecked>())
 }
 
 pub(crate) fn damaged_file(error: &io::Error) -> bool {
@@ -517,7 +551,11 @@ impl Store {
         finish_retirement(dir).map_err(|e| at_path(&dir.join("retiring"), e))?;
         index::finish(dir).map_err(|e| at_path(&dir.join("dropping-input"), e))?;
         takeover::finish(dir).map_err(|e| at_path(&dir.join("takeover"), e))?;
-        replace::finish(dir).map_err(|e| at_path(&dir.join("compacting"), e))?;
+        let unfinished = dir.join("compacting");
+        if unfinished.try_exists()? {
+            let error = corrupt("version 0.1.31 stopped while splitting a site. Start 0.1.31 with this folder once so that it can finish, then update".into());
+            return Err(at_path(&unfinished, error));
+        }
         let mut broken_rows = BTreeMap::new();
         let segments = scan(dir, |segment, _, error| {
             broken_rows.insert(segment.clone(), Some(error.to_string()));
@@ -692,6 +730,12 @@ impl Store {
         warnings
     }
 
+    pub fn damaged_chunks(&self) -> Vec<(String, PathBuf)> {
+        let mut files = self.damage.files();
+        files.retain(|(_, path)| path.starts_with(self.dir.join("archive")));
+        files
+    }
+
     pub fn damaged(&self, site: &str) -> bool {
         self.paused(site).is_some() || self.damage.at(site)
     }
@@ -700,14 +744,41 @@ impl Store {
         self.damage.contains(path)
     }
 
-    pub fn report_damage(&self, path: &Path, stamp: crate::Stamp) {
-        for segment in self.segments() {
-            if crate::writer::segment_files(&self.dir, &segment.site)
-                .is_ok_and(|files| files.iter().any(|file| file.path == path))
-            {
-                self.damage.record(&segment.site, path, stamp);
-                break;
-            }
+    pub fn refuses(&self, site: &str) -> bool {
+        let state = self.segments.get(&Segment::from_key(site));
+        state.is_some_and(|state| state.unchecked)
+    }
+
+    pub fn good_twin(&self, site: &str, path: &Path) -> Option<PathBuf> {
+        let files = crate::writer::segment_files(&self.dir, site).ok()?;
+        let mut twins = files.into_iter().map(|file| file.path);
+        twins.find(|twin| {
+            twin != path
+                && twin.file_name() == path.file_name()
+                && twin.is_file()
+                && !self.damage.contains(twin)
+        })
+    }
+
+    pub fn mend(&mut self, path: &Path, good: &Path) -> io::Result<()> {
+        File::open(good)?.sync_all()?;
+        fs::rename(good, path)?;
+        sync_dir(path.parent().unwrap())?;
+        self.report_intact(path);
+        Ok(())
+    }
+
+    pub fn report_intact(&mut self, path: &Path) {
+        if self.damage.clear(path) {
+            let states = self.segments.values_mut();
+            states.for_each(|state| state.unchecked = false);
+            self.tell();
+        }
+    }
+
+    pub fn report_damage(&self, kept: &KeptFile, stamp: Option<crate::Stamp>) {
+        if kept.location.is_file() {
+            self.damage.record_file(&kept.site, &kept.path, stamp);
         }
     }
 
@@ -777,6 +848,7 @@ impl Store {
             open: None,
             newest: None,
             writable: false,
+            unchecked: false,
             latest: checkpoint.as_ref().and_then(|head| head.latest),
         };
         for entry in fs::read_dir(&dir)? {
@@ -865,8 +937,8 @@ impl Store {
     }
 
     pub fn archive(&mut self, segment: &Segment, signed: &SignedCapture) -> io::Result<Kept> {
-        if segment.parser().is_some() && !signed.belongs_to(segment)? {
-            return Err(corrupt("capture belongs to a different segment".into()));
+        if segment.parser().is_some() && !signed.is_from_site_of(segment)? {
+            return Err(corrupt("capture belongs to a different site".into()));
         }
         self.seal_due()?;
         self.commit(
@@ -896,6 +968,7 @@ impl Store {
             }
         }
         let mut seen = HashSet::new();
+        let mut unchecked = false;
         if !possible.is_empty() {
             let mut filter = Sbbf::new_with_num_of_bytes(256 << 10);
             let mut newest = None;
@@ -914,12 +987,21 @@ impl Store {
                 let through = index.through.get(&archive.name.first).copied().unwrap_or(0);
                 if through < archive.name.last {
                     let records = Records::open(segment, &archive, Bodies::None)?;
-                    if records.unpublished_ids(through, &mut observe)? && archive.length.is_some() {
+                    let hidden = records.unpublished_ids(through, &mut observe)?;
+                    unchecked |= hidden;
+                    if hidden && archive.length.is_some() {
                         self.finish_index(segment)?;
                     }
                 }
             }
-            self.segments.get_mut(segment).unwrap().newest = newest;
+            let state = self.segments.get_mut(segment).unwrap();
+            state.unchecked = unchecked;
+            if unchecked && possible == seen {
+                return Ok(seen);
+            } else if unchecked {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, Unchecked));
+            }
+            state.newest = newest;
             self.replay_filter = Some((segment.clone(), filter));
         }
         Ok(seen)
@@ -940,8 +1022,8 @@ impl Store {
         let segment = Segment::from_key(site);
         let captures: Vec<_> = captures.into_iter().collect();
         for capture in &captures {
-            if !capture.belongs_to(&segment)? {
-                return Err(corrupt("a group must belong to one segment".into()));
+            if !capture.is_from_site_of(&segment)? {
+                return Err(corrupt("a group must belong to one site".into()));
             }
         }
         self.check_writer(&segment.site, None)?;
@@ -1045,9 +1127,9 @@ impl Store {
             ));
         }
         if (segment.site.contains('/') || self.archive_sites.contains(&segment.site))
-            && !signed.belongs_to(segment)?
+            && !signed.is_from_site_of(segment)?
         {
-            return Err(corrupt("capture belongs to a different segment".into()));
+            return Err(corrupt("capture belongs to a different site".into()));
         }
         self.unconfirmed = false;
         if let Some(reason) = self.paused(&segment.site) {
@@ -1123,6 +1205,7 @@ impl Store {
                     latest: None,
                     newest: None,
                     writable: true,
+                    unchecked: false,
                 },
             );
         }
@@ -1458,8 +1541,10 @@ impl Store {
                 body: None,
                 document: None,
             };
-            if *signed.record.network_id != self.fleet.network_id || !signed.belongs_to(&segment)? {
-                return Err(corrupt("wrong network or segment".into()));
+            if *signed.record.network_id != self.fleet.network_id
+                || !signed.is_from_site_of(&segment)?
+            {
+                return Err(corrupt("wrong network or site".into()));
             }
             captures.push((
                 signed,
@@ -1498,12 +1583,12 @@ impl Store {
         site: &str,
         mut file: crate::ArchiveChunk,
         bytes: &[u8],
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         if self.broken {
             return Err(io::Error::other("the store must be opened again"));
         }
-        if bytes.len() as u64 == file.end
-            && blake3::hash(bytes).as_bytes() == &file.hash
+        let good = bytes.len() as u64 == file.end && blake3::hash(bytes).as_bytes() == &file.hash;
+        if good
             && (if self.transient(site) {
                 self.known_inputs(site)?
             } else {
@@ -1512,18 +1597,26 @@ impl Store {
             .iter()
             .any(|f| f.hash == file.hash)
         {
-            return Ok(());
+            return Ok(0);
         }
-        if self
-            .damage
-            .contains(&crate::writer::sealed(&self.dir, file.id, file.hash.into()))
-        {
-            return Err(corrupt(format!("keeping damaged files for {site}")));
+        let files = crate::writer::segment_files(&self.dir, site)?;
+        let damaged = files
+            .into_iter()
+            .find(|kept| kept.hash.as_bytes() == &file.hash && self.damage.contains(&kept.path));
+        if let Some(damaged) = damaged {
+            if !good {
+                return Err(corrupt(format!("keeping damaged files for {site}")));
+            }
+            let replaced = damaged.path.metadata().map_or(0, |file| file.len());
+            let copy = self.dir.join("mending.tmp");
+            fs::write(&copy, bytes)?;
+            self.mend(&damaged.path, &copy)?;
+            return Ok(replaced);
         }
         file.id = self.free_archive_id(file.id)?;
         self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;
-        Ok(())
+        Ok(0)
     }
 
     pub fn receive_chunk(
@@ -1532,10 +1625,11 @@ impl Store {
         file: crate::ArchiveChunk,
         bytes: &[u8],
         takeover: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         if takeover && self.free_archive_id(file.id)? == file.id {
             self.follow(site, file, 0, bytes)?;
-            return self.seal_site(site);
+            self.seal_site(site)?;
+            return Ok(0);
         }
         self.receive_sealed(site, file, bytes)
     }
@@ -1619,17 +1713,25 @@ impl Store {
     pub fn sealed_chunks(&self, site: &str) -> io::Result<Vec<crate::ArchiveChunk>> {
         let (mut files, mut seen) = (Vec::new(), HashSet::new());
         for file in crate::writer::segment_files(&self.dir, site)? {
-            if !seen.insert(file.hash) || self.damage.contains(&file.path) {
+            if self.damage.contains(&file.path) || !seen.insert(file.hash) {
                 continue;
             }
+            let Ok(found) = file.path.metadata() else {
+                self.damage.record_file(site, &file.path, None);
+                continue;
+            };
             files.push(crate::ArchiveChunk {
                 id: file.id,
-                end: file.path.metadata()?.len(),
+                end: found.len(),
                 hash: *file.hash.as_bytes(),
             });
         }
         files.sort_by_key(|file| file.id);
         Ok(files)
+    }
+
+    pub fn sealed_chunk_bytes(&self, site: &str) -> io::Result<u64> {
+        Ok(self.sealed_chunks(site)?.iter().map(|f| f.end).sum())
     }
 
     pub fn archive_bytes(&self, site: &str) -> io::Result<u64> {

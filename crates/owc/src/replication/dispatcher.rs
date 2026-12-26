@@ -982,7 +982,17 @@ impl Replication {
             segment: 0,
             render_hint: None,
         };
-        self.visit(job, keep, lending).await.map(|v| v.0)
+        let before = self.delivery_count(name).await?;
+        let mut visited = self.visit(job.clone(), keep, lending).await;
+        if let Err(error) = &visited
+            && error.downcast_ref::<Waiting>() == Some(&Waiting::DamagedFile)
+        {
+            self.keep.delivery_counts.lock().unwrap().remove(name);
+            if self.delivery_count(name).await? > before {
+                visited = self.visit(job, keep, lending).await;
+            }
+        }
+        visited.map(|v| v.0)
     }
 
     pub(super) async fn fetch(

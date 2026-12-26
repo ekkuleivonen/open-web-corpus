@@ -300,6 +300,7 @@ impl Discovery {
             damaged_files: vec![],
             connections: BTreeMap::new(),
             uptime: self.replication.uptime.lock().unwrap().info(),
+            chunks: self.replication.chunk_health(),
         }
     }
 

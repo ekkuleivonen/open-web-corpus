@@ -85,7 +85,7 @@ impl Store {
             remove_file(&marker)?;
         } else if !marker.try_exists()?
             && self.open_chunk(site).is_none()
-            && self.sealed_chunks(site)?.is_empty()
+            && writer::segment_files(&self.dir, site)?.is_empty()
         {
             make_dirs(&dir)?;
             File::create(marker)?.sync_all()?;

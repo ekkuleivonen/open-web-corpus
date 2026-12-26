@@ -20,6 +20,7 @@ fn status(peer: &str) -> Response {
         removed: Vec::new(),
         board_peers: 0,
         contacts: None,
+        chunks: Default::default(),
         fetch_memory: None,
         browser: None,
         software_version: None,

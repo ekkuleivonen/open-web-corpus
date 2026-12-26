@@ -32,7 +32,7 @@ use tokio::{
 
 const WINDOW: Duration = Duration::from_millis(50);
 const RETRY_OFFERS: Duration = Duration::from_secs(10);
-const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
+pub(super) const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 const MAX_METHOD_CACHES: usize = 256;
 type Opening = (EndpointId, Arc<feed::Feed>);
 type Board = owc_ranking::Board<String>;
@@ -888,7 +888,7 @@ impl Keep {
         ensure!(self.archivers(&site).contains(&own));
         peer.count_segment(&site).await?;
         let receipts = self.receipts(&site);
-        match self.enqueue(capture, site, permit).await? {
+        match self.enqueue(capture, site.clone(), permit).await? {
             Receipt::Saved((file, end)) => {
                 let copies = receipts
                     .borrow()
@@ -897,7 +897,12 @@ impl Keep {
                     .count();
                 Ok(Receipt::Saved(1 + copies as u8))
             }
-            Receipt::DamagedFile => Ok(Receipt::DamagedFile),
+            Receipt::DamagedFile => {
+                if let Err(error) = peer.begin_next_segment(&site).await {
+                    tracing::warn!(%site, error = format!("{error:#}"), "cannot begin the next segment");
+                }
+                Ok(Receipt::DamagedFile)
+            }
         }
     }
 
@@ -949,8 +954,16 @@ impl Keep {
                             if store.following(&site) {
                                 store.seal_site(&site)?;
                             }
-                            let kept = store
-                                .archive_group_in(&site, group.iter().map(|item| &item.capture))?;
+                            let captures = group.iter().map(|item| &item.capture);
+                            let kept = match store.archive_group_in(&site, captures) {
+                                Err(error) if owc_store::is_unchecked(&error) => {
+                                    for item in group.drain(..) {
+                                        let _ = item.reply.send(Ok(Receipt::DamagedFile));
+                                    }
+                                    return Ok(Vec::new());
+                                }
+                                kept => kept?,
+                            };
                             space.commit(kept.iter().map(|k| k.warc_bytes).sum());
                             announcements.committed(&site, store.open_chunk(&site).is_some());
                             Ok(kept)
@@ -1109,6 +1122,15 @@ impl Keep {
         }
     }
 
+    pub(super) async fn after_repair(&self, peer: &Replication, site: &str) {
+        self.announcements.committed(site, false);
+        if self.archivers(site).contains(&peer.endpoint.id()) {
+            self.repair(peer, site).await;
+        } else {
+            self.catch_up(peer, site, None).await;
+        }
+    }
+
     pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
         let (ranks, order) = self.holders_and_order(Job::Archive, site);
@@ -1116,14 +1138,13 @@ impl Keep {
             return;
         }
         let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
-        let (mut told, mut lacking) = (false, false);
+        let mut told = false;
         for other in order {
             if other == own || silent.contains(&other) {
                 continue;
             }
             let mut compared = Compared::default();
             let same = peer.compare(site, other, false, &mut compared).await;
-            lacking |= compared.lacking;
             let Ok(same) = same else {
                 continue;
             };
@@ -1141,7 +1162,10 @@ impl Keep {
                 self.tell(peer, site, Change::Live, None, None).await;
             }
         }
-        peer.note_lacking(site, lacking);
+        peer.note_unheld(site, false);
+        if let Err(error) = peer.settle_lacking(site) {
+            tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
+        }
     }
 
     async fn repair_segment_counts(&self, peer: &Replication) {
@@ -1521,6 +1545,18 @@ impl Keep {
             }
             segment.confirmed.clear();
         }
+        let asked: Vec<_> = hashes.iter().copied().collect();
+        let mut lacking = holders.clone();
+        for (id, read) in peer.read_by(&holders, site, &asked).await {
+            lacking.retain(|other| *other != id || read != hashes);
+        }
+        if !lacking.is_empty() {
+            let mut unconfirmed = self.unconfirmed.lock().unwrap();
+            for id in lacking {
+                unconfirmed.entry(id).or_default().insert(site.to_owned());
+            }
+            return Ok(());
+        }
         let site = site.to_owned();
         let used = peer.used.clone();
         let view = self.view.subscribe();
@@ -1580,8 +1616,9 @@ const TAKEOVER: u8 = 0x80;
 
 #[derive(Default)]
 struct Compared {
-    lacking: bool,
+    missing: Option<BTreeSet<Hash>>,
     unheld: bool,
+    empty: bool,
 }
 
 fn archive_end(bytes: &[u8]) -> Result<ArchiveChunk> {
@@ -1602,7 +1639,7 @@ fn inventory(files: &[ArchiveChunk]) -> Hash {
     Hash::from_bytes(*hash.finalize().as_bytes())
 }
 
-fn chunk(file: ArchiveChunk) -> SealedChunk {
+pub(super) fn chunk(file: ArchiveChunk) -> SealedChunk {
     SealedChunk {
         day: chrono::DateTime::from_timestamp_nanos(file.id as i64).date_naive(),
         hash: Hash::from_bytes(file.hash),
@@ -1763,6 +1800,15 @@ impl Replication {
             sealed.sort_by_key(|f| f.id != open.id);
         }
         sealed.retain(|f| !known.contains(&chunk(*f).hash));
+        let kept = self
+            .archive_writer()?
+            .with_store(|s| s.hashes_to_keep(&site))?;
+        let mut kept: BTreeSet<_> = kept.into_iter().map(Hash::from_bytes).collect();
+        kept.retain(|hash| !known.contains(hash));
+        tx.write_all(&(kept.len() as u64).to_le_bytes()).await?;
+        for hash in kept {
+            tx.write_all(hash.as_bytes()).await?;
+        }
         for file in sealed {
             let resume = prefix.take().filter(|f| f.id == file.id);
             let takeover = self.archive_writer()?.with_store(|s| s.took_over(file))?;
@@ -1832,6 +1878,23 @@ impl Replication {
         if !keeps {
             return keep.passed_on(self, &site, conn.remote_id(), &files);
         }
+        let mut files = files;
+        if self.leaving.load(super::Ordering::Acquire) && holders.contains(&conn.remote_id()) {
+            let asked = known.iter().copied().collect();
+            let read = self.check_held(
+                conn.remote_id(),
+                vec![(site.clone(), asked)],
+                Request::Staying,
+            );
+            let read = read.await?.remove(&site).unwrap_or_default();
+            if read.len() < known.len() {
+                let mut unconfirmed = keep.unconfirmed.lock().unwrap();
+                let sites = unconfirmed.entry(conn.remote_id()).or_default();
+                sites.insert(site.clone());
+            }
+            files.retain(|file| read.contains(&chunk(*file).hash));
+            known = read;
+        }
         if self.leaving.load(super::Ordering::Acquire)
             && holders.contains(&conn.remote_id())
             && self.archive_writer()?.with_store(|s| s.damaged(&site))
@@ -1873,9 +1936,10 @@ impl Replication {
         let followed = self.follow_files(site, writer, finish_previous, compared);
         let result = timeout(TRANSFER, followed).await;
         let result = result.unwrap_or_else(|late| Err(late.into()));
-        compared.lacking &= result.is_err();
-        if compared.lacking {
-            self.note_lacking(site, true);
+        if let Some(missing) = compared.missing.take()
+            && (result.is_err() || !finish_previous)
+        {
+            self.note_lacking(site, writer, missing);
         }
         result
     }
@@ -1918,20 +1982,33 @@ impl Replication {
             None
         };
         let mut ack = conn.open_uni().await?;
-        let missing = if ready == [0] { sealed.as_slice() } else { &[] };
-        ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
-        for file in missing {
+        let own_files = if ready == [0] { sealed.as_slice() } else { &[] };
+        ack.write_all(&(own_files.len() as u64).to_le_bytes())
+            .await?;
+        for file in own_files {
             ack.write_all(&file.id.to_le_bytes()).await?;
             ack.write_all(&file.end.to_le_bytes()).await?;
             ack.write_all(&file.hash).await?;
             let takeover = self.archive_writer()?.with_store(|s| s.took_over(*file))?;
             ack.write_all(&[u8::from(takeover)]).await?;
         }
+        let mut count = [0; 8];
+        timeout(HANDSHAKE, rx.read_exact(&mut count)).await??;
+        let count = u64::from_le_bytes(count);
+        ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
+        let mut missing = BTreeSet::new();
+        for _ in 0..count {
+            let mut hash = [0; 32];
+            timeout(HANDSHAKE, rx.read_exact(&mut hash)).await??;
+            missing.insert(Hash::from_bytes(hash));
+        }
+        let missing = compared.missing.insert(missing);
         loop {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
                 compared.unheld = header[1] == 1;
+                compared.empty = inventory(&[]).as_bytes() == &header[17..];
                 if indexing || keep.archivers(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
@@ -1949,7 +2026,6 @@ impl Replication {
                 ensure!(keep.archivers(site).contains(&own));
             }
             let file = archive_end(&header[1..])?;
-            compared.lacking = true;
             if finish_previous && open.is_none_or(|f| f.id != file.id) {
                 return Ok(false);
             }
@@ -1964,6 +2040,7 @@ impl Replication {
                     if previous.is_some() {
                         open = None;
                     }
+                    missing.remove(&chunk(file).hash);
                     ack.write_all(&header[1..]).await?;
                     if finish_previous {
                         return Ok(false);
@@ -2014,6 +2091,7 @@ impl Replication {
 
             let view = keep.view.subscribe();
             let announcements = keep.announcements.clone();
+            let used = self.used.clone();
             blocking(move || {
                 let board = view.borrow();
                 let archive = holders(&board, &name).contains(&own);
@@ -2022,6 +2100,7 @@ impl Replication {
                 } else {
                     archive
                 });
+                let mut replaced = 0;
                 let (sealed_here, kept) = holder.with_store(|s| -> Result<(bool, bool)> {
                     s.select_storage(&name, archive)?;
                     if holds(s, &name, archive, file.hash)? {
@@ -2033,7 +2112,7 @@ impl Replication {
                         if holds(s, &name, archive, file.hash)? {
                             return Ok((true, false));
                         }
-                        s.receive_chunk(&name, file, &bytes, takeover)?;
+                        replaced = s.receive_chunk(&name, file, &bytes, takeover)?;
                         return Ok((sealed_here, true));
                     }
                     if !bytes.is_empty() {
@@ -2049,6 +2128,7 @@ impl Replication {
                 })?;
                 if kept {
                     reservation.commit(length);
+                    account(&used, (replaced, 0));
                     announcements.committed(&name, false);
                 } else if sealed_here {
                     announcements.committed(&name, false);
@@ -2057,6 +2137,7 @@ impl Replication {
             })
             .await??;
             open = None;
+            missing.remove(&chunk(file).hash);
             ack.write_all(&header[1..]).await?;
             if finish_previous {
                 return Ok(false);
@@ -2155,12 +2236,28 @@ impl Replication {
         Ok(held)
     }
 
+    async fn read_by(
+        &self,
+        holders: &[EndpointId],
+        site: &str,
+        hashes: &[Hash],
+    ) -> Vec<(EndpointId, BTreeSet<Hash>)> {
+        let asked = holders.iter().map(|&id| async move {
+            let sites = vec![(site.to_owned(), hashes.to_vec())];
+            let read = self.check_held(id, sites, Request::Staying).await;
+            let read = read.unwrap_or_default().remove(site);
+            (id, read.unwrap_or_default())
+        });
+        futures::future::join_all(asked).await
+    }
+
     pub(super) async fn staying(&self, mut sites: Vec<(String, Vec<Hash>)>) -> Result<Reply> {
         let own = self.endpoint.id();
         let view = self.keep.board_view();
         let writer = self.archive_writer()?;
-        let held = blocking(move || {
+        let (mut sites, held) = blocking(move || {
             let board = view.borrow();
+            let mut held = Vec::new();
             writer.with_store(|store| {
                 sites.retain_mut(|(site, hashes)| {
                     if store.is_broken()
@@ -2169,16 +2266,24 @@ impl Replication {
                     {
                         return false;
                     }
-                    let Ok(files) = store.archived_hashes(site) else {
+                    let Ok(files) = store.sealed_chunks(site) else {
                         return false;
                     };
-                    hashes.retain(|hash| files.contains(hash.as_bytes()));
+                    let files = files.into_iter().map(chunk);
+                    let files = files.filter(|file| hashes.contains(&file.hash));
+                    held.extend(files);
                     !hashes.is_empty()
                 });
-                sites
+                (sites, held)
             })
         })
         .await?;
+        let read = self.read_lately(held).await;
+        for (_, hashes) in &mut sites {
+            hashes.retain(|hash| read.contains(hash));
+        }
+        sites.retain(|(_, hashes)| !hashes.is_empty());
+        let held = sites;
         Ok(
             if !held.is_empty() && !self.leaving.load(super::Ordering::Acquire) {
                 Reply::Staying(held)

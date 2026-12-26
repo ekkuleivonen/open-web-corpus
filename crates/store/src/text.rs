@@ -312,14 +312,12 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.cursors.remove(segment);
-                    if crate::store::damaged_file(&error) && !self.readers.damage.at(&segment.site)
+                    let path = self.dir.join("parts").join(segment.dir());
+                    if crate::store::damaged_file(&error)
+                        && !self.readers.damage.at(&segment.site)
+                        && let Ok(stamp) = crate::Stamp::read(&path)
                     {
-                        let path = self.dir.join("parts").join(segment.dir());
-                        self.readers.damage.record_file(
-                            &segment.site,
-                            &path,
-                            crate::Stamp::read(&path).ok(),
-                        );
+                        self.readers.damage.record(&segment.site, &path, stamp);
                     }
                     report(error);
                 }

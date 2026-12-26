@@ -14,6 +14,7 @@ pub(crate) struct Settings {
     pub data_centre: bool,
     pub connection: Option<owc_control::reports::Connection>,
     pub slow_disk: Option<bool>,
+    pub chunk_check_seconds: NonZeroU64,
 }
 
 const RELEASE: Settings = Settings {
@@ -26,6 +27,7 @@ const RELEASE: Settings = Settings {
     data_centre: false,
     connection: None,
     slow_disk: None,
+    chunk_check_seconds: NonZeroU64::new(30 * 86400).unwrap(),
 };
 
 impl Default for Settings {

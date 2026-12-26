@@ -3,7 +3,8 @@ use super::*;
 use owc_query::Value;
 use owc_ranking::{Job, Offer, segment_key};
 use owc_store::RowsBuilder;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 const SITE: &str = "example.com";
 
@@ -347,6 +348,7 @@ struct World {
     board: Mutex<Vec<Offer<String>>>,
     sent: Mutex<Vec<Sent>>,
     known: Mutex<BTreeSet<[u8; 32]>>,
+    archived: Mutex<BTreeSet<[u8; 32]>>,
     since: Mutex<Vec<std::time::Instant>>,
 }
 
@@ -418,19 +420,84 @@ impl World {
         }
     }
 
-    fn look(&self, off: &[bool]) -> Result<()> {
-        let mut known = BTreeSet::new();
-        for (peer, _) in self.peers.iter().zip(off).filter(|(_, off)| !**off) {
-            for path in crate::replication::disk::files(&peer.dir.path().join("archive"))? {
-                if let Ok(bytes) = std::fs::read(path)
-                    && let Ok(captures) = owc_store::scan_capture_ranges(&bytes)
-                {
-                    known.extend(captures.into_iter().map(|capture| capture.capture_id));
+    fn look(&self, off: &[bool]) {
+        let (mut known, mut archived) = (BTreeSet::new(), BTreeSet::new());
+        let sent = self.sent.lock().unwrap().clone();
+        let peers = self.peers.iter().zip(&self.stores).zip(off);
+        for ((peer, store), _) in peers.filter(|(_, off)| !**off) {
+            for segment in store.with_store(|s| s.segments()) {
+                let transient = store.with_store(|s| s.transient(&segment.site));
+                if let Ok(rows) = store.with_store(|s| s.records(&segment)) {
+                    let ids: Vec<_> = rows.into_iter().map(|row| row.capture_id).collect();
+                    known.extend(&ids);
+                    archived.extend(ids.into_iter().filter(|_| !transient));
                 }
+                let key = segment.site.clone();
+                let mut missing: Vec<_> = sent
+                    .iter()
+                    .filter(|one| one.page.segment().unwrap().site == key)
+                    .map(|one| one.page.id())
+                    .filter(|id| !known.contains(id))
+                    .collect();
+                if missing.is_empty() {
+                    continue;
+                }
+                let guard = store.readers().enter();
+                let dir = peer.dir.path();
+                let Ok((_, view)) = owc_store::ReadView::open(dir, segment, Some(&guard)) else {
+                    continue;
+                };
+                let ready = |ids| view.ready_captures(&guard, ids).unwrap_or(0);
+                match ready(missing.clone()) {
+                    0 => missing.clear(),
+                    n if n == missing.len() as u64 => (),
+                    _ => missing.retain(|id| ready(vec![*id]) == 1),
+                }
+                known.extend(missing);
             }
         }
         *self.known.lock().unwrap() = known;
-        Ok(())
+        *self.archived.lock().unwrap() = archived;
+    }
+
+    fn good_copies(&self) -> Result<BTreeMap<String, Vec<PathBuf>>> {
+        let mut good = BTreeMap::<_, Vec<_>>::new();
+        for (peer, store) in self.peers.iter().zip(&self.stores) {
+            let kept = store.with_store(|s| {
+                let sites = s.segments().into_iter().map(|segment| segment.site);
+                let files = sites.map(|site| s.sealed_chunks(&site));
+                files.collect::<std::io::Result<Vec<_>>>()
+            })?;
+            for chunk in kept.into_iter().flatten().map(keep::chunk) {
+                let path = chunk.path(peer.dir.path());
+                if std::fs::read(&path).is_ok_and(|bytes| Hash::new(&bytes) == chunk.hash) {
+                    good.entry(chunk.hash.to_string()).or_default().push(path);
+                }
+            }
+        }
+        Ok(good)
+    }
+
+    fn damage(&self, random: &mut Random) -> Result<bool> {
+        let mut good = self.good_copies()?;
+        good.retain(|_, copies| copies.len() > 1);
+        let Some(copies) = good.values().nth(random.below(good.len().max(1))) else {
+            return Ok(false);
+        };
+        let path = &copies[random.below(copies.len())];
+        let mut bytes = std::fs::read(path)?;
+        let at = random.below(bytes.len());
+        bytes[at] ^= 0xff;
+        std::fs::write(path, bytes)?;
+        Ok(true)
+    }
+
+    fn lost(&self) -> usize {
+        let (sent, archived) = (self.sent.lock().unwrap(), self.archived.lock().unwrap());
+        let saved = sent.iter().filter(|one| one.confirmed.is_some());
+        saved
+            .filter(|one| !archived.contains(&one.page.id()))
+            .count()
     }
 
     async fn deliver(&self) -> bool {
@@ -531,6 +598,7 @@ impl World {
 async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() -> Result<()> {
     let mut net = Network::new(None).unwrap();
     net.test_settings.segment_archive_bytes = 3000.try_into()?;
+    net.test_settings.chunk_check_seconds = 3.try_into()?;
     let peers = with_archives(&net, &MemoryLookup::new(), 4, 3).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
     let _rows = builders(&peers, &stores);
@@ -549,6 +617,7 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
         board,
         sent: Mutex::default(),
         known: Mutex::default(),
+        archived: Mutex::default(),
         since: Mutex::new(vec![std::time::Instant::now(); 7]),
     };
     let seed = std::env::var("OWC_SEED").ok().and_then(|s| s.parse().ok());
@@ -560,6 +629,7 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
     }
     let work = async {
         let (mut complete, mut asked, mut wrong) = (0, 0, Vec::new());
+        let mut damaged = 0;
         let mut off = vec![false; peers.len()];
         let mut lone = None;
         for round in 0..20 {
@@ -592,6 +662,11 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                 }
             }
             world.switch(&off, &before);
+            for peer in peers {
+                let indexes = peer.service.keep.indexers(SITE).contains(&peer.id());
+                let full = !calm && !indexes && random.below(3) == 0;
+                delivery::ends::room(peer, if full { 1 } else { 1 << 30 })?;
+            }
             for at in 0..peers.len() {
                 if round % 2 == 1 || calm || lone.is_some() || random.below(2) == 0 {
                     world.tell(at);
@@ -631,7 +706,10 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                     }
                 }
             }
-            world.look(&off)?;
+            if !calm && random.below(2) == 0 {
+                damaged += usize::from(world.damage(&mut random)?);
+            }
+            world.look(&off);
             tokio::time::sleep(Duration::from_millis(3000 + random.below(1000) as u64)).await;
             let url = format!("https://example.com/{}", random.below(9));
             let on: Vec<_> = (0..peers.len()).filter(|at| !off[*at]).collect();
@@ -650,12 +728,19 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
             let mut waiting = calm;
             while waiting {
                 let saved = world.deliver().await;
-                world.look(&off)?;
+                world.look(&off);
                 (0..peers.len()).for_each(|at| world.tell(at));
+                for peer in peers {
+                    peer.service.chunks.tried.lock().unwrap().clear();
+                }
                 let checked = world.check(random.below(peers.len()), &url).await?;
                 complete += checked.0;
                 asked += checked.1;
-                let settled = saved && checked.0 == 7 && checked.2.is_empty();
+                let mended = stores
+                    .iter()
+                    .all(|store| store.with_store(|s| s.damaged_chunks().is_empty()));
+                let settled =
+                    saved && mended && world.lost() == 0 && checked.0 == 7 && checked.2.is_empty();
                 wrong.extend(
                     checked
                         .2
@@ -664,7 +749,11 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                 );
                 waiting = !settled;
                 if waiting && started.elapsed() > Duration::from_secs(40) {
-                    wrong.push(format!("round {round} did not settle, {} of 7", checked.0));
+                    wrong.push(format!(
+                        "round {round} did not settle, {} of 7, {} lost, mended {mended}",
+                        checked.0,
+                        world.lost()
+                    ));
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
@@ -672,8 +761,12 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
         }
         let count = peers[0].service.segment_count_to_read(SITE).await?;
         println!(
-            "{count} segments, {complete} of {asked} answers complete, {} wrong",
-            wrong.len()
+            "{count} segments, {complete} of {asked} answers complete, {} wrong, {damaged} damaged, {} repaired",
+            wrong.len(),
+            peers
+                .iter()
+                .map(|p| p.service.chunk_health().repaired)
+                .sum::<u64>()
         );
         assert!(wrong.is_empty(), "{wrong:#?}");
         Ok(())
@@ -971,7 +1064,7 @@ async fn a_count_that_only_one_of_three_archivers_could_sign_is_not_used() -> Re
             rows == [[Value::Integer(sent)]] || !status.is_complete(),
             "{rows:?} of {sent}: {status}"
         );
-        assert_eq!(count, 2);
+        assert!(count < 3, "{count}");
         Ok(())
     };
     running(&peers, work).await

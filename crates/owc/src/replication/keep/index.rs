@@ -138,13 +138,14 @@ impl Keep {
         site: &str,
         forwarded: bool,
         keeps_tables: bool,
-    ) -> Result<BTreeSet<Hash>> {
+    ) -> Result<(Vec<EndpointId>, BTreeSet<Hash>)> {
         let own = peer.endpoint.id();
-        if self.archivers(site).contains(&own)
+        let archivers = self.archivers(site);
+        if archivers.contains(&own)
             || after(&self.indexers(site), own)
                 .map_or(!keeps_tables, |rest| !rest.is_empty() && !forwarded)
         {
-            return Ok(BTreeSet::new());
+            return Ok((archivers, BTreeSet::new()));
         }
         let writer = peer.archive_writer()?;
         let name = site.to_owned();
@@ -160,16 +161,16 @@ impl Keep {
             })
         })
         .await??;
-        let mut remaining = hashes;
-        let mut confirmed = BTreeSet::new();
-        for id in self.try_now(Job::Archive, site, Purpose::Handover).0 {
-            if remaining.is_empty() {
-                break;
-            }
-            confirmed.extend(peer.confirmed_hashes(id, site, &remaining).await);
-            remaining.retain(|hash| !confirmed.contains(hash));
+        let mut read = BTreeSet::new();
+        if !hashes.is_empty() {
+            let ask = self.try_now(Job::Archive, site, Purpose::Handover).0;
+            let copies = peer.read_by(&ask, site, &hashes).await;
+            read.extend(hashes.into_iter().filter(|hash| {
+                let copies = copies.iter().filter(|(_, read)| read.contains(hash));
+                copies.count() >= archivers.len().min(2)
+            }));
         }
-        Ok(confirmed)
+        Ok((archivers, read))
     }
 
     pub(in crate::replication) async fn cleanup_index(
@@ -189,7 +190,7 @@ impl Keep {
             .get(&site)
             .map(|p| p.forwarded.clone())
             .unwrap_or_default();
-        let archived = self
+        let (archivers, archived) = self
             .confirmed_inputs(peer, &site, !forwarded.is_empty(), keeps_tables)
             .await?;
         let announcements = self.announcements.clone();
@@ -197,7 +198,7 @@ impl Keep {
             let freed = free_space(&writer, &used, || {
                 let board = view.borrow();
                 let archives = holders(&board, &site);
-                if archives.is_empty() || board.has_changed() {
+                if archives.is_empty() || archives != archivers || board.has_changed() {
                     return Ok(None);
                 }
                 let indexes = board.indexes(&site);
@@ -402,7 +403,6 @@ impl Keep {
         let archivers = self.archivers(site);
         let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
         let mut reached = false;
-        let mut lacking = [false; 2];
         let mut unheld = Vec::new();
         for id in sources {
             let archiver = archivers.contains(&id);
@@ -411,13 +411,14 @@ impl Keep {
             }
             let mut compared = Compared::default();
             let followed = peer.compare(site, id, false, &mut compared).await.is_ok();
-            reached |= followed;
-            lacking[usize::from(archiver)] |= compared.lacking;
+            reached |= followed && (archiver || !compared.empty);
             if archiver && followed {
                 unheld.push(compared.unheld);
             }
         }
-        peer.note_lacking(site, lacking[1] || (lacking[0] && unheld.is_empty()));
+        if let Err(error) = peer.settle_lacking(site) {
+            tracing::warn!(%site, error = format!("{error:#}"), "cannot tell which files are missing");
+        }
         if !unheld.is_empty()
             && unheld.iter().all(|unheld| *unheld)
             && let Ok(writer) = peer.archive_writer()
@@ -436,18 +437,17 @@ impl Keep {
         let inputs = blocking(move || {
             writer.with_store(|s| s.transient(&name).then(|| s.sealed_chunks(&name)))
         });
-        let Ok(Some(Ok(inputs))) = inputs.await else {
-            return;
+        let inputs = match inputs.await {
+            Ok(Some(Ok(inputs))) => inputs,
+            _ => Vec::new(),
         };
         let mut unknown: Vec<_> = inputs.into_iter().map(|file| chunk(file).hash).collect();
         let archivers = self.try_now(Job::Archive, site, Purpose::Handover).0;
         for &id in &archivers {
-            if unknown.is_empty() {
-                return;
-            }
             let confirmed = peer.confirmed_hashes(id, site, &unknown).await;
             unknown.retain(|hash| !confirmed.contains(hash));
         }
+        peer.note_unheld(site, !unknown.is_empty() && !archivers.is_empty());
         for id in archivers {
             let offer = FrontierRequest::ArchiveOffer(site.into());
             if unknown.is_empty() || self.offer_files(peer, id, site, offer, None).await.is_ok() {

@@ -228,6 +228,20 @@ fn counted(count: u64, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
+pub fn chunks_line(chunks: owc_control::ChunkHealth) -> String {
+    let owc_control::ChunkHealth {
+        found,
+        repaired,
+        unavailable,
+    } = chunks;
+    let noun = if found == 1 { "chunk" } else { "chunks" };
+    let mut line = format!("{found} damaged {noun} found, {repaired} repaired");
+    if unavailable > 0 {
+        line += &format!(", {unavailable} not repaired yet");
+    }
+    line
+}
+
 pub fn doctor_report(report: &DoctorReport) -> String {
     let mut lines = vec![
         format!("peer {}", report.peer_id),
@@ -250,6 +264,9 @@ pub fn doctor_report(report: &DoctorReport) -> String {
             "  {} {} {} bytes {state}",
             file.kind, file.hash, file.bytes
         ));
+    }
+    if report.chunks.found > 0 {
+        lines.push(chunks_line(report.chunks));
     }
     if report.healthy() {
         lines.push("healthy".into());

@@ -18,8 +18,12 @@ impl Replication {
             return Ok(());
         }
         let writer = self.archive_writer()?;
-        let bytes = writer.with_store(|s| s.sealed_chunk_bytes(key))?;
-        let full = bytes >= self.policy.segment_archive_bytes.get();
+        let own = self.endpoint.id();
+        let alone = self.keep.try_now(Job::Archive, key, Purpose::Handover).0 == [own];
+        let full = writer.with_store(|s| {
+            let target = self.policy.segment_archive_bytes.get();
+            Ok::<_, io::Error>(s.sealed_chunk_bytes(key)? >= target || (alone && s.refuses(key)))
+        })?;
         let (site, number) = split_segment_key(key).context("invalid segment")?;
         let count = number + 1 + u32::from(full);
         if count > 1 && self.segment_count(site).await? < count {

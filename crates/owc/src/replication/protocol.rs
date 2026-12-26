@@ -63,6 +63,7 @@ pub(super) enum Session {
     #[serde(skip)]
     Feed,
     Follow(String, Follower),
+    Chunk(String, super::Hash),
     Requests,
     Sql(super::sql::Job),
 }
@@ -978,6 +979,7 @@ impl Replication {
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
             Session::Follow(site, follower) => self.serve_follow(conn, tx, site, follower).await,
+            Session::Chunk(site, hash) => self.serve_chunk(conn, tx, site, hash).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }

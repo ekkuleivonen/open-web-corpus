@@ -652,6 +652,12 @@ fn describe_status(
             format!("  Damaged file for {site}: {file}")
         }));
     }
+    if info.chunks.found > 0 {
+        peer_lines.push(format!(
+            "  Damage:        {}",
+            owc::format::chunks_line(info.chunks)
+        ));
+    }
     let peer_section = peer_lines.join("\n");
 
     let mut contribution_lines = vec![
@@ -1007,6 +1013,7 @@ pub async fn status(
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "damagedFiles": status.as_ref().map(|s| &s.damaged_files),
+        "chunks": status.as_ref().map(|s| s.chunks),
         "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
         "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
@@ -1350,6 +1357,7 @@ mod tests {
             removed: Vec::new(),
             board_peers: peer_count as u32,
             contacts: None,
+            chunks: Default::default(),
             software_version: Some(env!("CARGO_PKG_VERSION").into()),
             fetch_memory: None,
             browser: Some(BrowserCheck {

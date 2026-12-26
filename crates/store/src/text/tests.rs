@@ -408,3 +408,39 @@ fn an_incomplete_site_listing_cannot_delete_search_entries() {
     assert_eq!(pages(dir.path(), "words"), urls(&["saved"]));
     assert!(!readers.damage.at(SITE));
 }
+
+#[test]
+fn a_segment_let_go_while_the_text_is_built_is_not_damaged() {
+    let dir = crate::test_peer::folder().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    let sites = [SITE, "example.org"];
+    for site in sites {
+        let record = CaptureRecord::new(&format!("https://{site}/"), 1, "text");
+        let segment = Segment::from_key(site);
+        store.record_response(&segment, record, None, None).unwrap();
+    }
+    build_missing_rows(dir.path(), &running()).unwrap();
+    while let Some(file) = store.seal().unwrap() {
+        fs::write(file, b"damaged").unwrap();
+    }
+    let readers = Readers::new();
+    let mut builder =
+        Builder::new(dir.path().into(), readers.clone(), ParseLimits::default()).unwrap();
+    let mut errors = 0;
+    let mut let_go = |_| {
+        errors += 1;
+        for site in sites.into_iter().filter(|site| !readers.damage.at(site)) {
+            let _ = fs::remove_dir_all(dir.path().join(format!("parts/-{site}")));
+        }
+    };
+    builder.pass(&running(), &mut let_go).unwrap();
+    assert_eq!(errors, 2);
+    assert_eq!(
+        sites
+            .map(|site| readers.damage.at(site))
+            .iter()
+            .filter(|x| **x)
+            .count(),
+        1
+    );
+}

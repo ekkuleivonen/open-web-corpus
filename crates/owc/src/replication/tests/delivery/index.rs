@@ -873,7 +873,7 @@ async fn an_index_offer_waits_for_the_receivers_board_to_catch_up() -> Result<()
 }
 
 #[tokio::test]
-async fn publication_on_the_last_index_waits_for_an_archive_copy_before_dropping_the_input()
+async fn publication_on_the_last_index_waits_for_two_archive_copies_before_dropping_the_input()
 -> Result<()> {
     let network = Network::new(None).unwrap();
     let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
@@ -889,6 +889,7 @@ async fn publication_on_the_last_index_waits_for_an_archive_copy_before_dropping
     let capture = prepare_capture(&archive, TERMS, 1);
     archive.with_store(|s| s.archive_group(&[capture]))?;
     let path = archive.with_store(|s| s.seal())?.unwrap();
+    peers[1].service.follow(SITE, a.id(), false).await?;
     i.service.follow(SITE, a.id(), false).await?;
     ready(&i.service, 1).await?;
     let backup = a.dir.path().join("stored-elsewhere");
@@ -1093,7 +1094,7 @@ async fn a_silent_archiver_does_not_make_a_displaced_indexer_flood_a_healthy_one
 }
 
 #[tokio::test]
-async fn index_cleanup_keeps_only_hashes_missing_from_every_archiver() -> Result<()> {
+async fn index_cleanup_keeps_only_hashes_that_fewer_than_two_archivers_have() -> Result<()> {
     let network = Network::new(None).unwrap();
     let (peers, board) = ranked_peers(&network, &MemoryLookup::new(), SITE).await?;
     for peer in &peers {
@@ -1112,7 +1113,12 @@ async fn index_cleanup_keeps_only_hashes_missing_from_every_archiver() -> Result
     }
     ready(&i.service, 3).await?;
     let missing = archives[2].with_store(|s| s.sealed_chunks(SITE))?;
-    archives[2].with_store(|s| s.let_go(SITE, &missing))?;
+    for (from, to) in [(0, 1), (0, 2), (1, 2)] {
+        for file in archives[from].with_store(|s| s.sealed_chunks(SITE))? {
+            let bytes = fs::read(keep::chunk(file).path(peers[from].dir.path()))?;
+            archives[to].with_store(|s| s.receive_sealed(SITE, file, &bytes))?;
+        }
+    }
     i.service
         .keep
         .cleanup_index(&i.service, SITE.into())
@@ -1239,8 +1245,14 @@ async fn an_indexer_with_an_old_board_never_confirms_an_original_it_does_not_kee
         indexer.service.follow(site, displaced.id(), false).await?;
         ready(&indexer.service, 1).await?;
         let keep = &indexer.service.keep;
+        let mut stores = std::collections::BTreeMap::new();
         match input {
             Input::Deleted => {
+                let archivers = keep.archivers(site);
+                let mut others = peers.iter().filter(|p| archivers.contains(&p.id()));
+                let other = others.rfind(|p| p.id() != displaced.id()).unwrap();
+                stores.insert(other.id(), other.attach()?);
+                other.service.follow(site, displaced.id(), false).await?;
                 keep.cleanup_index(&indexer.service, site.clone()).await?;
                 assert!(tables.with_store(|s| s.sealed_chunks(site))?.is_empty());
             }
@@ -1256,10 +1268,11 @@ async fn an_indexer_with_an_old_board_never_confirms_an_original_it_does_not_kee
         assert_eq!(current.len(), 3);
         assert!(current.contains(&indexer.id()) && !current.contains(&displaced.id()));
         indexer.service.follow(site, displaced.id(), false).await?;
-        let mut stores = Vec::new();
         for peer in peers {
             if peer.id() != indexer.id() && current.contains(&peer.id()) {
-                stores.push(peer.attach()?);
+                if let std::collections::btree_map::Entry::Vacant(place) = stores.entry(peer.id()) {
+                    place.insert(peer.attach()?);
+                }
                 peer.service.keep.refresh(change.after.clone());
                 peer.service.follow(site, displaced.id(), false).await?;
                 let keep = &displaced.service.keep;
