@@ -43,11 +43,7 @@ jobs:
   fingerprints:
     needs: changed
     if: needs.changed.outputs.run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5

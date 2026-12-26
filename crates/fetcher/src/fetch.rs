@@ -335,13 +335,15 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             return (capture, None);
         }
 
-        if matches!(
-            hint,
-            RenderHint::SkipIfUsual {
-                typical_bytes,
-                canary: false,
-            } if usual_bytes(http_bytes, typical_bytes)
-        ) {
+        if analysis.placeholders == 0
+            && matches!(
+                hint,
+                RenderHint::SkipIfUsual {
+                    typical_bytes,
+                    canary: false,
+                } if usual_bytes(http_bytes, typical_bytes)
+            )
+        {
             return (capture, None);
         }
 
@@ -639,8 +641,9 @@ fn reconcile_rendered(
         false
     } else {
         let http_set = compare::http_shingles(&analysis.visible_spaced, &analysis.visible_glued);
-        compare::coverage(&http_set, &rendered.clutter_stripped_text)
-            >= compare::SUFFICIENT_COVERAGE
+        let coverage = compare::coverage(&http_set, &rendered.clutter_stripped_text);
+        let filled = compare::placeholders(&rendered.visible_text) < analysis.placeholders;
+        coverage >= compare::SUFFICIENT_COVERAGE && !(filled && coverage < 1.0)
     };
     let injected_iframes = rendered
         .content_iframes
@@ -974,6 +977,39 @@ mod tests {
                 exact_only: false,
             })
         );
+    }
+
+    #[test]
+    fn a_render_that_fills_in_a_placeholder_replaces_the_plain_page() {
+        let page_url = url("https://example.com/population");
+        let words = (0..400).map(|n| format!("word{n}")).collect::<Vec<_>>();
+        let article = words.join(" ");
+        let page = |figure: &str| {
+            format!(
+                "<html><body><p>{article}</p><div>Births today</div><div><span>{figure}</span></div><script>1</script></body></html>"
+            )
+        };
+        let text = |figure: &str| format!("{article}\nBirths today\n{figure}");
+        for (plain, rendered, method) in [
+            ("retrieving data...", "333,813", "browser"),
+            ("retrieving data...", "retrieving data...", "http"),
+            ("retrieving data...", "", "http"),
+            ("310,002", "333,813", "http"),
+        ] {
+            let (capture, analysis) = http_html_capture(&page_url, &page(plain));
+            let visible = text(rendered);
+            let (result, obs) = reconcile_rendered(
+                capture,
+                &analysis,
+                100,
+                false,
+                1024 * 1024,
+                sample_rendered(&page_url, &page(rendered), &visible, &visible),
+                Duration::from_millis(10),
+            );
+            assert_eq!(result.fetch_method, method, "{plain} -> {rendered}");
+            assert_eq!(obs.unwrap().http_sufficient, method == "http");
+        }
     }
 
     #[test]

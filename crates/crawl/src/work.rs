@@ -22,6 +22,8 @@ pub struct Job {
     pub linked: Url,
     pub follows: Option<[u8; 32]>,
     #[serde(default)]
+    pub segment: u32,
+    #[serde(default)]
     pub render_hint: Option<owc_fetcher::RenderHint>,
 }
 
@@ -30,7 +32,7 @@ pub enum Archive {
     NotKept,
     Saved {
         holder: EndpointId,
-        segments: u32,
+        segment: u32,
         copies: u8,
     },
 }
@@ -55,6 +57,15 @@ pub struct CaptureReport {
 pub struct ResultPage {
     pub capture: CaptureReport,
     pub(crate) links: Vec<u8>,
+}
+
+impl CaptureReport {
+    pub fn segment(&self) -> u32 {
+        match self.archive {
+            Archive::Saved { segment, .. } => segment,
+            Archive::NotKept => 0,
+        }
+    }
 }
 
 impl ResultPage {

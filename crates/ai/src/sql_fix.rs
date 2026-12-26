@@ -1,6 +1,8 @@
 use serde::Deserialize;
 
-use crate::context::{ContextItem, MAX_SQL_CONTEXT_BYTES, PromptTurn};
+use crate::context::{ContextItem, PromptTurn};
+
+const MAX_SQL_FIX_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -14,10 +16,10 @@ impl SqlFixRequest {
         if self.sql.trim().is_empty() {
             return Err("There is no SQL to fix.".into());
         }
-        if self.sql.len() > MAX_SQL_CONTEXT_BYTES {
+        if self.sql.len() > MAX_SQL_FIX_BYTES {
             return Err(format!(
                 "Too long to fix (limit {} KiB). Run just part of it.",
-                MAX_SQL_CONTEXT_BYTES / 1024
+                MAX_SQL_FIX_BYTES / 1024
             ));
         }
         Ok(PromptTurn::new(
@@ -41,7 +43,7 @@ mod tests {
             sql,
             error: "Schema error".into(),
         };
-        let longest = "x".repeat(MAX_SQL_CONTEXT_BYTES);
+        let longest = "x".repeat(MAX_SQL_FIX_BYTES);
         let sent = request(longest.clone())
             .into_turn()
             .unwrap()

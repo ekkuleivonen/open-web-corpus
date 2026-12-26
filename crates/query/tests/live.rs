@@ -887,14 +887,14 @@ async fn a_hundred_live_captures_publish_every_heading_without_a_file_per_arriva
                 "{capture} captures, {} headings, {elapsed:?}, stream bytes: {sizes:?}",
                 expected.len()
             );
-            assert_eq!(files.len(), 4);
+            assert_eq!(files.len(), 5);
             assert!(
                 files
                     .iter()
                     .all(|f| matches!(f.format, RowsFormat::Open(_)))
             );
             let folder = files[0].path.parent().unwrap();
-            assert_eq!(fs::read_dir(folder).unwrap().count(), 5);
+            assert_eq!(fs::read_dir(folder).unwrap().count(), 6);
             assert_eq!(fs::read_dir(folder.parent().unwrap()).unwrap().count(), 1);
         }
     }
@@ -908,6 +908,10 @@ async fn a_hundred_live_captures_publish_every_heading_without_a_file_per_arriva
                 Some(std::str::from_utf8(&page.body).unwrap()),
             ),
         );
+        wait_until("the capture has its rows", || {
+            indexed_through(dir) == capture as u64
+        })
+        .await;
     }
     wait_until("the DOM passes 32 MiB", || {
         indexed_through(dir) == 120 && running.is_waiting()
@@ -925,7 +929,7 @@ async fn a_hundred_live_captures_publish_every_heading_without_a_file_per_arriva
             assert!(matches!(file.format, RowsFormat::Open(_)));
         }
     }
-    assert_eq!(files.len(), 4);
+    assert_eq!(files.len(), 5);
     assert_eq!(headings(dir, &readers).await.len(), 720);
 }
 

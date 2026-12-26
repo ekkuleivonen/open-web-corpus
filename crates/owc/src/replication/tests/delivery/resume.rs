@@ -311,6 +311,7 @@ async fn fetch_page(own: &Peer, server: &TestServer, page: &str) -> Result<()> {
         linked: address,
         crawl: String::new(),
         follows: None,
+        segment: 0,
         render_hint: None,
     };
     own.service.visit(job, true, &Default::default()).await?;
@@ -550,7 +551,10 @@ struct World {
 
 impl World {
     async fn new() -> Result<Self> {
-        let mut net = Network::new(None).unwrap();
+        Self::on_network(Network::new(None).unwrap()).await
+    }
+
+    async fn on_network(mut net: Network) -> Result<Self> {
         net.test_settings.site_requests_per_second = 1.try_into()?;
         let lookup = MemoryLookup::new();
         let server = TestServer::start().await;
@@ -1021,7 +1025,9 @@ async fn dispatchers_wait_for_a_page_lent_by_one_that_left_the_ranking() -> Resu
 
 #[tokio::test]
 async fn a_crawl_stopped_by_full_progress_ends_when_it_is_handed_back() -> Result<()> {
-    let world = World::new().await?;
+    let mut net = Network::new(None).unwrap();
+    net.test_settings.checkpoint_bytes = (4 << 20).try_into()?;
+    let world = World::on_network(net).await?;
     let site = "size.test";
     let ranks = world.keep().dispatchers(site);
     let old = &world.peers[0];
@@ -1732,6 +1738,9 @@ async fn the_dispatcher_reports_a_memory_shortage_until_it_can_fetch() -> Result
         assert_eq!(starter.service.crawl_status(&key).await?.reason, expected);
         assert_eq!(starter.service.crawl_status(&key).await?.reason, expected);
         assert!(server.log().await.is_empty());
+        let (_, name) = key.split_once('/').unwrap();
+        let state = service.local_dispatch(SITE, name).await?.unwrap();
+        assert_eq!(state.checkpoint.clock, 0, "nothing new to save");
         limit(2 << 30).replace(dir)?;
         assert_eq!(run.await?.captured, 2);
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2098,6 +2107,7 @@ async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save
             linked: url,
             crawl: "loan".into(),
             follows: None,
+            segment: 0,
             render_hint: None,
         };
         let sent = std::time::SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as i64;
@@ -2128,4 +2138,312 @@ async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save
         anyhow::Ok(())
     };
     tokio::select! { _=peer.service.run()=>unreachable!(), _=other.service.run()=>unreachable!(), r=timeout(Duration::from_secs(15),work)=>r? }
+}
+
+const LONG: &str = "big.test";
+const PAGES: u64 = 300;
+
+async fn quick_peer(net: &Network, lookup: &MemoryLookup) -> Peer {
+    let peer = Peer::new(net, lookup).await;
+    let capacity = Capacity::controlled(24_000, 24 << 30);
+    assert!(peer.service.capacity.set(capacity).is_ok());
+    peer
+}
+
+fn long_request(server: &TestServer) -> Result<CrawlRequest> {
+    Ok(CrawlRequest {
+        pattern: Pattern::parse(&server.pattern("big.test/*"))?,
+        from: None,
+        limit: PAGES,
+    })
+}
+
+async fn save_reaches_the_lock(peer: &Peer, site: &str, name: &str) {
+    while !peer.service.dispatch.save_waits_for_lock(site, name) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+async fn page_is_lent(peer: &Peer) {
+    while peer.service.fetching.try_acquire(1).is_some() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn first_and_next(site: &str, net: &Network, lookup: &MemoryLookup) -> [Peer; 2] {
+    let mut peers = [quick_peer(net, lookup).await, quick_peer(net, lookup).await];
+    let board = offers(&peers.each_ref().map(Peer::id));
+    for peer in &peers {
+        peer.service.keep.refresh(board.clone());
+    }
+    let first = peers[0].service.keep.dispatchers(site)[0];
+    peers.sort_by_key(|peer| peer.id() != first);
+    peers
+}
+
+fn one_page(server: &TestServer, address: &str) -> Result<CrawlRequest> {
+    Ok(CrawlRequest {
+        pattern: Pattern::parse(&server.pattern(address))?,
+        from: None,
+        limit: 1,
+    })
+}
+
+async fn collect_after_a_slow_save(peer: &Peer, server: &TestServer, name: &str) -> Result<()> {
+    let state = || async { anyhow::Ok(peer.service.local_dispatch(LONG, name).await?.unwrap()) };
+    while state().await?.checkpoint.visited.len() < 10 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let guard = peer.service.dispatch_lock(LONG, name).await;
+    let before = state().await?;
+    save_reaches_the_lock(peer, LONG, name).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    drop(guard);
+    let saved = loop {
+        let now = state().await?;
+        if now != before {
+            break now;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    while server.log().await.len() < saved.checkpoint.visited.len() + 40 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(state().await? == saved, "saved again during the wait");
+    Ok(())
+}
+
+async fn everything_requested_is_saved(peer: &Peer, server: &TestServer, name: &str) -> Result<()> {
+    let requested = server.log().await.len();
+    let saved = async {
+        loop {
+            if let Some(state) = peer.service.local_dispatch(LONG, name).await?
+                && state.checkpoint.visited.len() >= requested
+            {
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(8), saved).await?
+}
+
+async fn each_page_was_fetched_once(server: &TestServer) {
+    let log = server.log().await;
+    let targets = log.iter().map(|r| r["target"].as_str().unwrap());
+    let unique = targets.collect::<std::collections::BTreeSet<_>>();
+    assert_eq!((unique.len(), log.len()), (PAGES as usize, PAGES as usize));
+}
+
+#[tokio::test]
+async fn a_handover_soon_after_a_slow_save_loses_nothing() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let old = quick_peer(&net, &lookup).await;
+    let new = quick_peer(&net, &lookup).await;
+    let _stores = [enable(&old, &server)?, enable(&new, &server)?];
+    let lead = |first: usize| {
+        let mut board = offers(&[old.id(), new.id()]);
+        for offer in &mut board {
+            offer.storage = 1 << 55;
+        }
+        board[first].cpu_millicores = 100_000_000;
+        board[first].memory_bytes = 1 << 50;
+        for peer in [&old, &new] {
+            peer.service.keep.refresh(board.clone());
+        }
+        old.service.keep.dispatchers(LONG)[0]
+    };
+    assert_eq!(lead(0), old.id());
+    let request = long_request(&server)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(PAGES as usize * 2);
+    let work = async {
+        let mut run = Box::pin(old.service.register(&request, tx));
+        let handed = async {
+            let name = saved_name(&mut rx, LONG).await?;
+            collect_after_a_slow_save(&old, &server, &name).await?;
+            assert_eq!(lead(1), new.id());
+            everything_requested_is_saved(&new, &server, &name).await?;
+            anyhow::Ok(name)
+        };
+        let name = tokio::select! { r = &mut run => panic!("early end {r:?}"), r = handed => r? };
+        assert_eq!(run.await?.captured, PAGES);
+        wait(&new, LONG, &name, PAGES, true).await?;
+        each_page_was_fetched_once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = old.service.run() => unreachable!(),
+        _ = new.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(40), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_memory_shortage_soon_after_a_slow_save_loses_nothing() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let server = TestServer::start().await;
+    let peer = quick_peer(&net, &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let _store = enable(&peer, &server)?;
+    let request = long_request(&server)?;
+    let limit = |bytes| Limits {
+        memory_bytes: Some(bytes),
+        ..Default::default()
+    };
+    limit(12 << 30).save(peer.dir.path())?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(PAGES as usize * 2);
+    let work = async {
+        let mut run = Box::pin(peer.service.register(&request, tx));
+        let paused = async {
+            let name = saved_name(&mut rx, LONG).await?;
+            collect_after_a_slow_save(&peer, &server, &name).await?;
+            limit(512 << 20).replace(peer.dir.path())?;
+            while !matches!(rx.recv().await, Some(owc_crawl::Update::Waiting(_))) {}
+            everything_requested_is_saved(&peer, &server, &name).await?;
+            limit(12 << 30).replace(peer.dir.path())?;
+            anyhow::Ok(())
+        };
+        tokio::select! { r = &mut run => panic!("early end {r:?}"), r = paused => r? };
+        assert_eq!(run.await?.captured, PAGES);
+        each_page_was_fetched_once(&server).await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = peer.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(40), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_failed_save_is_reported_even_when_the_crawl_was_already_pausing() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let server = TestServer::start().await;
+    let peer = quick_peer(&net, &MemoryLookup::new()).await;
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let _store = enable(&peer, &server)?;
+    let request = long_request(&server)?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(PAGES as usize * 2);
+    let work = async {
+        let mut run = Box::pin(peer.service.register(&request, tx));
+        let full = async {
+            let name = saved_name(&mut rx, LONG).await?;
+            collect_after_a_slow_save(&peer, &server, &name).await?;
+            Limits {
+                memory_bytes: Some(512 << 20),
+                disk_bytes: Some(1),
+                ..Default::default()
+            }
+            .save(peer.dir.path())?;
+            anyhow::Ok(())
+        };
+        tokio::select! { r = &mut run => panic!("early end {r:?}"), r = full => r? };
+        let error = run.await.unwrap_err().to_string();
+        assert!(
+            error.contains("could not save the crawl’s progress"),
+            "{error}"
+        );
+        assert!(error.contains("waiting for"), "{error}");
+        Ok(())
+    };
+    tokio::select! {
+        _ = peer.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn a_pausing_crawl_gives_its_reason_while_it_waits_for_slow_pages() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let server = TestServer::start().await;
+    let peer = Peer::new(&net, &MemoryLookup::new()).await;
+    assert!(
+        peer.service
+            .capacity
+            .set(Capacity::controlled(4_000, 4 << 30))
+            .is_ok()
+    );
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let _store = enable(&peer, &server)?;
+    let request = CrawlRequest {
+        limit: 9,
+        ..one_page(&server, "slow.test/*")?
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let work = async {
+        let mut run = Box::pin(peer.service.register(&request, tx));
+        let told = async {
+            let name = saved_name(&mut rx, "slow.test").await?;
+            let state = || async {
+                anyhow::Ok(
+                    peer.service
+                        .local_dispatch("slow.test", &name)
+                        .await?
+                        .unwrap(),
+                )
+            };
+            while state().await?.checkpoint.visited.is_empty()
+                || peer.service.fetching.try_acquire(2).is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Limits {
+                memory_bytes: Some(512 << 20),
+                ..Default::default()
+            }
+            .save(peer.dir.path())?;
+            while !matches!(rx.recv().await, Some(owc_crawl::Update::Waiting(_))) {}
+            assert!(peer.service.dispatch.active.lock().unwrap().len() == 1);
+            let status = peer
+                .service
+                .crawl_status(&format!("slow.test/{name}"))
+                .await?;
+            assert!(status.reason.unwrap().starts_with("waiting for memory"));
+            anyhow::Ok(())
+        };
+        tokio::select! { r = &mut run => panic!("early end {r:?}"), r = told => r }
+    };
+    tokio::select! {
+        _ = peer.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(10), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn no_page_is_lent_after_a_higher_dispatcher_returns() -> Result<()> {
+    let site = "slow.test";
+    let mut net = Network::new(None).unwrap();
+    net.test_settings.site_requests_per_second = 2.try_into()?;
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let [new, old] = first_and_next(site, &net, &lookup).await;
+    old.service.keep.refresh(offers(&[old.id()]));
+    let _stores = [enable(&old, &server)?, enable(&new, &server)?];
+    let request = CrawlRequest {
+        limit: 3,
+        ..one_page(&server, "slow.test/*")?
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    let work = async {
+        let name = saved_name(&mut rx, site).await?;
+        wait(&old, site, &name, 1, false).await?;
+        page_is_lent(&old).await;
+        assert!(old.service.fetching.try_acquire(2).is_some());
+        old.service.keep.refresh(offers(&[new.id(), old.id()]));
+        let another = async {
+            while old.service.fetching.try_acquire(2).is_some()
+                && new.service.fetching.try_acquire(1).is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        assert!(timeout(Duration::from_millis(1700), another).await.is_err());
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = old.service.run() => unreachable!(),
+        r = old.service.register(&request, tx) => panic!("{r:?}"),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
 }

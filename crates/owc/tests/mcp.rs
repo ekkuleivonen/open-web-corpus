@@ -487,6 +487,7 @@ async fn mcp_caps_oversized_first_row_discards_after_batch_and_sanitises_logs() 
                                 unconfirmed_segments: false,
                                 different_indexers: false,
                                 moving: false,
+                                unchecked_versions: false,
                                 damaged: None,
                                 answered: 1,
                                 expected: 1,

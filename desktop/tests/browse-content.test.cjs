@@ -64,8 +64,15 @@ function loadBrowse(imports = {}) {
     "fetch-now",
     "sql",
     "html-reader",
+    "selection",
+    "surroundings",
+    "twins",
+    "panel",
+    "use-highlight",
     "timeline",
     "content-view",
+    "highlight-menu",
+    "view-tray",
     "links-layout",
     "links-graph",
     "links-view",
@@ -268,91 +275,289 @@ test("timelineSql, parseTimelineCapture, defaultCapture and documentContentSql h
   assert.equal(sql.defaultCapture([]), null);
 });
 
-test("prepareReadableHtml strips unsafe elements, neutralises images offline, folds landmarks and menus safely, and resolves links", () => {
-  const { prepareReadableHtml } = loader({})("@/features/browse/html-reader");
-  const { window } = new JSDOM("<!doctype html><html><body></body></html>");
-  const menuItems = Array.from({ length: 35 }, (_, i) => `<li><a href="/cat/${i}">Category ${i}</a></li>`).join("");
-  const bookGridItems = Array.from(
-    { length: 35 },
-    (_, i) =>
-      `<li><article class="product_pod"><h3><a href="catalogue/book-${i}.html">Book ${i}</a></h3><p class="price_color">£12.00</p></article></li>`,
-  ).join("");
+test("only controls and short links share a row, and only the author's own line breaks are kept", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const page = window.document.createElement("div");
+  const { nodes, lang, dir } = readPage(
+    `<html lang="ar" dir="rtl"><body>
+      <div id="buttons"><div><button>Bid</button></div><div><button>Save</button></div></div>
+      <div id="prose"><p>Read <a href="/a">one</a></p><p>Then <a href="/b">two</a></p></div>
+      <div id="sentence">Choose <a href="/a">one</a> or <a href="/b">two</a></div>
+      <ul id="places"><li><a href="/a">Auburn</a></li><li><a href="/b">Dothan</a></li><li><a href="/c">Mobile</a></li></ul>
+      <ul id="facts"><li>wheezing</li><li>coughing</li><li>breathlessness</li></ul>
+      <ul id="stories"><li><a href="/a">${"A long headline ".repeat(3)}</a></li><li><a href="/b">${"Another headline ".repeat(3)}</a></li><li><a href="/c">C</a></li></ul>
+      <p id="listing">Card: Mewtwo\nRarity: RRR\n\nKept in a sleeve.</p>
+      <p id="wrapped">Be careful when parsing\ndata from untrusted\nsources.</p>
+      <p id="words"><a href="/a">Skip to content</a><a href="/b">Skip to menu</a> <b>W</b><span>iki</span></p>
+    </body></html>`,
+    "https://acme.example/",
+    window,
+  );
+  page.append(...nodes);
+  const marked = (name) => [...page.querySelectorAll(`[${name}]`)].map((element) => element.id || element.textContent);
+  assert.deepEqual([lang, dir], ["ar", "rtl"]);
+  assert.deepEqual(marked("data-owc-row"), ["buttons", "places"]);
+  assert.deepEqual(marked("data-owc-lines"), ["listing"]);
+  assert.deepEqual(marked("data-owc-gap"), ["Skip to menu"]);
+  window.close();
+});
 
-  const rawHtml = `<!doctype html>
-  <html>
-    <head>
-      <title>Ignored title</title>
-      <link rel="stylesheet" href="https://cdn.example/style.css">
-      <meta http-equiv="refresh" content="0;url=https://evil.example">
-      <base href="https://evil.example/">
-      <style>body { display: none; }</style>
-    </head>
-    <body>
-      <header class="site-bar"><a href="/">Site Home</a><a href="/login">Sign in</a></header>
-      <header class="article-head"><h1>Wikipedia Article</h1></header>
-      <nav><a href="/docs">Docs</a><a href="/blog">Blog</a></nav>
-      <aside><p>Sidebar note</p></aside>
-      <ul class="category-menu">${menuItems}</ul>
-      <main>
-        <p style="color:red" onclick="alert(1)">Welcome to <a href="/about" ping="https://track.example">About</a> and <a href="javascript:alert(1)">Bad JS</a> and <a href="data:text/html,hi">Bad Data</a>.</p>
-        <img src="https://cdn.example/hero.jpg" srcset="https://cdn.example/hero-2x.jpg 2x" alt="Mountain view" onerror="alert(1)">
-        <img src="https://tracker.example/pixel.gif" alt="">
-        <img src="https://tracker.example/no-alt.gif">
-        <script>window.pwned = true;</script>
-        <iframe src="https://evil.example/frame"></iframe>
-        <svg><circle r="10"></circle><script>alert(2)</script></svg>
-        <video src="https://cdn.example/v.mp4"><source src="https://cdn.example/v.webm"></video>
-        <audio src="https://cdn.example/a.mp3"></audio>
-        <canvas>fallback</canvas>
-        <object data="https://evil.example/a.swf"></object>
-        <embed src="https://evil.example/b.swf">
-        <form action="https://evil.example/submit"><input type="text" value="secret"><button>Submit</button></form>
-        <ol class="books-grid">${bookGridItems}</ol>
-      </main>
-      <footer><p>Copyright Acme</p></footer>
-    </body>
-  </html>`;
+test("a page opens at its own title, not at the site's name or an article deep inside it", () => {
+  const { openingPlace } = loader({})("@/features/browse/html-reader");
+  const opens = (html, tops = {}) => {
+    const { window } = new JSDOM(html);
+    for (const element of window.document.querySelectorAll("[id]")) {
+      element.getBoundingClientRect = () => ({ top: tops[element.id] ?? 0 });
+    }
+    return openingPlace(window.document.body)?.id ?? null;
+  };
+  assert.equal(opens('<header><h1 id="site">Acme</h1></header><main id="main"><header><h1 id="title">Paris</h1></header></main>'), "title");
+  assert.equal(opens('<h1 id="title">Dune</h1><main id="main"><p>Text</p></main>'), "title");
+  assert.equal(opens('<main id="main"><p>Files</p><h1 id="readme">Readme</h1></main>', { main: 1800, readme: 5200 }), "main");
+  assert.equal(opens('<h1 id="empty"> </h1><p>Text</p>'), null);
+});
 
-  const prepared = prepareReadableHtml(rawHtml, "https://acme.example/docs/intro", window);
-  const parsed = new JSDOM(`<body>${prepared}</body>`).window.document.body;
+test("each layout rule applies only where the page's own markup is clear", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const read = (html) => {
+    const page = window.document.createElement("div");
+    page.append(...readPage(html, "https://acme.example/", window).nodes);
+    return page;
+  };
+  const marked = (html, name) => [...read(html).querySelectorAll(`[data-owc-${name}]`)].map((element) => element.id);
 
-  assert.equal(parsed.querySelectorAll("script, style, iframe, object, embed, link, meta, base, form, input, button, svg, canvas, video, audio, source, img").length, 0);
-  assert.doesNotMatch(prepared, /cdn\.example|tracker\.example|evil\.example|onclick|onerror|style=|srcset=|ping=|javascript:/i);
+  const steps = '<li><a href="/">Home</a></li><li><a href="/b">Books</a></li><li>Dune</li>';
+  assert.deepEqual(marked(`<ul id="a" class="breadcrumb">${steps}</ul><nav aria-label="Breadcrumbs"><ol id="b">${steps}</ol></nav><ul id="c">${steps}</ul>`, "crumbs"), ["a", "b"]);
 
-  const placeholders = [...parsed.querySelectorAll(".owc-img-placeholder")];
-  assert.equal(placeholders.length, 1);
-  assert.equal(placeholders[0].textContent, "Mountain view");
-  assert.equal(placeholders[0].getAttribute("role"), "img");
-  assert.equal(placeholders[0].getAttribute("aria-label"), "Mountain view");
+  const details = '<div id="details"><h1>Dune</h1><p>£9, in stock</p></div>';
+  const beside = (picture, rest = details) => `<main><div id="pair">${picture}${rest}</div></main>`;
+  assert.deepEqual(marked(beside('<div id="cover"><img alt="Dune"></div>'), "side"), ["cover", "details"]);
+  for (const plain of [
+    beside('<div><img alt="Logo" width="40" height="40"></div>'),
+    beside('<div><img alt=""></div>'),
+    beside("<div><img></div>"),
+    beside(`<div><img alt="Map"><p>${"A long story. ".repeat(20)}</p></div>`),
+    beside('<nav><img alt="Acme"></nav>'),
+    beside('<div><img alt="Dune"></div>', "<h1>Dune</h1>"),
+  ]) assert.deepEqual(marked(plain, "pair"), [], plain);
 
-  const foldedSummaries = [...parsed.querySelectorAll("details.owc-folded > summary")].map((el) => el.textContent);
-  assert.deepEqual(foldedSummaries, ["Header", "Navigation", "Aside", "Links (35)", "Footer"]);
+  assert.deepEqual(marked(beside('<div><img alt="Sale" width="1200" height="200"></div>'), "pair"), []);
+  assert.deepEqual(marked(beside('<div><img alt="Dune" width="600" height="400"></div>'), "pair"), ["pair"]);
 
-  const h1 = parsed.querySelector("h1");
-  assert.ok(h1);
-  assert.equal(h1.textContent, "Wikipedia Article");
-  assert.ok(h1.closest("details.owc-folded") === null);
+  const shapes = (n) => '<path d="M0 0h9" style="fill:none;stroke:rgb(0,0,0);background:url(//evil.example)"></path>'.repeat(n);
+  const svg = (id, inside, box = "0 0 900 700") => `<svg id="${id}" viewBox="${box}">${inside}</svg>`;
+  const diagrams = `${svg("railroad", `${shapes(3)}<rect fill="#ffffff"></rect><text>SELECT</text>`)}${svg("chart", shapes(20))}
+    ${svg("logo", shapes(7))}${svg("icon", shapes(30), "0 0 24 24")}<a href="/">${svg("linked", `${shapes(30)}<text>Acme</text>`)}</a>`;
+  assert.deepEqual(marked(diagrams, "diagram"), ["railroad", "chart"]);
+  const railroad = read(diagrams).querySelector("#railroad");
+  assert.equal(railroad.style.width, "900px");
+  assert.equal(railroad.querySelectorAll("[data-owc-ground]").length, 1);
+  assert.deepEqual([...railroad.querySelector("path").attributes].map(({ name, value }) => [name, value]), [["d", "M0 0h9"], ["fill", "none"], ["stroke", "currentColor"]]);
 
-  const grid = parsed.querySelector("ol");
-  assert.ok(grid);
-  assert.ok(grid.closest("details.owc-folded") === null);
-  assert.equal(grid.querySelectorAll("article").length, 35);
+  const specs = `<ul id="specs">${"<li>Released in 2023</li>".repeat(9)}</ul>`;
+  const below = (gap) => `<section><div><h1>Phone</h1>${gap}</div><div id="body"><div id="photo"><img alt="Phone"></div>${specs}</div></section>`;
+  assert.deepEqual(marked(below("<p>Share</p>"), "side"), ["photo", "specs"]);
+  assert.deepEqual(marked(below(`<p>${"An introduction. ".repeat(20)}</p>`), "side"), []);
 
-  const aboutLink = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "About");
-  assert.equal(aboutLink.getAttribute("href"), "https://acme.example/about");
-  assert.equal(aboutLink.getAttribute("data-owc-url"), "https://acme.example/about");
+  const named = (title, heading) => marked(`<title>${title}</title><h2 id="film">${heading}</h2><h2 id="cast">Cast</h2>`, "title");
+  assert.deepEqual(named("The Third Man (1949) — Films", "The Third Man <i>(1949)</i>"), ["film"]);
+  assert.deepEqual(named("Films", "The Third Man"), []);
+  assert.deepEqual(marked("<title>Cast</title><h1>Film</h1><h2>Cast</h2>", "title"), []);
 
-  const bookLink = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "Book 0");
-  assert.equal(bookLink.getAttribute("href"), "https://acme.example/docs/catalogue/book-0.html");
-  assert.equal(bookLink.getAttribute("data-owc-url"), "https://acme.example/docs/catalogue/book-0.html");
+  const story = (n, media = `<img alt="" width="600" height="400"><img alt="" width="300" height="200">`) =>
+    `<div id="s${n}"><div>${media}</div><div><h3><a href="/${n}">Story ${n}</a></h3><p>What happened.</p></div></div><hr>`;
+  assert.deepEqual(marked([1, 2, 3].map((n) => story(n)).join(""), "teaser"), ["s1", "s2", "s3"]);
+  assert.equal(read([1, 2, 3].map((n) => story(n)).join("")).querySelectorAll("[data-owc-repeat]").length, 3);
+  assert.deepEqual(marked([1, 2].map((n) => story(n)).join(""), "teaser"), []);
+  const forecast = ["Sat", "Sun", "Mon"].map((day) => `<div><b>${day}</b><img alt="light rain" width="90" height="90"><i>Temperature 7° and rain</i></div>`).join("");
+  assert.deepEqual(marked([1, 2, 3].map((n) => story(n, `<div id="f${n}">${forecast}</div>`)).join(""), "teaser"), []);
+  assert.deepEqual(marked(story(1, `<div id="days">${forecast}</div>`), "row"), ["days"]);
+  assert.deepEqual(marked(`<div><div><b>One</b><i>a</i></div><div><i>b</i><b>Two</b></div><div><b>Three</b><i>c</i></div></div>`, "row"), []);
 
-  const badJs = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "Bad JS");
-  assert.equal(badJs.getAttribute("href"), null);
-  assert.equal(badJs.getAttribute("data-owc-url"), null);
+  const tile = (items) => `<li><a href="/">Computers<ul>${items.map((item) => `<li>${item}</li>`).join("")}</ul></a></li>`;
+  const short = ["Laptops", "Tablets", "Parts"];
+  assert.deepEqual(marked(`<ul id="grid">${tile(short).repeat(3)}</ul><ul id="rest">${tile(short)}</ul>`, "tiles"), ["grid", "rest"]);
+  assert.deepEqual(marked(`<ul>${tile(short).repeat(2)}</ul><ul>${tile([...short, "A long point about computers"]).repeat(3)}</ul>`, "tiles"), []);
 
-  const badData = [...parsed.querySelectorAll("a")].find((a) => a.textContent === "Bad Data");
-  assert.equal(badData.getAttribute("href"), null);
+  const table = (rows) => `<table>${"<tr><td>1</td><td>2</td></tr>".repeat(rows)}</table>`;
+  assert.deepEqual(marked(`<div id="joined">${table(5)}<div><div>${table(5)}</div></div></div>`, "joined"), ["joined"]);
+  assert.deepEqual(marked(`<div>${table(5)}${table(6)}</div><div>${table(5)}<div>Away ${table(5)}</div></div><div>${table(5)}<p>x</p>${table(5)}</div>`, "joined"), []);
 
+  const direction = (html) => readPage(html, "https://acme.example/", window).dir;
+  assert.equal(direction('<html lang="he"><body><p>שלום לכולם</p><p>OK</p></body></html>'), "rtl");
+  assert.equal(direction("<p>The Hebrew word שלום means peace</p>"), "");
+  assert.equal(direction('<html dir="ltr"><body>שלום</body></html>'), "ltr");
+
+  const list = (items) => `<ul id="list">${items.map((item) => `<li>${item}</li>`).join("")}</ul>`;
+  const book = (name, image = `<img alt="${name} cover">`) => `<a href="/${name}">${image}${name}</a><p>£9</p>`;
+  assert.deepEqual(marked(list([book("Dune"), book("Emma"), book("Ulysses")]), "cards"), ["list"]);
+  for (const plain of [
+    list([book("Dune"), book("Emma")]),
+    list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img alt="">'))),
+    list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img width="48" height="48">'))),
+    list(["Dune", "Emma", "Ulysses"].map((name) => book(name, '<img alt="Avatar" width="32" height="32">'))),
+    list([book("Dune"), book("Emma"), book("Ulysses"), book("Notes") + "word ".repeat(100)]),
+    `<nav>${list([book("Dune"), book("Emma"), book("Ulysses")])}</nav>`,
+  ]) assert.deepEqual(marked(plain, "cards"), [], plain);
+
+  const drawn = (html) => [...read(html).querySelectorAll("[data-owc-stars]")].map((stars) => [stars.dataset.owcStars, stars.textContent, stars.title]);
+  assert.deepEqual(drawn('<p class="star-rating Three"><i></i></p><span aria-label="4.7 out of 5"></span>'), [
+    ["★★★☆☆", "", "Drawn by OWC from the page’s “star-rating Three”"],
+    ["★★★★★", "", "Drawn by OWC from the page’s “4.7 out of 5”"],
+  ]);
+  assert.deepEqual(drawn('<p class="star-rating"><i></i></p><p class="column three"></p><p class="rating four">Four</p><i aria-label="yachts out of 50"></i>'), []);
+
+  const links = Array.from({ length: 6 }, (_, i) => `<li><a href="/${i}">Language ${i}</a></li>`).join("");
+  const opener = (menu) => `<button aria-expanded="false" aria-controls="menu">Open</button><div id="menu">${menu}</div>`;
+  assert.deepEqual(marked(opener(`<ul>${links}</ul>`), "menu"), ["menu"]);
+  assert.deepEqual(marked(`<input type="checkbox" aria-haspopup="true"><label>Tools</label><div id="tools"><ul>${links}</ul></div>`, "menu"), ["tools"]);
+  assert.deepEqual(marked(opener(`<p>${"An answer to a question. ".repeat(20)}</p><ul>${links}</ul>`), "menu"), []);
+  assert.deepEqual(marked(`<ul>${links}</ul>`, "menu"), []);
+
+  const captions = [...read('<figure><img alt="A crater in Kyiv"><figcaption>A crater in Kyiv</figcaption></figure><img alt="A map">').querySelectorAll("img")];
+  assert.deepEqual(captions.map((image) => [image.textContent, image.firstChild.title]), [["", "A crater in Kyiv"], ["A map", "A map"]]);
+  window.close();
+});
+
+test("text the page hides stays hidden until asked for, and embedded text is only counted", async (t) => {
+  const sqlMod = loader({})("@/features/browse/sql");
+  const hit = {
+    url: "https://acme.example/", site: "acme.example", title: "Acme", format: "html",
+    observedAt: "2026-12-20T10:00:00Z", captures: 1, snippet: null,
+  };
+  const html = `<h1>Acme</h1><p hidden>Cookies accepted <i style="display: none">twice</i></p>
+    <div style="color: red; Display:NONE">Old price</div><p style="--display: none; visibility: visible">Shown</p>
+    <dialog>Sign in</dialog><dialog open>Open</dialog><div hidden></div>
+    <x-card><template shadowrootmode="open"><style>p { color: red }</style><x-in><template shadowrootmode="open">Inner</template></x-in></template></x-card>
+    <x-card><template shadowrootmode="open"><style>p { color: red }</style></template></x-card><template>Unused</template>`;
+  const ui = await mountPageView(t, {
+    hit,
+    sqlHandler: async (sql) => {
+      if (sql === sqlMod.timelineSql(hit.site, hit.url, 0)) return { rows: [makeCaptureRow({ previousHash: null })], coverage: null, indexingUncertain: false };
+      if (sql === sqlMod.documentContentSql(hit.site, "cap-1")) return { rows: [[html, null]], coverage: null, indexingUncertain: false };
+      throw new Error(`Unexpected SQL: ${sql}`);
+    },
+  });
+  const reader = document.querySelector(".owc-reader");
+  const ways = () => [...reader.querySelectorAll("[data-owc-hidden]")].map((element) => element.dataset.owcHidden);
+  assert.match(ui.text(), /The page marks 3 pieces of text as hidden\./);
+  assert.match(ui.text(), /1 component with more text can only be read in Rows\./);
+  assert.doesNotMatch(reader.textContent, /Inner|Unused/);
+  assert.deepEqual(ways(), ["hidden", "style", "style", "dialog", "hidden"]);
+  assert.equal(reader.hasAttribute("data-owc-revealed"), false);
+
+  const { readHighlight } = loader({ "./html-reader": loader({})("@/features/browse/html-reader") })("@/features/browse/selection");
+  const highlighted = () => {
+    document.getSelection().selectAllChildren(reader);
+    return readHighlight(document.body, document.getSelection()).selections[0].selectedText;
+  };
+  assert.equal(highlighted(), "Acme Shown Open");
+  await ui.click("Show");
+  assert.equal(reader.hasAttribute("data-owc-revealed"), true);
+  assert.equal(highlighted(), "Acme Cookies accepted twice Old price Shown Sign in Open");
+  await ui.click("Hide");
+  assert.equal(highlighted(), "Acme Shown Open");
+});
+
+test("text that looks like a tag is shown, and a hostile page still gets nothing past the reader", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const read = (html) => {
+    const page = window.document.createElement("div");
+    page.append(...readPage(html, "https://acme.example/", window).nodes);
+    return page;
+  };
+  const code = "&lt;Profiler&gt; and &lt;script&gt;alert(1)&lt;/script&gt;";
+  const shown = read(`<ul><li><a href="/p">${code}<!-- --></a></li><li><code>${code}</code></li></ul>`);
+  assert.deepEqual([...shown.querySelectorAll("li")].map((item) => item.textContent), Array(2).fill("<Profiler> and <script>alert(1)</script>"));
+  assert.equal(shown.querySelector("script, profiler"), null);
+
+  const run = "<img src=x onerror=alert(1)>";
+  const hostile = [
+    `<math><mtext><table><mglyph><style><!--</style><img title="--&gt;${run}">`,
+    `<svg></p><style><a id="</style>${run}">`,
+    `<svg><desc><noscript>&lt;/noscript&gt;${run}</noscript></desc><foreignObject><iframe srcdoc="${run}"></iframe></foreignObject></svg>`,
+    `<form><math><mtext></form><form><mglyph><style></math>${run}`,
+    `<noscript><p title="</noscript>${run}"></noscript>`,
+    `<a title="</title>${run}" href="jav&#x09;ascript:alert(1)">a</a><a xlink:href="javascript:alert(1)">b</a>`,
+    `<svg><a xlink:href="javascript:alert(1)"><text>c</text></a><animate attributeName="href" to="javascript:alert(1)"></animate><set attributeName="onload" to="alert(1)"></set></svg>`,
+    `<template><script>alert(1)</script></template><x-a onclick="alert(1)" is="x-b">d</x-a><xmp><script>alert(1)</script></xmp>`,
+    `<div patchsrc="https://evil.example/p" for="x">f</div><template for="x" patchsrc="https://evil.example/q">g</template>`,
+    `<!--><script>alert(1)</script>--><!--[if IE]>${run}<![endif]--><body onload="alert(1)"><details open ontoggle="alert(1)">e</details>`,
+  ];
+  for (const html of hostile) {
+    const page = read(html);
+    assert.equal(page.querySelector("script, style, iframe, foreignObject, noscript, template, animate, set, object, embed"), null, html);
+    for (const element of page.querySelectorAll("*")) {
+      assert.ok(!(element instanceof window.HTMLImageElement), html);
+      for (const { name, value } of element.attributes) {
+        assert.ok(!/^on|^src|^srcdoc$|^is$|^patchsrc$/i.test(name), `${name} in ${html}`);
+        if (/href$/i.test(name)) assert.match(value, /^https?:/, html);
+      }
+    }
+  }
+  window.close();
+});
+
+test("the reader shows the whole page with nothing that can run, send or load", () => {
+  const { readPage } = loader({})("@/features/browse/html-reader");
+  const { window } = new JSDOM("");
+  const page = window.document.createElement("div");
+  page.append(
+    ...readPage(
+      `<!doctype html><html><head><title>Ignored</title><base href="https://evil.example/"><style>body { display: none; }</style></head>
+      <body bgcolor="#ffffff">
+        <header><a href="/">Site Home</a></header>
+        <nav><a href="/docs">Docs</a></nav>
+        <aside><p>Sidebar note</p></aside>
+        <ul>${Array.from({ length: 35 }, (_, i) => `<li><a href="/cat/${i}">Category ${i}</a></li>`).join("")}</ul>
+        <table bgcolor="#f6f6ef"><tr><td><font color="#000000" style="color:red" onclick="alert(1)">Comment</font></td></tr></table>
+        <p>Read <a href="about" ping="https://evil.example">About</a>, <a href="javascript:alert(1)">Bad JS</a>, <a href="data:text/html,hi">Bad Data</a></p>
+        <img src="https://evil.example/hero.jpg" srcset="https://evil.example/2x.jpg 2x" alt="Mountain view" width="600" height="300" onerror="alert(1)">
+        <img src="https://evil.example/indent.gif" width="40" height="1">
+        <script>window.pwned = true;</script><iframe src="https://evil.example/frame"></iframe>
+        <svg viewBox="0 0 9 9"><path d="M0 0" fill="#000"></path><path d="M1 1" fill="#ff333f"></path><path d="M2 2" fill="none"></path>
+          <image href="https://evil.example/i.png"></image><use href="https://evil.example/u.svg#a"></use><script>alert(2)</script></svg>
+        <video src="https://evil.example/v.mp4"></video><object data="https://evil.example/a.swf"></object><embed src="https://evil.example/b.swf">
+        <form action="https://evil.example/submit"><input name="q" placeholder="Find a book"><input type="password" value="hunter2">
+          <input type="submit" value="Go"><button formaction="https://evil.example">Buy now</button><button aria-label="Share"><i></i></button>
+          <select><option>Paperback</option><option selected>Hardback</option></select><textarea>Dear shop</textarea></form>
+        <footer><p>Copyright Acme</p></footer>
+      </body></html>`,
+      "https://acme.example/docs/intro",
+      window,
+    ).nodes,
+  );
+
+  assert.equal(page.querySelectorAll("script, style, iframe, object, embed, link, meta, base, video, image, use").length, 0);
+  assert.doesNotMatch(page.outerHTML, /evil\.example|onclick|onerror|srcset|ping=|javascript:|bgcolor|color=/i);
+  assert.ok(!page.textContent.includes("hunter2"));
+  const live = ["HTMLFormElement", "HTMLButtonElement", "HTMLInputElement", "HTMLSelectElement", "HTMLTextAreaElement", "HTMLImageElement"];
+  for (const element of page.querySelectorAll("*")) for (const name of live) assert.ok(!(element instanceof window[name]), name);
+
+  for (const words of ["Site Home", "Docs", "Sidebar note", "Category 34", "Comment", "Buy now", "Paperback", "Dear shop", "Copyright Acme"]) {
+    assert.ok(page.textContent.includes(words), words);
+  }
+  assert.equal(page.querySelector("details, summary"), null);
+  assert.deepEqual(
+    [...page.querySelectorAll("form owc-stand-in")].map((added) => added.textContent),
+    ["Find a book", "", "Go", "Share"],
+  );
+  assert.equal(page.querySelector("[data-owc-chosen]").textContent, "Hardback");
+
+  const [hero, indent] = page.querySelectorAll("img > owc-stand-in");
+  assert.deepEqual([hero.textContent, hero.style.width, hero.style.aspectRatio], ["Mountain view", "480px", "600 / 300"]);
+  assert.deepEqual([indent.dataset.owcImage, indent.style.width], ["spacer", "40px"]);
+  assert.deepEqual([...page.querySelectorAll("path")].map((path) => path.getAttribute("fill")), ["currentColor", "#ff333f", "none"]);
+
+  const links = Object.fromEntries([...page.querySelectorAll("p a")].map((a) => [a.textContent, [a.getAttribute("href"), a.dataset.owcUrl]]));
+  assert.deepEqual(links, {
+    About: ["https://acme.example/docs/about", "https://acme.example/docs/about"],
+    "Bad JS": [null, undefined],
+    "Bad Data": [null, undefined],
+  });
   window.close();
 });
 
@@ -544,7 +749,7 @@ test("parseDelimited and DelimitedGrid handle CSV and TSV quotes, newlines, col 
   );
   assert.deepEqual(parseDelimited("a\tb\tc\n1\t\"x\ty\"\t3\n", "\t"), [
     ["a", "b", "c"],
-    ["1", "x\ty", "3"],
+    ["1", '"x', 'y"', "3"],
   ]);
 
   const manyRows = Array.from({ length: 205 }, (_, i) => `val-${i},second-${i}`).join("\n");

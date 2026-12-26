@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 from testworld.tests.test_keep import RankedWorld
@@ -103,3 +104,50 @@ class DisplacedTables(RankedWorld):
         for name, counts in report.items():
             self.assertGreater(counts['during the move'], 0)
             self.assertEqual((counts['missing pages'], counts['wrongly complete'], counts['without the warning']), (0, 0, 0), (name, answers))
+
+    def test_a_site_crawled_again_grows_and_search_shows_only_the_newest_pages(self):
+        ids = self.prepare(3)
+        del self.world.test_settings['site_requests_per_second']
+        self.world.test_settings['segment_archive_bytes'] = 400_000
+        for peer in ids:
+            self.offer(peer, self.strong)
+            self.world.owc(peer, 'peer', 'start')
+        asker = self.world.peers[0]
+        self.board(ids)
+        pages, times = 250, 4
+
+        def collect():
+            for _ in range(times):
+                self.world.run_owc(asker, ['crawl', 'http://big.test/*', '--limit', str(pages)])
+                time.sleep(40)
+
+        crawl = threading.Thread(target=collect)
+        crawl.start()
+        counts = 'SELECT count(*) AS n, count(DISTINCT capture_id) AS different FROM captures'
+        questions = {'everything': counts, 'named': f"{counts} WHERE site='big.test'",
+                     'pages': 'SELECT count(*) AS n, count(DISTINCT url) AS different FROM pages',
+                     'search': "SELECT count(*) AS n, count(DISTINCT url) AS different FROM search('big')"}
+        answers = {name: [] for name in questions}
+        whole = {'everything': pages * times, 'named': pages * times}
+        segments, settled = 0, False
+        deadline = time.monotonic() + 300
+        while not settled and time.monotonic() < deadline:
+            for name, sql in questions.items():
+                _, rows, complete, status = self.ask(asker, sql)
+                if rows:
+                    answers[name].append((rows[0]['n'], rows[0]['different'], complete))
+                if rows and name == 'named':
+                    segments = max(segments, len(status['holders']))
+            settled = not crawl.is_alive() and segments >= 3 and all(
+                answers[name] and answers[name][-1] == (whole[name], whole[name], True) for name in whole)
+            settled = settled and answers['pages'][-1] == answers['search'][-1]
+        crawl.join()
+        for name, replies in answers.items():
+            twice = [reply for reply in replies if reply[0] != reply[1]]
+            print(name, {'asked': len(replies), 'counted twice': len(twice), 'wrongly complete': sum(reply[2] for reply in twice)}, flush=True)
+        print(f'{segments} segments', flush=True)
+        for name, replies in answers.items():
+            self.assertGreater(len(replies), 5)
+            twice = [reply for reply in replies if reply[0] != reply[1]]
+            self.assertEqual([reply for reply in twice if reply[2] or name != 'search'], [], name)
+        self.assertTrue(settled, (segments, {name: replies[-1] for name, replies in answers.items()}))

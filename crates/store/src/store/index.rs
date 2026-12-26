@@ -18,8 +18,12 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
     crate::parsed::write(&tmp, file)?;
     fs::rename(tmp, dir.join(hash.to_hex().as_str()))?;
     sync_dir(&dir)?;
-    remove_file(&writer::sealed(root, file.id, hash))?;
-    forget(root, file.id, &takeover::location(root, &site, file))?;
+    for same in writer::segment_files(root, &site)? {
+        if same.hash == hash {
+            remove_file(&same.path)?;
+            forget(root, same.id, &same.location)?;
+        }
+    }
     remove_file(&dir.with_file_name(format!("through-{hash}")))?;
     remove_file(&pending)
 }

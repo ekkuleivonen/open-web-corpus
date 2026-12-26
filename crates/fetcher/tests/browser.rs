@@ -358,6 +358,49 @@ async fn skip_if_usual_skips_chrome_when_bytes_match_and_renders_on_drift() {
 }
 
 #[tokio::test]
+async fn a_page_that_says_it_is_loading_is_rendered_even_when_the_cache_would_skip_it() {
+    let article = "Every sentence of this long article already arrived over plain HTTP. ".repeat(3);
+    let words = (0..200)
+        .map(|n| format!("fact{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = format!(
+        "<!doctype html><html><body><main><h1>Population</h1><p>{article}{words}</p><div><span id=\"now\">retrieving data...</span></div></main><script>document.getElementById('now').textContent = '8,336,254,512';</script></body></html>"
+    );
+    let body_len = body.len() as u64;
+    let server = LocalServer::start(Arc::new(move |_path, _hit| Reply::Response {
+        status: "200 OK",
+        content_type: "text/html; charset=utf-8",
+        headers: vec![],
+        body: body.clone(),
+    }))
+    .await;
+    let runner = BrowserRunner::new(
+        installed_browsers(),
+        fast_policy(AddressPolicy::AllowLoopback),
+    );
+    let fetcher = Fetcher::with(SystemLookup, AllowLoopback, Limits::default(), fast_pace())
+        .with_browser(runner.clone());
+
+    let (capture, observation) = fetcher
+        .fetch_with_hint(
+            &server.url("/population"),
+            RenderHint::SkipIfUsual {
+                typical_bytes: body_len,
+                canary: false,
+            },
+        )
+        .await;
+    runner.shutdown().await;
+
+    assert!(!capture.is_flagged(), "{capture:?}");
+    assert_eq!(capture.fetch_method, "browser");
+    let saved = String::from_utf8(capture.document.unwrap().to_vec()).unwrap();
+    assert!(saved.contains(">8,336,254,512<"), "{saved}");
+    assert!(observation.is_some_and(|seen| seen.rendered && !seen.http_sufficient));
+}
+
+#[tokio::test]
 async fn strict_no_fallback_on_browser_challenge_and_failure_while_canary_keeps_http() {
     let normal_body = "<!doctype html><html><body><main><h1>Article</h1><p>Full article body already sent in plain HTTP alongside an inline script.</p></main><script>window.__ok = 1;</script></body></html>";
     let normal_len = normal_body.len() as u64;

@@ -21,7 +21,7 @@ use url::Url;
 pub use proxy::{
     AddressPolicy, LookupFuture, LoopbackProxy, ProxyLookup, ProxyOptions, SystemLookup,
 };
-pub use render::{BrowserRunner, DEFAULT_USER_AGENT, RenderPolicy, RenderedPage};
+pub use render::{BrowserRunner, RenderPolicy, RenderedPage};
 
 const PIN: &str = include_str!("../pin.txt");
 const RELEASES: &str = "https://github.com/ekkuleivonen/open-web-corpus/releases/download";

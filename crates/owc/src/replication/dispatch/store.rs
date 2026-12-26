@@ -52,6 +52,15 @@ pub(in crate::replication) struct Store {
 }
 
 impl Store {
+    fn lock(&self, site: &str, name: &str) -> &Arc<Mutex<()>> {
+        &self.locks[key(site, name).as_bytes()[0] as usize % self.locks.len()]
+    }
+
+    #[cfg(test)]
+    pub(in crate::replication) fn save_waits_for_lock(&self, site: &str, name: &str) -> bool {
+        Arc::strong_count(self.lock(site, name)) > 2
+    }
+
     pub(super) fn activity(&self, key: Key) -> super::Activity {
         self.activity
             .lock()
@@ -185,12 +194,12 @@ impl Replication {
             .collect()
     }
 
-    pub(super) async fn dispatch_lock(&self, site: &str, name: &str) -> OwnedMutexGuard<()> {
-        let locks = &self.dispatch.locks;
-        locks[key(site, name).as_bytes()[0] as usize % locks.len()]
-            .clone()
-            .lock_owned()
-            .await
+    pub(in crate::replication) async fn dispatch_lock(
+        &self,
+        site: &str,
+        name: &str,
+    ) -> OwnedMutexGuard<()> {
+        self.dispatch.lock(site, name).clone().lock_owned().await
     }
 
     pub(in crate::replication) async fn local_dispatch(

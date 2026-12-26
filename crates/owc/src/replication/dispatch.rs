@@ -78,9 +78,25 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(super) enum Kept {
+    First(Hash),
+    Later(Hash, u32),
+}
+
+impl Kept {
+    pub fn new(id: Hash, segment: u32) -> Self {
+        match segment {
+            0 => Self::First(id),
+            _ => Self::Later(id, segment),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct Checkpoint {
-    pub visited: BTreeMap<String, Option<Hash>>,
+    pub visited: BTreeMap<String, Option<Kept>>,
     pub matched: u64,
     pub pending: Vec<Pending>,
     pub clock: i64,
@@ -99,11 +115,6 @@ pub(super) struct Checkpoint {
     pub lost: bool,
 }
 
-#[cfg(not(test))]
-const FULL: usize = 48 << 20;
-#[cfg(test)]
-const FULL: usize = 4 << 20;
-
 fn written(address: &str) -> usize {
     let escaped = address.bytes().filter(|b| matches!(b, b'"' | b'\\'));
     address.len() + escaped.count()
@@ -111,14 +122,17 @@ fn written(address: &str) -> usize {
 
 impl Checkpoint {
     pub fn size(&self) -> usize {
-        let visited = self.visited.keys().map(|address| written(address) + 72);
+        let visited = self.visited.iter().map(|(address, kept)| {
+            written(address)
+                + if matches!(kept, Some(Kept::Later(..))) {
+                    85
+                } else {
+                    72
+                }
+        });
         let pending = self.pending.iter();
         let pending = pending.map(|p| written(p.linked.as_str()) + 160);
         visited.chain(pending).sum()
-    }
-
-    pub fn is_full(&self) -> bool {
-        self.size() > FULL
     }
 
     pub fn tally(&self) -> Tally {

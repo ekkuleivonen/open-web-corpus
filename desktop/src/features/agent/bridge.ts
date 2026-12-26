@@ -63,6 +63,25 @@ export type CrawlWakeupPromptContext = {
   lost?: boolean;
 };
 
+export type SelectedElement = {
+  tag: string;
+  id: string | null;
+  classes: string[];
+};
+
+export type Selection =
+  | {
+      kind: "text";
+      selectedText: string;
+      element: SelectedElement | null;
+      ancestorPath: SelectedElement[];
+      commonAncestor: SelectedElement | null;
+    }
+  | { kind: "json"; path: string; arrayIndices: number[]; raw: string }
+  | { kind: "csv"; rowIndex: number; columnIndex: number; value: string };
+
+export type SimilarCapture = { captureId: string; url: string };
+
 export type AgentPromptContext =
   | {
       kind: "browse";
@@ -72,6 +91,9 @@ export type AgentPromptContext =
       captureId?: string | null;
       observedAt?: string | null;
       row?: { table: string; fields: Record<string, string> } | null;
+      selections?: Selection[];
+      excerpt?: string;
+      similar?: SimilarCapture[];
     }
   | {
       kind: "sql";
@@ -104,6 +126,7 @@ export type AgentBridge = {
   models: (harness: string) => Promise<ModelInfo[]>;
   startSession: (args: StartSessionArgs) => Promise<string>;
   startSqlFix: (args: StartSessionArgs) => Promise<string>;
+  startViewProposal: (args: StartSessionArgs) => Promise<string>;
   sendSqlFix: (sessionId: string, request: SqlFixRequest) => Promise<void>;
   prompt: (
     sessionId: string,
@@ -129,6 +152,13 @@ const defaultBridge: AgentBridge = {
     }),
   startSqlFix: (args) =>
     invoke<string>("agent_start_sql_fix", {
+      tabId: args.tabId,
+      generation: args.generation,
+      networkId: args.networkId,
+      harnessOverride: args.harnessOverride,
+    }),
+  startViewProposal: (args) =>
+    invoke<string>("agent_start_view_proposal", {
       tabId: args.tabId,
       generation: args.generation,
       networkId: args.networkId,
@@ -166,6 +196,7 @@ export const agentBridge: AgentBridge = {
   models: (harness) => (overrideBridge ?? defaultBridge).models(harness),
   startSession: (args) => (overrideBridge ?? defaultBridge).startSession(args),
   startSqlFix: (args) => (overrideBridge ?? defaultBridge).startSqlFix(args),
+  startViewProposal: (args) => (overrideBridge ?? defaultBridge).startViewProposal(args),
   sendSqlFix: (sessionId, request) => (overrideBridge ?? defaultBridge).sendSqlFix(sessionId, request),
   prompt: (sessionId, prompt, contexts, choice) =>
     (overrideBridge ?? defaultBridge).prompt(sessionId, prompt, contexts, choice),

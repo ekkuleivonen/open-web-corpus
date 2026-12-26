@@ -11,8 +11,10 @@ use plan::{Plan, REST, holders};
 pub use plan::{next_total_step, total_bytes};
 pub use sketch::{PLACES, Sketch, add_segment, one_copy};
 
+pub const MOST_SEGMENTS: u32 = 1 << 16;
+
 pub fn is_valid_segment_count(count: u32) -> bool {
-    count.is_power_of_two()
+    (1..=MOST_SEGMENTS).contains(&count)
 }
 
 pub fn segment_key(site: &str, segment: u32) -> String {
@@ -44,14 +46,6 @@ pub fn split_segment_key(key: &str) -> Option<(&str, u32)> {
 pub fn place_of_address(address: &str) -> u64 {
     let hash = blake3::hash(address.as_bytes());
     u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
-}
-
-pub fn segment_of_place(place: u64, count: u32) -> u32 {
-    (place % u64::from(count.max(1))) as u32
-}
-
-pub fn segment_of_address(address: &str, count: u32) -> u32 {
-    segment_of_place(place_of_address(address), count)
 }
 
 const FRACTION_BITS: u32 = 32;
@@ -312,6 +306,8 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
     };
     let earlier = &indexes[..rank];
     let archives = job_order(board, Job::Archive, key);
+    let later = indexes[rank + 1..].iter().copied();
+    let later = later.filter(|p| !archives.contains(p)).collect::<Vec<_>>();
     let sources = earlier
         .iter()
         .rev()
@@ -321,6 +317,7 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
                 .into_iter()
                 .filter(|p| p.id != *own && !earlier.contains(p)),
         )
+        .chain(later)
         .collect();
     ready_first(ask_first(sources), |p| {
         if earlier.contains(&p) {
@@ -629,25 +626,6 @@ mod tests {
             "a/4294967296",
         ] {
             assert_eq!(split_segment_key(key), None, "{key}");
-        }
-    }
-
-    #[test]
-    fn doubling_moves_only_the_half_with_the_next_bit_set() {
-        assert_eq!(segment_of_address("a", 0), 0);
-        for count in [1, 2, 4, 8] {
-            let mut moved = 0;
-            for i in 0..10000 {
-                let address = format!("https://example.com/{i}");
-                let old = segment_of_address(&address, count);
-                let new = segment_of_address(&address, 2 * count);
-                assert!(old < count);
-                if new != old {
-                    assert_eq!(new, old + count);
-                    moved += 1;
-                }
-            }
-            assert!((4800..=5200).contains(&moved));
         }
     }
 

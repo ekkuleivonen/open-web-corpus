@@ -3,6 +3,8 @@ import type {
   AgentPromptContext,
   CrawlWakeupPromptContext,
   HarnessInfo,
+  Selection,
+  SimilarCapture,
 } from "@/features/agent/bridge";
 import { formatCrawlWakeupsSummary } from "@/features/agent/crawl-watch";
 import { parseVisualizeOutput, type VisualCoverage, type VisualDefinition } from "@/features/agent/visual-spec";
@@ -25,6 +27,9 @@ export type BrowseContextChip = {
     table: RowTableKind;
     fields: Record<string, string>;
   };
+  selections?: Selection[];
+  excerpt?: string;
+  similar?: SimilarCapture[];
 };
 
 export type SqlContextChip = {
@@ -382,6 +387,28 @@ export function buildBrowseContextChip(input: {
   };
 }
 
+export type SelectionsPage = {
+  url: string;
+  site: string;
+  title?: string | null;
+  captureId: string;
+  observedAt: string;
+};
+
+export function buildSelectionsContextChip(
+  input: SelectionsPage & { selections: readonly Selection[]; excerpt?: string; similar?: SimilarCapture[] },
+): BrowseContextChip {
+  const page = buildBrowseContextChip(input);
+  return {
+    ...page,
+    id: `selections:${input.captureId}:${JSON.stringify(input.selections)}`,
+    label: `Highlight · ${page.label}`,
+    selections: [...input.selections],
+    excerpt: input.excerpt,
+    similar: input.similar,
+  };
+}
+
 export function buildRowContextChip(input: {
   url: string;
   site: string;
@@ -463,6 +490,9 @@ export function toPromptContexts(contexts: readonly AgentContextChip[]): AgentPr
         captureId: chip.captureId ?? null,
         observedAt: chip.observedAt ?? null,
         row: chip.row ? { table: chip.row.table, fields: { ...chip.row.fields } } : null,
+        selections: chip.selections ?? [],
+        excerpt: chip.excerpt,
+        similar: chip.similar ?? [],
       };
     }
     if (chip.kind === "view") {

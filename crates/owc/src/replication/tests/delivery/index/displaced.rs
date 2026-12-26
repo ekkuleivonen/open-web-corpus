@@ -227,7 +227,7 @@ impl Change {
         .await
     }
 
-    fn listed(&self, n: usize) -> Vec<(String, Option<u32>)> {
+    fn listed(&self, n: usize) -> Vec<(String, bool)> {
         match self.nodes[n].peer.service.has_for_others(vec![]) {
             Reply::Displaced(_, sites) => sites,
             _ => Vec::new(),
@@ -511,7 +511,7 @@ async fn a_full_peer_drops_one_spare_segment_first_and_warns_after_a_restart() -
     }));
     until(|| {
         let listed = change.listed(3);
-        let left = |site: &String| listed.iter().any(|(s, n)| s == site && n.is_some());
+        let left = |site: &String| listed.iter().any(|(s, n)| s == site && *n);
         early.iter().all(left) && !late.iter().any(left)
     })
     .await?;
@@ -576,7 +576,7 @@ async fn a_full_peer_drops_one_spare_segment_first_and_warns_after_a_restart() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn waiting_never_replaces_a_confirmation_when_nothing_was_split() -> Result<()> {
+async fn waiting_never_replaces_a_confirmation() -> Result<()> {
     let change = Change::prepare().await?;
     change.apply().await?;
     let one = std::slice::from_ref(&change.sites[0]);
@@ -603,7 +603,7 @@ async fn dropped_tables_count_as_moving_until_every_chunk_they_had_is_confirmed(
     .await?;
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert_eq!(change.chunks(8, site), 1);
-    assert_eq!(change.listed(3), [(site.clone(), None)]);
+    assert_eq!(change.listed(3), [(site.clone(), false)]);
     change.limit(8, 1 << 30)?;
     change.nodes[8].peer.service.keep.reconnected();
     until(|| !service.has_displaced()).await
@@ -622,7 +622,7 @@ async fn a_displaced_archiver_says_that_it_has_segments_for_others() -> Result<(
     assert!(extra.peer.service.has_displaced());
     assert!(matches!(
         extra.peer.service.has_for_others(vec![site.clone()]),
-        Reply::Displaced(true, has) if has == [(site.clone(), None)]
+        Reply::Displaced(true, has) if has == [(site.clone(), false)]
     ));
     until(|| {
         !change.nodes[4]
@@ -762,7 +762,7 @@ async fn a_warning_that_came_with_the_rows_survives_a_retry() -> Result<()> {
 async fn a_peer_with_very_many_segments_for_others_still_answers() -> Result<()> {
     let change = Change::prepare().await?;
     let service = &change.nodes[4].peer.service;
-    let names = (0..21_000).map(|n| (format!("site-number-{n}.test"), (1, [(); 0])));
+    let names = (0..21_000).map(|n| (format!("site-number-{n}.test"), [(); 0]));
     let names: BTreeMap<_, _> = names.collect();
     disk::save(&service.dir.join("displaced.json"), &names)?;
     service.resume_displaced()?;
@@ -773,93 +773,6 @@ async fn a_peer_with_very_many_segments_for_others_still_answers() -> Result<()>
         matches!(status, owc_control::QueryStatus::Holders { answered, expected, .. } if answered == expected),
         "{status}"
     );
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_split_counts_nothing_twice_and_keeps_the_old_tables_for_a_while() -> Result<()> {
-    let probe = Change::prepare().await?;
-    let bytes = probe.sites.iter().map(|site| {
-        let files = probe.nodes[3].store.with_store(|s| s.known_inputs(site));
-        files.unwrap().iter().map(|file| file.end).sum::<u64>()
-    });
-    let mut network = Network::new(None).unwrap();
-    network.test_settings.segment_archive_bytes = (bytes.max().unwrap() * 3 / 2).try_into()?;
-    drop(probe);
-    let change = Change::prepare_in(network).await?;
-    change.apply().await?;
-    let half_of =
-        |site: &str, n: i64| owc_ranking::segment_of_address(&format!("https://{site}/{n}"), 2);
-    let mut divided = change.sites.iter();
-    let divided = divided.find(|site| half_of(site, 1) != half_of(site, 2));
-    let site = divided.unwrap().clone();
-    let moved = [format!("{site}/1")];
-    let half = |n: &i64| half_of(&site, *n);
-    let sql = "SELECT count(*), count(DISTINCT capture_id) FROM captures";
-    let ask = || async {
-        let run = start(&change.nodes[0].peer, sql).await?;
-        let status = run.status.clone();
-        let rows = collect(run).await?.0;
-        assert_eq!(rows[0][0], rows[0][1], "{status}");
-        anyhow::Ok((rows[0][0].clone(), status))
-    };
-    ask().await?;
-    for p in 0..2 {
-        let more = 2 - (1..=2).filter(|n| half(n) == p).count();
-        for n in (3..).filter(|n| half(n) == p).take(more) {
-            change.capture(&site, n)?;
-        }
-    }
-    change.seal(&site)?;
-    let segments = |s: &mut Store| s.compacted_count(&site).unwrap();
-    until(|| {
-        let mut archivers = change.nodes[..3].iter();
-        archivers.all(|n| n.store.with_store(segments) == 2)
-    })
-    .await?;
-    change.build(6..9, &moved);
-    timeout(WAIT, async {
-        while (6..9).any(|n| change.held(n, &moved) == 0) {
-            assert!(!ask().await?.1.is_complete());
-        }
-        anyhow::Ok(())
-    })
-    .await??;
-    let first = change.nodes[6..]
-        .iter()
-        .map(|n| n.store.with_store(|s| s.known_count(&moved[0])));
-    assert!(first.into_iter().all(|count| count != Some(1)));
-    assert!(change.listed(3).contains(&(site.clone(), Some(1))));
-    until(|| {
-        let mut new = change.nodes[6..].iter();
-        new.all(|n| n.store.with_store(segments) == 2)
-    })
-    .await?;
-    change.build(6..9, &change.sites);
-    until(|| (6..9).all(|n| change.held(n, std::slice::from_ref(&site)) == 1)).await?;
-    let built = Instant::now();
-    tokio::time::sleep(Duration::from_secs(3)).await;
-    assert_eq!(
-        change.held(3, std::slice::from_ref(&site)),
-        1,
-        "let go too early"
-    );
-    change.settle()?;
-    let board = || change.nodes[0].peer.service.keep.board();
-    until(|| !board().moving(&moved[0])).await?;
-    let n = (1..).find(|n| half(n) == 1).unwrap();
-    let address = format!("SELECT count(*) FROM captures WHERE url='https://{site}/{n}'");
-    let run = start(&change.nodes[0].peer, &address).await?;
-    assert!(run.status.moving_warning().is_some(), "{}", run.status);
-    let also = &change.nodes[0].peer.service;
-    let dropped = BTreeMap::from([("other.test", (1, [(); 0]))]);
-    disk::save(&also.dir.join("displaced.json"), &dropped)?;
-    also.resume_displaced()?;
-    until(|| change.nodes[3].peer.service.keep.board().moving(&site)).await?;
-    until(|| (3..6).all(|n| change.held(n, &change.sites) == 0)).await?;
-    assert!(built.elapsed() >= Duration::from_secs(12));
-    let (count, status) = ask().await?;
-    assert_eq!(count, Value::Integer(2 * SITES as i64 + 2), "{status}");
     Ok(())
 }
 

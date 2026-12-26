@@ -1,6 +1,5 @@
 mod index;
-mod split;
-pub use split::Split;
+mod replace;
 mod takeover;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -415,7 +414,7 @@ fn finish_retirement(dir: &Path) -> io::Result<()> {
     sync_dir(dir)
 }
 
-fn remove_file(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
     removed(path, fs::remove_file(path))
 }
 
@@ -518,8 +517,7 @@ impl Store {
         finish_retirement(dir).map_err(|e| at_path(&dir.join("retiring"), e))?;
         index::finish(dir).map_err(|e| at_path(&dir.join("dropping-input"), e))?;
         takeover::finish(dir).map_err(|e| at_path(&dir.join("takeover"), e))?;
-        split::finish(dir).map_err(|e| at_path(&dir.join("compacting"), e))?;
-        remove_dir(&dir.join("split-inputs.tmp"))?;
+        replace::finish(dir).map_err(|e| at_path(&dir.join("compacting"), e))?;
         let mut broken_rows = BTreeMap::new();
         let segments = scan(dir, |segment, _, error| {
             broken_rows.insert(segment.clone(), Some(error.to_string()));
@@ -854,7 +852,8 @@ impl Store {
         body: Option<&[u8]>,
         document: Option<&[u8]>,
     ) -> io::Result<Kept> {
-        let signed = self.prepare(record, body, document)?;
+        let number = owc_ranking::split_segment_key(&segment.site).map_or(0, |(_, number)| number);
+        let signed = self.prepare(record.in_segment(number), body, document)?;
         self.seal_due()?;
         self.commit(
             segment,
@@ -1436,9 +1435,6 @@ impl Store {
         let segment = Segment::from_key(site);
 
         let transient = self.transient(site);
-        let count = self.compacted_count(site)?;
-        let (_, key) = owc_ranking::split_segment_key(site)
-            .ok_or_else(|| corrupt("invalid segment".into()))?;
         let mut cursor = io::Cursor::new(bytes);
         let mut captures = Vec::new();
         while cursor.position() < bytes.len() as u64 {
@@ -1462,10 +1458,7 @@ impl Store {
                 body: None,
                 document: None,
             };
-            if *signed.record.network_id != self.fleet.network_id
-                || !signed.belongs_to(&segment)?
-                || (count > 1 && owc_ranking::segment_of_address(&signed.record.url, count) != key)
-            {
+            if *signed.record.network_id != self.fleet.network_id || !signed.belongs_to(&segment)? {
                 return Err(corrupt("wrong network or segment".into()));
             }
             captures.push((
@@ -1531,6 +1524,20 @@ impl Store {
         self.follow(site, file, 0, bytes)?;
         self.seal_followed(site, file)?;
         Ok(())
+    }
+
+    pub fn receive_chunk(
+        &mut self,
+        site: &str,
+        file: crate::ArchiveChunk,
+        bytes: &[u8],
+        takeover: bool,
+    ) -> io::Result<()> {
+        if takeover && self.free_archive_id(file.id)? == file.id {
+            self.follow(site, file, 0, bytes)?;
+            return self.seal_site(site);
+        }
+        self.receive_sealed(site, file, bytes)
     }
 
     fn free_archive_id(&self, mut id: u64) -> io::Result<u64> {
@@ -1610,9 +1617,9 @@ impl Store {
     }
 
     pub fn sealed_chunks(&self, site: &str) -> io::Result<Vec<crate::ArchiveChunk>> {
-        let mut files = Vec::new();
+        let (mut files, mut seen) = (Vec::new(), HashSet::new());
         for file in crate::writer::segment_files(&self.dir, site)? {
-            if self.damage.contains(&file.path) {
+            if !seen.insert(file.hash) || self.damage.contains(&file.path) {
                 continue;
             }
             files.push(crate::ArchiveChunk {

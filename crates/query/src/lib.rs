@@ -238,10 +238,7 @@ async fn over_segments(
     let mut dom = Vec::new();
     let mut documents: Vec<(Segment, DocumentsOf)> = Vec::new();
     let source = search::Source {
-        segments: segments
-            .iter()
-            .map(|files| (files.segment.clone(), files.segments_of_site))
-            .collect(),
+        segments: segments.iter().map(|files| files.segment.clone()).collect(),
         guard: Arc::clone(guard),
     };
     for files in segments {

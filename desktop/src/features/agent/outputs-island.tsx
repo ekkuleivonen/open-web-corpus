@@ -70,6 +70,8 @@ function CrawlOutputRow({
 
   let tone: "info" | "success" | "error" = "info";
   let metaText: string;
+  let detail: string | undefined;
+  let counts: { collected: number; ready: number; lastKnown: boolean } | null = null;
 
   if (entry.state === "failed") {
     tone = "error";
@@ -82,13 +84,22 @@ function CrawlOutputRow({
     metaText = entry.message ?? "No computer has this crawl any more.";
   } else if (live) {
     tone = isCrawlActiveStatus(live) ? "info" : "success";
-    metaText = `${crawlLabel(live)} · ${crawlCounts(live, statusQuery.isError)}`;
+    metaText = live.state === "waiting" || live.state === "gone" ? crawlLabel(live) : "";
+    detail = `${crawlLabel(live)} · ${crawlCounts(live, statusQuery.isError)}`;
+    counts = {
+      collected: live.captures,
+      ready: live.ready_captures,
+      lastKnown: statusQuery.isError || live.last_known || live.ready_last_known,
+    };
   } else if (entry.state === "finished") {
     tone = "success";
-    metaText =
-      entry.captured !== null && entry.captured !== undefined
-        ? `${entry.capped ? "Limit reached" : "Finished"} · ${formatNumber(entry.captured)} collected · ${formatNumber(entry.captured)} ready to query`
-        : entry.message ?? "Finished";
+    if (entry.captured !== null && entry.captured !== undefined) {
+      metaText = "";
+      detail = entry.capped ? "Limit reached" : "Finished";
+      counts = { collected: entry.captured, ready: entry.captured, lastKnown: false };
+    } else {
+      metaText = entry.message ?? "Finished";
+    }
   } else {
     tone = "info";
     metaText = "Collecting";
@@ -125,14 +136,26 @@ function CrawlOutputRow({
               className="flex"
             />
           )}
-          <span className="type-telemetry flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
-            <span
-              aria-hidden="true"
-              className={`inline-block size-1.5 shrink-0 rounded-[1.5px] ${
-                tone === "success" ? "bg-success" : tone === "error" ? "bg-destructive" : "bg-info"
-              }`}
-            />
-            <span className="wrap-anywhere">{metaText}</span>
+          <span title={detail} className="type-telemetry flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
+            {tone !== "info" && (
+              <span
+                aria-hidden="true"
+                className={`inline-block size-1.5 shrink-0 rounded-[1.5px] ${
+                  tone === "success" ? "bg-success" : "bg-destructive"
+                }`}
+              />
+            )}
+            <span className="wrap-anywhere">
+              {metaText}
+              {metaText && counts && " · "}
+              {counts && (
+                <>
+                  <span className="whitespace-nowrap">{formatNumber(counts.collected)} collected,</span>{" "}
+                  <span className="whitespace-nowrap">{formatNumber(counts.ready)} ready</span>
+                  {counts.lastKnown && " (last known)"}
+                </>
+              )}
+            </span>
           </span>
         </span>
       </button>

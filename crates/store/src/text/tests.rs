@@ -221,36 +221,6 @@ fn text_carries_on_after_the_inputs_are_rewritten_without_the_archive() {
 }
 
 #[test]
-fn pages_follow_a_split_and_leave_with_their_tables() {
-    let dir = crate::test_peer::folder().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
-    let paths: Vec<String> = (0..12).map(|n| format!("page{n}")).collect();
-    for path in &paths {
-        capture(&mut store, path, 1, |_| ());
-    }
-    build(dir.path());
-    let all: Vec<&str> = paths.iter().map(String::as_str).collect();
-    assert_eq!(pages(dir.path(), "words"), urls(&all));
-
-    let split = store.prepare_split(SITE, 2, scratch.path()).unwrap();
-    assert!(split.divides());
-    store.compact_split(&split).unwrap();
-    build(dir.path());
-    let staying: Vec<&str> = all
-        .into_iter()
-        .filter(|path| {
-            owc_ranking::segment_of_address(&format!("https://example.com/{path}"), 2) == 0
-        })
-        .collect();
-    assert_eq!(pages(dir.path(), "words"), urls(&staying));
-
-    store.discard_tables(SITE).unwrap();
-    build_missing_text(dir.path(), &Readers::new(), &running()).unwrap();
-    assert_eq!(pages(dir.path(), "words"), urls(&[]));
-}
-
-#[test]
 fn a_damaged_index_is_reported_and_rebuilt() {
     let dir = crate::test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();

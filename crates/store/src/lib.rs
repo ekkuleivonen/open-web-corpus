@@ -45,12 +45,10 @@ pub use rows_folder::{
 pub use search::{FoundPage, Match, Search, SearchedPages, Snippets, WordCounts};
 pub use segment::Segment;
 pub use snapshot::{
-    DocumentsOf, ReadView, SegmentFiles, least_segments, published_segment, snapshot,
-    snapshot_segment,
+    DocumentsOf, ReadView, SegmentFiles, published_segment, snapshot, snapshot_segment,
 };
 pub use store::{
-    Kept, PreparedRows, RowPlan, SegmentCheck, SegmentSnapshot, Split, Store, Stored,
-    discovery_segments,
+    Kept, PreparedRows, RowPlan, SegmentCheck, SegmentSnapshot, Store, Stored, discovery_segments,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

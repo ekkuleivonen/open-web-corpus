@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use owc_ai::{
     AgentSession, ContextItem, HarnessInfo, ModelChoice, ModelInfo, PromptSpec, PromptTurn,
-    SessionConfig, SessionEvent, SessionPolicy, SqlFixRequest, ToolPolicy, compose_instructions,
-    detect_harnesses,
+    SessionConfig, SessionEvent, SessionPolicy, SqlFixRequest, TaskProfile, ToolPolicy,
+    compose_instructions, detect_harnesses,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -378,15 +378,16 @@ pub async fn agent_start_session(
         .await
 }
 
-#[tauri::command]
-pub async fn agent_start_sql_fix(
+#[allow(clippy::too_many_arguments)]
+async fn start_sql_only(
     app: AppHandle,
-    connections: State<'_, Connections>,
-    agents: State<'_, AgentSessions>,
+    connections: &Connections,
+    agents: &AgentSessions,
     tab_id: String,
     generation: u64,
     network_id: String,
     harness_override: Option<String>,
+    task: TaskProfile,
 ) -> Result<String, String> {
     let session = connections.session(generation)?;
     session.verify_network(&network_id).await?;
@@ -395,7 +396,7 @@ pub async fn agent_start_sql_fix(
         .await
         .ok();
     let proxy = ControlProxy::start(session.clone(), network_id)?;
-    let policy = SessionPolicy::sql_fix(
+    let policy = SessionPolicy::sql_only(
         crate::bundled_owc()?,
         vec![
             "mcp".to_owned(),
@@ -404,7 +405,10 @@ pub async fn agent_start_sql_fix(
             proxy.socket_path().display().to_string(),
         ],
     );
-    let mut prompt_spec = PromptSpec::sql_fix(&policy);
+    let mut prompt_spec = PromptSpec {
+        task,
+        ..PromptSpec::sql_fix(&policy)
+    };
     if let Some(ref views) = views {
         prompt_spec = prompt_spec.with_views(views);
     }
@@ -425,6 +429,52 @@ pub async fn agent_start_sql_fix(
             },
         )
         .await
+}
+
+#[tauri::command]
+pub async fn agent_start_sql_fix(
+    app: AppHandle,
+    connections: State<'_, Connections>,
+    agents: State<'_, AgentSessions>,
+    tab_id: String,
+    generation: u64,
+    network_id: String,
+    harness_override: Option<String>,
+) -> Result<String, String> {
+    start_sql_only(
+        app,
+        &connections,
+        &agents,
+        tab_id,
+        generation,
+        network_id,
+        harness_override,
+        TaskProfile::SqlFix,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_start_view_proposal(
+    app: AppHandle,
+    connections: State<'_, Connections>,
+    agents: State<'_, AgentSessions>,
+    tab_id: String,
+    generation: u64,
+    network_id: String,
+    harness_override: Option<String>,
+) -> Result<String, String> {
+    start_sql_only(
+        app,
+        &connections,
+        &agents,
+        tab_id,
+        generation,
+        network_id,
+        harness_override,
+        TaskProfile::ViewProposal,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1070,7 +1120,7 @@ while True:
         })
         .unwrap();
         let socket_path = proxy.socket_path().to_path_buf();
-        let policy = SessionPolicy::sql_fix(PathBuf::from("/bin/true"), vec!["mcp".to_owned()]);
+        let policy = SessionPolicy::sql_only(PathBuf::from("/bin/true"), vec!["mcp".to_owned()]);
         assert_eq!(policy.evaluate_tool("mcp__owc__sql"), ToolPolicy::AllowAll);
         for tool in [
             "mcp__owc__crawl",
