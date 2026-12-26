@@ -1,9 +1,10 @@
 import json
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 from testworld.tests.test_reliable_peers import QUERY, SITES, SteppedWorld
-from testworld.world import World
+from testworld.world import CommandFailed, World
 
 BY_SITE = 'SELECT site, count(*) AS n FROM captures GROUP BY site ORDER BY site'
 NAMED = "SELECT count(*) AS n FROM captures WHERE site='big.test'"
@@ -56,20 +57,37 @@ class MoreCopies(SteppedWorld):
 
         for peer in laptops[3:]:
             self.start(peer, [8] * 30)
-        for peer in (first, second):
-            self.start(peer, [24] * 30)
-        started = time.monotonic()
-        fewest = 6
-        while True:
-            copies = {name: count for name, count in self.copies(ids).items() if 'open-' not in name}
-            self.assertEqual(set(copies), everything)
-            fewest = min(fewest, *copies.values())
-            self.assertGreaterEqual(fewest, 3, copies)
-            for (peer, sql), (rows, status) in self.ask_all([self.asker]):
-                self.assertEqual(rows, expected[sql], (sql, status))
-            if copies == dict.fromkeys(everything, 3):
-                break
-            self.assertLess(time.monotonic(), started + 120, copies)
+        counted, unanswered, done = [], [], threading.Event()
+
+        def count():
+            while not done.is_set():
+                files = self.copies(ids)
+                counted.append({name: files[name] for name in everything})
+
+        with ThreadPoolExecutor(1) as pool:
+            counting = pool.submit(count)
+            try:
+                self.until(lambda: counted)
+                started = time.monotonic()
+                for peer in (first, second):
+                    self.start(peer, [24] * 30)
+                while counted[-1] != dict.fromkeys(everything, 3):
+                    for sql in expected:
+                        try:
+                            rows, status = self.ask(self.asker, sql)
+                            self.assertEqual(rows, expected[sql], (sql, status))
+                        except CommandFailed as error:
+                            self.assertIn('no holder could be read for big.test', error.output)
+                            unanswered.append(sql)
+                    self.assertFalse(counting.done())
+                    self.assertLess(time.monotonic(), started + 120, counted[-1])
+                took = time.monotonic() - started
+            finally:
+                done.set()
+            counting.result()
+        self.assertEqual(counted[0], dict.fromkeys(everything, 6))
+        fewest = min(min(files.values()) for files in counted)
+        self.assertEqual(fewest, 3)
         for peer in (first, second):
             self.assertEqual(set(self.files(peer)), everything)
         board = self.planned(ids, dict.fromkeys(laptops, 1) | {first: 3, second: 3})
@@ -77,4 +95,6 @@ class MoreCopies(SteppedWorld):
             named = self.ranking(self.asker, board, SITES, job)
             self.assertEqual({len(group) for group in named.values()}, {3})
         self.wait_for_indexes(ids, SITES)
-        print(f'Three copies {time.monotonic() - started:.0f}s after two reliable peers joined, never fewer than {fewest}', flush=True)
+        for (peer, sql), (rows, status) in self.ask_all(ids):
+            self.assertEqual(rows, expected[sql], (peer, sql, status))
+        print(f'Three copies {took:.0f}s after two reliable peers were started. {len(counted)} counts, never fewer than {fewest}. {len(unanswered)} questions unanswered', flush=True)

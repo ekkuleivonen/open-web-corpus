@@ -65,7 +65,7 @@ class ReliablePeers(SteppedWorld):
                        'http://status.test/redirect/other-site', '--limit', '2')
         self.wait_for_count(self.asker, QUERY, 12, timeout=30)
         files = self.held(ids)
-        self.assertEqual(files[server], [])
+        self.assertEqual(self.files(server, inputs=True), [])
         everything = {name for group in files.values() for name in group}
 
         self.restart(server, [24] * 30)
@@ -105,7 +105,7 @@ class ReliablePeers(SteppedWorld):
 
         self.restart(server, [24] * 25 + [0] * 5)
         self.planned(ids, steps | {server: 1})
-        self.until(lambda: not self.files(server))
+        self.until(lambda: not self.files(server, inputs=True))
         self.wait_for_count(self.asker, QUERY, 12, timeout=30)
         answer = self.world.owc(self.asker, 'sql', QUERY)
         self.assertTrue(re.search(r'(\d) of \1 peers answered', answer), answer)

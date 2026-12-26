@@ -6,6 +6,28 @@ from datetime import datetime
 from testworld.world import World, WorldTest, run
 
 
+ARCHIVE_FILES = '''
+import pathlib, re, sys, zlib
+
+root = pathlib.Path(sys.argv[1])
+for path in root.rglob('*.warc.gz'):
+    try:
+        with path.open('rb') as file:
+            packed = file.read(1 << 20)
+    except FileNotFoundError:
+        continue
+    text = b''
+    while packed and b'WARC-Target-URI' not in text:
+        member = zlib.decompressobj(31)
+        text += member.decompress(packed, 1 << 20)
+        packed = member.unused_data
+    host = re.search(rb'WARC-Target-URI: <?https?://([^/:>\\s]+)', text)
+    site = '.'.join(host[1].decode().split('.')[-2:]) if host else None
+    kind = 'input' if site and any(root.glob(f'parts/-{site}*/*/transient')) else 'original'
+    print(kind, path.relative_to(root))
+'''
+
+
 class RankedWorld(WorldTest):
     root = '/root/.local/share/owc/peer'
 
@@ -52,9 +74,10 @@ class RankedWorld(WorldTest):
             self.assertLess(time.monotonic(), deadline, wrong)
             time.sleep(0.5)
 
-    def files(self, peer):
-        return sorted(run('docker', 'exec', self.world.container(peer), 'find', self.root,
-                          '-name', '*.warc.gz', '-printf', '%P\n').splitlines())
+    def files(self, peer, inputs=False):
+        listed = run('docker', 'exec', '-i', self.world.container(peer), 'python3', '-', self.root, input=ARCHIVE_FILES)
+        files = [line.split() for line in listed.splitlines()]
+        return sorted(name for kind, name in files if inputs or kind == 'original')
 
 
 class FollowingAnArchive(RankedWorld):
@@ -185,14 +208,14 @@ assert prefix and any((root / name).read_bytes().startswith(prefix) for name in 
         expected = copies[0]
         indexes = self.wait_for_indexes(ids, ['big.test'])
         deadline = time.monotonic() + 45
-        while self.files(asker) or self.files(other):
+        while self.files(asker, inputs=True) or self.files(other, inputs=True):
             self.assertLess(time.monotonic(), deadline, [self.files(asker), self.files(other)])
             time.sleep(0.2)
         for peer in self.world.peers:
             self.wait_for_count(peer, query, 40)
             self.assertEqual(self.has_tables(peer, 'big.test'), ids[peer] in indexes['big.test'])
             self.assertEqual(json.loads(self.world.owc(peer, 'doctor', '--json'))['problems'], [])
-        self.assertEqual(self.files(other), [])
+        self.assertEqual(self.files(other, inputs=True), [])
         cross = self.world.owc(asker, 'crawl', 'http://*.test/*', '--from',
                                'http://status.test/redirect/other-site', '--limit', '2')
         self.assertEqual(self.world.captured(cross), {'http://status.test/redirect/other-site',
@@ -408,7 +431,7 @@ class TwoFleets(RankedWorld):
         self.world.replace_file(other, contribution, json.dumps(json.loads(saved) | {'disk_bytes': 1}))
         self.board(ids, (ids[other], 1))
         self.crawl(mine[0], 'http://big.test/*', 4)
-        self.assertEqual(self.files(other), [])
+        self.assertEqual(self.files(other, inputs=True), [])
         self.world.replace_file(other, contribution, saved)
         self.wait_for_copies(mine, other)
         self.world.owc(other, 'peer', 'stop')
