@@ -2493,3 +2493,27 @@ async fn a_slow_copy_keeps_the_report_between_offers_then_expires_if_the_sender_
     assert_eq!(service.keep.copying(), [false, false]);
     Ok(())
 }
+
+#[tokio::test]
+async fn deletion_does_not_count_a_copy_that_was_cut_short_without_anyone_noticing() -> Result<()> {
+    use owc_control::fleet::{HandoverRequest::Delete, Reply as Decision};
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let a = Peer::new(&net, &lookup).await;
+    let b = Peer::new(&net, &lookup).await;
+    let (_source, sites) = sealed_sites(&a, 1)?;
+    let copy = b.attach()?;
+    let mut leaving = a.service.leave(a.id()).await.unwrap();
+    for peer in [&a, &b] {
+        peer.service.keep.refresh(offers(&[b.id()]));
+    }
+    b.service.follow(&sites[0], a.id(), false).await?;
+    let file = copy.with_store(|s| s.sealed_files(&sites[0]))?.remove(0);
+    fs::File::options().write(true).open(&file)?.set_len(0)?;
+    let reply = leaving.request(Delete).await;
+    assert!(
+        matches!(&reply, Decision::Unconfirmed(h) if h.without_copy == 1),
+        "deleted while the only other copy is empty: {reply:?}"
+    );
+    Ok(())
+}

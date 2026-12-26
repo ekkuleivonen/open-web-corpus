@@ -1322,3 +1322,51 @@ async fn removing_a_computer_refuses_to_lose_its_only_pages_and_copies_them_when
     assert_eq!(rows, [page("only")]);
     stop_peer(home).await;
 }
+
+#[tokio::test]
+async fn moving_away_keeps_the_only_copy_of_a_page_someone_else_fetched() {
+    let dirs: [tempfile::TempDir; 3] = std::array::from_fn(|_| short_dir());
+    let [home, mine, stranger] = dirs.each_ref().map(|dir| dir.path());
+    start_network(home, "Home").await;
+    start_network(mine, "Shared").await;
+    let public = succeed(
+        &["--data", mine.to_str().unwrap(), "network", "invite"],
+        b"",
+    )
+    .await;
+    join(stranger, &public).await;
+    share_a_page_each([mine, stranger]).await;
+    let left = run_cli(&[
+        "--data",
+        stranger.to_str().unwrap(),
+        "peer",
+        "delete",
+        "--yes",
+    ])
+    .await;
+    assert!(left.status.success(), "{left:?}");
+    assert!(!peer_dir(stranger).exists());
+    let rows = wait_rows(&peer_dir(mine), URLS, 2).await;
+    assert_eq!(rows, [page("one"), page("two")]);
+
+    let invitation = fleet_invitation(home).await;
+    let moved = run_cli_stdin(
+        &["--data", mine.to_str().unwrap(), "join", "--stdin", "--yes"],
+        &invitation,
+    )
+    .await;
+    let said = String::from_utf8_lossy(&moved.stderr).into_owned();
+    if moved.status.success() {
+        wait_moved(mine).await;
+    }
+    let mut files = Vec::new();
+    for data in [home, mine, stranger] {
+        stop_peer(data).await;
+        collect_warc_files(data, &mut files);
+    }
+    let kept = files
+        .iter()
+        .flat_map(|file| scan_capture_ranges(&fs::read(file).unwrap()).unwrap())
+        .any(|entry| entry.record.url == "https://example.com/two");
+    assert!(kept, "the last copy is gone and the program said: {said}");
+}
