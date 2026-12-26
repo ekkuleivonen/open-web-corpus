@@ -16,7 +16,7 @@ A [leaving peer](glossary.md) is outside the count of expected replies. While it
 
 A named site may have more than one segment. Without a signed count, a question can read one segment but warn that pages may be missing. This happens if at least two current root archivers did not answer, or if one has nothing yet and a displaced archiver asked in its place did not answer. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
 
-On a site with several segments, a [`search`](#search) checks the best 1,000 matches for newer versions of the pages and leaves older ones out. If more pages match, it still answers, but some results may show an older version of a page. `owc sql --json` then shows `uncheckedVersions: true` and `complete: false`. MCP calls this `unchecked_versions`.
+On a site with several segments, a [`search`](#search) checks the best 1,000 matches for newer versions of the pages and leaves older ones out. If more pages match, or captures arrive during the search, it still answers, but some results may show an older version of a page. `owc sql --json` then shows `uncheckedVersions: true` and `complete: false`. MCP calls this `unchecked_versions`.
 
 While computers copy pages or tables or pass them on, `owc sql --json` shows `movingData: true` and `complete: false`, even if every row is there. MCP calls this `moving_data`. A question about named sites shows it only if the peers that keep those sites are moving data.
 

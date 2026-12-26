@@ -134,7 +134,7 @@ Try `owc sql "SELECT count(*) FROM captures"` for all sites. Your peer checks it
 
 An empty peer can receive pages as soon as it joins. Once it reports its first tables, it takes part. While it copies segments and builds their tables, ready holders answer first. When other computers take over a site’s tables, the old ones keep theirs and go on answering until all the new ones can. If the answering peers disagree about which computers index the sites, the answer warns you. Try again after their boards agree.
 
-**Too many pages match to check them all, so some results may show an older version of a page.** On a site with several segments, a search looks for newer versions of the best 1,000 matches. Search for less common words to have every match checked.
+**Some pages could not be checked for newer versions, so some results may show an older version of a page.** On a site with several segments, a search looks for newer versions of the best 1,000 matches. If more pages match, search for less common words to have every match checked. You can also see this when new pages arrive during the search. Then ask again.
 
 **Some computers that keep this site didn’t answer, so some pages may be missing.** Your peer could read one segment but could not confirm whether the site has more. This can happen when two root archivers fail to answer, or when a new root archiver has nothing yet and a displaced archiver fails to answer. The answer counts as incomplete, though it may have everything. In a network of laptops that keeps more than three copies you will see this often, because two of them are usually off.
 

@@ -720,7 +720,7 @@ impl QueryStatus {
             }
         )
         .then_some(
-            "Too many pages match to check them all, so some results may show an older version of a page.",
+            "Some pages could not be checked for newer versions, so some results may show an older version of a page.",
         )
     }
 

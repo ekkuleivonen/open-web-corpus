@@ -268,7 +268,18 @@ impl Replication {
         )
         .await
         {
-            Ok(Ok((answer, remotes, status))) => {
+            Ok(Ok((answer, remotes, mut status))) => {
+                if let QueryStatus::Holders {
+                    captures,
+                    unchecked_versions,
+                    ..
+                } = &mut status
+                {
+                    let checked = report.archived.as_ref();
+                    let arrived = checked.is_some_and(|n| n.iter().ne([&captures.archived]));
+                    *unchecked_versions &= arrived;
+                    *unchecked_versions |= report.unchecked_versions;
+                }
                 report.moving = status.moving_warning().is_some();
                 report.costs.push(answer.cost.clone());
                 Ok(Running {

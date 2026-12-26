@@ -242,6 +242,48 @@ async fn a_search_that_matches_too_many_pages_answers_and_says_it_may_show_older
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_version_that_arrives_during_a_search_is_never_shown_twice_as_complete() -> Result<()> {
+    let ([a, b, reader], stores) = peers().await?;
+    let holders = [&a, &b];
+    share(&[&a, &b, &reader], &holders);
+    for peer in [&a, &b, &reader] {
+        for other in [&a, &b, &reader] {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+    }
+    let add_version = |key: &str, page: usize, at: i64| {
+        let page = format!("https://site.test/{page}");
+        for (peer, store) in holders.into_iter().zip(&stores) {
+            add_to(store, &Segment::from_key(key), &page, at, "words")?;
+            owc_store::build_missing_rows(peer.dir.path(), &Default::default())?;
+            build_text(peer, store)?;
+        }
+        anyhow::Ok(())
+    };
+    let named = " WHERE site = 'site.test'";
+    for (page, site) in ["", "", named].into_iter().enumerate() {
+        add_version("site.test", page, 1)?;
+        a.service.raise_segment_count("site.test", 2).await?;
+        let sql = format!("SELECT url FROM search('words'){site}");
+        let gate = reader.service.reply_gate.lock().await;
+        let searching = start(&reader, &sql);
+        tokio::pin!(searching);
+        let early = timeout(Duration::from_secs(2), &mut searching).await;
+        assert!(early.is_err());
+        add_version("site.test/1", page, 2)?;
+        drop(gate);
+        let run = searching.await?;
+        assert!(run.status.version_warning().is_some(), "{}", run.status);
+        assert_eq!(collect(run).await?.0.len(), page + 2);
+        let run = start(&reader, &sql).await?;
+        assert!(run.status.is_complete(), "{}", run.status);
+        assert_eq!(collect(run).await?.0.len(), page + 1);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_doctor_finds_a_damaged_text_index_and_has_it_rebuilt() -> Result<()> {
     let ([a], stores) = peers().await?;
     share(&[&a], &[&a]);

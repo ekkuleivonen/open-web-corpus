@@ -20,6 +20,8 @@ pub(in crate::replication) struct Progress {
     different_indexers: bool,
     #[serde(default)]
     moving: bool,
+    #[serde(default)]
+    grown: bool,
 }
 
 impl Progress {
@@ -32,6 +34,7 @@ impl Progress {
             answered,
             different_indexers,
             moving,
+            unchecked_versions,
             ..
         } = status
         else {
@@ -39,6 +42,7 @@ impl Progress {
         };
         *handing_over += u64::from(self.handing_over);
         *moving |= self.moving;
+        *unchecked_versions |= self.grown;
         *different_indexers |= self.different_indexers && answered == expected;
         if let Some(site) = &self.damaged {
             ensure!(
@@ -201,10 +205,12 @@ impl Replication {
             && matches!(&work, Work::All { indexers, .. } if !view.same_indexers(indexers));
         let sites = self.assigned_sites(work).await?;
         let expected = sites.len();
+        let grown = sites.iter().any(|key| key.contains('/'));
         let (mut segments, mut progress) = self.read_sites(sites, named, searches, guard).await?;
         progress.handing_over = handing_over;
         progress.different_indexers = different_indexers;
         progress.moving = self.moving();
+        progress.grown = grown;
         ensure!(!named || segments.len() == expected, "missing site files");
         if retry || progress.damaged.is_some() {
             for of in segments
@@ -260,6 +266,7 @@ impl Replication {
         if searches.is_empty() {
             return Ok((question, false));
         }
+        report.archived = report.assigned.is_none().then(BTreeSet::new);
         let (totals, grown) = self
             .ask_word_counts(&searches, assigned, guard, report)
             .await?;
@@ -291,14 +298,14 @@ impl Replication {
             quoted(sites),
             CHECKED + 1
         );
-        let mut found = self.pairs(&best, assigned, &mut report.moving).await?;
+        let mut found = self.pairs(&best, assigned, report).await?;
         report.unchecked_versions |= found.values().map(BTreeSet::len).sum::<usize>() > CHECKED;
         if !found.is_empty() {
             let current = format!(
                 "SELECT url, capture_id FROM pages WHERE url IN ({})",
                 quoted(found.keys())
             );
-            for (url, ids) in self.pairs(&current, assigned, &mut report.moving).await? {
+            for (url, ids) in self.pairs(&current, assigned, report).await? {
                 found.entry(url).or_default().retain(|id| !ids.contains(id));
             }
         }
@@ -311,15 +318,19 @@ impl Replication {
         &self,
         sql: &str,
         assigned: &BTreeMap<EndpointId, Work>,
-        unsure: &mut bool,
+        asking: &mut Report,
     ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let readers = self.readers().context("no local tables")?;
         let limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
         let mut report = self.sql.report("older versions", limits);
         report.assigned = Some(assigned.clone());
-        let asking = Box::pin(self.attempt(sql, &readers, limits, report));
-        let mut run = asking.await.map_err(anyhow::Error::msg)?;
-        *unsure |= !run.status.is_complete();
+        let run = Box::pin(self.attempt(sql, &readers, limits, report));
+        let mut run = run.await.map_err(anyhow::Error::msg)?;
+        asking.moving |= !run.status.is_complete();
+        if let QueryStatus::Holders { captures, .. } = &run.status {
+            let archived = asking.archived.get_or_insert_default();
+            archived.insert(captures.archived);
+        }
         let mut pairs = BTreeMap::<_, BTreeSet<_>>::new();
         while let Some(rows) = run.next_rows().await.map_err(anyhow::Error::msg)? {
             for row in rows {
@@ -560,6 +571,10 @@ impl Replication {
         let (question, leaves_out) = self
             .add_word_counts(question, &assigned, &readers.enter(), report)
             .await?;
+        #[cfg(test)]
+        if report.archived.is_some() {
+            drop(self.reply_gate.lock().await);
+        }
         let searches = !question.searches().is_empty();
         let mut holders = BTreeMap::new();
         for (id, work) in &assigned {
@@ -573,7 +588,7 @@ impl Replication {
             unconfirmed_segments,
             different_indexers: false,
             moving: report.moving,
-            unchecked_versions: report.unchecked_versions,
+            unchecked_versions: false,
             damaged: None,
             answered: assigned.len() as u64,
             missing,
