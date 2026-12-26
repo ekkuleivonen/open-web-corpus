@@ -398,14 +398,13 @@ async fn indexers_that_have_not_heard_of_the_change_make_the_answer_incomplete()
     assert!(!status.is_complete(), "{status}");
     *change.deaf.lock().unwrap() = 0..0;
     until(|| {
-        change.nodes[0]
+        !change.nodes[0]
             .peer
             .service
             .keep
             .board()
             .displaced()
-            .first()
-            .is_some()
+            .is_empty()
     })
     .await?;
     change.ask().await?;
@@ -541,14 +540,13 @@ async fn a_displaced_archiver_says_that_it_has_segments_for_others() -> Result<(
         Reply::Displaced(true, has) if has == [(site.clone(), None)]
     ));
     until(|| {
-        change.nodes[4]
+        !change.nodes[4]
             .peer
             .service
             .keep
             .board()
             .displaced()
-            .first()
-            .is_some()
+            .is_empty()
     })
     .await?;
     let run = start(&change.nodes[4].peer, PER_SITE).await?;

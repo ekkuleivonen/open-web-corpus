@@ -51,7 +51,10 @@ class DisplacedTables(RankedWorld):
         every = 'SELECT site, count(*) AS n FROM captures GROUP BY site ORDER BY site'
         named = "SELECT count(*) AS n FROM captures WHERE site='big.test'"
         deadline = time.monotonic() + 60
-        while not all(reply[2] for reply in (before := {sql: self.ask(asker, sql) for sql in (every, named)}).values()):
+        while True:
+            before = {sql: self.ask(asker, sql) for sql in (every, named)}
+            if all(reply[2] for reply in before.values()):
+                break
             self.assertLess(time.monotonic(), deadline, before)
         expected = {sql: reply[1] for sql, reply in before.items()}
         self.assertEqual(len(expected[every]), len(sites))
