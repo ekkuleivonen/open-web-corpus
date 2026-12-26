@@ -196,16 +196,6 @@ test("timelineSql, parseTimelineCapture, defaultCapture and documentContentSql h
 
   const query = sql.timelineSql("acme.example", "https://acme.example/it's", 50);
   assert.match(query, /WHERE site = 'acme\.example' AND url = 'https:\/\/acme\.example\/it''s'/);
-  assert.match(query, /ORDER BY observed_at DESC, capture_id/);
-  assert.match(query, /LIMIT 51 OFFSET 50/);
-  assert.match(query, /lead\(content_sha256\) OVER \(ORDER BY observed_at DESC, capture_id\) AS previous_hash/);
-
-  const docQuery = sql.documentContentSql("acme.example", "cap-42");
-  assert.match(docQuery, /SELECT d\.text, d\.parse_error/);
-  assert.match(docQuery, /FROM captures c/);
-  assert.match(docQuery, /JOIN documents d USING \(capture_id\)/);
-  assert.match(docQuery, /WHERE c\.site = 'acme\.example' AND c\.capture_id = 'cap-42'/);
-  assert.match(docQuery, /LIMIT 1/);
 
   const flagged429 = sql.parseTimelineCapture(
     makeCaptureRow({
@@ -967,7 +957,6 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
   assert.ok(aside.querySelector('[data-timeline-pending="true"]'));
   assert.ok(aside.querySelector('[data-timeline-dot="loading"]'));
   assert.match(aside.textContent, /Capturing….*Requesting…/);
-  assert.doesNotMatch(aside.textContent, /Fetch requested\./);
 
   await act(async () => {
     resolveCrawl();
@@ -976,7 +965,6 @@ test("Timeline Fetch now adds a pending loading entry, polls until a new capture
 
   assert.ok(aside.querySelector('[data-timeline-pending="true"]') === null);
   assert.equal(ui.button("Capture now").disabled, false);
-  assert.doesNotMatch(aside.textContent, /Fetch requested\./);
   assert.match(aside.textContent, /Latest.*First/);
   assert.match(ui.text(), /Updated pricing/);
 

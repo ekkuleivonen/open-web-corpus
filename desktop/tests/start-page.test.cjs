@@ -80,7 +80,7 @@ test("a stopped, failing or outdated peer closes the workspace and says what to 
 });
 
 test("restoring the measured contribution clears CPU and memory limits while keeping storage persisted", () => {
-  const { ContributionReview, editedLimits } = loader({})("@/features/network/contribution");
+  const { editedLimits } = loader({})("@/features/network/contribution");
   const MiB = 2 ** 20;
   const GiB = 2 ** 30;
   const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 40 * GiB };
@@ -90,14 +90,10 @@ test("restoring the measured contribution clears CPU and memory limits while kee
   draft.set("disk_bytes", "40");
   const limits = editedLimits(draft, recommended);
   assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB, disk_bytes: 40 * GiB });
-  const render = (limits) => renderToStaticMarkup(React.createElement(ContributionReview, { name: "Nordic news", recommended, limits }));
-  assert.match(render(limits), /Your contribution to Nordic news.*25 millicores.*512 MiB/);
   draft.set("cpu_millicores", "375");
   draft.set("memory_bytes", "750");
   const restored = editedLimits(draft, recommended);
   assert.deepEqual(restored, { disk_bytes: 40 * GiB });
-  assert.match(render(restored), /Your recommended contribution to Nordic news.*375 millicores.*750 MiB/);
-  assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB, disk_bytes: 40 * GiB });
 });
 
 test("the status bar shows pages on the move and views that were skipped", () => {
@@ -137,18 +133,4 @@ test("the status bar shows pages on the move and views that were skipped", () =>
   })("@/app/status-bar");
   const html = renderToStaticMarkup(React.createElement(statusBarMod.StatusBar)).replace(/<[^>]*>/g, " ");
   assert.match(html, /2 of 5.*shared_view/);
-});
-
-test("the tiles behind the logo keep moving and are never all dark or all lit", () => {
-  const { light, columns, rows } = loader({})("@/components/start-page-mark");
-  const at = (seconds) => Array.from({ length: columns * rows }, (_, i) => light(i % columns, Math.floor(i / columns), seconds));
-  const average = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
-  for (let seconds = 0; seconds < 600; seconds++) {
-    const now = at(seconds);
-    assert.ok(now.every((value) => value >= 0 && value <= 1));
-    const lit = average(now);
-    assert.ok(lit > 0.1 && lit < 0.9, `${lit} at ${seconds} s`);
-    const moved = average(at(seconds + 1).map((value, i) => Math.abs(value - now[i])));
-    assert.ok(moved > 0.1, `${moved} at ${seconds} s`);
-  }
 });

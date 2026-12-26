@@ -522,7 +522,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
   const agentState = loader({ "@/lib/control": { control: {} } })("@/features/agent/state");
   const {
     createAgentTab,
-    agentTabTitle,
     isBlankAgentStartPage,
     buildBrowseContextChip,
     buildRowContextChip,
@@ -537,7 +536,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
 
   const blank = createAgentTab("tab-a", { fromStartPage: true });
   assert.equal(isBlankAgentStartPage(blank), true);
-  assert.equal(agentTabTitle(blank), "New tab");
 
   const pageChip = buildBrowseContextChip({
     url: "https://books.example/catalogue/book-1",
@@ -569,7 +567,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
 
   const handoff = createAgentTab("tab-b", { contexts: [pageChip] });
   assert.equal(isBlankAgentStartPage(handoff), false);
-  assert.equal(agentTabTitle(handoff), "Agent · A Light in the Attic");
 
   const structured = toPromptContexts([pageChip, rowChip, sqlChip, viewChip]);
   assert.equal(structured.length, 4);
@@ -590,10 +587,6 @@ test("agent state reducer handles titles, context formatting, streaming, SQL num
     "Summarise books.example prices across all captured catalogues without premature truncation",
     [pageChip],
     true,
-  );
-  assert.equal(
-    agentTabTitle(tab),
-    "Agent · Summarise books.example prices across all captured catalogues without premature truncation",
   );
   assert.equal(tab.sessionStatus, "starting");
 
@@ -731,7 +724,7 @@ test("Research header switches across Browse, SQL and Agent; sidebar creates new
   const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
     (el) => !el.closest("[hidden]"),
   );
-  assert.ok(textarea !== null);
+  assert.ok(textarea);
   await act(async () => {
     ui.setInputValue(textarea, "Hello corpus");
   });
@@ -801,7 +794,6 @@ test("no-harness state shows setup guidance and rescans when Rescan is clicked",
   assert.equal(mockAgent.calls.harnessRefresh[0], false);
   assert.equal(mockAgent.calls.harnessRefresh.at(-1), true);
   assert.ok(document.querySelector('textarea[aria-label="Ask Agent"]') !== null);
-  assert.doesNotMatch(ui.text(), /No AI harness found/);
 
   const beforeFocus = mockAgent.calls.harnessRefresh.length;
   window.dispatchEvent(new window.Event("focus"));
@@ -1166,8 +1158,8 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   const declineBtn = [...approvalSections[1].querySelectorAll("button")].find((btn) =>
     btn.textContent.trim() === "Decline",
   );
-  assert.ok(approveBtn !== null);
-  assert.ok(declineBtn !== null);
+  assert.ok(approveBtn);
+  assert.ok(declineBtn);
 
   await act(async () => {
     approveBtn.click();
@@ -1223,7 +1215,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   const jumpBtn = [...island.querySelectorAll("button")].find((btn) =>
     btn.textContent.includes("Acme documentation pages"),
   );
-  assert.ok(jumpBtn !== null);
+  assert.ok(jumpBtn);
   await act(async () => {
     jumpBtn.click();
   });
@@ -1258,7 +1250,7 @@ test("Agent streams text, renders SQL card, handles Crawl approval and live prog
   const docsLink = [...document.querySelectorAll("article button")].find((btn) =>
     btn.textContent.includes("Acme Docs"),
   );
-  assert.ok(docsLink !== null);
+  assert.ok(docsLink);
   await act(async () => {
     docsLink.click();
   });
@@ -1430,12 +1422,11 @@ test("routine SQL and status fold into timed summary while failed SQL, visuals a
   assert.match(ui.text(), /No column named bad_col/);
   assert.match(ui.text(), /Site counts/);
   assert.ok(document.querySelector('section[aria-label="Crawl approval"]') !== null);
-  assert.doesNotMatch(ui.text(), /Connected: Claude Code/);
 
   const island = document.querySelector('aside[data-outputs-island="true"][aria-label="Outputs"]');
   assert.ok(island !== null);
   const jumpSql1 = [...island.querySelectorAll("button")].find((btn) => btn.textContent.includes("#1"));
-  assert.ok(jumpSql1 !== null);
+  assert.ok(jumpSql1);
   await act(async () => {
     jumpSql1.click();
   });
@@ -1608,7 +1599,7 @@ test("@ mention menu filters and attaches open Browse and SQL tabs, and removes 
   const textarea = [...document.querySelectorAll('textarea[aria-label="Ask Agent"]')].find(
     (el) => !el.closest("[hidden]"),
   );
-  assert.ok(textarea !== null);
+  assert.ok(textarea);
 
   await act(async () => {
     ui.setInputValue(textarea, "Compare @book");
@@ -1850,8 +1841,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   assert.match(nestedLists[0].textContent, /Nested detail/);
 
   const copyBtn = [...article.querySelectorAll("button")].find((btn) => btn.textContent.trim() === "Copy");
-  assert.ok(copyBtn !== null);
-  assert.match(article.textContent, /SQL/);
+  assert.ok(copyBtn);
   await act(async () => {
     copyBtn.click();
   });
@@ -1861,7 +1851,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   const openSqlBtn = [...article.querySelectorAll("button")].find((btn) =>
     btn.textContent.includes("Open in SQL"),
   );
-  assert.ok(openSqlBtn !== null);
+  assert.ok(openSqlBtn);
   await act(async () => {
     openSqlBtn.click();
   });
@@ -1877,7 +1867,7 @@ test("AssistantMarkdown renders GFM tables, nested lists, clickable Browse links
   const bareLinkBtn = [...document.querySelectorAll("article button")].find((btn) =>
     btn.textContent.includes("https://news.example/top"),
   );
-  assert.ok(bareLinkBtn !== null);
+  assert.ok(bareLinkBtn);
   await act(async () => {
     bareLinkBtn.click();
   });
@@ -2049,11 +2039,8 @@ test("HarnessPicker identifies and renders Claude, Codex, Antigravity, Pi and fa
   await flush();
 
   const menuItems = [...document.querySelectorAll('[role="menuitem"]')];
-  if (menuItems.length > 0) {
-    assert.ok(document.querySelector('[data-harness-icon="codex"]') !== null);
-    assert.ok(document.querySelector('[data-harness-icon="antigravity"]') !== null);
-    assert.ok(document.querySelector('[data-harness-icon="generic"]') !== null);
-  }
+  const shown = menuItems.map((item) => item.querySelector("[data-harness-icon]")?.dataset.harnessIcon).filter(Boolean);
+  assert.deepEqual(shown, ["claude", "codex", "antigravity", "generic"]);
 });
 
 function createMemoryStorage() {
@@ -2594,8 +2581,9 @@ test("a crawl request with no readable address cannot be approved, and a refused
 
 async function waitingAgent(t, initial) {
   let status = initial;
+  const watch = { pollMs: 15, stallTimeoutMs: 60 };
   const ui = await mountAgentWorkspace(t, {
-    crawlWatchOptions: { pollMs: 15, stallTimeoutMs: 60 },
+    crawlWatchOptions: watch,
     controlImpl: {
       crawlStatus: async () => {
         if (status instanceof Error) throw status;
@@ -2625,7 +2613,7 @@ async function waitingAgent(t, initial) {
     await flush();
   };
   await emit(accepted);
-  return { ui, emit, accepted, update, prompts: ui.mockAgent.calls.prompt };
+  return { ui, emit, accepted, update, watch, prompts: ui.mockAgent.calls.prompt };
 }
 
 test("two crawls settling together wake the Agent for one turn", async (t) => {
@@ -2743,11 +2731,12 @@ for (const event of [
 }
 
 test("turning Resume when done back on after a stall starts one more wait", async (t) => {
-  const { ui, emit, update, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
+  const { ui, emit, update, watch, prompts } = await waitingAgent(t, makeCrawlStatus({ state: "finished" }));
   await emit({ type: "turnDone", stopReason: "end_turn" });
   await update();
   assert.equal(prompts.length, 2);
   await emit({ type: "turnDone", stopReason: "end_turn" });
+  watch.stallTimeoutMs = 60_000;
   await ui.click("Resume when done");
   await update(makeCrawlStatus({ state: "finished", ready_captures: 12 }));
   assert.equal(prompts.length, 3);
@@ -3025,7 +3014,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
     const codexItem = [...document.querySelectorAll('[role="menuitem"]')].find((el) =>
       el.textContent.includes("Codex"),
     );
-    assert.ok(codexItem !== null);
+    assert.ok(codexItem);
     await act(async () => {
       codexItem.click();
     });
@@ -3069,7 +3058,7 @@ test("OutputsIsland folds extra SQL queries behind See more and HarnessPicker re
     const moreBtn = [...island.querySelectorAll("button")].find((btn) =>
       btn.textContent.includes("2 more SQL queries"),
     );
-    assert.ok(moreBtn !== null);
+    assert.ok(moreBtn);
     await act(async () => {
       moreBtn.click();
     });
@@ -3242,10 +3231,7 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
   const saveCard = document.querySelector('section[aria-label="Save view approval for views.ok_pages"]');
   assert.ok(saveCard !== null);
   assert.match(saveCard.textContent, /Save views\.ok_pages/);
-  assert.doesNotMatch(saveCard.textContent, /Fleet views are saved as plain read-only SQL/);
   assert.match(saveCard.textContent, /SELECT site, url FROM pages WHERE status = 200/);
-  assert.ok(saveCard.querySelector(".sql-tok-keyword") !== null);
-  assert.ok(saveCard.querySelector(".sql-tok-number") !== null);
   assert.match(saveCard.textContent, /Latest HTTP 200 pages across the fleet\./);
   assert.match(saveCard.textContent, /Registrable site name/);
   assert.match(ui.text(), /Waiting for view approval/);

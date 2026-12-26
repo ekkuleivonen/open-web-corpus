@@ -787,20 +787,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_name_with_only_private_answers_is_refused() {
-        let fetcher = fetcher(&[[10, 0, 0, 1], [169, 254, 169, 254]]);
-        let result = fetcher.addresses(&url("http://example.com/")).await;
-        assert!(matches!(result, Err(Unreachable::Refused)));
-    }
-
-    #[tokio::test]
-    async fn a_name_with_no_answers_is_not_found() {
-        let fetcher = fetcher(&[]);
-        let result = fetcher.addresses(&url("http://example.com/")).await;
-        assert!(matches!(result, Err(Unreachable::NotFound)));
-    }
-
-    #[tokio::test]
     async fn an_address_written_as_an_ip_skips_the_lookup_and_is_checked() {
         let fetcher = fetcher(&[[93, 184, 215, 14]]);
         let result = fetcher

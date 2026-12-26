@@ -1,8 +1,6 @@
-import { Cpu, HardDrive, MemoryStick } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -14,9 +12,9 @@ import type { Contribution, Limits, Edit } from "@/lib/control";
 import { amount } from "@/lib/text";
 
 const fields = [
-  { key: "cpu_millicores", label: "CPU", Icon: Cpu, unit: "cores", scale: 1000, step: 0.25 },
-  { key: "memory_bytes", label: "Memory", Icon: MemoryStick, unit: "GiB", scale: 2 ** 30, step: 0.5 },
-  { key: "disk_bytes", label: "Storage", Icon: HardDrive, unit: "GiB", scale: 2 ** 30, step: 1 },
+  { key: "cpu_millicores", label: "CPU", unit: "cores", scale: 1000, step: 0.25 },
+  { key: "memory_bytes", label: "Memory", unit: "GiB", scale: 2 ** 30, step: 0.5 },
+  { key: "disk_bytes", label: "Storage", unit: "GiB", scale: 2 ** 30, step: 1 },
 ] as const;
 
 function units(field: (typeof fields)[number], value?: number | null) {
@@ -30,78 +28,7 @@ function quantize(value: number, scale: number, step: number) {
   return Math.max(step, Math.floor(value / scale / step) * step);
 }
 
-function formatScaled(value: number, scale: number, step: number) {
-  return quantize(value, scale, step).toLocaleString();
-}
-
 type Props = { name: string; recommended: Contribution; limits: Limits; save: (limits: Limits) => void };
-
-export function ContributionReview({ name, recommended, limits, save }: Props) {
-  const [editing, edit] = useState(false);
-  const custom = fields.some(({ key }) => limits[key] != null && limits[key] !== recommended[key]);
-  return (
-    <div className="space-y-3">
-      <p>Help capture and index public pages, answer queries, and store and share archives.</p>
-      <details className="text-xs leading-relaxed text-muted-foreground">
-        <summary className="cursor-default font-medium">What gets shared?</summary>
-        <p className="mt-1">
-          Public responses and headers captured by your peer (never personal browser logins), plus signed peer reports,
-          crawl activity and query filters.
-        </p>
-      </details>
-      <div className="space-y-3 rounded-xl border bg-muted/30 p-4">
-        <h2 className="font-semibold">
-          Your {custom ? "contribution" : "recommended contribution"} to {name}
-        </h2>
-        <dl className="grid grid-cols-3 gap-2">
-          {fields.map((field) => {
-            const { key, label, Icon } = field;
-            const value = limits[key] ?? recommended[key];
-            const { unit, scale, step } = units(field, value);
-            return (
-              <div key={key}>
-                <dt className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <Icon className="size-3.5" />
-                  {label}
-                </dt>
-                <dd className="mt-1 text-[13px] font-medium tabular-nums">
-                  {value == null ? "Unknown" : `${formatScaled(value, scale, step)} ${unit}`}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-        <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-          {custom ? "Based on the limits you set for this computer." : "Based on this computer’s hardware."}
-          <Button
-            type="button"
-            aria-haspopup="dialog"
-            variant="link"
-            size="xs"
-            className="px-0"
-            onClick={() => edit(true)}
-          >
-            Edit contribution
-          </Button>
-        </div>
-      </div>
-      <Dialog open={editing} onOpenChange={edit}>
-        {editing && (
-          <Editor
-            recommended={recommended}
-            limits={limits}
-            name={name}
-            save={(next) => {
-              save(next);
-              edit(false);
-            }}
-            cancel={() => edit(false)}
-          />
-        )}
-      </Dialog>
-    </div>
-  );
-}
 
 export function confirmedLimits(limits: Limits, recommended: Contribution): Limits {
   if (limits.disk_bytes != null || recommended.disk_bytes == null) return limits;

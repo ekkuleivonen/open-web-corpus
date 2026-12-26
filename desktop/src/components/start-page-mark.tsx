@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 import { OwcLogo } from "@/components/brand/owc-logo";
 
-export const columns = 31;
-export const rows = 7;
+const columns = 31;
+const rows = 7;
 const step = 11;
 const tile = 3.5;
 const width = (columns - 1) * step + tile;
@@ -26,7 +26,7 @@ function noise(x: number, y: number, z: number) {
   return sum;
 }
 
-export function light(column: number, row: number, seconds: number) {
+function light(column: number, row: number, seconds: number) {
   const patches = noise(column * 0.36 - seconds * 0.9, row * 0.5 + seconds * 0.24, seconds * 0.45);
   const sparkle = noise(column * 0.9 + 40, row * 0.9, seconds * 1.5 + 90);
   const level = Math.min(1, Math.max(0, (patches * 0.68 + sparkle * 0.32 - 0.42) / 0.22));

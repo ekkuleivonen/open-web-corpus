@@ -2,6 +2,19 @@ const fs = require("node:fs");
 const path = require("node:path");
 const ts = require("typescript");
 
+const compiled = new Map();
+
+function compile(fileName) {
+  if (!compiled.has(fileName)) {
+    const { outputText } = ts.transpileModule(fs.readFileSync(fileName, "utf8"), {
+      fileName,
+      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+    });
+    compiled.set(fileName, outputText);
+  }
+  return compiled.get(fileName);
+}
+
 function loader(modules) {
   function load(id) {
     if (modules[id]) return modules[id];
@@ -15,12 +28,8 @@ function loader(modules) {
         : fs.existsSync(path.join(base, "index.tsx"))
           ? path.join(base, "index.tsx")
           : path.join(base, "index.ts");
-    const { outputText } = ts.transpileModule(fs.readFileSync(fileName, "utf8"), {
-      fileName,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-    });
     const exports = {};
-    new Function("exports", "require", outputText)(exports, load);
+    new Function("exports", "require", compile(fileName))(exports, load);
     return exports;
   }
   return load;

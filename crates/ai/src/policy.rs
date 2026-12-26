@@ -319,6 +319,9 @@ mod tests {
             assert_eq!(policy.normalize_tool_name(variant), "mcp__owc__sql");
             assert_eq!(policy.evaluate_tool(variant), ToolPolicy::AllowAll);
         }
+        for name in ["mcp__owc__status", "mcp__owc__visualize"] {
+            assert_eq!(policy.evaluate_tool(name), ToolPolicy::AllowAll);
+        }
         for variant in [
             "mcp__owc__save_view",
             "mcp_owc_save_view",

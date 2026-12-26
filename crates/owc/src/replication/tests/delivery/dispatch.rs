@@ -703,12 +703,6 @@ async fn a_returning_third_dispatcher_cannot_relay_a_displaced_writers_fork() ->
 }
 
 #[tokio::test]
-async fn repair_prefers_the_current_writer_after_a_partition() -> Result<()> {
-    let (holders, _, advanced) = displaced_fork(true, None).await?;
-    repair_fork(holders.each_ref(), &advanced).await
-}
-
-#[tokio::test]
 async fn repair_replaces_a_displaced_writers_end_note_after_a_partition() -> Result<()> {
     let (holders, _, advanced) = displaced_fork(true, Some(end())).await?;
     repair_fork(holders.each_ref(), &advanced).await

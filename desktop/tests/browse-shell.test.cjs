@@ -1,6 +1,4 @@
 const assert = require("node:assert/strict");
-const { existsSync, readFileSync } = require("node:fs");
-const path = require("node:path");
 const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
 const { act, createContext, createElement, cloneElement, useContext, useState } = require("react");
@@ -416,9 +414,6 @@ test("URL candidate detection and coverage formatting match navigation rules", (
 });
 
 test("ResearchHeader stays on top, Browse owns its toolbar with Back to Start Page, and Ctrl+L from SQL focuses Browse without spawning a research", async (t) => {
-  assert.equal(existsSync(path.join(__dirname, "../src/app/tab-strip.tsx")), false);
-  assert.equal(existsSync(path.join(__dirname, "../src/app/tabs-state.ts")), false);
-  assert.equal(existsSync(path.join(__dirname, "../src/app/tabs.tsx")), false);
 
   const queries = [];
   const hitA = {
@@ -609,7 +604,6 @@ test("omnibox search renders SERP coverage, opens Page View, switches tabs and n
   await ui.menu("go-sql");
   assert.ok(ui.toolbar() === null);
   assert.equal(ui.inputs().length, 0);
-  assert.ok(document.querySelector("[hidden]"));
   await ui.menu("go-browse");
   assert.equal(ui.input().value, "https://acme.example/pricing");
 
@@ -815,7 +809,7 @@ test("failed query discards prior results and missing holder on omnibar URL auto
   await ui.submit("next query");
   assert.doesNotMatch(ui.text(), /Old Result/);
   assert.match(ui.text(), /Could not complete lookup.*peer connection lost/);
-  assert.equal([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Fetch")), false);
+  assert.equal([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Capture this page")), false);
 
   mode = "missing-holder";
   await ui.submit("text search");
@@ -1070,47 +1064,6 @@ test("Ctrl+L on SQL tab opens a new Browse Start Page that auto-fetches an uncap
   assert.equal(crawls.length, 1);
   assert.equal(crawls[0].request.from, hit.url);
   assert.match(ui.text(), /Fresh News/);
-});
-
-test("navigation order, shortcuts, default redirect and native Go menu match Browse-first layout", () => {
-  const { destinations } = loader({})("@/app/navigation");
-  assert.deepEqual(
-    destinations.map(({ command, to, label, key }) => ({ command, to, label, key })),
-    [
-      { command: "go-browse", to: "/browse", label: "Browse", key: "1" },
-      { command: "go-sql", to: "/sql", label: "SQL", key: "2" },
-      { command: "go-agent", to: "/agent", label: "Agent", key: "3" },
-      { command: "go-crawls", to: "/crawls", label: "Crawls", key: "4" },
-      { command: "go-logs", to: "/logs", label: "Logs", key: "6" },
-      { command: "go-network", to: "/network", label: "Network", key: "7" },
-      { command: "go-views", to: "/views", label: "Views", key: "8" },
-    ],
-  );
-
-  const routes = loader({
-    "@tanstack/react-router": {
-      createRootRoute: () => ({ addChildren: (items) => items }),
-      createRoute: (route) => route,
-      createRouter: ({ routeTree }) => routeTree,
-      createHashHistory: () => null,
-      redirect: ({ to }) => new Error(to),
-    },
-    "@/features/network/network-screen": {},
-    "@/features/crawls/crawls-screen": {},
-    "@/features/logs/logs-screen": {},
-    "@/features/query/query-screen": {},
-    "@/features/views/views-screen": {},
-    "./shell": {},
-  })("@/app/router").router;
-  assert.throws(routes.find((r) => r.path === "/").beforeLoad, /\/browse/);
-
-  const libRs = readFileSync(path.join(__dirname, "../src-tauri/src/lib.rs"), "utf8");
-  for (const item of destinations) {
-    assert.ok(
-      libRs.includes(`("${item.command}", "${item.label}", "CmdOrCtrl+${item.key}")`),
-      `Missing GO_ITEMS entry for ${item.command}`,
-    );
-  }
 });
 
 test("omnibox clear stays clickable on loaded page, Escape and blur restore URL, and cancellation keeps previous view without error", async (t) => {

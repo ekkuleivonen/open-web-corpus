@@ -1,8 +1,9 @@
 PYTHON ?= python3
+unexport CARGO_TARGET_DIR
 
 WORLD_COMMANDS = world-up world-down world-status world-owc world-logs world-requests world-events world-kill world-start world-cut world-mend world-test
 
-.PHONY: world-compare run-test-server browser test lint version-check slow-test simulate data-centres fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-lint $(WORLD_COMMANDS)
+.PHONY: world-compare run-test-server browser test test-one lint version-check site-check menu-check comment-check slow-test simulate data-centres fingerprint-test fingerprints flags query-answers desktop-sidecar-dev desktop-sidecar-release desktop-dev desktop-build desktop-test-peer desktop-test desktop-lint $(WORLD_COMMANDS)
 
 DESKTOP_CARGO = --manifest-path desktop/src-tauri/Cargo.toml
 HOST_TRIPLE := $(shell rustc -vV | sed -n 's/^host: //p')
@@ -18,7 +19,7 @@ run-test-server:
 	$(PYTHON) -m testserver
 
 browser:
-	cargo run -q -p owc $(SIDECAR_BUILD_FLAGS) -- browser install
+	cargo run -q -p owc -- browser install
 
 test:
 	cargo nextest run --workspace --no-run
@@ -26,11 +27,27 @@ test:
 	OWC_DIRECT_ONLY=1 cargo nextest run --workspace
 	$(PYTHON) -m unittest discover -s testserver/tests -t .
 	$(PYTHON) -m unittest discover -s scripts/tests -t .
+	$(PYTHON) -m unittest testworld.tests.test_compare
+
+test-one:
+	$(if $(T),,$(error Choose tests with a nextest filter: make test-one T='test(part_of_a_name)'))
+	cargo nextest run --workspace --no-run
+	target/debug/owc$(EXE) browser install
+	OWC_DIRECT_ONLY=1 cargo nextest run --workspace -E '$(T)'
 
 version-check:
 	$(PYTHON) scripts/check_version.py > /dev/null
 
-lint: version-check
+site-check:
+	$(PYTHON) scripts/check_site.py
+
+menu-check:
+	$(PYTHON) scripts/check_menu.py
+
+comment-check:
+	$(PYTHON) scripts/check_comments.py
+
+lint: version-check site-check comment-check
 	cargo fmt --all --check
 	cargo clippy --workspace --all-targets -- -D warnings
 
@@ -67,7 +84,7 @@ desktop/node_modules: desktop/package-lock.json
 	touch $@
 
 desktop-sidecar-dev:
-	cargo build -p owc $(SIDECAR_BUILD_FLAGS)
+	cargo build -p owc
 	mkdir -p desktop/src-tauri/binaries
 	cp target/debug/owc$(EXE) $(SIDECAR_DEST)
 
@@ -82,8 +99,17 @@ desktop-dev: desktop/node_modules desktop-sidecar-dev
 desktop-build: desktop/node_modules desktop-sidecar-release
 	cd desktop && npm run tauri build
 
-desktop-lint: SIDECAR_BUILD_FLAGS = $(if $(CI),--config 'profile.dev.package."*".opt-level=0')
-desktop-lint: desktop/node_modules version-check desktop-sidecar-dev browser
+desktop-test-peer:
+	$(if $(CI),cargo build -p owc --config 'profile.dev.package."*".opt-level=0',cargo test --workspace --no-run)
+	mkdir -p desktop/src-tauri/binaries
+	cp target/debug/owc$(EXE) $(SIDECAR_DEST)
+	$(SIDECAR_DEST) browser install
+
+desktop-test: desktop/node_modules desktop-test-peer
+	cd desktop && OWC_TEST_PEER="../$(SIDECAR_DEST)" node --test tests/$(or $(T),*).test.cjs
+
+desktop-lint: desktop/node_modules version-check menu-check comment-check desktop-test-peer
+	cd desktop && node check-comments.cjs
 	cd desktop && npm run build
 	cd desktop && OWC_TEST_PEER="../$(SIDECAR_DEST)" npm test
 	cargo fmt $(DESKTOP_CARGO) --check

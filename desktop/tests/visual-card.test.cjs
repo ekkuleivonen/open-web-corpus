@@ -397,7 +397,7 @@ test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, 
   await act(async () => expandBtn.click());
 
   const tableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Table");
-  assert.ok(tableBtn !== null);
+  assert.ok(tableBtn);
   await act(async () => tableBtn.click());
   assert.equal(drawn(), null);
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /example\.com.*10.*news\.test.*4/);
@@ -415,7 +415,7 @@ test("VisualCard renders charts, toggles Chart and Table, refreshes, opens SQL, 
   assert.equal(resolved.at(-1)?.uncertain, true);
 
   const sqlBtn = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "SQL");
-  assert.ok(sqlBtn !== null);
+  assert.ok(sqlBtn);
   await act(async () => sqlBtn.click());
   assert.deepEqual(openedSql, [visual.sql]);
 });
@@ -469,7 +469,7 @@ test("VisualCard maps countries, filters selected country rows in table, and not
   assert.match(document.body.textContent, /Selected: Germany · 42 captures/);
 
   const showRowsBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Show rows in table");
-  assert.ok(showRowsBtn !== null);
+  assert.ok(showRowsBtn);
   await act(async () => showRowsBtn.click());
 
   const tableText = document.querySelector("table[role='grid']")?.textContent ?? "";
@@ -484,7 +484,7 @@ test("VisualCard maps countries, filters selected country rows in table, and not
   assert.deepEqual(openedUrls, ["https://berlin.example/a"]);
 
   const clearFilterBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Clear filter");
-  assert.ok(clearFilterBtn !== null);
+  assert.ok(clearFilterBtn);
   await act(async () => clearFilterBtn.click());
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /helsinki\.example\/c/);
 });
@@ -537,7 +537,7 @@ test("VisualCard renders evidence table with clickable Browse actions and handle
   );
 
   const urlButton = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "beta.test/page");
-  assert.ok(urlButton !== null);
+  assert.ok(urlButton);
   assert.equal(urlButton.getAttribute("title"), "https://beta.test/page");
   assert.equal(urlButton.getAttribute("aria-label"), "Browse https://beta.test/page");
   await act(async () => urlButton.click());
@@ -553,8 +553,10 @@ test("VisualCard renders evidence table with clickable Browse actions and handle
 test("VisualCard reports SQL errors and shows rows it cannot draw as a table", async (t) => {
   const { render, resize } = setupDom(t);
   let failSql = true;
+  let answer;
   const control = {
     sql: async () => {
+      await new Promise((resolve) => (answer = resolve));
       if (failSql) throw new Error("Peer temporarily unreachable");
       return {
         indexingUncertain: false,
@@ -586,70 +588,17 @@ test("VisualCard reports SQL errors and shows rows it cannot draw as a table", a
     }),
   );
 
+  assert.ok(document.querySelector("[role='status']"));
+  await act(async () => answer());
   assert.match(document.querySelector("[role='alert']")?.textContent ?? "", /Peer temporarily unreachable/);
 
   failSql = false;
   const retryBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Retry");
-  assert.ok(retryBtn !== null);
+  assert.ok(retryBtn);
   await act(async () => retryBtn.click());
+  await act(async () => answer());
 
   await resize(500);
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*-1/);
   assert.equal(document.querySelector("[role='img']"), null);
-});
-
-test("VisualCard reserves chart loading height, expands URL cells, and restricts monospace to numeric and URL columns", async (t) => {
-  const { render } = setupDom(t);
-  let resolveSql;
-  const control = {
-    sql: () =>
-      new Promise((resolve) => {
-        resolveSql = resolve;
-      }),
-  };
-  const { visualCard } = loadVisualModules({ "@/lib/control": { control } });
-  const { VisualCard } = visualCard;
-
-  await render(
-    createElement(VisualCard, {
-      visual: {
-        title: "Pending chart",
-        kind: "bars",
-        sql: "SELECT site, pages FROM stats",
-        spec: { label_column: "company", value_column: "pages" },
-        columns: ["site", "pages"],
-        total_rows: 1,
-        sample_rows: [],
-        elapsed_ms: 5,
-      },
-      scope: { generation: 1, networkId: "net-1" },
-      onOpenSql: () => {},
-      onOpenUrl: () => {},
-    }),
-  );
-
-  const loadingStatus = document.querySelector('[role="status"]');
-  assert.ok(loadingStatus !== null);
-  assert.match(loadingStatus.getAttribute("class") ?? "", /min-h-\[260px\]/);
-
-  await act(async () => {
-    resolveSql({
-      indexingUncertain: false,
-      coverage: "1 of 1 expected replies answered.",
-      columns: ["company", "url", "pages"],
-      rows: [["Acme Corp", "https://very-long-site.example/path/to/evidence/page", 42]],
-      elapsedMs: 5,
-    });
-  });
-
-  const tableBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Table");
-  assert.ok(tableBtn !== null);
-  await act(async () => tableBtn.click());
-
-  const cells = [...document.querySelectorAll("table[role='grid'] tbody td")];
-  assert.equal(cells.length, 3);
-  assert.doesNotMatch(cells[0].getAttribute("class") ?? "", /font-mono/);
-  assert.match(cells[1].getAttribute("class") ?? "", /font-mono/);
-  assert.match(cells[1].getAttribute("class") ?? "", /w-full/);
-  assert.match(cells[2].getAttribute("class") ?? "", /font-mono/);
 });

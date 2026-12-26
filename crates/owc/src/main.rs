@@ -33,7 +33,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 const PEERS_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Open Web Corpus: the public web, kept as tables.
 #[derive(Clone, Copy, ValueEnum)]
 enum SqlOutputFormat {
     Table,
@@ -43,6 +42,7 @@ enum SqlOutputFormat {
     Tsv,
 }
 
+/// Open Web Corpus: the public web, kept as tables.
 #[derive(Parser)]
 #[command(
     name = "owc",

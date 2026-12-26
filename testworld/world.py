@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import ipaddress
 import json
@@ -19,6 +20,7 @@ from urllib.parse import quote
 ROOT = Path(__file__).resolve().parent.parent
 FOLDER = ROOT / "target" / "test-world"
 IMAGE = os.environ.get("WORLD_IMAGE", "owc-world")
+WORKTREE = hashlib.sha256(str(ROOT).encode()).hexdigest()[:6]
 TARGET_VOLUME = "owc-world-target"
 CARGO_VOLUME = "owc-world-cargo"
 BROWSER_VOLUME = "owc-world-browser"
@@ -226,7 +228,10 @@ class World:
 
     @property
     def project(self):
-        return f"owc-world-{self.name}"
+        saved = self.folder / "world.json"
+        if saved.exists():
+            return json.loads(saved.read_text()).get("project", f"owc-world-{self.name}")
+        return f"owc-world-{WORKTREE}-{self.name}"
 
     @property
     def folder(self):
@@ -402,6 +407,7 @@ class World:
             raise
         (self.folder / "world.json").write_text(json.dumps({
             "number": self.number,
+            "project": self.project,
             "peers": self.peers,
             "home_peers": self.home_peers,
             "open_peers": self.open_peers,
@@ -749,6 +755,8 @@ class WorldTest(unittest.TestCase):
     maxDiff = None
 
     def setUp(self):
+        if not os.environ.get("OWC_WORLD_TEST"):
+            self.fail(f"This test builds OWC and starts Docker. Run it with: make world-test TEST={self._testMethodName}")
         name = re.sub(r"(?<!^)(?=[A-Z])", "-", type(self).__name__).lower()
         prefix = os.environ.get("WORLD_PREFIX", "")
         self.world.up(prefix + name, range(59, -1, -1) if prefix else range(60))

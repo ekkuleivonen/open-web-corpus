@@ -37,18 +37,6 @@ async fn assert_nothing_reached(server: &TestServer, scenario_count: usize) {
 }
 
 #[tokio::test]
-async fn every_private_link_is_refused() {
-    let server = TestServer::start().await;
-    let fetcher = server.fetcher();
-    for link in private_links(&server).await {
-        let capture = fetcher.fetch(&link).await;
-        assert_eq!(capture.flag, Some(Flag::Refused), "{link}");
-        assert_eq!(capture.http_status, None, "{link}");
-    }
-    assert_nothing_reached(&server, 1).await;
-}
-
-#[tokio::test]
 async fn the_strict_check_refuses_every_private_link_even_on_the_test_server_port() {
     let server = TestServer::start().await;
     let links = private_links(&server).await;
@@ -58,6 +46,7 @@ async fn the_strict_check_refuses_every_private_link_even_on_the_test_server_por
             let link = on_port(&link, port);
             let capture = strict.fetch(&link).await;
             assert_eq!(capture.flag, Some(Flag::Refused), "{link}");
+            assert_eq!(capture.http_status, None, "{link}");
         }
     }
     assert_nothing_reached(&server, 1).await;

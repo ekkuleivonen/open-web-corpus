@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { createElement, createContext } = require("react");
+const { createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
 const { QueryClient, QueryObserver } = require("@tanstack/react-query");
 const loader = require("./loader.cjs");
@@ -8,35 +8,6 @@ const loader = require("./loader.cjs");
 const laptop = { generation: 1, networkId: "nordic", fleetId: "mine", peerId: "laptop" };
 const helsinki = { ...laptop, peerId: "helsinki" };
 const load = (fleetPeer) => loader({ "@/lib/control": { control: { fleetPeer } } })("@/features/peer/fleet");
-
-function show(client, status, fleet, queries, result) {
-  const { PeerScreen } = loader({
-    "@tanstack/react-query": {
-      useQueryClient: () => client,
-      useQuery: (options) => {
-        if (options.queryKey[0] === "this-computer") return { data: { peerId: "computer-7" } };
-        queries.push(options.queryKey);
-        return result;
-      },
-      useMutation: () => ({}),
-      useIsMutating: () => 0,
-    },
-    "./queries": { useStatus: () => ({ data: status, isSuccess: true, dataUpdatedAt: 61000 }) },
-    "./fleet": fleet,
-    "./details": { PeerLabel: ({ id, local }) => (local ? "This computer" : id), Details: () => null, Rename: () => null },
-    "./peer-action": { RunPeerAction: createContext(null) },
-    "./remote": { RemoteControls: ({ mode }) => mode },
-    "@/lib/control": { control: {} },
-    "@/lib/native": {},
-    "@/features/network/invitations": { Invitations: () => null },
-    "@/components/layout/screen": {
-      Screen: ({ children }) => children,
-      InspectorSection: ({ children }) => children,
-      PropertyList: () => null,
-    },
-  })("@/features/peer/peer-screen");
-  return renderToStaticMarkup(createElement(PeerScreen));
-}
 
 test("a late Helsinki reply never becomes the selection, another fleet, network or session", async () => {
   const pending = Promise.withResolvers();

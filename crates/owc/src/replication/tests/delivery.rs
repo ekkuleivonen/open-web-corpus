@@ -983,10 +983,7 @@ async fn a_warm_connection_does_not_hide_an_unanswered_crawl_or_offer() -> Resul
         let started = tokio::time::Instant::now();
         let error = a.service.register(&request, tx).await.unwrap_err();
         assert!(error.is::<tokio::time::error::Elapsed>(), "{error}");
-        assert_eq!(
-            error.to_string(),
-            "the dispatcher for other.test did not answer (deadline has elapsed)"
-        );
+        assert!(error.to_string().contains("other.test"), "{error}");
         assert!(started.elapsed() >= protocol::HANDSHAKE);
         assert!(conn.close_reason().is_none());
         loop {

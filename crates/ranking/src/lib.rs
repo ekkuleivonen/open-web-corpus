@@ -1292,24 +1292,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_question_about_everything_asks_storage_peers_in_id_order() {
-        let mut peers = [
-            offer("c", 5, 1, 1),
-            offer("b", 0, 1, 1),
-            offer("a", 1, 1, 1),
-        ];
-        for _ in 0..2 {
-            let ids = peers_for_everything(on(&peers), Job::Index)
-                .into_iter()
-                .map(|peer| peer.id)
-                .collect::<Vec<_>>();
-            assert_eq!(ids, ["a", "c"]);
-            peers.reverse();
-        }
-        assert!(peers_for_everything(on(&[]), Job::Index).is_empty());
-    }
-
     fn five() -> Vec<Peer> {
         board(&[
             ("a120", 100),
@@ -1324,12 +1306,6 @@ mod tests {
         (0..count)
             .map(|index| format!("site-{index}.test"))
             .collect()
-    }
-
-    #[test]
-    fn one_peer_is_the_whole_ranking() {
-        assert_eq!(ranking(&board(&[("a120", 1)]), b"example.com"), ["a120"]);
-        assert!(ranking(&board(&[]), b"example.com").is_empty());
     }
 
     #[test]

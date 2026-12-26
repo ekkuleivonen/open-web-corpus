@@ -793,10 +793,45 @@ mod tests {
             }
         ]);
         let items: Vec<ContextItem> = serde_json::from_value(json_payload).unwrap();
-        assert_eq!(items.len(), 4);
-        assert!(matches!(items[0], ContextItem::Browse { .. }));
-        assert!(matches!(items[1], ContextItem::Sql { .. }));
-        assert!(matches!(items[2], ContextItem::View { .. }));
-        assert!(matches!(items[3], ContextItem::CrawlWakeup { .. }));
+        assert_eq!(
+            items,
+            [
+                ContextItem::Browse {
+                    url: "https://acme.example/pricing".into(),
+                    site: "acme.example".into(),
+                    title: Some("Pricing".into()),
+                    capture_id: Some("cap-1".into()),
+                    observed_at: Some("2026-12-20T12:00:00Z".into()),
+                    row: Some(BrowseRowContext {
+                        table: "dom".into(),
+                        fields: [("node_index", "7"), ("text", "£51.77")]
+                            .map(|(name, value)| (name.into(), value.into()))
+                            .into(),
+                    }),
+                },
+                ContextItem::Sql {
+                    sql: "SELECT count(*) FROM pages".into(),
+                    summary: Some("1 row".into()),
+                    error: None,
+                },
+                ContextItem::View {
+                    name: "ok_pages".into(),
+                    sql: Some("SELECT url FROM pages".into()),
+                    description: Some("Latest HTTP 200 pages".into()),
+                },
+                ContextItem::CrawlWakeup {
+                    crawl_key: "books.toscrape.com/k9f2a1".into(),
+                    outcome: CrawlWakeupOutcome::LimitReached,
+                    captures: Some(50),
+                    redirects: 2,
+                    flagged: 1,
+                    ready_captures: Some(50),
+                    ready_last_known: false,
+                    stalled_indexing: false,
+                    moved: None,
+                    lost: false,
+                },
+            ]
+        );
     }
 }

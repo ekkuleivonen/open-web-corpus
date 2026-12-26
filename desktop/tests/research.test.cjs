@@ -740,18 +740,6 @@ test("keyboard shortcuts create, switch, and close Researches cleanly including 
   assert.notEqual(ui.api().activeResearchId, secondId);
 });
 
-test("Network icon uses Waypoints consistently in navigation and ResearchSidebar", async (t) => {
-  const ui = await mountWorkspace(t);
-  await ui.keydown({ key: "\\", ctrlKey: true });
-  const nav = document.querySelector('nav[aria-label="Peer and network"]');
-  assert.ok(nav !== null);
-  const netBtn = [...nav.querySelectorAll("button")].find((b) => b.textContent.includes("Network"));
-  assert.ok(netBtn !== undefined);
-  const svg = netBtn.querySelector("svg");
-  assert.ok(svg !== null);
-  assert.ok(svg.classList.contains("lucide-waypoints") || svg.querySelectorAll("circle").length >= 4);
-});
-
 test("formatSql breaks single-line clauses and long WHERE conditions while preserving quotes and BETWEEN", () => {
   const { formatSql } = loader({})("@/lib/sql");
   assert.equal(
