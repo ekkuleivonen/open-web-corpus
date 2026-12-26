@@ -5,6 +5,7 @@ use owc_store::{ReadView, ReaderGuard, Segment, SegmentFiles, WordCounts};
 use tokio::sync::OwnedSemaphorePermit;
 
 pub(in crate::replication) const LISTED: usize = MAX_METADATA / 2;
+const CHECKED: usize = if cfg!(test) { 100 } else { 1000 };
 type Copies = BTreeMap<String, BTreeSet<String>>;
 
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
@@ -267,8 +268,7 @@ impl Replication {
             let older = if grown.is_empty() || report.assigned.is_some() {
                 BTreeSet::new()
             } else {
-                self.older_versions(text, &grown, assigned, &mut report.moving)
-                    .await?
+                self.older_versions(text, &grown, assigned, report).await?
             };
             counts.push((words, older));
         }
@@ -282,21 +282,23 @@ impl Replication {
         text: &str,
         sites: &BTreeSet<String>,
         assigned: &BTreeMap<EndpointId, Work>,
-        unsure: &mut bool,
+        report: &mut Report,
     ) -> Result<BTreeSet<u64>> {
-        let found = format!(
-            "SELECT url, capture_id FROM search({}) WHERE site IN ({})",
+        let best = format!(
+            "SELECT url, capture_id FROM search({}) WHERE site IN ({}) \
+             ORDER BY score DESC LIMIT {}",
             quoted([text]),
-            quoted(sites)
+            quoted(sites),
+            CHECKED + 1
         );
-        let mut found = self.pairs(&found, assigned, unsure).await?;
-        let urls: Vec<_> = found.keys().cloned().collect();
-        for urls in urls.chunks(1000) {
+        let mut found = self.pairs(&best, assigned, &mut report.moving).await?;
+        report.unchecked_versions |= found.values().map(BTreeSet::len).sum::<usize>() > CHECKED;
+        if !found.is_empty() {
             let current = format!(
                 "SELECT url, capture_id FROM pages WHERE url IN ({})",
-                quoted(urls)
+                quoted(found.keys())
             );
-            for (url, ids) in self.pairs(&current, assigned, unsure).await? {
+            for (url, ids) in self.pairs(&current, assigned, &mut report.moving).await? {
                 found.entry(url).or_default().retain(|id| !ids.contains(id));
             }
         }
@@ -571,6 +573,7 @@ impl Replication {
             unconfirmed_segments,
             different_indexers: false,
             moving: report.moving,
+            unchecked_versions: report.unchecked_versions,
             damaged: None,
             answered: assigned.len() as u64,
             missing,

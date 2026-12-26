@@ -309,7 +309,8 @@ async fn settle(peers: &[Peer], stores: &[Arc<CrawlStore>], count: u32) -> Resul
         }
     }
     for (peer, store) in peers.iter().zip(stores) {
-        owc_store::build_missing_rows(peer.dir.path(), &Default::default())?;
+        let build = || owc_store::build_missing_rows(peer.dir.path(), &Default::default());
+        build().or_else(|_| build())?;
         build_text(peer, store)?;
     }
     Ok(failed)

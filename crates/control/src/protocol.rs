@@ -638,6 +638,9 @@ pub enum QueryStatus {
         #[n(9)]
         #[cbor(default)]
         moving: bool,
+        #[n(10)]
+        #[cbor(default)]
+        unchecked_versions: bool,
     },
 }
 
@@ -654,6 +657,7 @@ impl QueryStatus {
                 unconfirmed_segments,
                 different_indexers,
                 moving,
+                unchecked_versions,
                 damaged,
                 ..
             } => {
@@ -661,6 +665,7 @@ impl QueryStatus {
                     && !unconfirmed_segments
                     && !different_indexers
                     && !moving
+                    && !unchecked_versions
                     && *handing_over == 0
                     && answered >= expected
                     && missing.is_empty()
@@ -704,6 +709,19 @@ impl QueryStatus {
     pub fn moving_warning(&self) -> Option<&'static str> {
         matches!(self, Self::Holders { moving: true, .. })
             .then_some("Some computers are still moving data, so some pages may be missing.")
+    }
+
+    pub fn version_warning(&self) -> Option<&'static str> {
+        matches!(
+            self,
+            Self::Holders {
+                unchecked_versions: true,
+                ..
+            }
+        )
+        .then_some(
+            "Too many pages match to check them all, so some results may show an older version of a page.",
+        )
     }
 
     pub fn segment_warning(&self) -> Option<&'static str> {
@@ -760,6 +778,9 @@ impl fmt::Display for QueryStatus {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.moving_warning() {
+                    write!(f, " {warning}")?;
+                }
+                if let Some(warning) = self.version_warning() {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.handover_warning() {

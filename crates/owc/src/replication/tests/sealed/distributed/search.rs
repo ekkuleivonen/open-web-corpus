@@ -204,6 +204,44 @@ async fn a_search_never_finds_a_page_by_an_older_version_in_an_earlier_segment()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_that_matches_too_many_pages_answers_and_says_it_may_show_older_ones() -> Result<()>
+{
+    let ([a, b, reader], stores) = peers().await?;
+    let holders = [&a, &b];
+    share(&[&a, &b, &reader], &holders);
+    for peer in [&a, &b, &reader] {
+        for other in [&a, &b, &reader] {
+            let fleets = &peer.service.fleets;
+            fleets.admit(other.id(), other.service.fleets.own)?;
+        }
+    }
+    for (peer, store) in holders.into_iter().zip(&stores) {
+        for n in 0..101 {
+            let page = format!("https://site.test/{n}");
+            let words = if n == 0 { "rare common" } else { "common" };
+            add_to(store, &Segment::from_key("site.test"), &page, 1, words)?;
+        }
+        let page = "https://site.test/0";
+        add_to(store, &Segment::from_key("site.test/1"), page, 2, "newer")?;
+        build(peer, store, RowsPolicy::default()).await?;
+        build_text(peer, store)?;
+    }
+    a.service.raise_segment_count("site.test", 2).await?;
+    for site in ["", " WHERE site = 'site.test'"] {
+        for (word, expected, checked) in [("common", 100..=101, false), ("rare", 0..=0, true)] {
+            let sql = format!("SELECT url FROM search('{word}'){site}");
+            let run = start(&reader, &sql).await?;
+            let status = run.status.clone();
+            let found = collect(run).await?.0.len();
+            assert!(expected.contains(&found), "{sql}: {found}");
+            assert_eq!(status.version_warning().is_none(), checked, "{status}");
+            assert_eq!(status.is_complete(), checked, "{status}");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_doctor_finds_a_damaged_text_index_and_has_it_rebuilt() -> Result<()> {
     let ([a], stores) = peers().await?;
     share(&[&a], &[&a]);

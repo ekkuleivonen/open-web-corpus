@@ -1427,6 +1427,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         unconfirmed_segments: false,
         different_indexers: false,
         moving: false,
+        unchecked_versions: false,
         damaged: None,
     } = &prices_run.status
     else {
