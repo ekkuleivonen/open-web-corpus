@@ -647,7 +647,8 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                 );
             }
             let started = std::time::Instant::now();
-            while calm {
+            let mut waiting = calm;
+            while waiting {
                 let saved = world.deliver().await;
                 world.look(&off)?;
                 (0..peers.len()).for_each(|at| world.tell(at));
@@ -661,10 +662,8 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
                         .into_iter()
                         .map(|what| format!("calm {round}: {what}")),
                 );
-                if settled {
-                    break;
-                }
-                if started.elapsed() > Duration::from_secs(40) {
+                waiting = !settled;
+                if waiting && started.elapsed() > Duration::from_secs(40) {
                     wrong.push(format!("round {round} did not settle, {} of 7", checked.0));
                     break;
                 }
