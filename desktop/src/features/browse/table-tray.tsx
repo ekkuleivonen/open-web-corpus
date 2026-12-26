@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, X } from "lucide-react";
+import { ArrowUpRight, Check, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
@@ -18,12 +18,12 @@ import {
 import { readSqlFixProposal } from "@/features/query/sql-fix-state";
 import { useSaveView } from "@/features/views/queries";
 import { type Scope, type Value, control } from "@/lib/control";
-import { count } from "@/lib/text";
+import { count, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
-import { useTwinMarks } from "./highlight-menu";
+import { useTwinTint } from "./highlight-menu";
 import { formatSqlCoverage } from "./history";
 import { parseDocumentContent } from "./sql";
-import { type Column, SHOWN_ROWS, countSql, rowsSql } from "./twins";
+import { type Column, countSql, rowsSql } from "./twins";
 import type { Pick } from "./use-highlight";
 
 const NAME_LINE = /^--[ \t]*([a-z][a-z0-9_]{0,63})[ \t]*\n/;
@@ -49,6 +49,50 @@ function cellText(value: Value): string {
 
 function shortAddress(url: string): string {
   return url.replace(/^https?:\/\/(www\.)?[^/]+\//, "/");
+}
+
+function Rows({
+  title,
+  shown,
+  total,
+  urlColumn,
+  picked = false,
+}: {
+  title: string;
+  shown: readonly Value[][];
+  total: number | null;
+  urlColumn: number;
+  picked?: boolean;
+}) {
+  return (
+    <tbody>
+      <tr>
+        <th
+          colSpan={99}
+          scope="colgroup"
+          className="sticky top-7 h-7 border-b bg-panel px-4 text-[11px] font-medium text-foreground"
+        >
+          {title}
+          <span className="ml-2 font-normal text-muted-foreground tabular-nums">
+            {total === null ? "" : total > shown.length ? `${formatNumber(shown.length)} of ${formatNumber(total)}` : formatNumber(total)}
+          </span>
+        </th>
+      </tr>
+      {shown.map((row, index) => (
+        <tr key={index} className={picked && index === 0 ? "bg-info/10" : "hover:bg-foreground/4"}>
+          {row.map((value, column) => (
+            <td
+              key={column}
+              title={cellText(value)}
+              className={`h-7 max-w-80 truncate border-b border-border/60 px-4 select-text ${column === urlColumn ? "font-mono text-[11px] text-muted-foreground" : ""}`}
+            >
+              {column === urlColumn ? shortAddress(cellText(value)) : cellText(value)}
+            </td>
+          ))}
+        </tr>
+      ))}
+    </tbody>
+  );
 }
 
 export function TableTray({
@@ -77,7 +121,8 @@ export function TableTray({
   const stop = useRef<(() => void) | null>(null);
   const save = useSaveView(scope);
   useEffect(() => () => stop.current?.(), []);
-  useTwinMarks("data-table-twin", pick, save.isSuccess);
+  useTwinTint("owc-table", pick.twins?.alike);
+  useTwinTint("owc-source", pick.twins?.picked);
   useEffect(() => pick.twins?.source?.scrollIntoView({ block: "center" }), [pick.twins]);
 
   const run = (sql: string) => ({
@@ -87,18 +132,23 @@ export function TableTray({
     staleTime: 60_000,
     retry: false,
   });
-  const rows = useQuery(run(rowsSql(table.sql, page.url, table.order)));
+  const onPage = useQuery(run(rowsSql(table.sql, page.url, table.order, true)));
+  const elsewhere = useQuery(run(rowsSql(table.sql, page.url, table.order, false)));
   const totals = useQuery(run(countSql(table.sql, page.url)));
   const source = useQuery(documentContentQueryOptions(scope, page.site, page.captureId, 0));
   const parseError = source.data ? parseDocumentContent(source.data.rows)?.parseError ?? null : null;
   const [total, pages, here] = (totals.data?.rows[0] ?? []).map(Number);
-  const loading = rows.isPending || totals.isPending || source.isPending;
-  const failed = rows.error ?? totals.error ?? source.error;
+  const loading = onPage.isPending || elsewhere.isPending || totals.isPending || source.isPending;
+  const failed = onPage.error ?? elsewhere.error ?? totals.error ?? source.error;
   const missing = !loading && !failed && (parseError !== null || here === 0);
-  const urlColumn = rows.data?.columns.indexOf("url") ?? -1;
-  const pickedFirst = (row: Value[]) => urlColumn >= 0 && row[urlColumn] === page.url && row.includes(columns[0]?.value ?? null);
-  const shownRows = [...(rows.data?.rows ?? [])].sort((a, b) => Number(pickedFirst(b)) - Number(pickedFirst(a)));
-  const coverage = formatSqlCoverage([rows.data, totals.data]);
+  const names = onPage.data?.columns ?? [...columns.map((column) => column.name), "url"];
+  const urlColumn = names.indexOf("url");
+  const first = columns[0]?.value ?? null;
+  const own = [...columns.map((column) => column.value), page.url];
+  const rowsHere = loading ? [own] : [...onPage.data!.rows].sort((a, b) => Number(b.includes(first)) - Number(a.includes(first)));
+  const others = loading ? 0 : total - here;
+  const otherPages = loading ? 0 : pages - Number(here > 0);
+  const coverage = formatSqlCoverage([onPage.data, elsewhere.data, totals.data]);
 
   function improve() {
     setAi({ status: "running", queries: 0 });
@@ -147,12 +197,12 @@ export function TableTray({
       aria-label="Table"
       className="flex h-[46%] min-h-48 shrink-0 animate-[owc-row-in_180ms_ease-out_both] flex-col border-t bg-background text-xs motion-reduce:animate-none"
     >
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-4 py-2">
-        <p role="status" className="flex min-w-0 items-center gap-2">
+      <header className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
+        <p role="status" className="flex min-w-0 items-center gap-2 whitespace-nowrap">
           {loading ? (
             <>
               <LoadingTiles />
-              <span className="text-muted-foreground">Looking through the saved pages of {page.site}…</span>
+              <span className="text-muted-foreground">Looking through every saved page of {page.site}…</span>
             </>
           ) : failed || missing ? (
             <span className="font-medium">No table yet</span>
@@ -160,17 +210,17 @@ export function TableTray({
             <>
               <span className="text-[13px] font-semibold tabular-nums">{count(total, "row")}</span>
               <span className="truncate text-muted-foreground">
-                from {count(pages, "saved page")} of {page.site}
-                {total > SHOWN_ROWS && ` · first ${SHOWN_ROWS} shown`}
+                {formatNumber(here)} on this page ·{" "}
+                {others > 0 ? `${formatNumber(others)} on ${count(otherPages, "other page")}` : "none on other saved pages yet"}
               </span>
             </>
           )}
         </p>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           {ai.status === "running" ? (
             <span role="status" className="flex items-center gap-2 text-muted-foreground">
               <LoadingTiles />
-              {ai.queries > 0 ? `Checking other pages · ${count(ai.queries, "query", "queries")}` : "Starting your AI…"}
+              {ai.queries > 0 ? `Checking other pages · step ${ai.queries}` : "Starting your AI…"}
               <Button
                 type="button"
                 size="xs"
@@ -194,7 +244,7 @@ export function TableTray({
           {save.isSuccess ? (
             <>
               <span className="flex items-center gap-1.5 font-medium">
-                <span aria-hidden="true" className="size-2 rounded-[2px] bg-success" />
+                <Check className="size-3.5 text-success-foreground" aria-hidden="true" />
                 Kept as {save.data.name}
               </span>
               <Button
@@ -261,39 +311,31 @@ export function TableTray({
           <table aria-label="Everything like the highlight" className="w-full border-separate border-spacing-0 text-left">
             <thead className="sticky top-0 z-10 bg-table-header">
               <tr>
-                <th aria-hidden="true" className="w-9 min-w-9 border-b" />
-                {(rows.data?.columns ?? columns.map((column) => column.name)).map((column) => (
-                  <th key={column} className="h-7 border-b pr-6 font-mono text-[10.5px] font-medium whitespace-nowrap text-muted-foreground">
-                    {column === "url" ? "saved page" : column}
+                {names.map((name) => (
+                  <th
+                    key={name}
+                    className="h-7 border-b px-4 font-mono text-[10.5px] font-medium whitespace-nowrap text-muted-foreground"
+                  >
+                    {name === "url" ? "saved page" : name}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody>
-              {shownRows.map((row, index) => {
-                const address = urlColumn >= 0 ? cellText(row[urlColumn]) : "";
-                const onPage = address === page.url;
-                return (
-                  <tr key={index} className={index === 0 && pickedFirst(row) ? "bg-info/10" : "hover:bg-foreground/4"}>
-                    <td className="w-9 min-w-9 border-b border-border/60 pl-4">
-                      <span
-                        aria-hidden="true"
-                        className={`block size-[7px] rounded-[1.5px] ${save.isSuccess ? "bg-success" : onPage ? "bg-info" : "bg-foreground/15"}`}
-                      />
-                    </td>
-                    {row.map((value, column) => (
-                      <td
-                        key={column}
-                        title={cellText(value)}
-                        className={`h-7 max-w-80 truncate border-b border-border/60 pr-6 select-text ${column === urlColumn ? "font-mono text-[11px] text-muted-foreground" : ""}`}
-                      >
-                        {column === urlColumn ? shortAddress(address) : cellText(value)}
-                      </td>
-                    ))}
-                  </tr>
-                );
-              })}
-            </tbody>
+            <Rows
+              title="On this page"
+              shown={rowsHere}
+              total={loading ? null : here}
+              urlColumn={urlColumn}
+              picked={rowsHere[0]?.includes(first)}
+            />
+            {!loading && others > 0 && (
+              <Rows
+                title={`On ${count(otherPages, "other page")}`}
+                shown={elsewhere.data!.rows}
+                total={others}
+                urlColumn={urlColumn}
+              />
+            )}
           </table>
         </div>
       )}

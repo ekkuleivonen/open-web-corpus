@@ -40,7 +40,8 @@ test("one value and a whole item find the same twins, and the highlight becomes 
   ]) {
     const { twins, document } = highlight(t, catalogue, from, to);
     assert.equal(twins.count, 3, from);
-    assert.ok(twins.elements.every((element) => document.querySelector("ol").contains(element)));
+    assert.equal(twins.alike.length > 0 && twins.alike.every((element) => document.querySelector("ol").contains(element)), true);
+    assert.ok(twins.alike.every((element) => !twins.picked.includes(element)));
     assert.deepEqual(twins.columns.map((column) => column.name), columns.map((name) => (name === "price_color" ? "price" : name)));
   }
   assert.equal(highlight(t, catalogue, "Dune").twins.columns[0].value, "Dune in full");
@@ -80,19 +81,20 @@ test("the SQL selects the marked things and nothing else on the page", (t) => {
     return {
       twins,
       records: [...root.querySelectorAll(record)],
+      marked: (records) => records.length === twins.count && [...twins.picked, ...twins.alike].every((cell) => records.some((one) => one.contains(cell))),
       first: fields.slice(0, twins.columns.length).map((field) => {
-        const cell = [...root.querySelectorAll(field)].find((element) => twins.picked.contains(element));
+        const cell = [...root.querySelectorAll(field)].find((element) => twins.picked.includes(element));
         return cell.textContent.trim();
       }),
     };
   };
   const plain = picks("<ul><li>Apple</li><li>Orange</li><li>Pear</li></ul>", "Orange");
-  assert.deepEqual(plain.records, plain.twins.elements);
+  assert.ok(plain.marked(plain.records));
   assert.deepEqual(plain.first, ["Orange"]);
 
   const towns = (name) => `<table>${[1, 2, 3].map((n) => `<tr><td>${name} ${n}</td><td>${n}</td></tr>`).join("")}</table>`;
   const city = picks(towns("City") + towns("Town"), "Town 2");
-  assert.deepEqual(city.records, city.twins.elements);
+  assert.ok(city.marked(city.records));
   assert.equal(city.twins.count, 3);
 
   const pairs = [1, 2, 3].map((n) => `<article><p><span>A${n}</span></p><p><span>B${n}</span></p></article>`).join("");
@@ -116,7 +118,7 @@ test("names and values from a page cannot change the SQL", (t) => {
   const evil = [1, 2, 3].map((n) => `<li class="x'y"><b class="a'); DROP">it's ${n}</b></li>`).join("");
   const { twins } = highlight(t, `<ul>${evil}</ul>`, "it's 2");
   const sql = twins.sql("o'neil.example");
-  const outside = `${sql}${rowsSql(sql, "https://o'neil.example/", twins.columns)}`.replace(/'(?:[^']|'')*'/g, "");
+  const outside = `${sql}${rowsSql(sql, "https://o'neil.example/", twins.columns, true)}`.replace(/'(?:[^']|'')*'/g, "");
   assert.doesNotMatch(outside, /DROP|neil|it's|y"/);
   assert.match(sql, /o''neil/);
 });
@@ -139,7 +141,7 @@ test("the SQL runs on a peer for HTML, single pages, JSON and CSV", { skip: !pro
     csv,
   ]) {
     const sql = twins.sql("o'neil.example");
-    for (const query of [rowsSql(sql, "https://o'neil.example/", twins.columns), countSql(sql, "https://o'neil.example/")]) {
+    for (const query of [rowsSql(sql, "https://o'neil.example/", twins.columns, true), rowsSql(sql, "https://o'neil.example/", [], false), countSql(sql, "https://o'neil.example/")]) {
       owc("sql", peer.empty(query));
     }
     owc("view", "save", "found", sql, "--replace");

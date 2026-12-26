@@ -952,6 +952,16 @@ async function highlightPrices(t, answer) {
   };
   const ui = await mountAgentWorkspace(t, { controlImpl });
   window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 20, left: 30 });
+  global.CSS = { highlights: new Map() };
+  global.Highlight = class {
+    constructor(...ranges) {
+      this.ranges = ranges;
+    }
+  };
+  t.after(() => {
+    delete global.CSS;
+    delete global.Highlight;
+  });
   await act(async () => ui.getResearch().submitBrowse(ui.getResearch().active.id, hit.url));
   await flush();
   const highlight = (index = 1) =>
@@ -964,27 +974,34 @@ async function highlightPrices(t, answer) {
   return { ui, hit, saved, highlight };
 }
 
-const marks = () =>
-  [...document.querySelectorAll("[data-twin], [data-table-twin]")].map(
-    (element) => element.getAttribute("data-twin") ?? element.getAttribute("data-table-twin"),
-  );
+const tinted = (name) => [...(global.CSS.highlights.get(name)?.ranges ?? [])].map((range) => range.toString());
 const nameTable = (ui, name) =>
   act(async () => ui.setInputValue(document.querySelector('input[aria-label="Table name"]'), name));
 
-test("a highlight marks its twins, one click makes a table without the AI, and keeping it saves that SQL", async (t) => {
-  const { ui, hit, saved, highlight } = await highlightPrices(t, (sql) =>
-    sql.includes("count(*) AS total")
-      ? { columns: ["total", "pages", "here"], rows: [[557, 52, 3]] }
-      : { columns: ["title", "url"], rows: [["Team", hit.url], ["Basic", "https://acme.example/old"]] },
-  );
-  assert.deepEqual(marks(), ["alike", "picked", "alike"]);
-  await ui.click("Table of all 3");
-  await flush();
-  assert.match(ui.text(), /557 rows.*52 saved pages of acme\.example/);
-  assert.match(document.querySelector('table[aria-label="Everything like the highlight"]').textContent, /titlesaved page.*Team.*Basic/);
-  assert.deepEqual(marks(), ["alike", "picked", "alike"]);
-  assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
+test("a highlight tints what is like it, one click makes a table without the AI, and keeping it saves that SQL", async (t) => {
+  let release;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const { ui, hit, saved, highlight } = await highlightPrices(t, async (sql) => {
+    await held;
+    if (sql.includes("count(*) AS total")) return { columns: ["total", "pages", "here"], rows: [[557, 52, 3]] };
+    const rows = sql.includes("url <>") ? [["Basic", "https://acme.example/old"]] : [["Free", hit.url], ["Team", hit.url]];
+    return { columns: ["title", "url"], rows };
+  });
+  assert.deepEqual(tinted("owc-alike"), ["Free", "Pro"]);
+  assert.deepEqual(tinted("owc-picked"), ["Team"]);
+  await ui.click("Make into a table");
+  const table = () => document.querySelector('table[aria-label="Everything like the highlight"]').textContent;
+  assert.match(table(), /titlesaved page.*On this pageTeam/);
+  assert.match(ui.text(), /Looking through every saved page/);
   assert.ok(ui.findButton("Keep table").disabled);
+  release();
+  await flush();
+  assert.match(ui.text(), /557 rows.*3 on this page · 554 on 51 other pages/);
+  assert.match(table(), /On this page2 of 3Team.*Free.*On 51 other pages1 of 554Basic/);
+  assert.deepEqual([tinted("owc-alike"), tinted("owc-table"), tinted("owc-source")], [[], ["Free", "Pro"], ["Team"]]);
+  assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
   await nameTable(ui, "Price plans");
   await ui.click("Keep table");
   assert.equal(saved.length, 1);
@@ -992,15 +1009,13 @@ test("a highlight marks its twins, one click makes a table without the AI, and k
   assert.equal(saved[0].create_only, true);
   assert.match(saved[0].sql, /li\.plan h3/);
   assert.match(ui.text(), /Kept as price_plans/);
-  assert.deepEqual(marks(), ["kept", "kept", "kept"]);
   await highlight(0);
-  assert.deepEqual(marks(), ["picked", "alike", "alike"]);
   await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  assert.deepEqual(marks(), ["kept", "kept", "kept"]);
+  assert.deepEqual([tinted("owc-alike"), tinted("owc-table")], [[], ["Free", "Pro"]]);
   await ui.click("Rows");
   await ui.click("Content");
   assert.equal(ui.findButton("Close table"), null);
-  assert.deepEqual(marks(), []);
+  assert.deepEqual(tinted("owc-table"), []);
 });
 
 test("while the AI's table loads or a save runs, nothing else can be kept or changed", async (t) => {
@@ -1014,7 +1029,7 @@ test("while the AI's table loads or a save runs, nothing else can be kept or cha
       ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
       : { columns: ["title", "url"], rows: [["Team", "x"]] };
   });
-  await ui.click("Table of all 3");
+  await ui.click("Make into a table");
   await flush();
   await ui.click("Improve with AI");
   await nameTable(ui, "mine");
@@ -1040,7 +1055,7 @@ test("a pattern that misses its own page cannot be kept, and the AI can replace 
       : { columns: ["plan", "url"], rows: [["Team", "x"]] },
   );
   const { calls } = ui.mockAgent;
-  await ui.click("Table of all 3");
+  await ui.click("Make into a table");
   await flush();
   await nameTable(ui, "plans");
   assert.match(ui.text(), /No table yet/);
@@ -1070,8 +1085,8 @@ test("a pattern that misses its own page cannot be kept, and the AI can replace 
 test("Ask attaches each highlight to the chat, and Escape puts everything away", async (t) => {
   const { ui, highlight } = await highlightPrices(t, () => ({ columns: [], rows: [] }));
   await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  assert.equal(ui.findButton("Table of all 3"), null);
-  assert.deepEqual(marks(), []);
+  assert.equal(ui.findButton("Make into a table"), null);
+  assert.deepEqual(tinted("owc-alike"), []);
   await highlight(0);
   await ui.click("Ask");
   await ui.click("Browse");

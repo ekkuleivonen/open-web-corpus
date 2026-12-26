@@ -1,30 +1,21 @@
+import { Table2 } from "lucide-react";
 import { type RefObject, useEffect } from "react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "./panel";
 import { type Pick, useHighlight } from "./use-highlight";
 
-export function useTwinMarks(attribute: "data-twin" | "data-table-twin", pick: Pick | null, kept = false) {
+export function useTwinTint(name: "owc-alike" | "owc-table" | "owc-source", elements: readonly Element[] | undefined) {
   useEffect(() => {
-    const twins = pick?.twins;
-    if (!twins) return;
-    for (const element of twins.elements) {
-      element.setAttribute(attribute, kept ? "kept" : element === twins.picked ? "picked" : "alike");
-    }
-    return () => {
-      for (const element of twins.elements) element.removeAttribute(attribute);
-    };
-  }, [attribute, pick?.twins, kept]);
-}
-
-export function TableMark() {
-  return (
-    <span aria-hidden="true" className="grid grid-cols-2 gap-[2px]">
-      {[0, 1, 2, 3].map((tile) => (
-        <span key={tile} className="size-[5px] rounded-[1px] bg-current" />
-      ))}
-    </span>
-  );
+    if (!elements?.length || typeof CSS === "undefined" || !("highlights" in CSS)) return;
+    const ranges = elements.map((element) => {
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(element);
+      return range;
+    });
+    CSS.highlights.set(name, new Highlight(...ranges));
+    return () => void CSS.highlights.delete(name);
+  }, [name, elements]);
 }
 
 export function HighlightMenu({
@@ -37,7 +28,7 @@ export function HighlightMenu({
   onAsk: (pick: Pick) => void;
 }) {
   const { pick, drop } = useHighlight(content);
-  useTwinMarks("data-twin", pick);
+  useTwinTint("owc-alike", pick?.twins?.alike);
   if (!pick) return null;
   const { twins } = pick;
   return (
@@ -54,11 +45,10 @@ export function HighlightMenu({
               onTable(pick);
             }}
           >
-            <TableMark />
-            {twins.count === null ? "Table of all like this" : (
-              <>
-                Table of all <span className="font-mono text-info-foreground tabular-nums">{twins.count}</span>
-              </>
+            <Table2 />
+            Make into a table
+            {twins.count !== null && (
+              <span className="font-mono font-normal text-muted-foreground tabular-nums">{twins.count}</span>
             )}
           </Button>
           <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-border" />

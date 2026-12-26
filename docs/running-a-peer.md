@@ -201,16 +201,16 @@ The harness’s model provider receives the SQL, its error, your fleet’s view 
 
 ### Make a table from a highlight
 
-Highlight one thing in **Browse → Content**, such as a book’s title and price. Small squares mark its [twins](glossary.md#reading-and-desktop), the other things on the page built the same way, and a tooltip offers two choices.
+Highlight one thing in **Browse → Content**, such as a book’s title and price. The same words in its [twins](glossary.md#reading-and-desktop), the other things on the page built the same way, get a light tint, and a tooltip offers two choices.
 
-- **Table of all 20** opens a table under the page, with your highlight first. What you highlighted becomes the columns. OWC looks through every saved page of the site, not only this one, using ordinary SQL and no AI. It shows the first 50 rows and counts them all. On a page about one thing, such as a single product, it says **Table of all like this** and gives one row for each page of that kind.
+- **Make into a table** opens a table under the page, with your highlight first. The number beside it says how many OWC found on this page. What you highlighted becomes the columns. OWC looks through every saved page of the site, not only this one, using ordinary SQL and no AI. The table says how many rows are on this page and how many on others, and shows the first 25 of each. On a page about one thing, such as a single product, you get one row for each page of that kind.
 - **Ask** attaches the highlight to this research’s **Agent** chat.
 
 Type a name and click **Keep table** to save it as a [fleet view](schema.md#fleet-views). New saved pages appear in it by themselves.
 
 - **If the table is wrong,** or OWC finds none, choose **Improve with AI** or **Find with AI**. Your AI harness starts from the SQL OWC worked out, checks several other pages and suggests a better table. It can only read, so it cannot save anything. Closing the table or leaving the page stops it.
 - **No table for plain writing.** Ordinary paragraphs and plain text files have nothing to line up, so only **Ask** is offered. If the page could not be parsed, the table says so.
-- **Busy front pages** often hold many separate lists. OWC marks the one your highlight belongs to. Check the squares before you click.
+- **Busy front pages** often hold many separate lists. OWC tints the one your highlight belongs to, so look at the tint before you click.
 
 Highlighting alone sends nothing anywhere. A table sends its SQL to the peers that answer it, like any other query. The AI step also sends the highlighted values, the page’s address and title, the SQL, your fleet’s view names and descriptions, and the rows it reads to your harness’s model provider. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**, and it uses the harness’s default model.
 
