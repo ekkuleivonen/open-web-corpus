@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -30,6 +31,7 @@ pub fn check_deletion(dir: &Path) -> Result<(), String> {
 }
 
 const INVALID: &str = "invalid invitation; check the complete invitation or ask for a new one";
+const SAVED_CONTACTS: usize = 16;
 const LABEL: &[u8] = b"owc:invitation:v3:";
 pub const SOLO_REFUSAL: &str = "this peer is in solo mode; start a network with `owc network create --name <name>` or join one with `owc join`";
 
@@ -136,17 +138,29 @@ impl Membership {
         self.save(dir)
     }
 
-    pub fn add_contacts(&mut self, dir: &Path, newer: Network) -> Result<(), String> {
-        for contact in newer.bootstrap.into_iter().chain(newer.contacts) {
+    pub fn add_contacts(&mut self, newer: &Network) -> bool {
+        let network = &mut self.network;
+        let before: Vec<_> = network.contacts().cloned().collect();
+        let mut saved: Vec<_> = network.bootstrap.take().into_iter().collect();
+        saved.append(&mut network.contacts);
+        for contact in newer.bootstrap.iter().chain(&newer.contacts) {
             let addr = contact.endpoint_addr();
-            if addr.id != self.peer && !self.network.contacts().any(|known| known == addr) {
-                self.network.contacts.push(contact);
+            if addr.id == self.peer {
+                continue;
             }
+            let known = saved.iter().position(|c| c.endpoint_addr().id == addr.id);
+            let known = known.map(|place| saved.remove(place));
+            saved.push(known.filter(|_| addr.is_empty()).unwrap_or(contact.clone()));
         }
-        self.save(dir)
+        let mut saved = saved
+            .split_off(saved.len().saturating_sub(SAVED_CONTACTS))
+            .into_iter();
+        network.bootstrap = saved.next();
+        network.contacts = saved.collect();
+        network.contacts().any(|addr| !before.contains(addr))
     }
 
-    fn save(&self, dir: &Path) -> Result<(), String> {
+    pub fn save(&self, dir: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
         replace_private(&dir.join(FILE), &bytes).map_err(|e| e.to_string())
     }
@@ -191,6 +205,17 @@ impl Network {
             );
         }
         let network = invited.record;
+        let ids: BTreeSet<_> = network.contacts().map(|addr| addr.id).collect();
+        let ranked = &network.contacts;
+        if ranked.len() > owc_ranking::CONTACTS
+            || ids.len() <= ranked.len()
+            || ranked.iter().any(|c| !c.endpoint_addr().is_empty())
+        {
+            return Err(
+                "This invitation has a wrong list of contacts. Please ask for a new invitation."
+                    .into(),
+            );
+        }
         let fleet = fleet.map(|seed| FleetSecret {
             network_id: network.network_id(),
             key: SecretKey::from_bytes(&seed),
@@ -414,5 +439,77 @@ mod tests {
     fn an_invitation_with_different_settings_needs_replacing() {
         let error = Network::join("owc3n53wgotjnz3gs5dboruw63r2oyztu6zcnzsxi53pojvseot3ejyhe33umvrxi2lpnyrdu6zcnvqxqx3bm5sv643fmnxw4zdtei5dsmbqfqrhezlqn5zhix3torqxsx3vobpxgzldn5xgi4zchi2h2lbcorxxa2ldei5fwnbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2delbugiwdimrmgqzcynbsfq2dexjmejxgc3lfei5cettfo5zselbcmjxw65dtorzgc4bchirgk3teobxws3tumfshmzlvgnsgindln5tgky3wgy3hm2lio5sxu33zpa2hu23sgn3xmmrxnq2dmndtnfuxa33vgjuxk2jtnjrxsylbej6syitgnrswk5bchjxhk3dmpuefixa46rds36d5uwf2kewtie7nb74vkdhcrl4esvbbo77e7x4wxxgley2vgriml5ywmvixyjpgv656rsyqxh3egsh3eebblqe7a6ah").err().unwrap();
         assert!(error.contains("different network settings"), "{error}");
+    }
+
+    fn id_only() -> EndpointTicket {
+        EndpointTicket::new(SecretKey::generate().public().into())
+    }
+
+    fn at(ticket: &EndpointTicket, port: u16) -> EndpointTicket {
+        let addr = EndpointAddr::new(ticket.endpoint_addr().id);
+        EndpointTicket::new(addr.with_ip_addr(([10, 0, 0, 1], port).into()))
+    }
+
+    #[test]
+    fn an_invitation_with_a_wrong_list_of_contacts_is_refused() {
+        let key = SecretKey::generate();
+        let inviter = EndpointTicket::new(key.public().into());
+        let [a, b, c, d] = [(); 4].map(|()| id_only());
+        let join = |contacts: &[&EndpointTicket]| {
+            let mut network = Network::new(None).unwrap();
+            network.bootstrap = Some(at(&inviter, 1));
+            network.contacts = contacts.iter().copied().cloned().collect();
+            Network::join(&Invitation::sign(network, None, &key))
+        };
+        assert!(join(&[]).is_ok());
+        assert!(join(&[&a, &b, &c]).is_ok());
+        for wrong in [
+            &[&a, &b, &c, &d][..],
+            &[&a, &a],
+            &[&a, &inviter],
+            &[&at(&a, 2)],
+        ] {
+            let error = join(wrong).err().unwrap();
+            assert!(error.contains("list of contacts"), "{error}");
+        }
+    }
+
+    #[test]
+    fn saved_contacts_have_one_entry_per_peer_and_the_oldest_go_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b, c] = [(); 3].map(|()| id_only());
+        let mut first = Network::new(None).unwrap();
+        first.bootstrap = Some(at(&a, 1));
+        let mut saved = first.initialise(dir.path()).unwrap();
+        let mut add = |inviter: &EndpointTicket, contacts: &[&EndpointTicket]| {
+            let mut newer = Network::new(None).unwrap();
+            newer.bootstrap = Some(inviter.clone());
+            newer.contacts = contacts.iter().copied().cloned().collect();
+            let added = saved.add_contacts(&newer);
+            (added, saved.network.contacts().cloned().collect::<Vec<_>>())
+        };
+        let addrs = |tickets: &[&EndpointTicket]| {
+            let addrs = tickets.iter().map(|ticket| ticket.endpoint_addr().clone());
+            addrs.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            add(&at(&b, 1), &[&a]),
+            (true, addrs(&[&at(&b, 1), &at(&a, 1)]))
+        );
+        assert!(!add(&at(&b, 1), &[&a]).0);
+        let own = EndpointTicket::new(owc_keys::load(dir.path()).unwrap().public().into());
+        assert!(!add(&at(&a, 1), &[&own]).0);
+        assert_eq!(
+            add(&at(&a, 2), &[&c]),
+            (true, addrs(&[&at(&b, 1), &at(&a, 2), &c]))
+        );
+        let many = [(); 14].map(|()| id_only());
+        for ticket in &many {
+            assert!(add(ticket, &[]).0);
+        }
+        let (_, all) = add(&many[13], &[]);
+        assert_eq!(all.len(), 16);
+        assert_eq!(all[0], *at(&a, 2).endpoint_addr());
+        assert_eq!(all[15], *many[13].endpoint_addr());
     }
 }

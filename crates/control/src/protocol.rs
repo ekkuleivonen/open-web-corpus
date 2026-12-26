@@ -177,8 +177,7 @@ pub struct StatusInfo {
     #[n(22)]
     pub uptime: Option<Uptime>,
     #[n(23)]
-    #[cbor(default)]
-    pub contacts: u32,
+    pub contacts: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -222,6 +221,15 @@ pub struct FetchMemory {
 impl StatusInfo {
     pub fn is_solo(&self) -> bool {
         self.solo.unwrap_or(false)
+    }
+
+    pub fn waiting(&self) -> Option<&'static str> {
+        let contacts = self.contacts.filter(|_| self.neighbours.is_empty())?;
+        Some(if contacts == 0 {
+            "None of the contacts in your invitation is still in the network. Ask a member for a new invitation."
+        } else {
+            "None of the contacts in your invitation has answered yet. OWC keeps trying and connects by itself when one is back. You can also ask a member for a newer invitation."
+        })
     }
 }
 

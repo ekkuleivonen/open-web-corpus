@@ -63,7 +63,7 @@ export type PeerStatus = {
   peerId: string;
   activeCrawls: number;
   boardPeers: number;
-  contacts: number;
+  waiting: string | null;
   browser: BrowserCheck | null;
   fetchMemory?: FetchMemory | null;
   softwareVersion?: string | null;

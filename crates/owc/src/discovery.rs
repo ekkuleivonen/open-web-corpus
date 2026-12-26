@@ -30,7 +30,6 @@ use crate::replication::{
 };
 
 pub(crate) const LIFETIME: Duration = Duration::from_secs(180);
-const REMEMBERED_BY_GOSSIP: usize = 8;
 
 #[derive(Default)]
 pub(crate) struct Neighbours {
@@ -246,6 +245,11 @@ impl Discovery {
         self.solo
     }
 
+    pub fn is_removed(&self) -> bool {
+        let fleets = &self.replication.fleets;
+        fleets.removed(fleets.own.peer)
+    }
+
     pub(crate) fn endpoint(&self) -> &Endpoint {
         self.router.endpoint()
     }
@@ -260,6 +264,7 @@ impl Discovery {
     }
 
     pub fn status(&self, active_crawls: u32) -> StatusInfo {
+        let fleets = &self.replication.fleets;
         let mut fleet_ids = BTreeMap::new();
         let mut removed = Vec::new();
         for (peer, fleet, is_removed) in self.replication.fleets.known_peers() {
@@ -275,7 +280,10 @@ impl Discovery {
             fleet_ids,
             removed,
             board_peers: self.replication.board_peers(),
-            contacts: self.network.contacts().count() as u32,
+            contacts: self.network.bootstrap.is_some().then(|| {
+                let contacts = self.network.contacts();
+                contacts.filter(|addr| !fleets.removed(addr.id)).count() as u32
+            }),
             protocol_version: PROTOCOL_VERSION,
             active_crawls,
             pid: Some(std::process::id()),
@@ -537,11 +545,9 @@ impl Discovery {
                     if self.neighbours().connected.is_empty() {
                         let contacts = self.contacts.lock().await;
                         let routes = contacts.routes(&self.network, fleets);
-                        let ids: BTreeSet<_> = routes.map(|addr| addr.id).collect();
+                        let ids = routes.map(|addr| addr.id).collect();
                         drop(contacts);
-                        if ids.len() > REMEMBERED_BY_GOSSIP {
-                            sender.join_peers(ids.into_iter().collect()).await?;
-                        }
+                        sender.join_peers(ids).await?;
                     }
                 }
             }

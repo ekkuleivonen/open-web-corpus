@@ -594,17 +594,26 @@ impl Start {
         self,
         data: &Path,
         data_flag: Option<&Path>,
-        mut saved: Membership,
+        saved: Membership,
         newer: Network,
         fingerprint: blake3::Hash,
         found: &Found,
     ) -> Result<Option<String>, String> {
         let fingerprint =
             blake3::hash(&[fingerprint.as_bytes(), found.key().as_bytes()].concat()).to_string();
+        let quiet = self.quiet || self.reviewed.is_some();
+        let mut preview = saved;
+        let adds = preview.add_contacts(&newer);
+        let name = super::reads::network_label(preview.network.name.as_deref());
+        let nothing =
+            format!("This computer already has the contacts in this invitation to {name}.");
         if self.review {
+            if !adds {
+                return Err(nothing);
+            }
             return Ok(Some(
                 json!({
-                    "name": super::reads::network_label(saved.network.name.as_deref()),
+                    "name": name,
                     "action": "contacts",
                     "recommended": Limits::recommended(data),
                     "fingerprint": fingerprint,
@@ -616,12 +625,26 @@ impl Start {
         if self.reviewed.as_ref().is_some_and(|id| *id != fingerprint) {
             return Err("the setup details changed; review again".into());
         }
+        if !adds {
+            let peer = preview.peer.to_string();
+            return Ok(Some(if quiet { peer } else { nothing }));
+        }
+        if !self.yes
+            && !ask_confirm(
+                &format!("Add contacts to {name}? This restarts the peer."),
+                &Theme::for_stderr(),
+            )?
+        {
+            return Err("setup cancelled".into());
+        }
+        let folder = peer_dir(data);
         let setup_lock = replace::lock_setup(data)?;
         let lock = replace::stop_and_lock(data, found).await?;
-        saved.add_contacts(&peer_dir(data), newer)?;
+        let (mut saved, _) = Membership::load(&folder)?;
+        saved.add_contacts(&newer);
+        saved.save(&folder)?;
         drop(lock);
         drop(setup_lock);
-        let quiet = self.quiet || self.reviewed.is_some();
         let started = if self.no_start {
             Some(format!(
                 "Start it with `{}`.",

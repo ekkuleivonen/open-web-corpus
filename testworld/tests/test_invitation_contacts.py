@@ -32,7 +32,7 @@ class InvitationContacts(WorldTest):
         self.stop(steady, inviter)
         self.world.join(newcomer, ticket)
         self.assertIn(NONE_ANSWERED, self.world.logs(newcomer))
-        self.assertIn('none of the contacts in your invitation has answered', self.world.owc(newcomer, 'status'))
+        self.assertIn(NONE_ANSWERED, self.world.owc(newcomer, 'status'))
         self.world.owc(steady, 'peer', 'start')
         self.wait_for_neighbours(newcomer, {ids[steady]}, 90)
         self.wait_for_a_page(newcomer)

@@ -271,13 +271,17 @@ With a matching build, Alice runs `owc join`, pastes the complete invitation at 
 
 You can close your computer once you’ve sent the invitation. Verification and setup don’t need a connection to the inviter. The [ranking](glossary.md) picks the other contacts, the most reliable first, and Alice’s peer tries all of them and yours at once. One that answers is enough. Every invitation has its own ranking, so two invitations can name different contacts. It doesn’t expire. It works for as long as one of its contacts is still in the network and can be reached.
 
-Setup waits up to 15 seconds for a neighbour. **None of the contacts in your invitation has answered yet** means setup succeeded, but all of them are off or can’t be reached. The peer keeps trying and connects by itself when one is back. `owc status` and **Network** in the app say so until then. Alice can wait, or [add contacts from a newer invitation](#add-contacts-from-a-newer-invitation).
+Setup waits up to 15 seconds for a neighbour. **None of the contacts in your invitation has answered yet** means setup succeeded, but all of them are off or can’t be reached. The peer keeps trying and connects by itself when one is back. `owc status` and **Network** in the app say so until then. If all of the contacts have since been removed from the network, they say that Alice needs a new invitation. Alice can wait, or [add contacts from a newer invitation](#add-contacts-from-a-newer-invitation).
 
 A new peer finds the other contacts’ addresses from their IDs through n0’s lookup service. With `OWC_DIRECT_ONLY=1` it can’t, so it can only start from the inviter.
 
 ### Add contacts from a newer invitation
 
-Any member can make an invitation. If your peer is already in that network, run `owc join` and paste it, or choose **Paste a newer invitation** on **Network** in the app. OWC adds its contacts to the ones your peer has and restarts the peer. The peer keeps its ID, fleet, pages and saved views. A fleet invitation works too if it is from your own fleet. If you had stopped the peer, this starts it, unless you add `--no-start`.
+Any member can make an invitation, but a peer that knows it was removed can’t. If your peer is already in that network, run `owc join` and paste it, or choose **Paste an invitation** on **Network** in the app. OWC asks first, then adds its contacts to the ones your peer has and restarts the peer. For unattended use, add `--yes`. The peer keeps its ID, fleet, pages and saved views. If it has all the contacts already, OWC says so and leaves it running.
+
+A peer saves up to 16 contacts, as many as four invitations can name, with the newest address of each. When the list is full, the oldest go. While it is alone, it tries all of them about once a minute.
+
+A fleet invitation works too if it is from your own fleet. If you had stopped the peer, this starts it, unless you add `--no-start`.
 
 An invitation to another network [moves your computers there](#move-to-another-network) instead.
 

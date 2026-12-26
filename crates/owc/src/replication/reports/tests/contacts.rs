@@ -97,6 +97,24 @@ async fn an_invitation_names_other_peers_by_id_only_and_never_a_removed_one() ->
 }
 
 #[tokio::test]
+async fn status_counts_only_contacts_that_are_still_in_the_network() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut network = Network::new(None).unwrap();
+    let inviter = SecretKey::generate();
+    network.bootstrap = Some(EndpointTicket::new(inviter.public().into()));
+    let peer = peer(dir.path(), network).await;
+    assert_eq!(peer.status(0).contacts, Some(1));
+    let mine = FleetSecret::load(dir.path())?;
+    let fleets = &peer.replication.fleets;
+    fleets.admit(inviter.public(), SignedFleetBinding::new(&inviter, &mine))?;
+    fleets.remove(inviter.public())?;
+    let status = peer.status(0);
+    assert_eq!(status.contacts, Some(0));
+    assert!(status.waiting().unwrap().contains("still in the network"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_new_peer_reaches_a_contact_by_id_through_a_relay_while_the_inviter_is_off() -> Result<()>
 {
     let (relays, _, _relay) = test_utils::run_relay_server().await.unwrap();

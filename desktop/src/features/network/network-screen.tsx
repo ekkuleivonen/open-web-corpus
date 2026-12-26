@@ -61,7 +61,7 @@ export function NetworkScreen() {
       name={network}
       fleetId={peer.fleetId}
       removed={peer.removed}
-      contacts={peer.contacts}
+      waiting={peer.waiting}
     />
   );
 }
@@ -71,13 +71,13 @@ function Network({
   name,
   fleetId,
   removed,
-  contacts,
+  waiting,
 }: {
   scope: Scope;
   name: string;
   fleetId: string;
   removed: string[];
-  contacts: number;
+  waiting: string | null;
 }) {
   const query = useQuery({
     queryKey: ["peer-reports", scope],
@@ -119,7 +119,7 @@ function Network({
     </>}>
       {query.isError ? <EmptyState><p role="alert">Cannot read peer reports from the connected peer. {String(query.error)}</p></EmptyState>
         : !query.data || !filteredReports ? <EmptyState>Reading peer reports…</EmptyState>
-        : <Overview view={{ ...query.data, reports: filteredReports }} fleetId={fleetId} joined={contacts > 0} paste={() => joiningIn.set(scope.generation)} />}
+        : <Overview view={{ ...query.data, reports: filteredReports }} fleetId={fleetId} waiting={waiting} paste={() => joiningIn.set(scope.generation)} />}
     </Screen>
   );
 }
@@ -170,12 +170,12 @@ function GrowNetworkCard() {
   );
 }
 
-function Overview({ view, fleetId, joined, paste }: { view: NetworkView; fleetId: string; joined: boolean; paste: () => void }) {
+function Overview({ view, fleetId, waiting, paste }: { view: NetworkView; fleetId: string; waiting: string | null; paste: () => void }) {
   const [metric, map] = useState<Metric>("peers");
   const [continents, group] = useState(false);
   const [place, choose] = useState("");
   const { reports } = view;
-  const isSolo = !joined && !view.neighbours && reports.length <= 1;
+  const isSolo = !waiting && !view.neighbours && reports.length <= 1;
   const groups = byPlace(reports, continents);
   const missing = groups.get(unknown)?.length ?? 0;
   const countryCount = new Set(reports.flatMap((r) => r.contribution.ip_country ?? [])).size;
@@ -189,7 +189,7 @@ function Overview({ view, fleetId, joined, paste }: { view: NetworkView; fleetId
           {reports.length ? statement(reports) : "No peer reports yet"}
         </h2>
         <p className={note} role="status">
-          {!joined && !view.neighbours && "Looking for other peers. "}
+          {!waiting && !view.neighbours && "Looking for other peers. "}
           {view.catching_up && "Catching up or at the report limit. "}
           These figures are self-reported and may be incomplete. Reporting doesn’t mean a peer is online or ready to fetch.
         </p>
@@ -259,14 +259,12 @@ function Overview({ view, fleetId, joined, paste }: { view: NetworkView; fleetId
   return (
     <div className="min-h-0 flex-1 overflow-auto text-[13px] tabular-nums select-text">
       <div className="@container space-y-4 px-5 py-4">
-        {joined && !view.neighbours && (
+        {waiting && (
           <section role="status" className="space-y-2 rounded-xl border bg-panel/60 p-5">
-            <p>
-              None of the contacts in your invitation has answered yet. OWC keeps trying and connects by itself when one is back.
-            </p>
+            <p>{waiting}</p>
             <Button size="xs" variant="outline" onClick={paste}>
               <Mail />
-              Paste a newer invitation
+              Paste an invitation
             </Button>
           </section>
         )}

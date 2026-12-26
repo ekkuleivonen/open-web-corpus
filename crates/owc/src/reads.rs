@@ -759,18 +759,13 @@ fn describe_status(
     }
 
     if info.neighbours.is_empty() {
-        let (looking, next) = if info.contacts > 0 {
-            (
-                "no neighbours yet (none of the contacts in your invitation has answered)",
-                Some(
-                    "  OWC keeps trying and connects by itself when one is back. You can also paste a newer invitation with `owc join`.",
-                ),
-            )
-        } else {
-            ("no neighbours yet (looking for other peers)", None)
-        };
-        peers_lines.push(format!("  Neighbours: {}", theme.muted(looking)));
-        peers_lines.extend(next.map(str::to_owned));
+        peers_lines.push(format!(
+            "  Neighbours: {}",
+            theme.muted("no neighbours yet (looking for other peers)")
+        ));
+        if let Some(waiting) = info.waiting() {
+            peers_lines.push(format!("  {waiting} Paste it with `owc join`."));
+        }
     } else {
         peers_lines.push(format!("  Neighbours ({}):", info.neighbours.len()));
         let limit = if full {
@@ -1018,7 +1013,7 @@ pub async fn status(
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "boardPeers": status.as_ref().map(|s| s.board_peers),
-        "contacts": status.as_ref().map(|s| s.contacts),
+        "contacts": status.as_ref().and_then(|s| s.contacts),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
         "connections": status.as_ref().map(|s| &s.connections),
         "uptime": status.as_ref().and_then(|s| s.uptime).map(uptime_json),
@@ -1353,7 +1348,7 @@ mod tests {
             fleet_ids,
             removed: Vec::new(),
             board_peers: peer_count as u32,
-            contacts: 0,
+            contacts: None,
             software_version: Some(env!("CARGO_PKG_VERSION").into()),
             fetch_memory: None,
             browser: Some(BrowserCheck {

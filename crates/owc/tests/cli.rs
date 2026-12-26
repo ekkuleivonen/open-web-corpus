@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use owc_control::{ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, peer_dir, socket_path};
+use owc_control::{Client, ControlListener, MAX_SOCKET_PATH_BYTES, RUN_DIR, peer_dir, socket_path};
 use owc_store::{CaptureRecord, Segment, Store};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
@@ -1584,7 +1584,7 @@ async fn an_offline_invitation_can_be_reused_and_connect_later_without_repeating
         alice
             .run(&["status"])
             .await
-            .contains("none of the contacts in your invitation has answered")
+            .contains("None of the contacts in your invitation has answered")
     );
     assert!(
         bob.join(&ticket, &["--yes", "--no-start"])
@@ -1630,6 +1630,7 @@ async fn a_newer_invitation_adds_its_contacts_and_changes_nothing_else() {
         (&other_fleet, vec!["--yes"], "another fleet"),
         (&newer, vec!["--yes", "--replace"], "only adds contacts"),
         (&newer, vec!["--yes", "--reviewed", "changed"], "changed"),
+        (&newer, vec![], "terminal"),
     ] {
         let refused = alice.join(ticket, &arguments).await;
         assert!(!refused.status.success());
@@ -1655,11 +1656,18 @@ async fn a_newer_invitation_adds_its_contacts_and_changes_nothing_else() {
         before["peerId"].as_str().unwrap()
     );
     alice.sees(&id, None).await;
+    let folder = peer_dir(alice.0.path());
+    let pid = async || {
+        let client = Client::connect(&folder).await.unwrap();
+        client.status().await.unwrap().pid
+    };
+    let running = pid().await;
     for repeated in [&newer, &own, &ticket] {
-        let added = alice.join(repeated, &["--yes"]).await;
-        assert!(added.status.success(), "{added:?}");
-        let printed = String::from_utf8(added.stdout).unwrap();
-        assert!(printed.contains("Contacts added"), "{printed}");
+        let same = alice.join(repeated, &["--yes"]).await;
+        assert!(same.status.success(), "{same:?}");
+        let printed = String::from_utf8(same.stdout).unwrap();
+        assert!(printed.contains("already has the contacts"), "{printed}");
+        assert_eq!(pid().await, running);
     }
     let after = alice.status().await;
     for unchanged in ["peerId", "fleetId", "networkId"] {
@@ -1669,6 +1677,35 @@ async fn a_newer_invitation_adds_its_contacts_and_changes_nothing_else() {
         (&before["contacts"], &after["contacts"]),
         (&1.into(), &2.into())
     );
+}
+
+#[tokio::test]
+async fn newer_invitations_added_at_the_same_time_all_count() {
+    let [laptop, alice, bob, carol, dave] = std::array::from_fn(|_| Computer(short_dir()));
+    laptop.run(&["network", "create", "--yes"]).await;
+    let ticket = laptop.run(&["network", "invite"]).await;
+    let mut newer = Vec::new();
+    for computer in [&bob, &carol, &dave] {
+        assert!(computer.join(&ticket, &["--yes"]).await.status.success());
+        newer.push(computer.run(&["network", "invite"]).await);
+    }
+    let joined = alice.join(&ticket, &["--yes", "--no-start"]).await;
+    assert!(joined.status.success());
+    let joins = newer
+        .iter()
+        .map(|ticket| alice.join(ticket, &["--yes", "--no-start"]));
+    for added in futures::future::join_all(joins).await {
+        assert!(added.status.success(), "{added:?}");
+    }
+    let saved = fs::read(peer_dir(alice.0.path()).join("network.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    let network = &saved["network"];
+    let contacts = network["contacts"].as_array().unwrap().iter();
+    let id_only = "endpoint".len() + 55;
+    let with_address = contacts
+        .chain([&network["bootstrap"]])
+        .filter(|ticket| ticket.as_str().unwrap().len() > id_only);
+    assert_eq!(with_address.count(), 4, "{network}");
 }
 
 #[tokio::test]
@@ -1796,6 +1833,11 @@ async fn fleet_invite_stdout_requires_expected_peer_non_tty_and_active_membershi
         desktop.status().await["removed"],
         serde_json::json!([&desktop_id])
     );
+
+    let refused = desktop.command(&["network", "invite"]).await;
+    assert!(!refused.status.success() && refused.stdout.is_empty());
+    let error = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(error.contains("Not a current member"), "{error}");
 
     let removed_stdout = desktop
         .command(&[

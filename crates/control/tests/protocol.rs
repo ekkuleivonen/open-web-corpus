@@ -130,7 +130,7 @@ async fn unknown_additive_fields_and_error_codes_are_tolerated() {
             fleet_ids: Default::default(),
             removed: Vec::new(),
             board_peers: 0,
-            contacts: 0,
+            contacts: None,
             fetch_memory: None,
             browser: None,
             software_version: None,

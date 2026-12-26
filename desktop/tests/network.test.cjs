@@ -70,7 +70,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   const calls = [];
   let removed = [];
   let scope = { generation: 1, networkId: "first" };
-  let contacts = 0;
+  let waiting = null;
   let answer = { connected_peer: "a", reports, neighbours: true, catching_up: true };
   const control = { reports: async (input) => { calls.push(input); return answer; } };
   const { NetworkScreen } = loader({
@@ -78,7 +78,7 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
     "@/lib/control": { control },
     "@/features/computers/list": { useComputers: () => ({ computers: [] }) },
     "@tauri-apps/api/window": { getCurrentWindow: () => ({ onDragDropEvent: async () => () => {} }) },
-    "@/features/peer/queries": { useStatus: () => ({ isSuccess: true, data: { ...scope, network: scope.networkId, peer: { ...scope, removed, contacts } } }) },
+    "@/features/peer/queries": { useStatus: () => ({ isSuccess: true, data: { ...scope, network: scope.networkId, peer: { ...scope, removed, waiting } } }) },
     "@/components/layout/screen": { Screen: ({ actions, children }) => createElement("section", {}, actions, children), EmptyState: ({ children }) => children },
   })("@/features/network/network-screen");
   const render = () => act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(NetworkScreen))));
@@ -139,11 +139,11 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   assert.deepEqual(calls.at(-1), scope);
   assert.equal(calls.length, 4);
   assert.match(text(), /Running on this computer only/);
-  contacts = 4;
+  waiting = "Nobody has answered.";
   await render();
-  assert.match(text(), /None of the contacts in your invitation has answered yet/);
+  assert.match(text(), /Nobody has answered\./);
   assert.doesNotMatch(text(), /Running on this computer only|Looking for other peers/);
-  await click("Paste a newer invitation");
+  await click("Paste an invitation");
   assert.match(text(), /A newer invitation to other only adds contacts/);
 });
 
