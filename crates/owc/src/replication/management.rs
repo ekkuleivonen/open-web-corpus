@@ -43,7 +43,7 @@ pub(crate) struct Leaving {
 impl Drop for Leaving {
     fn drop(&mut self) {
         if self.remote.is_none() {
-            *self.owner.coming_along.lock().unwrap() = None;
+            self.owner.moving_away.store(false, Ordering::Release);
         }
         if self.deleting {
             self.owner.deletion.notify_one();
@@ -103,10 +103,16 @@ impl Leaving {
                 _ => Reply::Failed(LOST.into()),
             };
         }
-        if request == HandoverRequest::Move
-            && let Err(error) = self.owner.find_own_files().await
-        {
-            return Reply::Failed(format!("Could not check the saved pages. {error}"));
+        let mut closed = std::pin::pin!(closed);
+        if request == HandoverRequest::Move {
+            let read = tokio::select! {
+                biased;
+                _ = &mut closed => return Reply::Failed(LOST.into()),
+                read = self.owner.find_own_files() => read,
+            };
+            if let Err(error) = read {
+                return Reply::Failed(format!("Could not check the saved pages. {error}"));
+            }
         }
         if matches!(request, HandoverRequest::Progress | HandoverRequest::Move) {
             return tokio::select! {
@@ -304,15 +310,12 @@ impl Replication {
     }
 
     pub(super) fn moving_away(&self) -> bool {
-        self.coming_along.lock().unwrap().is_some()
+        self.moving_away.load(Ordering::Acquire)
     }
 
     pub(super) fn comes_along(&self, file: &[u8; 32]) -> bool {
-        let files = self.coming_along.lock().unwrap();
-        let mine = files
-            .as_ref()
-            .and_then(|files| files.get(&super::Hash::from_bytes(*file)));
-        mine == Some(&true)
+        let hash = super::Hash::from_bytes(*file);
+        self.moving_away() && self.own_files.lock().unwrap().get(&hash) == Some(&true)
     }
 
     async fn find_own_files(self: &Arc<Self>) -> anyhow::Result<()> {
@@ -322,13 +325,10 @@ impl Replication {
         let stopped = view.wait_for(|view| !view.accepts_pages(own));
         drop(timeout(protocol::HANDSHAKE, stopped).await??);
         let writer = self.archive_writer()?;
+        let wanted = Arc::new(());
+        let waiting = Arc::downgrade(&wanted);
+        let closed = move || waiting.strong_count() == 0;
         protocol::blocking(move || {
-            let mut known = peer
-                .coming_along
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_default();
             let fleet = peer.fleets.own.binding.fleet_id;
             for segment in writer.with_store(|s| s.segments()) {
                 let files = writer.with_store(|s| {
@@ -337,26 +337,30 @@ impl Replication {
                 })?;
                 for path in files {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let hash = blake3::Hash::from_hex(name.trim_end_matches(".warc.gz"))?;
-                    known.entry(hash.into()).or_insert_with(|| {
-                        let mut mine = true;
-                        let read = owc_store::scan_warc(
-                            &path,
-                            0,
-                            owc_store::Bodies::None,
-                            |capture, _| {
-                                mine = *capture.record.fleet_id == *fleet.as_bytes();
-                                Ok(mine)
-                            },
-                        );
-                        mine && read.is_ok()
-                    });
+                    let hash = blake3::Hash::from_hex(name.trim_end_matches(".warc.gz"))?.into();
+                    if peer.own_files.lock().unwrap().contains_key(&hash) {
+                        continue;
+                    }
+                    let mut mine = true;
+                    let read =
+                        owc_store::scan_warc(&path, 0, owc_store::Bodies::None, |capture, _| {
+                            mine = *capture.record.fleet_id == *fleet.as_bytes();
+                            Ok(mine && !closed())
+                        });
+                    if closed() {
+                        return Ok(());
+                    }
+                    if read.is_ok() || !mine {
+                        peer.own_files.lock().unwrap().insert(hash, mine);
+                    }
                 }
             }
-            *peer.coming_along.lock().unwrap() = Some(known);
-            Ok(())
+            Ok::<_, anyhow::Error>(())
         })
-        .await?
+        .await??;
+        drop(wanted);
+        self.moving_away.store(true, Ordering::Release);
+        Ok(())
     }
 
     fn leave_here(self: &Arc<Self>, peer: EndpointId) -> Result<Leaving, Reply> {

@@ -334,6 +334,36 @@ test("a computer that was off moves by itself once it answers, and stays waiting
   ]);
 });
 
+test("a computer that has the only copy of a page waits for the person instead of trying again", async (t) => {
+  const moving = { ...added, saved: [saved(here), { ...saved(studio, "studio-id"), pending: "move" }] };
+  const ui = await mount(t, moving, {
+    reviewComputer: () => review(),
+    addComputer: (_ssh, { discard }) => {
+      if (!discard) throw "OWC couldn’t join there: Pages from 1 site (news.test) have no confirmed copy elsewhere. Nothing was deleted. Add --discard to delete them.";
+      return added;
+    },
+  });
+  const { useWaitingComputers } = ui.load("@/features/computers/waiting");
+  const { ComputerDialog } = ui.load("@/features/computers/details");
+  const Studio = () => {
+    useWaitingComputers();
+    return createElement(ComputerDialog, {
+      computer: computer({ pending: "move" }), only: false, status: {}, member: {}, close() {},
+    });
+  };
+  const adds = () => ui.calls.filter(([name]) => name === "addComputer").map(([, , { discard }]) => !!discard);
+  await ui.render(createElement(Studio));
+  assert.match(ui.text(), /only copy of some pages.*1 site \(news.test\)/);
+  assert.doesNotMatch(ui.text(), /--discard|when it’s back/);
+  await ui.render(createElement(Studio, { key: "again" }));
+  assert.deepEqual(adds(), [false]);
+  await ui.click("Wait");
+  assert.deepEqual(adds(), [false, false]);
+  await ui.click("Delete anyway");
+  assert.deepEqual(adds(), [false, false, true]);
+  assert.doesNotMatch(ui.text(), /news.test/);
+});
+
 test("a stopped peer with an interrupted deletion waits for a fresh decision", async (t) => {
   const choices = { generation: 7, selected: here, saved: [saved(here)] };
   const interrupted = "This peer was being deleted when OWC stopped. To keep a restored copy, remove /peer/deleting. It holds 1 standard WARC file.";

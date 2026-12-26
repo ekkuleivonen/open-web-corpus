@@ -446,7 +446,7 @@ If this computer’s peer is missing, stopped, older or newer than the app, the 
 A computer is in one network at a time, and your computers move together. The review lists which ones move now and which ones move when they’re back.
 
 - **Pages your computers fetched come along**, with their original times, and so do your saved views. A view whose name is already taken there is skipped. Crawl history stays behind.
-- **Pages other people fetched stay in the network you leave.** OWC first checks that another computer there has them. If this computer has the only copy, or no other computer can be reached, it says so, deletes nothing and stays in the old network. You can wait and try again. **Delete anyway** in the app, or `--discard` with `owc join` and `owc fleet add`, moves without them. `--yes` alone never does.
+- **Pages other people fetched stay in the network you leave.** OWC first checks that another computer there has them. If this computer has the only copy, or no other computer can be reached, it says so, deletes nothing and stays in the old network. You can wait and try again. **Delete anyway** in the app, or `--discard` with `owc join` and `owc fleet add`, moves without them. `--yes` alone never does. If another of your computers refuses to move for this reason, open it in the list of computers to see why and choose.
 - **Others in the new network can store and search your pages.**
 
 Each moved capture is signed again for the new network, under an ID that stands for the computer that fetched it. Computers that hold a copy of the same capture sign it identically, so it is stored once. A capture reached through a redirect can be stored twice if the computers hold different parts of the redirect.

@@ -5,6 +5,38 @@ use iroh::endpoint::RecvStream;
 use owc_ranking::{root_site, segment_of_address, split_segment_key};
 use owc_store::Segment;
 
+const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(Default)]
+struct Waits(BTreeMap<String, (Instant, Duration)>);
+
+impl Waits {
+    fn waiting(&self, site: &str, now: Instant) -> bool {
+        self.0.get(site).is_some_and(|(until, _)| now < *until)
+    }
+
+    fn failed(&mut self, site: &str, now: Instant) {
+        let (until, wait) = self.0.entry(site.into()).or_insert((now, RETRY_OFFERS));
+        *wait = LONGEST_WAIT.min(*wait * 2);
+        *until = now + *wait;
+    }
+}
+
+#[test]
+fn a_failed_split_waits_longer_each_time() {
+    let (mut waits, now) = (Waits::default(), Instant::now());
+    let mut last = Duration::ZERO;
+    for _ in 0..10 {
+        waits.failed("a.test", now);
+        let wait = waits.0["a.test"].1;
+        assert!(wait > last || wait == LONGEST_WAIT);
+        assert!(waits.waiting("a.test", now) && !waits.waiting("a.test", now + wait));
+        last = wait;
+    }
+    assert_eq!(last, LONGEST_WAIT);
+    assert!(!waits.waiting("b.test", now));
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(in crate::replication) struct Delivery {
     pub source: String,
@@ -39,9 +71,22 @@ impl Delivery {
 
 impl Keep {
     pub(super) async fn splits(&self, peer: &Replication) {
+        let own = peer.endpoint.id();
+        let mut view = self.view.subscribe();
+        let mut waits = Waits::default();
         loop {
             for site in self.announcements.split.next().await {
+                if view.has_changed().unwrap_or(false) {
+                    view.mark_unchanged();
+                    waits = Waits::default();
+                }
+                if waits.waiting(&site, Instant::now()) {
+                    continue;
+                }
                 if let Err(error) = peer.split_segment(&site).await {
+                    if !self.archivers(&site).contains(&own) {
+                        waits.failed(&site, Instant::now());
+                    }
                     tracing::warn!(
                         %site,
                         error = format!("{error:#}"),
@@ -108,11 +153,24 @@ impl Replication {
                 return Ok(());
             }
         }
+        let needed = bytes.saturating_add(open).saturating_mul(2);
+        let _space = if archives {
+            Some(self.reserve(needed)?)
+        } else {
+            for q in (p + compacted..count).step_by(compacted as usize) {
+                let key = owc_ranking::segment_key(root, q);
+                let (ask, silent) = board.try_now(Job::Archive, &key, Purpose::Handover);
+                let enough = (ask.len() + silent.len()).clamp(1, 2);
+                ensure!(ask.len() >= enough, "too few archivers answer for {key}");
+            }
+            let free = crate::Limits::default().space(&self.dir);
+            ensure!(free >= Some(needed), "not enough free space to split");
+            None
+        };
         let writer = self.archive_writer()?;
         let name = site.to_owned();
         let scratch = self.split_scratch()?;
         let dir = scratch.path().to_owned();
-        let _space = self.reserve(bytes.saturating_add(open).saturating_mul(2))?;
         let Some((target, split)) = blocking(move || {
             writer.with_store(|s| -> Result<_> {
                 let next = count.saturating_mul(2);
