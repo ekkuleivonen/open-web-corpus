@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Check, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, Check, Save, Sparkles, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
-import { LoadingProgress } from "@/components/loading-progress";
+import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { agentBridge } from "@/features/agent/bridge";
 import { AssistantMarkdown } from "@/features/agent/markdown";
@@ -269,10 +269,13 @@ export function ViewTray({
               <Button
                 type="submit"
                 size="sm"
+                aria-label="Save view"
+                title="Save view"
                 className="h-7 rounded-l-none"
                 disabled={busy || Boolean(failed) || missing || save.isPending || !name.trim()}
               >
-                {save.isPending ? "Saving…" : "Save view"}
+                {save.isPending ? <LoadingTiles /> : <Save />}
+                Save
               </Button>
             </form>
           )}
