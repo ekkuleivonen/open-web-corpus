@@ -6,6 +6,8 @@ A peer is one running copy of OWC. It uses your internet connection. You can ask
 
 Only collect public pages you have permission to crawl. **OWC does not check `robots.txt`.** It renders public pages that run JavaScript in its headless browser, and never logs in, pays for access or bypasses bot challenges. Blocked, login-walled, paywalled or empty-shell responses are archived flagged and excluded from `pages`.
 
+Sites see OWC’s name. Plain requests send `OWCBot/<version>` with a link to this project. The headless browser sends the same name and link together with the Chrome version it runs, because some pages leave content out for a browser they don’t recognise.
+
 Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Each [dispatcher](#share-a-crawl) allows **100 fetches per site per second** (a browser render issues subresource requests in addition to the page fetch). While peers disagree about who dispatches a site, each of those dispatchers allows that pace by itself. Use it only on test sites. Don’t rely on OWC to slow down across all sites if your connection is blocked.
 
 ## Use the command line

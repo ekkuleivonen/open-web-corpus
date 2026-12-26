@@ -35,11 +35,14 @@ use url::Url;
 use crate::proxy::{AddressPolicy, LoopbackProxy, ProxyLookup, ProxyOptions, SystemLookup};
 use crate::{Browsers, CLOSE_TIMEOUT, DidNotStart, launch_browser, pin, scripts};
 
-pub const DEFAULT_USER_AGENT: &str = concat!(
-    "OWCBot/",
-    env!("CARGO_PKG_VERSION"),
-    " (https://github.com/ekkuleivonen/open-web-corpus)"
-);
+fn user_agent() -> String {
+    let version = pin().version;
+    let major = version.split('.').next().unwrap_or(version);
+    format!(
+        "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; OWCBot/{}; +https://github.com/ekkuleivonen/open-web-corpus) Chrome/{major}.0.0.0 Safari/537.36",
+        env!("CARGO_PKG_VERSION")
+    )
+}
 
 const DEFAULT_MAX_TRANSFER_BYTES: u64 = 20 * 1024 * 1024;
 const DEFAULT_MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
@@ -77,7 +80,7 @@ pub struct RenderPolicy {
 impl Default for RenderPolicy {
     fn default() -> Self {
         Self {
-            user_agent: DEFAULT_USER_AGENT.to_owned(),
+            user_agent: user_agent(),
             navigation_timeout: Duration::from_secs(30),
             settle_quiet: Duration::from_millis(1200),
             settle_cap: Duration::from_secs(6),
