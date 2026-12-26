@@ -6,8 +6,6 @@ const MOST: usize = MOST_HOLDERS * PART_OF_COPY;
 const HALVINGS_OF_ALL_OFF_IN_THOUSANDTHS: [u128; 4] = [0, 415, 1152, 4322];
 const LIKELY_ENOUGH: u128 = 4322;
 const SMALLEST_TOTAL: u64 = 1 << 20;
-const TABLE_LIMIT_BITS: u32 = 16;
-const TABLE_LIMIT: u128 = 8 << TABLE_LIMIT_BITS;
 const SLOW_DISK: u128 = 8;
 
 const FULL_COPY: u8 = 2;
@@ -62,16 +60,14 @@ impl Plan {
             true => weight.div_ceil(SLOW_DISK),
             false => weight,
         };
-        let mut fit = vec![0; offers.len()];
+        let mut tables = vec![0; offers.len()];
         for step in 0..=HIGHEST_STEP {
             let amount = at_step(step).map(disk).sum::<u128>() * 4 / 5;
             let peers = at_step(step).map(|i| (i, pull(i, 1, speed(i)), disk(i) * 9 / 10));
-            for (i, tables) in share_out(amount, peers.collect()) {
-                fit[i] = tables;
+            for (i, share) in share_out(amount, peers.collect()) {
+                tables[i] = share * 4 / 5;
             }
         }
-        let most = |i: usize, limit: u128| (speed(i) * limit) >> TABLE_LIMIT_BITS;
-        let tables = |i: usize, limit: u128| fit[i].min(most(i, limit)) * 4 / 5;
         let whole = u128::from(total);
         let room: u128 = staying
             .iter()
@@ -85,24 +81,13 @@ impl Plan {
                 let copies = copies[job].min(staying.len() * PART_OF_COPY);
                 one[job] * copies as u128 / PART_OF_COPY as u128
             });
-            let mut limit = TABLE_LIMIT;
-            while staying
-                .iter()
-                .map(|&i| tables(i, limit).min(one[1]))
-                .sum::<u128>()
-                < amounts[1]
-                && staying.iter().any(|&i| most(i, limit) < fit[i])
-            {
-                limit = limit * 11 / 10;
-            }
             for job in 0..2 {
                 let mut left = amounts[job];
                 let mut sure = 0;
                 for step in (0..=HIGHEST_STEP).rev() {
                     let peers: Vec<_> = at_step(step)
                         .map(|i| {
-                            let tables = tables(i, limit);
-                            let room = [disk(i) * 4 / 5 - tables, tables][job];
+                            let room = [disk(i) * 4 / 5 - tables[i], tables[i]][job];
                             let weight = pull(i, job, room) * link(i);
                             (i, weight, room.min(one[job]))
                         })

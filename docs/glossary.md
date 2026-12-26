@@ -72,7 +72,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Total step** — A peer’s estimate of the size of one copy of everything in the network, archive and tables together. It goes up and down in steps of 10% and is part of the **peer report**. The estimate says nothing about one peer.
 
-**Table speed** — How much table data the ranking expects a peer to serve well, worked out from what the peer offers. It is 128 GiB for each core, counting at most four, or 64 GiB for each GiB of memory, or four fifths of the storage, whichever is least.
+**Table speed** — How fast the ranking expects a peer to read tables, worked out from what the peer offers and written as an amount of data. Peers with the same reliability step share the tables in proportion to it. It is not a limit. It is 128 GiB for each core, counting at most four, or 64 GiB for each GiB of memory, or four fifths of the storage, whichever is least.
 
 **Disk level** — Whether the disk under a peer’s data folder is **fast** or **slow** at small reads. The peer measures it and puts it in its **peer report**. The ranking gives a **slow disk** fewer tables. A disk that hasn’t been measured counts as fast.
 

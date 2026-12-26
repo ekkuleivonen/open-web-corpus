@@ -453,7 +453,7 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
  slow disk    = counts an eighth where marked *
 
  tables a peer can take  = its part of the step by table speed *,
-                           up to 8 times its table speed and 90% of its storage
+                           up to 90% of its storage
  room for tables         = 80% of that
  room for the archive    = 80% of its storage, less the room for tables
 
@@ -476,9 +476,10 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
 - **Among full copies the weights decide only the order.** With three peers or fewer everyone may hold everything, and the first in the order answers. For the tables that order goes by table speed and connection, and a slow disk counts an eighth. For the archive it goes by the storage offered alone. The second copy goes to another fleet than the first, so anything that changes who comes first can change who holds the archive. In a family of three it then answers first for 1 site in 17 instead of 1 in 3. It keeps the same data.
 - **A slow disk counts an eighth twice when tables are shared:** when a step divides its room for tables, and when the tables are shared out. Its room goes to the archive instead. With ten equal peers, one of them on a slow disk, that peer holds under 2% of the tables and one of the three archive copies of everything. Reliability still comes first: an always-on computer with a slow disk comes before a laptop with a fast one. Where every peer of a step has a slow disk, nothing changes.
 - **Tables and archive share a disk.** Within each step the tables get no more than makes four fifths of that step’s disks, so there is room for the archive too.
-- **The limit of eight times the table speed is not a hard one.** It sends tables on to the next step while there is room there. If all the steps together can’t take the tables, it goes up by 10% at a time, by the same factor for everyone. A peer can then get more than eight times its table speed, but never more than its room on disk.
+- **Table speed divides the tables. It doesn’t limit them.** Decided 26 December 2026. Before that a peer got up to eight times its table speed, and the rest went to the next step. That gave tables to computers that sleep. Beside 40 laptops, an always-on computer with 4,000 GiB and one core kept 43% of the tables when one copy of everything was 2,000 GiB, and a question reached 55% of the data at night. Now it keeps all of them and a question reaches 100%. Networks with several reliable peers get the same plan as before.
+- **One computer can end up with more tables than it can read in time.** A question may take 120 seconds. On 4 cores that is enough to read about 250 GB of tables for a question that reads every link. This is extended from a measurement at 71 GB. With fewer cores or a slow disk it is less. Such a question then fails when its time is up. Questions about one site or one address stay fast. Several equally reliable peers share the work, so another always-on computer helps.
 - **An equal newcomer takes its fair share,** about 9% when an eleventh joins ten. That spreads the risk and the work of answering.
-- **Whole numbers only.** Shares, rooms and limits are rounded down to a byte. An eighth is rounded up, so that a peer never gets nothing by rounding. The sizes of the total steps are rounded up. There is no floating point, so every computer gets the same plan.
+- **Whole numbers only.** Shares and rooms are rounded down to a byte. An eighth is rounded up, so that a peer never gets nothing by rounding. The sizes of the total steps are rounded up. There is no floating point, so every computer gets the same plan.
 - **Small networks need no rule of their own.** With three peers or fewer everyone is a holder. The plan then only decides who comes first.
 
 #### How many copies
@@ -543,6 +544,7 @@ The quiet test runs the program’s own functions for the memory, the sketch, th
 | A sketch of what it holds now or held in the last three days | 0 of 25,000 | 0 of 13,000 |
 | The same, with connections and disk levels that change in the first ten days | 0 of 6,000 | 0 of 6,000 |
 | The same, with three to six copies | 0 of 6,000 | 0 of 6,000 |
+| The same, without a limit on tables | 0 of 4,000 | 0 of 4,000 |
 
 A further 6,000 networks whose peers are on for only 2 to 9 hours a day, with one hour they share, moved nothing either. 3,269 of them had more than three copies. Where such peers meet only in a chain and never all at once, data kept moving in 44 of 1,500 networks, and in 27 of 1,500 with three fixed copies. Their boards never agree for long. That was so before and is not solved.
 
@@ -565,7 +567,6 @@ In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has 
 ### Still to decide
 
 - What happens to a peer whose disk is later taken by other things. Its offer says it has room that it does not have, so it refuses files and those copies wait.
-- Whether to drop the limit of eight times the table speed. Simulated without it, the same data was reached with less code. The maintainer decides, because the limit was agreed. It is `TABLE_LIMIT` and what uses it in the plan.
 - How slow relayed peers really are and how many there are. The weights for connections are a first guess.
 
 ## 6. A site’s captures are kept together

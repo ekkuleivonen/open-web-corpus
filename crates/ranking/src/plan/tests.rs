@@ -553,15 +553,13 @@ fn a_small_change_of_the_number_adds_or_drops_a_copy_for_a_few_segments() {
 
 #[test]
 fn a_question_reads_each_segment_once_and_as_the_ranking_names_it() {
-    let mut one_reliable = vec![peer("steady", 5000, 1, 8, 3)];
-    one_reliable.extend(["a", "b", "c", "d", "e", "f"].map(|id| peer(id, 5000, 4, 8, 1)));
-    for offer in &mut one_reliable {
-        offer.total_step = Some(280);
+    let steady = [("a", 500), ("b", 500), ("c", 1000)].map(|(id, disk)| peer(id, disk, 4, 8, 2));
+    let mut mixed = steady.to_vec();
+    mixed.extend(["d", "e", "f", "g"].map(|id| peer(id, 2000, 4, 8, 1)));
+    for offer in &mut mixed {
+        offer.total_step = Some(263);
     }
-    for (offers, archive, index) in [
-        (laptops(8, 269), 3..=4, 3..=4),
-        (one_reliable, 3..=3, 4..=5),
-    ] {
+    for (offers, archive, index) in [(laptops(8, 269), 3..=4, 3..=4), (mixed, 4..=5, 3..=4)] {
         let board = Board::from(offers);
         let copies = board.copies(Job::Index);
         assert!(copies % PART_OF_COPY > 0);
