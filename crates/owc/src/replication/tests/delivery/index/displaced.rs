@@ -605,6 +605,7 @@ async fn dropped_tables_count_as_moving_until_every_chunk_they_had_is_confirmed(
     assert_eq!(change.chunks(8, site), 1);
     assert_eq!(change.listed(3), [(site.clone(), None)]);
     change.limit(8, 1 << 30)?;
+    change.nodes[8].peer.service.keep.reconnected();
     until(|| !service.has_displaced()).await
 }
 
