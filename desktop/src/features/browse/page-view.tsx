@@ -18,7 +18,7 @@ import { HighlightMenu } from "./highlight-menu";
 import { LinksView } from "./links-view";
 import { RowsView } from "./rows-view";
 import { type TimelineCapture, defaultCapture } from "./sql";
-import { TableTray } from "./table-tray";
+import { ViewTray } from "./view-tray";
 import { TimelineRail, timelineQueryKey, useTimeline } from "./timeline";
 import type { Pick } from "./use-highlight";
 
@@ -93,7 +93,7 @@ export function PageView({
     captureId: null,
   });
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [table, setTable] = useState<{ key: string; number: number; pick: Pick } | null>(null);
+  const [newView, setNewView] = useState<{ key: string; number: number; pick: Pick } | null>(null);
   const tabRefs = useRef<Partial<Record<PageTab, HTMLButtonElement | null>>>({});
 
   const timeline = useTimeline(scope, hit.site, hit.url, refreshTick);
@@ -112,7 +112,7 @@ export function PageView({
   };
   const pickKey = `${targetKey}:${selectedCapture?.id ?? ""}:${tab}`;
 
-  useEffect(() => setTable(null), [pickKey]);
+  useEffect(() => setNewView(null), [pickKey]);
 
   function handleSelectCapture(captureId: string) {
     setSelection({ key: targetKey, captureId });
@@ -363,20 +363,20 @@ export function PageView({
           <HighlightMenu
             key={pickKey}
             content={contentRef}
-            onTable={(pick) => setTable((last) => ({ key: pickKey, number: (last?.number ?? 0) + 1, pick }))}
+            onView={(pick) => setNewView((last) => ({ key: pickKey, number: (last?.number ?? 0) + 1, pick }))}
             onAsk={(pick) =>
               research.openAgent({ contexts: [buildSelectionsContextChip({ ...selectedPage, selections: pick.selections })] })
             }
           />
         )}
-        {research && selectedPage && table?.key === pickKey && (
-          <TableTray
-            key={table.number}
+        {research && selectedPage && newView?.key === pickKey && (
+          <ViewTray
+            key={newView.number}
             scope={scope}
             page={selectedPage}
-            pick={table.pick}
+            pick={newView.pick}
             research={research}
-            onClose={() => setTable(null)}
+            onClose={() => setNewView(null)}
           />
         )}
       </section>

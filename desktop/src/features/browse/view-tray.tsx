@@ -3,7 +3,7 @@ import { ArrowUpRight, Check, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
-import { LoadingTiles } from "@/components/loading-progress";
+import { LoadingProgress } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { agentBridge } from "@/features/agent/bridge";
 import { AssistantMarkdown } from "@/features/agent/markdown";
@@ -26,6 +26,17 @@ import { parseDocumentContent } from "./sql";
 import { type Column, countSql, rowsSql } from "./twins";
 import type { Pick } from "./use-highlight";
 
+const MESSAGE_MS = 4_500;
+const AI_MESSAGES = [
+  "Reading what you highlighted…",
+  "Finding pages that look the same…",
+  "Finding pages that almost do…",
+  "Checking for gaps and odd ones out…",
+  "Comparing values with the saved pages…",
+  "Naming the columns…",
+  "Running it once more to be sure…",
+];
+
 const NAME_LINE = /^--[ \t]*([a-z][a-z0-9_]{0,63})[ \t]*\n/;
 
 export type Proposal = { sql: string; name: string; description: string };
@@ -40,7 +51,16 @@ export function readProposal(tab: AgentTab): Proposal | string {
   };
 }
 
-type Ai = { status: "idle" } | { status: "running"; queries: number } | { status: "none"; reason: string };
+type Ai = { status: "idle" } | { status: "running"; startedAt: number } | { status: "none"; reason: string };
+
+function AiProgress({ startedAt, onCancel }: { startedAt: number; onCancel: () => void }) {
+  const [message, setMessage] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setMessage((current) => (current + 1) % AI_MESSAGES.length), MESSAGE_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <LoadingProgress startedAt={startedAt} label={AI_MESSAGES[message]} onCancel={onCancel} />;
+}
 
 function cellText(value: Value): string {
   if (value === null) return "";
@@ -51,51 +71,7 @@ function shortAddress(url: string): string {
   return url.replace(/^https?:\/\/(www\.)?[^/]+\//, "/");
 }
 
-function Rows({
-  title,
-  shown,
-  total,
-  urlColumn,
-  picked = false,
-}: {
-  title: string;
-  shown: readonly Value[][];
-  total: number | null;
-  urlColumn: number;
-  picked?: boolean;
-}) {
-  return (
-    <tbody>
-      <tr>
-        <th
-          colSpan={99}
-          scope="colgroup"
-          className="sticky top-7 h-7 border-b bg-panel px-4 text-[11px] font-medium text-foreground"
-        >
-          {title}
-          <span className="ml-2 font-normal text-muted-foreground tabular-nums">
-            {total === null ? "" : total > shown.length ? `${formatNumber(shown.length)} of ${formatNumber(total)}` : formatNumber(total)}
-          </span>
-        </th>
-      </tr>
-      {shown.map((row, index) => (
-        <tr key={index} className={picked && index === 0 ? "bg-info/10" : "hover:bg-foreground/4"}>
-          {row.map((value, column) => (
-            <td
-              key={column}
-              title={cellText(value)}
-              className={`h-7 max-w-80 truncate border-b border-border/60 px-4 select-text ${column === urlColumn ? "font-mono text-[11px] text-muted-foreground" : ""}`}
-            >
-              {column === urlColumn ? shortAddress(cellText(value)) : cellText(value)}
-            </td>
-          ))}
-        </tr>
-      ))}
-    </tbody>
-  );
-}
-
-export function TableTray({
+export function ViewTray({
   scope,
   page,
   pick,
@@ -141,17 +117,20 @@ export function TableTray({
   const loading = onPage.isPending || elsewhere.isPending || totals.isPending || source.isPending;
   const failed = onPage.error ?? elsewhere.error ?? totals.error ?? source.error;
   const missing = !loading && !failed && (parseError !== null || here === 0);
-  const names = onPage.data?.columns ?? [...columns.map((column) => column.name), "url"];
+  const names = onPage.data?.columns ?? [];
   const urlColumn = names.indexOf("url");
   const first = columns[0]?.value ?? null;
-  const own = [...columns.map((column) => column.value), page.url];
-  const rowsHere = loading ? [own] : [...onPage.data!.rows].sort((a, b) => Number(b.includes(first)) - Number(a.includes(first)));
-  const others = loading ? 0 : total - here;
-  const otherPages = loading ? 0 : pages - Number(here > 0);
+  const [openedAt] = useState(() => Date.now());
+  const rowsHere = [...(onPage.data?.rows ?? [])].sort((a, b) => Number(b.includes(first)) - Number(a.includes(first)));
+  const rows = [...rowsHere, ...(elsewhere.data?.rows ?? [])];
+  const pickedFirst = rowsHere[0]?.includes(first) ?? false;
+  const busy = loading || ai.status === "running";
+  const others = total - here;
+  const otherPages = pages - Number(here > 0);
   const coverage = formatSqlCoverage([onPage.data, elsewhere.data, totals.data]);
 
   function improve() {
-    setAi({ status: "running", queries: 0 });
+    setAi({ status: "running", startedAt: Date.now() });
     const contexts = [
       buildSelectionsContextChip({ ...page, selections: pick.selections }),
       buildSqlContextChip({ sql: table.sql, error: failed?.message }),
@@ -165,11 +144,9 @@ export function TableTray({
       send: (sessionId) =>
         agentBridge.prompt(
           sessionId,
-          "Make a table of everything like what I highlighted. The attached SQL was worked out automatically and may be wrong or incomplete.",
+          "Make a view of everything like what I highlighted. The attached SQL was worked out automatically and may be wrong or incomplete.",
           toPromptContexts(contexts),
         ),
-      onProgress: (tab) =>
-        setAi({ status: "running", queries: tab.items.filter((item) => item.kind === "sql").length }),
       onDone: (tab) => {
         const proposal = readProposal(tab);
         if (typeof proposal === "string") return setAi({ status: "none", reason: proposal });
@@ -181,7 +158,7 @@ export function TableTray({
     });
   }
 
-  function keep() {
+  function saveView() {
     save.mutate({
       name: name.trim(),
       sql: table.sql,
@@ -194,18 +171,17 @@ export function TableTray({
 
   return (
     <section
-      aria-label="Table"
+      aria-label="New view"
       className="flex h-[46%] min-h-48 shrink-0 animate-[owc-row-in_180ms_ease-out_both] flex-col border-t bg-background text-xs motion-reduce:animate-none"
     >
       <header className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
         <p role="status" className="flex min-w-0 items-center gap-2 whitespace-nowrap">
           {loading ? (
-            <>
-              <LoadingTiles />
-              <span className="text-muted-foreground">Looking through every saved page of {page.site}…</span>
-            </>
+            <span className="font-medium">New view</span>
+          ) : ai.status === "running" ? (
+            <span className="font-medium">Improving this view</span>
           ) : failed || missing ? (
-            <span className="font-medium">No table yet</span>
+            <span className="font-medium">No view yet</span>
           ) : (
             <>
               <span className="text-[13px] font-semibold tabular-nums">{count(total, "row")}</span>
@@ -217,35 +193,17 @@ export function TableTray({
           )}
         </p>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {ai.status === "running" ? (
-            <span role="status" className="flex items-center gap-2 text-muted-foreground">
-              <LoadingTiles />
-              {ai.queries > 0 ? `Checking other pages · step ${ai.queries}` : "Starting your AI…"}
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => {
-                  stop.current?.();
-                  setAi({ status: "idle" });
-                }}
-              >
-                Stop
-              </Button>
-            </span>
-          ) : (
-            !save.isSuccess && !save.isPending && !loading && !parseError && (
-              <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={improve}>
-                <AgentIcon />
-                {failed || missing ? "Find with AI" : "Improve with AI"}
-              </Button>
-            )
+          {!save.isSuccess && !save.isPending && !busy && !parseError && (
+            <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={improve}>
+              <AgentIcon />
+              {failed || missing ? "Find with AI" : "Improve with AI"}
+            </Button>
           )}
           {save.isSuccess ? (
             <>
               <span className="flex items-center gap-1.5 font-medium">
                 <Check className="size-3.5 text-success-foreground" aria-hidden="true" />
-                Kept as {save.data.name}
+                Saved as views.{save.data.name}
               </span>
               <Button
                 type="button"
@@ -262,12 +220,12 @@ export function TableTray({
               className="flex items-center"
               onSubmit={(event) => {
                 event.preventDefault();
-                keep();
+                saveView();
               }}
             >
               <input
-                aria-label="Table name"
-                placeholder="name_this_table"
+                aria-label="View name"
+                placeholder="view_name"
                 spellCheck={false}
                 value={name}
                 disabled={save.isPending}
@@ -278,13 +236,13 @@ export function TableTray({
                 type="submit"
                 size="sm"
                 className="h-7 rounded-l-none"
-                disabled={loading || Boolean(failed) || missing || ai.status === "running" || save.isPending || !name.trim()}
+                disabled={busy || Boolean(failed) || missing || save.isPending || !name.trim()}
               >
-                {save.isPending ? "Keeping…" : "Keep table"}
+                {save.isPending ? "Saving…" : "Save view"}
               </Button>
             </form>
           )}
-          <Button type="button" size="icon-xs" variant="ghost" aria-label="Close table" title="Close" onClick={onClose}>
+          <Button type="button" size="icon-xs" variant="ghost" aria-label="Close view" title="Close" onClick={onClose}>
             <X />
           </Button>
         </div>
@@ -298,10 +256,26 @@ export function TableTray({
         </div>
       )}
 
-      {failed || missing ? (
+      {busy ? (
+        ai.status === "running" ? (
+          <AiProgress
+            startedAt={ai.startedAt}
+            onCancel={() => {
+              stop.current?.();
+              setAi({ status: "idle" });
+            }}
+          />
+        ) : (
+          <LoadingProgress
+            startedAt={openedAt}
+            label={`Looking through every saved page of ${page.site}…`}
+            onCancel={onClose}
+          />
+        )
+      ) : failed || missing ? (
         <p className="p-4 text-muted-foreground wrap-anywhere select-text">
           {parseError
-            ? `This page could not be parsed (${parseError}), so there is nothing to make a table from.`
+            ? `This page could not be parsed (${parseError}), so there is nothing to make a view from.`
             : failed
               ? `Could not work this out: ${failed.message}`
               : "The saved copy of this page has no rows that match your highlight, so the pattern is probably wrong."}
@@ -321,21 +295,21 @@ export function TableTray({
                 ))}
               </tr>
             </thead>
-            <Rows
-              title="On this page"
-              shown={rowsHere}
-              total={loading ? null : here}
-              urlColumn={urlColumn}
-              picked={rowsHere[0]?.includes(first)}
-            />
-            {!loading && others > 0 && (
-              <Rows
-                title={`On ${count(otherPages, "other page")}`}
-                shown={elsewhere.data!.rows}
-                total={others}
-                urlColumn={urlColumn}
-              />
-            )}
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={index} className={pickedFirst && index === 0 ? "bg-info/10" : "hover:bg-foreground/4"}>
+                  {row.map((value, column) => (
+                    <td
+                      key={column}
+                      title={cellText(value)}
+                      className={`h-7 max-w-80 truncate border-b border-border/60 px-4 select-text ${column === urlColumn ? "font-mono text-[11px] text-muted-foreground" : ""}`}
+                    >
+                      {column === urlColumn ? shortAddress(cellText(value)) : cellText(value)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
           </table>
         </div>
       )}

@@ -1,4 +1,4 @@
-import { Table2 } from "lucide-react";
+import { Layers } from "lucide-react";
 import { type RefObject, useEffect } from "react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { Button } from "@/components/ui/button";
@@ -20,11 +20,11 @@ export function useTwinTint(name: "owc-alike" | "owc-table" | "owc-source", elem
 
 export function HighlightMenu({
   content,
-  onTable,
+  onView,
   onAsk,
 }: {
   content: RefObject<HTMLElement | null>;
-  onTable: (pick: Pick) => void;
+  onView: (pick: Pick) => void;
   onAsk: (pick: Pick) => void;
 }) {
   const { pick, drop } = useHighlight(content);
@@ -42,11 +42,11 @@ export function HighlightMenu({
             className="font-medium text-foreground"
             onClick={() => {
               drop();
-              onTable(pick);
+              onView(pick);
             }}
           >
-            <Table2 />
-            Make into a table
+            <Layers />
+            Make into a view
             {twins.count !== null && (
               <span className="font-mono font-normal text-muted-foreground tabular-nums">{twins.count}</span>
             )}

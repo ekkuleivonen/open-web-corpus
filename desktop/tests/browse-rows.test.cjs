@@ -31,7 +31,7 @@ function loadRowsModules(imports = {}) {
     "timeline",
     "content-view",
     "highlight-menu",
-    "table-tray",
+    "view-tray",
     "links-layout",
     "links-graph",
     "links-view",
