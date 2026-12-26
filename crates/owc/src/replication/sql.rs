@@ -351,7 +351,7 @@ impl Replication {
             report.costs.extend(holder.costs);
             Some((target(own), holder.worker))
         };
-        let buffer = (limits.memory / 4 / work.len() / plan.fragments.len().max(1))
+        let buffer = (limits.memory / 4 / work.len().max(1) / plan.fragments.len().max(1))
             .min(distributed::MAX_MESSAGE);
         let mut jobs = Vec::new();
         for (_, (address, work)) in work {

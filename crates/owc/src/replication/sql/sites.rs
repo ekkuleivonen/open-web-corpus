@@ -256,10 +256,10 @@ impl Replication {
         assigned: &BTreeMap<EndpointId, Work>,
         guard: &Arc<ReaderGuard>,
         report: &mut Report,
-    ) -> Result<distributed::Question> {
+    ) -> Result<(distributed::Question, bool)> {
         let searches = question.searches();
         if searches.is_empty() {
-            return Ok(question);
+            return Ok((question, false));
         }
         let (totals, grown) = self
             .ask_word_counts(&searches, assigned, guard, report)
@@ -273,9 +273,9 @@ impl Replication {
             };
             counts.push((words, older));
         }
-        question
-            .with_word_counts(&searches, &counts)
-            .map_err(anyhow::Error::msg)
+        let leaves_out = counts.iter().any(|(_, older)| !older.is_empty());
+        let question = question.with_word_counts(&searches, &counts);
+        Ok((question.map_err(anyhow::Error::msg)?, leaves_out))
     }
 
     async fn older_versions(&self, text: &str, sites: &BTreeSet<String>) -> Result<BTreeSet<u64>> {
@@ -539,7 +539,7 @@ impl Replication {
                     (assigned, vec![], expected, false)
                 }
             };
-        let question = self
+        let (question, leaves_out) = self
             .add_word_counts(question, &assigned, &readers.enter(), report)
             .await?;
         let searches = !question.searches().is_empty();
@@ -569,7 +569,7 @@ impl Replication {
             progress.add_to(&mut status)?;
             segments = files;
         }
-        if assigned.is_empty() {
+        if assigned.is_empty() && !leaves_out {
             let answer =
                 owc_query::ask_snapshot_with_views(segments, sql, limits, deadline, guard, &views)
                     .await

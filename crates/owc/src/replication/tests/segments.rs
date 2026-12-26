@@ -46,7 +46,7 @@ async fn only_holders_can_raise_and_only_higher_ranks_can_copy() -> Result<()> {
     assert!(other.service.raise_segment_count(SITE, 4).await.is_err());
     for (sender, action) in [
         (&third, Action::Copy(signed(&third, 4))),
-        (&first, Action::Raise(3)),
+        (&first, Action::Raise(0)),
         (&first, Action::Copy(signed(&first, 0))),
     ] {
         assert!(
@@ -72,7 +72,7 @@ async fn only_holders_can_raise_and_only_higher_ranks_can_copy() -> Result<()> {
             assert_eq!(traffic[0].0, next.id());
         }
     }
-    for bad in [0, 3] {
+    for bad in [0, owc_ranking::MOST_SEGMENTS + 1] {
         assert!(first.service.raise_segment_count(SITE, bad).await.is_err());
     }
     assert_eq!(second.service.raise_segment_count(SITE, 2).await?, 4);
