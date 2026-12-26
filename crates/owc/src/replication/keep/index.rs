@@ -1,6 +1,8 @@
 use super::*;
 use crate::replication::{Reply, Request};
 
+type Forwarded = BTreeMap<[u8; 32], EndpointId>;
+
 impl View {
     pub(in crate::replication) fn indexes(&self, site: &str) -> Vec<EndpointId> {
         ranks(&self.board, Job::Index, site)
@@ -138,14 +140,14 @@ impl Keep {
         site: &str,
         forwarded: bool,
         keeps_tables: bool,
-    ) -> Result<(Vec<EndpointId>, BTreeSet<Hash>)> {
+    ) -> Result<BTreeSet<Hash>> {
         let own = peer.endpoint.id();
         let archivers = self.archivers(site);
         if archivers.contains(&own)
             || after(&self.indexers(site), own)
                 .map_or(!keeps_tables, |rest| !rest.is_empty() && !forwarded)
         {
-            return Ok((archivers, BTreeSet::new()));
+            return Ok(BTreeSet::new());
         }
         let writer = peer.archive_writer()?;
         let name = site.to_owned();
@@ -170,7 +172,7 @@ impl Keep {
                 copies.count() >= archivers.len().min(2)
             }));
         }
-        Ok((archivers, read))
+        Ok(read)
     }
 
     pub(in crate::replication) async fn cleanup_index(
@@ -178,106 +180,8 @@ impl Keep {
         peer: &Replication,
         site: String,
     ) -> Result<()> {
-        let writer = peer.archive_writer()?;
-        loop {
-            wait_for_readers(&writer).await?;
-            match self.cleanup_if_read(peer, site.clone()).await {
-                Err(error) if has_new_reader(&error) => {}
-                done => return done,
-            }
-        }
-    }
-
-    async fn cleanup_if_read(&self, peer: &Replication, site: String) -> Result<()> {
-        let writer = peer.archive_writer()?;
-        let own = peer.endpoint.id();
-        let view = self.view.subscribe();
-        let keeps_tables = peer.keeps_tables(&site);
-        let used = peer.used.clone();
-        let mut forwarded = self
-            .segments
-            .lock()
-            .unwrap()
-            .get(&site)
-            .map(|p| p.forwarded.clone())
-            .unwrap_or_default();
-        let (archivers, archived) = self
-            .confirmed_inputs(peer, &site, !forwarded.is_empty(), keeps_tables)
-            .await?;
-        let announcements = self.announcements.clone();
-        let removed = blocking(move || {
-            let freed = {
-                let board = view.borrow();
-                let archives = holders(&board, &site);
-                if archives.is_empty() || archives != archivers || board.has_changed() {
-                    return Ok(None);
-                }
-                let indexes = board.indexes(&site);
-                let archive = archives.contains(&own);
-                writer.with_store(|s| {
-                    announcements.unforwarded.lock().unwrap().remove(&site);
-                    if archive {
-                        s.select_storage(&site, true)?;
-                    }
-                    if let Some(rest) = after(&indexes, own) {
-                        if archive {
-                            return Ok(0);
-                        }
-                        if !s.transient(&site) {
-                            announcements.archive.push(&site, Change::Sealed, None);
-                            return Ok(0);
-                        }
-                        let confirmed = |file: &ArchiveChunk| {
-                            archived.contains(&chunk(*file).hash)
-                                && (rest.is_empty()
-                                    || forwarded
-                                        .get(&file.hash)
-                                        .is_some_and(|id| rest.contains(id)))
-                        };
-                        let bytes = s.drop_inputs(&site, confirmed)?;
-                        let kept = s.sealed_chunks(&site)?;
-                        if !kept.iter().all(confirmed) {
-                            announcements
-                                .unforwarded
-                                .lock()
-                                .unwrap()
-                                .insert(site.clone());
-                        }
-                        if bytes > 0 {
-                            for file in kept {
-                                forwarded.remove(&file.hash);
-                            }
-                        }
-                        return Ok(bytes);
-                    }
-                    if s.transient(&site) {
-                        s.seal_open(&site)?;
-                        let mut freed = 0;
-                        if keeps_tables {
-                            freed =
-                                s.drop_inputs(&site, |file| archived.contains(&chunk(*file).hash))?;
-                        }
-                        if !s.sealed_chunks(&site)?.is_empty() {
-                            s.select_storage(&site, true)?;
-                            announcements.archive.push(&site, Change::Sealed, None);
-                        } else if !keeps_tables {
-                            return s.let_go(&site, &[]);
-                        }
-                        return Ok(freed);
-                    }
-                    if !keeps_tables && s.has_tables(&site) {
-                        s.discard_tables(&site)?;
-                    } else if keeps_tables && !archive {
-                        announcements.archive.push(&site, Change::Sealed, None);
-                    }
-                    Ok(0)
-                })?
-            };
-            account(&used, (freed, 0));
-            Ok::<_, io::Error>((freed > 0).then_some((site, forwarded)))
-        })
-        .await??;
-        if let Some((site, confirmed)) = removed
+        let ask = || self.ask_to_drop_inputs(peer, &site);
+        if let Some(Some(confirmed)) = self.delete_once_read(peer, &site, ask).await?
             && let Some(segment) = self.segments.lock().unwrap().get_mut(&site)
         {
             segment
@@ -285,6 +189,96 @@ impl Keep {
                 .retain(|hash, id| confirmed.get(hash) != Some(id));
         }
         Ok(())
+    }
+
+    async fn ask_to_drop_inputs(
+        &self,
+        peer: &Replication,
+        site: &str,
+    ) -> Result<Option<impl FnMut(&View) -> io::Result<(u64, Option<Forwarded>)> + Send + use<>>>
+    {
+        let writer = peer.archive_writer()?;
+        let own = peer.endpoint.id();
+        let keeps_tables = peer.keeps_tables(site);
+        let mut forwarded = self
+            .segments
+            .lock()
+            .unwrap()
+            .get(site)
+            .map(|p| p.forwarded.clone())
+            .unwrap_or_default();
+        let archived = self
+            .confirmed_inputs(peer, site, !forwarded.is_empty(), keeps_tables)
+            .await?;
+        let announcements = self.announcements.clone();
+        let site = site.to_owned();
+        Ok(Some(move |board: &View| {
+            let archives = holders(board, &site);
+            if archives.is_empty() {
+                return Ok((0, None));
+            }
+            let indexes = board.indexes(&site);
+            let archive = archives.contains(&own);
+            let freed = writer.with_store(|s| {
+                announcements.unforwarded.lock().unwrap().remove(&site);
+                if archive {
+                    s.select_storage(&site, true)?;
+                }
+                if let Some(rest) = after(&indexes, own) {
+                    if archive {
+                        return Ok(0);
+                    }
+                    if !s.transient(&site) {
+                        announcements.archive.push(&site, Change::Sealed, None);
+                        return Ok(0);
+                    }
+                    let confirmed = |file: &ArchiveChunk| {
+                        archived.contains(&chunk(*file).hash)
+                            && (rest.is_empty()
+                                || forwarded
+                                    .get(&file.hash)
+                                    .is_some_and(|id| rest.contains(id)))
+                    };
+                    let bytes = s.drop_inputs(&site, confirmed)?;
+                    let kept = s.sealed_chunks(&site)?;
+                    if !kept.iter().all(confirmed) {
+                        announcements
+                            .unforwarded
+                            .lock()
+                            .unwrap()
+                            .insert(site.clone());
+                    }
+                    if bytes > 0 {
+                        for file in kept {
+                            forwarded.remove(&file.hash);
+                        }
+                    }
+                    return Ok(bytes);
+                }
+                if s.transient(&site) {
+                    s.seal_open(&site)?;
+                    let mut freed = 0;
+                    if keeps_tables {
+                        freed =
+                            s.drop_inputs(&site, |file| archived.contains(&chunk(*file).hash))?;
+                    }
+                    if !s.sealed_chunks(&site)?.is_empty() {
+                        s.select_storage(&site, true)?;
+                        announcements.archive.push(&site, Change::Sealed, None);
+                    } else if !keeps_tables {
+                        return s.let_go(&site, &[]);
+                    }
+                    return Ok(freed);
+                }
+                if !keeps_tables && s.has_tables(&site) {
+                    s.discard_tables(&site)?;
+                } else if keeps_tables && !archive {
+                    announcements.archive.push(&site, Change::Sealed, None);
+                }
+                Ok(0)
+            })?;
+            Ok((freed, (freed > 0).then(|| std::mem::take(&mut forwarded))))
+        }))
     }
 
     fn feeds_index(&self, peer: &Replication, site: &str, archives: &[EndpointId]) -> bool {

@@ -206,6 +206,8 @@ pub(super) struct Requests {
     pub(super) off: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     pub(super) board_digest_only: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) delay_ms: std::sync::atomic::AtomicU64,
     places: Mutex<BTreeMap<(EndpointId, Place), Weak<Semaphore>>>,
     pub(super) openings: Semaphore,
     pub(super) pool: ConnectionPool,
@@ -279,6 +281,8 @@ impl Requests {
             off: Default::default(),
             #[cfg(test)]
             board_digest_only: Default::default(),
+            #[cfg(test)]
+            delay_ms: Default::default(),
             openings: Semaphore::new(routes::FANOUT),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
             #[cfg(test)]
@@ -516,6 +520,11 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
+        #[cfg(test)]
+        {
+            let delay = self.requests.delay_ms.load(super::Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         #[cfg(test)]
         if matches!(
             request,

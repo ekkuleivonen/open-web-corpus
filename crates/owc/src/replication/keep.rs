@@ -31,6 +31,7 @@ use tokio::{
 };
 
 const WINDOW: Duration = Duration::from_millis(50);
+const ANSWER_LASTS: Duration = Duration::from_secs(3600);
 const MOST_CHUNKS: u64 = 1 << 20;
 const RETRY_OFFERS: Duration = Duration::from_secs(10);
 pub(super) const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
@@ -327,16 +328,6 @@ fn free_space(
             }
         }
     }
-}
-
-async fn wait_for_readers(writer: &Arc<owc_crawl::CrawlStore>) -> Result<()> {
-    let writer = writer.clone();
-    Ok(blocking(move || writer.readers().wait_until_free()).await?)
-}
-
-fn has_new_reader(error: &anyhow::Error) -> bool {
-    let error = error.downcast_ref::<io::Error>();
-    error.is_some_and(|error| error.kind() == io::ErrorKind::WouldBlock)
 }
 
 fn inputs(s: &owc_store::Store, site: &str, archive: bool) -> io::Result<Vec<ArchiveChunk>> {
@@ -1553,29 +1544,66 @@ impl Keep {
                 return Ok(());
             }
         }
-        loop {
-            wait_for_readers(&writer).await?;
-            let done = self.let_go_if_read(peer, &writer, site, &holders, &files);
-            match done.await {
-                Err(error) if has_new_reader(&error) => {}
-                done => break done?,
-            }
-        }
+        self.delete_once_read(peer, site, || self.ask_to_let_go(peer, site, &files))
+            .await?;
         peer.report_changed.notify_one();
         Ok(())
     }
 
-    async fn let_go_if_read(
+    async fn delete_once_read<T, A, F>(
         &self,
         peer: &Replication,
-        writer: &Arc<owc_crawl::CrawlStore>,
         site: &str,
-        holders: &[EndpointId],
+        ask: impl Fn() -> F,
+    ) -> Result<Option<T>>
+    where
+        T: Send + 'static,
+        A: FnMut(&View) -> io::Result<(u64, T)> + Send + 'static,
+        F: Future<Output = Result<Option<A>>>,
+    {
+        let ranks = |view: &View, site: &str| (holders(view, site), view.indexes(site));
+        loop {
+            let writer = peer.archive_writer()?;
+            blocking(move || writer.readers().wait_until_free()).await?;
+            let (asked, view) = (Instant::now(), self.view.subscribe());
+            let before = ranks(&view.borrow(), site);
+            let Some(mut attempt) = ask().await? else {
+                return Ok(None);
+            };
+            let (writer, used) = (peer.archive_writer()?, peer.used.clone());
+            let site = site.to_owned();
+            let done = blocking(move || {
+                let mut done = None;
+                free_space(&writer, &used, || {
+                    let view = view.borrow();
+                    if asked.elapsed() >= ANSWER_LASTS || ranks(&view, &site) != before {
+                        return Ok(None);
+                    }
+                    let (freed, result) = attempt(&view)?;
+                    done = Some(result);
+                    Ok(Some(freed))
+                })?;
+                Ok::<_, io::Error>(done)
+            });
+            if let Some(done) = done.await?? {
+                return Ok(Some(done));
+            }
+        }
+    }
+
+    async fn ask_to_let_go(
+        &self,
+        peer: &Replication,
+        site: &str,
         files: &[ArchiveChunk],
-    ) -> Result<()> {
+    ) -> Result<Option<impl FnMut(&View) -> io::Result<(u64, ())> + Send + use<>>> {
+        let own = peer.endpoint.id();
+        let mut lacking = self.archivers(site);
+        if lacking.is_empty() || lacking.contains(&own) {
+            return Ok(None);
+        }
         let hashes: Vec<_> = files.iter().map(|file| chunk(*file).hash).collect();
-        let mut lacking = holders.to_vec();
-        for (id, read) in peer.read_by(holders, site, &hashes).await {
+        for (id, read) in peer.read_by(&lacking.clone(), site, &hashes).await {
             lacking.retain(|other| *other != id || !hashes.iter().all(|hash| read.contains(hash)));
         }
         if !lacking.is_empty() {
@@ -1583,33 +1611,25 @@ impl Keep {
             for id in lacking {
                 unconfirmed.entry(id).or_default().insert(site.to_owned());
             }
-            return Ok(());
+            return Ok(None);
         }
-        let own = peer.endpoint.id();
-        let (site, holders, files) = (site.to_owned(), holders.to_vec(), files.to_vec());
-        let (writer, used) = (writer.clone(), peer.used.clone());
-        let view = self.view.subscribe();
+        let (site, files) = (site.to_owned(), files.to_vec());
+        let writer = peer.archive_writer()?;
         let keeps_tables = peer.keeps_tables(&site);
         let announcements = self.announcements.clone();
-        blocking(move || {
-            let current = view.borrow();
-            if current.has_changed() || self::holders(&current, &site) != holders {
-                return Ok(());
-            }
+        Ok(Some(move |current: &View| {
             writer.with_store(|s| {
                 if keeps_tables || current.indexes(&site).contains(&own) {
                     s.retain_index(&site, &files)?;
                     if s.transient(&site) {
                         announcements.index.push(&site, Change::Sealed, None);
                     }
+                    Ok((0, ()))
                 } else {
-                    account(&used, (s.let_go(&site, &files)?, 0));
+                    Ok((s.let_go(&site, &files)?, ()))
                 }
-                Ok::<_, io::Error>(())
             })
-        })
-        .await??;
-        Ok(())
+        }))
     }
 }
 

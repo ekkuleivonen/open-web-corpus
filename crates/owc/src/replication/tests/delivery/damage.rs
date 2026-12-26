@@ -660,3 +660,55 @@ async fn a_segment_with_very_many_chunks_is_still_copied() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_peer_that_answers_questions_all_the_time_still_lets_go() -> Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let copies = Copies::new(1).await?;
+    let files = copies.stores[0].with_store(|s| s.sealed_chunks(SITE))?;
+    let (displaced, archive) = (&copies.peers[6].service, &copies.stores[6]);
+    archive.with_store(|s| s.receive_sealed(SITE, files[0], &copies.good[0]))?;
+    let (indexer, input) = (&copies.peers[5].service, &copies.stores[5]);
+    indexer.follow(SITE, copies.peers[0].id(), false).await?;
+    owc_store::build_missing_rows(copies.peers[5].dir.path(), &Default::default())?;
+    for service in [displaced, indexer] {
+        service.requests.delay_ms.store(150, Ordering::Relaxed);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let questions = [archive, input].map(|store| {
+        let (readers, stop) = (store.readers().clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                let question = readers.enter();
+                std::thread::sleep(Duration::from_millis(100));
+                drop(question);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    });
+    let work = async {
+        for peer in &copies.peers[..3] {
+            let confirmed = displaced
+                .keep
+                .confirm(displaced, SITE, peer.id(), files.clone());
+            confirmed.await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let dropped = indexer.keep.cleanup_index(indexer, SITE.into());
+    let done = timeout(Duration::from_secs(5), async {
+        tokio::join!(work, dropped)
+    })
+    .await;
+    stop.store(true, Ordering::Relaxed);
+    questions
+        .into_iter()
+        .for_each(|thread| thread.join().unwrap());
+    let (confirmed, dropped) = done?;
+    confirmed?;
+    dropped?;
+    for store in [archive, input] {
+        assert_eq!(store.with_store(|s| s.sealed_chunks(SITE))?, []);
+    }
+    Ok(())
+}
