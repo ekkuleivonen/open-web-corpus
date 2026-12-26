@@ -32,6 +32,9 @@ CARRIER = "carrier-1"
 ROUTER_NAME = "home-router.test"
 FETCH = ["python3", "/opt/fetch.py"]
 PEER_LOG = "/tmp/owc-peer.log"
+PEER_FOLDER = "/root/.local/share/owc/peer"
+LOOKUP = "/tmp/lookup"
+LOOKUP_DOMAIN = "dns.iroh.link"
 EVENTS = 'cd "$HOME/.local/share/owc/peer/logs" 2>/dev/null && for f in logs.*.jsonl; do [ -f "$f" ] && cat "$f"; done; true'
 PEER_READY_SECONDS = 15.0
 PEER_PROBE_SECONDS = 2.0
@@ -414,6 +417,22 @@ class World:
             "router": self.router,
             "routers": self.routers,
         }))
+
+    def start_lookup(self):
+        server = self.container("server")
+        run("docker", "exec", server, "mkdir", "-p", LOOKUP)
+        run("docker", "exec", "--detach", server, "python3", "/opt/lookup.py", LOOKUP)
+        for peer in self.peers:
+            run("docker", "exec", "-i", self.container(peer), "sh", "-c", "cat > /etc/resolv.conf",
+                input=f"nameserver {self.server_address}\n")
+
+    def publish(self, peer):
+        read = lambda name: json.loads(run("docker", "exec", self.container(peer), "cat", f"{PEER_FOLDER}/{name}"))
+        peer_id, port = read("network.json")["peer"], read("iroh-ports.json")[0]
+        bits = f"{int(peer_id, 16) << 4:0260b}"
+        name = "".join("ybndrfg8ejkmcpqxot1uwisza345h769"[int(bits[at:at + 5], 2)] for at in range(0, 260, 5))
+        run("docker", "exec", "-i", self.container("server"), "sh", "-c", 'cat > "$0"',
+            f"{LOOKUP}/_iroh.{name}.{LOOKUP_DOMAIN}", input=f"addr={self.peer_address(peer)}:{port}\n")
 
     def known(self, peer):
         if peer not in self.peers:
