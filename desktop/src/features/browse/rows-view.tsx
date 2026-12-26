@@ -394,25 +394,25 @@ export function RowsView({ scope, hit, capture, refreshTick = 0, onPick }: RowsV
               )}
             </span>
           )}
-          {rows.length > 0 && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              onClick={() =>
-                void exportCsv(
-                  `owc-${activeTable}-${hit.site}.csv`,
-                  toCsv(
-                    columnSpecs.map((spec) => spec.name),
-                    rows.map((row) => row.values),
-                  ),
-                )
-              }
-            >
-              <Download />
-              {filterText.trim() ? `Export ${rows.length} matches` : `Export ${rows.length} rows`}
-            </Button>
-          )}
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={rows.length === 0}
+            className="min-w-36"
+            onClick={() =>
+              void exportCsv(
+                `owc-${activeTable}-${hit.site}.csv`,
+                toCsv(
+                  columnSpecs.map((spec) => spec.name),
+                  rows.map((row) => row.values),
+                ),
+              )
+            }
+          >
+            <Download />
+            Export{rows.length > 0 && ` ${filterText.trim() ? count(rows.length, "match", "matches") : count(rows.length, "row")}`}
+          </Button>
           <Button
             type="button"
             size="sm"
