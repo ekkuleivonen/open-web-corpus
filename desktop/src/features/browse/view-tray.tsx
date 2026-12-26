@@ -1,10 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Check, Save, Sparkles, X } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { AlertTriangle, Check, Save, Sparkles, SquareTerminal, X } from "lucide-react";
+import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
+import { type Column, DataTable } from "@/components/data-table";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { LoadingProgress, LoadingTiles } from "@/components/loading-progress";
+import { ResizeHandle, useResizableSize } from "@/components/layout/resizable";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { agentBridge } from "@/features/agent/bridge";
 import { AssistantMarkdown } from "@/features/agent/markdown";
 import { runOneShot } from "@/features/agent/one-shot";
@@ -17,32 +20,43 @@ import {
   toPromptContexts,
 } from "@/features/agent/state";
 import { readSqlFixProposal } from "@/features/query/sql-fix-state";
-import { useSaveView } from "@/features/views/queries";
+import { useSaveView, useViews } from "@/features/views/queries";
 import { type Scope, type Value, control } from "@/lib/control";
-import { count, formatNumber } from "@/lib/text";
+import { count, errorText, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatSqlCoverage } from "./history";
 import { parseDocumentContent } from "./sql";
 import { similarCaptures } from "./surroundings";
-import { type Column, countSql, rowsSql } from "./twins";
+import { SHOWN_ROWS, countSql, rowsSql } from "./twins";
 import { type Pick, useKeptHighlight } from "./use-highlight";
 
 const MESSAGE_MS = 4_500;
-const AI_MESSAGES = [
-  "Reading what you highlighted…",
-  "Finding pages that look the same…",
-  "Finding pages that almost do…",
-  "Checking for gaps and odd ones out…",
-  "Comparing values with the saved pages…",
-  "Naming the columns…",
-  "Running it once more to be sure…",
-];
+const MESSAGES = {
+  reading: ["Reading what you highlighted…", "Working out what one row is…", "Choosing the columns…"],
+  checking: [
+    "Looking through your saved pages…",
+    "Comparing pages that look the same…",
+    "Looking for pages that almost do…",
+    "Checking for gaps and odd ones out…",
+  ],
+  opening: ["Getting the rows…"],
+};
 
 const NAME_LINE = /^--[ \t]*([a-z][a-z0-9_]{0,63})[ \t]*\n/;
+const SAVED_VIEW = /^SELECT \* FROM views\.([a-z0-9_]+)$/i;
+const MIN_PARTIAL_MATCH = 3;
 
-export type Proposal = { sql: string; name: string; description: string };
+type Proposal = { sql: string; name: string; description: string };
+type Stage = keyof typeof MESSAGES;
+type Ai =
+  | { status: "running"; stage: Stage }
+  | { status: "cancelled" }
+  | { status: "done"; checked: boolean }
+  | { status: "declined"; reason: string }
+  | { status: "failed"; reason: string };
+type Row = { index: number; values: Value[] };
 
-export function readProposal(tab: AgentTab): Proposal | string {
+function readProposal(tab: AgentTab): Proposal | string {
   const { sql, explanation } = readSqlFixProposal(tab);
   if (!sql) return explanation || "The AI harness gave no answer.";
   return {
@@ -52,15 +66,18 @@ export function readProposal(tab: AgentTab): Proposal | string {
   };
 }
 
-type Ai = { status: "waiting" } | { status: "cancelled" } | { status: "done" } | { status: "running" } | { status: "none"; reason: string };
+function hasChecked(tab: AgentTab): boolean {
+  return tab.items.some((item) => item.kind === "sql" && item.status === "done");
+}
 
-function AiProgress({ startedAt, onCancel }: { startedAt: number; onCancel: () => void }) {
-  const [message, setMessage] = useState(0);
+function AiProgress({ stage, startedAt, onCancel }: { stage: Stage; startedAt: number; onCancel: () => void }) {
+  const [step, setStep] = useState(0);
   useEffect(() => {
-    const timer = window.setInterval(() => setMessage((current) => (current + 1) % AI_MESSAGES.length), MESSAGE_MS);
+    const timer = window.setInterval(() => setStep((current) => current + 1), MESSAGE_MS);
     return () => window.clearInterval(timer);
   }, []);
-  return <LoadingProgress startedAt={startedAt} label={AI_MESSAGES[message]} onCancel={onCancel} />;
+  const messages = MESSAGES[stage];
+  return <LoadingProgress startedAt={startedAt} label={messages[step % messages.length]} onCancel={onCancel} />;
 }
 
 function cellText(value: Value): string {
@@ -68,108 +85,203 @@ function cellText(value: Value): string {
   return typeof value === "object" ? JSON.stringify(value) : String(value);
 }
 
-function shortAddress(url: string): string {
-  return url.replace(/^https?:\/\/(www\.)?[^/]+\//, "/");
+function clean(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function matches(cell: string, shown: string): boolean {
+  if (cell === shown) return true;
+  return Math.min(cell.length, shown.length) >= MIN_PARTIAL_MATCH && (cell.includes(shown) || shown.includes(cell));
+}
+
+function highlightedRow(rows: readonly Value[][], leaves: readonly Element[]): number {
+  const shown = leaves.map((leaf) => clean(clean(leaf.textContent ?? "").replace(/^"|"$|…$|\.\.\.$/g, ""))).filter(Boolean);
+  const scores = rows.map((row) => {
+    const cells = row.map((value) => clean(cellText(value)));
+    return shown.filter((text) => cells.some((cell) => matches(cell, text))).length;
+  });
+  const best = Math.max(0, ...scores);
+  return best > 0 && scores.indexOf(best) === scores.lastIndexOf(best) ? scores.indexOf(best) : -1;
+}
+
+function Cell({ value, origin }: { value: Value; origin: string }) {
+  if (value === null) return <span className="text-muted-foreground">null</span>;
+  const text = cellText(value);
+  const short = text.startsWith(`${origin}/`) ? text.slice(origin.length) : text;
+  return (
+    <span
+      className="block truncate select-text"
+      onMouseEnter={({ currentTarget }) => {
+        currentTarget.title = short !== text || currentTarget.scrollWidth > currentTarget.clientWidth ? text : "";
+      }}
+    >
+      {short}
+    </span>
+  );
+}
+
+function Warning({ children }: { children: ReactNode }) {
+  return (
+    <div
+      role="alert"
+      className="flex shrink-0 items-start gap-2 border-b bg-warning/10 px-4 py-1.5 text-warning-foreground select-text"
+    >
+      <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+      <p className="max-h-24 min-w-0 overflow-auto wrap-anywhere">{children}</p>
+    </div>
+  );
 }
 
 export function ViewTray({
   scope,
   page,
+  refreshTick,
   pick,
+  hidden,
   research,
   onClose,
 }: {
   scope: Scope;
   page: SelectionsPage;
+  refreshTick: number;
   pick: Pick;
+  hidden: boolean;
   research: ResearchContextValue;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
-  const columns = pick.twins?.columns ?? [];
-  const [table, setTable] = useState<Proposal & { order: Column[] }>(() => ({
-    order: columns,
-    sql: pick.twins?.sql(page.site) ?? "",
-    name: "",
-    description: `One row for each item like the one highlighted on ${page.url}, from the saved pages of ${page.site}.`,
-  }));
-  const [ai, setAi] = useState<Ai>({ status: "waiting" });
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [ai, setAi] = useState<Ai>({ status: "running", stage: "reading" });
   const [name, setName] = useState("");
-  const [startedAt, setStartedAt] = useState(() => Date.now());
+  const [openedAt] = useState(() => Date.now());
+  const [startedAt, setStartedAt] = useState(openedAt);
   const stop = useRef<(() => void) | null>(null);
   const save = useSaveView(scope);
-  useKeptHighlight(pick.leaves);
+  const views = useViews(scope).data;
+  const [bounds] = useState(() => ({ initial: Math.round(window.innerHeight * 0.38), min: 192, max: window.screen.height || 1_200 }));
+  const { size: height, resize, commit, reset } = useResizableSize("browse-view-tray", bounds);
+  useKeptHighlight(pick);
 
-  const run = (sql: string) => ({
-    queryKey: ["browse", "table", scope.generation, scope.networkId, sql],
-    queryFn: ({ signal }: { signal: AbortSignal }) => control.sql(sql, signal, scope),
-    networkMode: "always" as const,
-    staleTime: 60_000,
-    retry: false,
-    enabled: table.sql !== "",
-  });
-  const onPage = useQuery(run(rowsSql(table.sql, page.url, table.order, true)));
-  const elsewhere = useQuery(run(rowsSql(table.sql, page.url, table.order, false)));
-  const totals = useQuery(run(countSql(table.sql, page.url)));
-  const source = useQuery(documentContentQueryOptions(scope, page.site, page.captureId, 0));
+  const working = ai.status === "running";
+  const matched = useMemo(() => {
+    const twins = working || proposal ? null : pick.twins();
+    return (
+      twins && {
+        sql: twins.sql(page.site),
+        name: "",
+        description: `One row for each item like the one highlighted on ${page.url}, from the saved pages of ${page.site}.`,
+      }
+    );
+  }, [working, proposal, pick, page.site, page.url]);
+  const found = proposal ?? matched;
+
+  const previewKey = ["browse", "table", scope.generation, scope.networkId, page.captureId, refreshTick, openedAt];
+  const preview = (sql: string) =>
+    [rowsSql(sql, page.url, true), rowsSql(sql, page.url, false), countSql(sql, page.url)].map((query) => ({
+      queryKey: [...previewKey, query],
+      queryFn: ({ signal }: { signal: AbortSignal }) => control.sql(query, signal, scope),
+      networkMode: "always" as const,
+      staleTime: Infinity,
+      retry: false,
+    }));
+  const [here$, others$, totals$] = preview(found?.sql ?? "");
+  const enabled = found !== null;
+  const onPage = useQuery({ ...here$, enabled });
+  const elsewhere = useQuery({ ...others$, enabled });
+  const totals = useQuery({ ...totals$, enabled });
+  const source = useQuery(documentContentQueryOptions(scope, page.site, page.captureId, refreshTick));
   const parseError = source.data ? parseDocumentContent(source.data.rows)?.parseError ?? null : null;
   const [total, pages, here] = (totals.data?.rows[0] ?? []).map(Number);
-  const unmatched = table.sql === "";
-  const loading = !unmatched && (onPage.isPending || elsewhere.isPending || totals.isPending) || source.isPending;
+  const loading = source.isPending || (enabled && (onPage.isPending || elsewhere.isPending || totals.isPending));
   const failed = onPage.error ?? elsewhere.error ?? totals.error ?? source.error;
-  const missing = !loading && !failed && (unmatched || parseError !== null || here === 0);
-  const names = onPage.data?.columns ?? [];
-  const urlColumn = names.indexOf("url");
-  const first = columns[0]?.value ?? null;
-  
-  const rowsHere = [...(onPage.data?.rows ?? [])].sort((a, b) => Number(b.includes(first)) - Number(a.includes(first)));
-  const rows = [...rowsHere, ...(elsewhere.data?.rows ?? [])];
-  const pickedFirst = rowsHere[0]?.includes(first) ?? false;
-  const working = ai.status === "waiting" || ai.status === "running";
+  const missing = !loading && !failed && (!enabled || parseError !== null || here === 0);
   const busy = loading || working;
   const others = total - here;
   const otherPages = pages - Number(here > 0);
   const coverage = formatSqlCoverage([onPage.data, elsewhere.data, totals.data]);
+  const existing = views?.find((view) => view.name === SAVED_VIEW.exec(proposal?.sql ?? "")?.[1]);
+  const saved = save.data ?? existing;
 
-  function improve() {
+  const { rows, picked } = useMemo(() => {
+    const rowsHere = onPage.data?.rows ?? [];
+    const first = highlightedRow(rowsHere, pick.leaves);
+    const ordered = first < 0 ? rowsHere : [rowsHere[first], ...rowsHere.filter((_, index) => index !== first)];
+    return {
+      rows: [...ordered.slice(0, SHOWN_ROWS), ...(elsewhere.data?.rows ?? [])].map((values, index): Row => ({ index, values })),
+      picked: first >= 0,
+    };
+  }, [onPage.data, elsewhere.data, pick]);
+  const origin = new URL(page.url).origin;
+  const columns = (onPage.data?.columns ?? []).map(
+    (column, index): Column<Row> => ({
+      key: `${index}:${column}`,
+      header: column === "url" ? "saved page" : column,
+      align: rows.some(({ values }) => typeof values[index] === "number") ? "right" : undefined,
+      className: column === "url" ? "max-w-80 font-mono text-muted-foreground" : "max-w-80",
+      cell: ({ values }) => <Cell value={values[index]} origin={origin} />,
+    }),
+  );
+
+  function unusedName(wanted: string): string {
+    const taken = new Set(views?.map((view) => view.name));
+    let free = wanted;
+    for (let next = 2; wanted && taken.has(free); next += 1) free = `${wanted}_${next}`;
+    return free;
+  }
+
+  const accept = useEffectEvent(async (tab: AgentTab, signal: AbortSignal) => {
+    const answer = readProposal(tab);
+    if (typeof answer === "string") return setAi({ status: "declined", reason: answer });
+    setAi({ status: "running", stage: "opening" });
+    try {
+      const [, , { rows: totalRows }] = await Promise.all(preview(answer.sql).map((query) => queryClient.fetchQuery(query)));
+      if (signal.aborted) return;
+      if (!(Number(totalRows[0]?.[2]) > 0)) {
+        return setAi({ status: "failed", reason: "The view your AI made has no rows for this page." });
+      }
+    } catch (error) {
+      if (!signal.aborted) setAi({ status: "failed", reason: `The SQL your AI wrote did not run. ${errorText(error)}` });
+      return;
+    }
+    setProposal(answer);
+    setName((current) => (current.trim() ? current : unusedName(answer.name)));
+    setAi({ status: "done", checked: hasChecked(tab) });
+  });
+
+  function askAi() {
     setStartedAt(Date.now());
-    setAi({ status: "running" });
-    const looking = new AbortController();
+    setAi({ status: "running", stage: "reading" });
+    const asking = new AbortController();
     const kind = pick.selections[0]?.kind;
-    const similar = similarCaptures(scope, page, kind === "text" ? "dom" : kind === "json" ? "json" : null, looking.signal);
-    const excerpt = pick.excerpt();
+    const similar = similarCaptures(scope, page, kind === "text" ? "dom" : kind === "json" ? "json" : null, asking.signal);
     const cancel = runOneShot({
       queryClient,
       scope,
       preferredHarnessId: research.active.agent.harnessId,
       name: "view-proposal",
       startSession: agentBridge.startViewProposal,
-      send: async (sessionId) =>
-        agentBridge.prompt(
-          sessionId,
-          "Make a view of everything like what I highlighted.",
-          toPromptContexts([
-            buildSelectionsContextChip({ ...page, selections: pick.selections, excerpt, similar: await similar }),
-          ]),
-        ),
-      onDone: (tab) => {
-        const proposal = readProposal(tab);
-        if (typeof proposal === "string") return setAi({ status: "none", reason: proposal });
-        setTable({ ...proposal, order: [] });
-        setName((current) => (current.trim() ? current : proposal.name));
-        setAi({ status: "done" });
+      send: async (sessionId) => {
+        const contexts = toPromptContexts([
+          buildSelectionsContextChip({ ...page, selections: pick.selections, excerpt: pick.excerpt(), similar: await similar }),
+        ]);
+        if (asking.signal.aborted) return;
+        await agentBridge.prompt(sessionId, "Make a view of everything like what I highlighted.", contexts);
       },
-      onFailed: (reason) => setAi({ status: "none", reason }),
+      onProgress: (tab) => setAi({ status: "running", stage: tab.items.some((item) => item.kind === "sql") ? "checking" : "reading" }),
+      onDone: (tab) => void accept(tab, asking.signal),
+      onFailed: (reason) => setAi({ status: "failed", reason }),
     });
     stop.current = () => {
-      looking.abort();
+      asking.abort();
       cancel();
+      void queryClient.cancelQueries({ queryKey: previewKey });
     };
   }
 
   const start = useEffectEvent(() => {
-    if (parseError) setAi({ status: "cancelled" });
-    else improve();
+    if (ai.status === "cancelled") return;
+    if (parseError || source.error) setAi({ status: "cancelled" });
+    else askAi();
   });
   useEffect(() => {
     if (source.isPending) return;
@@ -179,178 +291,177 @@ export function ViewTray({
 
   function continueInChat() {
     const highlight = buildSelectionsContextChip({ ...page, selections: pick.selections });
-    const view = save.data
-      ? buildViewContextChip(save.data)
-      : { ...buildSqlContextChip({ sql: table.sql, error: failed?.message }), label: name.trim() || "New view" };
+    const view = saved
+      ? buildViewContextChip(saved)
+      : found && {
+          ...buildSqlContextChip({ sql: found.sql, error: failed ? errorText(failed) : null }),
+          label: name.trim() || "New view",
+        };
     research.openAgent({
-      contexts: table.sql ? [highlight, view] : [highlight],
-      draft: table.sql ? "Change this view: " : "Make a view of everything like this: ",
+      contexts: view ? [highlight, view] : [highlight],
+      draft: view ? "Change this view: " : "Make a view of everything like this: ",
     });
   }
 
   function saveView() {
+    if (!found) return;
     save.mutate({
       name: name.trim(),
-      sql: table.sql,
-      description: table.description,
+      sql: found.sql,
+      description: found.description,
       column_descriptions: {},
       dry_run: false,
       create_only: true,
     });
   }
 
+  const idle = !busy && !save.isPending && !parseError;
   return (
     <section
       aria-label="New view"
-      className="flex h-[46%] min-h-48 shrink-0 animate-[owc-row-in_180ms_ease-out_both] flex-col border-t bg-background text-xs motion-reduce:animate-none"
+      hidden={hidden}
+      style={{ height }}
+      className="relative flex max-h-[75%] min-h-48 shrink-0 animate-[owc-row-in_180ms_ease-out_both] flex-col border-t bg-background text-xs motion-reduce:animate-none"
     >
-      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-4 py-2">
-        <p role="status" className="flex min-w-0 items-center gap-2 whitespace-nowrap">
-          {busy ? (
-            <span className="font-medium">New view</span>
-          ) : failed || missing ? (
-            <span className="font-medium">No view yet</span>
-          ) : (
-            <>
-              <span className="text-[13px] font-semibold tabular-nums">{count(total, "row")}</span>
-              <span className="truncate text-muted-foreground">
-                {formatNumber(here)} on this page ·{" "}
-                {others > 0 ? `${formatNumber(others)} on ${count(otherPages, "other page")}` : "none on other saved pages yet"}
-              </span>
-            </>
-          )}
-        </p>
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {!save.isSuccess && !save.isPending && !busy && !parseError && ai.status !== "done" && (
-            <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={improve}>
-              <Sparkles />
-              {failed || missing ? "Find with AI" : "Improve with AI"}
-            </Button>
-          )}
-          {!busy && !save.isPending && !parseError && (
-            <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={continueInChat}>
-              <AgentIcon />
-              Continue in chat
-            </Button>
-          )}
-          {save.isSuccess ? (
-            <>
-              <span className="flex items-center gap-1.5 font-medium">
-                <Check className="size-3.5 text-success-foreground" aria-hidden="true" />
-                Saved as views.{save.data.name}
-              </span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => research.openSql(`SELECT * FROM views.${save.data.name} LIMIT 100`, { run: true })}
-              >
-                Open in SQL
-                <ArrowUpRight />
+      <ResizeHandle edge="top" size={height} onResize={resize} onCommit={commit} onReset={reset} label="Resize view" />
+      <header className="flex shrink-0 items-start gap-2 border-b px-4 py-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+          <p role="status" className="flex min-w-0 items-center gap-2 whitespace-nowrap">
+            {busy ? (
+              <span className="font-medium">New view</span>
+            ) : failed || missing ? (
+              <span className="font-medium">No view yet</span>
+            ) : (
+              <>
+                <span className="text-[13px] font-semibold tabular-nums">{count(total, "row")}</span>
+                <span className="truncate text-muted-foreground">
+                  {formatNumber(here)} on this page ·{" "}
+                  {others > 0 ? `${formatNumber(others)} on ${count(otherPages, "other page")}` : "none on other saved pages yet"}
+                </span>
+              </>
+            )}
+          </p>
+          <div className="ml-auto flex min-h-7 min-w-0 flex-wrap items-center justify-end gap-2">
+            {idle && !saved && !proposal && (
+              <Button type="button" size="xs" variant="ghost" className="text-muted-foreground hover:text-foreground" onClick={askAi}>
+                <Sparkles />
+                {failed || missing ? "Find with AI" : "Improve with AI"}
               </Button>
-            </>
-          ) : (
-            <form
-              className="flex items-center"
-              onSubmit={(event) => {
-                event.preventDefault();
-                saveView();
-              }}
-            >
-              <input
-                aria-label="View name"
-                placeholder="view_name"
-                spellCheck={false}
-                value={name}
-                disabled={save.isPending}
-                onChange={(event) => setName(event.target.value.toLowerCase().replace(/[^a-z0-9_]+/g, "_"))}
-                className="h-7 w-40 rounded-l-md border border-r-0 bg-card px-2.5 font-mono text-[11.5px] outline-none placeholder:text-muted-foreground/70 focus-visible:border-input"
-              />
-              <Button
-                type="submit"
-                size="sm"
-                aria-label="Save view"
-                title="Save view"
-                className="h-7 rounded-l-none"
-                disabled={busy || Boolean(failed) || missing || save.isPending || !name.trim()}
-              >
-                {save.isPending ? <LoadingTiles /> : <Save />}
-                Save
+            )}
+            {idle && (
+              <Button type="button" size="xs" variant="ghost" className="text-muted-foreground hover:text-foreground" onClick={continueInChat}>
+                <AgentIcon />
+                Continue in chat
               </Button>
-            </form>
-          )}
-          <Button type="button" size="icon-xs" variant="ghost" aria-label="Close view" title="Close" onClick={onClose}>
-            <X />
-          </Button>
+            )}
+            {saved && !busy ? (
+              <>
+                <span role="status" className="flex min-w-0 items-center gap-1.5 font-medium">
+                  <Check className="size-3.5 shrink-0 text-success-foreground" aria-hidden="true" />
+                  <span className="truncate" title={`views.${saved.name}`}>
+                    {save.data ? "Saved as" : "Already saved as"} <span className="font-mono">views.{saved.name}</span>
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => research.openSql(`SELECT * FROM views.${saved.name} LIMIT 100`, { run: true })}
+                >
+                  <SquareTerminal />
+                  Open in SQL
+                </Button>
+              </>
+            ) : (
+              <form
+                className="flex items-center"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  saveView();
+                }}
+              >
+                <Input
+                  aria-label="View name"
+                  placeholder="view_name"
+                  spellCheck={false}
+                  value={name}
+                  disabled={save.isPending}
+                  onChange={(event) => setName(event.target.value.toLowerCase().replace(/[^a-z0-9_]+/g, "_"))}
+                  className="h-7 w-40 rounded-r-none border-r-0 px-2.5 font-mono text-xs"
+                />
+                <Button
+                  type="submit"
+                  size="sm"
+                  aria-label="Save view"
+                  title="Save view"
+                  className="rounded-l-none"
+                  disabled={busy || Boolean(failed) || missing || save.isPending || !name.trim()}
+                >
+                  {save.isPending ? <LoadingTiles /> : <Save />}
+                  Save
+                </Button>
+              </form>
+            )}
+          </div>
         </div>
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Close view"
+          title="Close"
+          className="my-0.5"
+          onClick={onClose}
+        >
+          <X />
+        </Button>
       </header>
 
-      {(save.error || ai.status === "none" || coverage?.uncertain) && (
-        <div role="alert" className="shrink-0 space-y-1 border-b bg-warning/10 px-4 py-2 text-warning-foreground select-text">
-          {save.error && <p className="wrap-anywhere">{save.error.message}</p>}
-          {ai.status === "none" && <AssistantMarkdown compact text={ai.reason} onOpenUrl={(url) => research.openBrowse(url)} />}
-          {coverage?.uncertain && <p>{coverage.text}</p>}
+      {save.error && <Warning>{errorText(save.error)}</Warning>}
+      {ai.status === "failed" && <Warning>{ai.reason}</Warning>}
+      {!busy && ai.status === "done" && !ai.checked && (
+        <Warning>Your AI did not check other saved pages, so look through the rows before you save.</Warning>
+      )}
+      {!busy && coverage?.uncertain && <Warning>{coverage.text}</Warning>}
+      {ai.status === "declined" && (
+        <div role="status" className="max-h-[50%] shrink-0 overflow-auto border-b bg-panel px-4 py-3 select-text">
+          <AssistantMarkdown compact text={ai.reason} onOpenUrl={(url) => research.openBrowse(url)} />
         </div>
       )}
 
-      {busy ? (
-        working ? (
-          <AiProgress
-            startedAt={startedAt}
-            onCancel={() => {
-              stop.current?.();
-              setAi({ status: "cancelled" });
-            }}
-          />
-        ) : (
-          <LoadingProgress
-            startedAt={startedAt}
-            label={`Looking through every saved page of ${page.site}…`}
-            onCancel={onClose}
-          />
-        )
+      {working ? (
+        <AiProgress
+          stage={ai.stage}
+          startedAt={startedAt}
+          onCancel={() => {
+            stop.current?.();
+            setAi({ status: "cancelled" });
+          }}
+        />
+      ) : loading ? (
+        <LoadingProgress
+          startedAt={startedAt}
+          label={`Looking through every saved page of ${page.site}…`}
+          onCancel={onClose}
+        />
       ) : failed || missing ? (
-        <p className="p-4 text-muted-foreground wrap-anywhere select-text">
+        <p className="min-h-0 overflow-auto p-4 text-muted-foreground wrap-anywhere select-text">
           {parseError
             ? `This page could not be parsed (${parseError}), so there is nothing to make a view from.`
             : failed
-              ? `Could not work this out: ${failed.message}`
-              : unmatched
-                ? "OWC found nothing built like your highlight by itself. Your AI may still find it."
-                : "The saved copy of this page has no rows that match your highlight, so the pattern is probably wrong."}
+              ? `Could not work this out: ${errorText(failed)}`
+              : enabled
+                ? "The saved copy of this page has no rows that match your highlight, so the pattern is probably wrong."
+                : "OWC found nothing built like your highlight by itself. Your AI may still find it."}
         </p>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto">
-          <table aria-label="Everything like the highlight" className="w-full border-separate border-spacing-0 text-left">
-            <thead className="sticky top-0 z-10 bg-table-header">
-              <tr>
-                {names.map((name) => (
-                  <th
-                    key={name}
-                    className="h-7 border-b px-4 font-mono text-[10.5px] font-medium whitespace-nowrap text-muted-foreground"
-                  >
-                    {name === "url" ? "saved page" : name}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, index) => (
-                <tr key={index} className={pickedFirst && index === 0 ? "bg-info/10" : "hover:bg-foreground/4"}>
-                  {row.map((value, column) => (
-                    <td
-                      key={column}
-                      title={cellText(value)}
-                      className={`h-7 max-w-80 truncate border-b border-border/60 px-4 select-text ${column === urlColumn ? "font-mono text-[11px] text-muted-foreground" : ""}`}
-                    >
-                      {column === urlColumn ? shortAddress(cellText(value)) : cellText(value)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <DataTable
+          label="Everything like the highlight"
+          rows={rows}
+          columns={columns}
+          rowKey={(row) => String(row.index)}
+          selectedKey={picked ? "0" : null}
+        />
       )}
     </section>
   );

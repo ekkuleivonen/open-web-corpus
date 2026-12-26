@@ -39,6 +39,20 @@ test("the excerpt reaches past the highlight to its neighbours, as the page wrot
   assert.doesNotMatch(whole, /owc-|Aside/);
 });
 
+test("the excerpt always holds the highlight, whatever surrounds it", (t) => {
+  const size = (text) => Buffer.byteLength(text);
+  const long = "字".repeat(3200);
+  const apart = reader(t, `<p>${long}</p><h2 id="a">Title</h2><p id="b">Price</p><p>${long}</p>`)("#a", "#b");
+  assert.equal(apart, '…<h2 id="a">Title</h2><p id="b">Price</p>…');
+  const deep = reader(t, `<main><section><p>${long}</p><h2 id="a">Title</h2></section><p id="b">Price</p></main>`)("#a", "#b");
+  assert.equal(deep, '<h2 id="a">Title</h2>…<p id="b">Price</p>');
+  const huge = reader(t, `<main><p id="a">Start ${long}</p></main>`)("#a");
+  assert.ok(huge.startsWith('<p id="a">Start 字') && huge.endsWith("字…"));
+  assert.ok(size(huge) < 5100, String(size(huge)));
+  const short = reader(t, '<h2 id="a">Title</h2><p id="b">Price</p>')("#a", "#b");
+  assert.equal(short, '<h2 id="a">Title</h2><p id="b">Price</p>');
+});
+
 test("the search for pages with a similar layout runs on a peer", { skip: !process.env.OWC_TEST_PEER }, (t) => {
   const owc = peer(t);
   const page = { url: "https://o'neil.example/a", site: "o'neil.example", captureId: "it's", observedAt: "" };

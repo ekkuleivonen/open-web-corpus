@@ -20,6 +20,7 @@ const MAX_SELECTION_TEXT_BYTES: usize = 4 * 1024;
 const SELECTION_LABEL_BYTES: usize = 20;
 const MAX_EXCERPT_BYTES: usize = 6 * 1024;
 const MAX_SIMILAR: usize = 5;
+const MAX_SIMILAR_URL_BYTES: usize = 400;
 const MAX_ANCESTORS: usize = 12;
 const MAX_ARRAY_INDICES: usize = 64;
 const MAX_CLASSES: usize = 8;
@@ -506,8 +507,13 @@ fn append_selections(block: &mut String, selections: &[Selection], budget: usize
     let mut kept = 0usize;
     for selection in selections.iter().take(MAX_SELECTIONS) {
         let mut text = format_selection(selection);
-        if text.len() > MAX_SELECTION_BYTES {
-            text = format!("{}…", truncate_utf8(&text, MAX_SELECTION_BYTES));
+        let limit = if kept == 0 {
+            MAX_SELECTION_BYTES.min(budget.saturating_sub("…".len()))
+        } else {
+            MAX_SELECTION_BYTES
+        };
+        if text.len() > limit {
+            text = format!("{}…", truncate_utf8(&text, limit));
         }
         if used + text.len() > budget {
             break;
@@ -581,7 +587,7 @@ fn render_context_item(item: &ContextItem, selections_budget: usize) -> String {
                         block,
                         "\n  - capture {}: {}",
                         bounded_inline(&other.capture_id, MAX_IDENTIFIER_BYTES),
-                        bounded_inline(&other.url, MAX_URL_BYTES)
+                        bounded_inline(&other.url, MAX_SIMILAR_URL_BYTES)
                     );
                 }
             }
@@ -669,16 +675,20 @@ pub fn format_context_envelope(items: &[ContextItem]) -> String {
         .iter()
         .map(|item| render_context_item(item, 0).len())
         .sum();
-    let selecting = items
+    let selected: Vec<usize> = items
         .iter()
-        .filter(
-            |item| matches!(item, ContextItem::Browse { selections, .. } if !selections.is_empty()),
-        )
-        .count()
-        .max(1);
-    let selections_budget = (budget.saturating_sub(out.len() + without_selections) / selecting)
-        .saturating_sub(MAX_SELECTIONS * SELECTION_LABEL_BYTES)
-        .min(MAX_SELECTIONS_BYTES);
+        .filter_map(|item| match item {
+            ContextItem::Browse { selections, .. } if !selections.is_empty() => {
+                Some(selections.len().min(MAX_SELECTIONS))
+            }
+            _ => None,
+        })
+        .collect();
+    let labels = selected.iter().max().unwrap_or(&0) * SELECTION_LABEL_BYTES;
+    let selections_budget = (budget.saturating_sub(out.len() + without_selections)
+        / selected.len().max(1))
+    .saturating_sub(labels)
+    .min(MAX_SELECTIONS_BYTES);
     let mut omitted = false;
     for item in items {
         let block = render_context_item(item, selections_budget);
@@ -759,6 +769,24 @@ mod tests {
         assert!(rendered.contains("…\n````\n  Other saved pages"));
         assert_eq!(rendered.matches("\n  - capture cap-").count(), MAX_SIMILAR);
         assert!(!rendered.contains("\n# x"));
+
+        let crowded: ContextItem = serde_json::from_value(serde_json::json!({
+            "kind": "browse",
+            "url": format!("https://books.example/{}", "u".repeat(2_000)),
+            "site": "books.example",
+            "selections": [{ "kind": "text", "selectedText": "é".repeat(4_000) }],
+            "excerpt": "é".repeat(MAX_EXCERPT_BYTES),
+            "similar": (0..9).map(|_| serde_json::json!({
+                "captureId": "c".repeat(300),
+                "url": format!("https://books.example/{}", "u".repeat(2_000)),
+            })).collect::<Vec<_>>(),
+        }))
+        .unwrap();
+        let rendered = format_context_envelope(&[crowded]);
+        assert!(rendered.len() <= MAX_CONTEXT_ENVELOPE_BYTES);
+        assert!(rendered.contains(&"é".repeat(1_000)));
+        assert!(rendered.contains("  Selection 1: highlighted text \"é"));
+        assert!(!rendered.contains("left out to stay within size limit"));
 
         let long = |count: usize, length: usize| {
             let element = SelectedElement {

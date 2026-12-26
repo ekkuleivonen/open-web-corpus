@@ -4,7 +4,7 @@ import { type Scope, control } from "@/lib/control";
 import { quote } from "@/lib/sql";
 import { isReaderFold } from "./selection";
 
-const MAX_EXCERPT = 5_000;
+const MAX_EXCERPT_BYTES = 5_000;
 const MAX_CANDIDATES = 300;
 const SIMILAR_PAGES = 5;
 
@@ -20,39 +20,63 @@ function original(element: Element): string {
   return copy.outerHTML.replace(/\s+/g, " ");
 }
 
+function bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+function clip(html: string): string {
+  if (bytes(html) <= MAX_EXCERPT_BYTES) return html;
+  const cut = new TextEncoder().encode(html).slice(0, MAX_EXCERPT_BYTES);
+  return `${new TextDecoder().decode(cut).replace(/\uFFFD+$/, "")}…`;
+}
+
+function childAround(parent: Element, leaf: Element): Element {
+  let node = leaf;
+  while (node.parentElement !== parent) node = node.parentElement!;
+  return node;
+}
+
 export function excerptAround(leaves: readonly Element[], root: Element): string {
-  let node = leaves[0];
-  if (!node || root.getAttribute("data-highlight") !== "text") return "";
-  while (!node.contains(leaves[leaves.length - 1])) node = node.parentElement!;
-  if (node === root) return root.innerHTML.slice(0, MAX_EXCERPT);
-  let html = original(node);
-  while (node.parentElement && node.parentElement !== root && html.length < MAX_EXCERPT) {
-    const parent: Element = node.parentElement;
+  if (leaves.length === 0 || root.getAttribute("data-highlight") !== "text") return "";
+  const end = leaves[leaves.length - 1];
+  let common = leaves[0];
+  while (!common.contains(end)) common = common.parentElement!;
+  let [first, last] = [common, common];
+  let html = common === root ? "" : original(common);
+  if (common === root || (bytes(html) > MAX_EXCERPT_BYTES && !leaves.includes(common))) {
+    [first, last] = [childAround(common, leaves[0]), childAround(common, end)];
+    html = "";
+    for (let node: Element | null = first; node; node = node === last ? null : node.nextElementSibling) html += original(node);
+  }
+  if (bytes(html) > MAX_EXCERPT_BYTES) return clip(leaves.map(original).join("…"));
+
+  while (first !== root) {
+    const parent: Element = first.parentElement!;
     if (isReaderFold(parent)) {
-      node = parent;
+      [first, last] = [parent, parent];
       continue;
     }
-    const whole = parent.innerHTML.length < MAX_EXCERPT * 3 ? original(parent) : "";
-    if (whole && whole.length <= MAX_EXCERPT) {
-      html = whole;
-      node = parent;
-      continue;
+    if (parent !== root && parent.innerHTML.length < MAX_EXCERPT_BYTES * 3) {
+      const whole = original(parent);
+      if (bytes(whole) <= MAX_EXCERPT_BYTES) {
+        html = whole;
+        [first, last] = [parent, parent];
+        continue;
+      }
     }
-    const parts = [html];
-    let size = html.length;
-    let [before, after] = [node.previousElementSibling, node.nextElementSibling];
+    let size = bytes(html);
+    let [before, after] = [first.previousElementSibling, last.nextElementSibling];
     while (before || after) {
       const next = after ? original(after) : "";
-      const last = before ? original(before) : "";
-      if (size + next.length + last.length > MAX_EXCERPT) break;
-      if (next) parts.push(next);
-      if (last) parts.unshift(last);
-      size += next.length + last.length;
+      const previous = before ? original(before) : "";
+      size += bytes(next) + bytes(previous);
+      if (size > MAX_EXCERPT_BYTES) break;
+      html = `${previous}${html}${next}`;
       [before, after] = [before?.previousElementSibling ?? null, after?.nextElementSibling ?? null];
     }
-    const shell = parent.cloneNode(false) as Element;
-    const inside = `${before ? "…" : ""}${parts.join("")}${after ? "…" : ""}`;
-    return shell.outerHTML.replace(/<\/[^>]*>$/, (end) => `${inside}${end}`);
+    const inside = `${before ? "…" : ""}${html}${after ? "…" : ""}`;
+    if (parent === root) return inside;
+    return (parent.cloneNode(false) as Element).outerHTML.replace(/<\/[^>]*>$/, (close) => `${inside}${close}`);
   }
   return html;
 }

@@ -47,7 +47,8 @@ Task context (view proposal):
 - Always check other pages, not only the selected one. Start with the similar ones you were given, then look for others that match or nearly match, especially with another address pattern, layout or a missing field. Compare the values you extract with the text on those pages. Fix the SQL until it holds on all of them, and leave out pages of another kind.
 - The user is waiting, so combine checks into few queries. Run the exact SQL before you reply, and make sure the selected record is among the rows.
 - After your last tool call, reply with one or two short, plain sentences that say what one row is, which pages the view covers and any gap worth knowing. They become the description of a new view, so leave out counts, which change. Then give one fenced `sql` block with the complete SQL. For a new view, its first line is a comment holding only a short snake_case name, such as `-- book_prices`, that none of the fleet views listed below has. The app reads the block from this final reply.
-- If the capture has a `parse_error`, the selection matches no parsed rows, the page is flagged, the structure is too inconsistent, say why in one or two plain sentences and leave out the fenced block.
+- If a fleet view listed below already returns the selected record and everything like it, do not write another. Run it, say in one short sentence what it covers, and give `SELECT * FROM views.<name>` as the whole block, without the name comment.
+- If the capture has a `parse_error`, the selection matches no parsed rows, the page is flagged or the structure is too inconsistent, say why in one or two plain sentences and leave out the fenced block.
 - There is no follow-up conversation, so do not ask questions or offer further help.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

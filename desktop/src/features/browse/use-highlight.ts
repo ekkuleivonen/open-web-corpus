@@ -5,10 +5,18 @@ import { type Highlighted, readHighlight } from "./selection";
 import { excerptAround } from "./surroundings";
 import { type Twins, findTwins } from "./twins";
 
-export type Pick = { selections: Selection[]; leaves: Element[]; twins: Twins | null; excerpt: () => string; parsed: boolean; anchor: Anchor };
+export type Pick = {
+  selections: Selection[];
+  leaves: Element[];
+  range: Range;
+  twins: () => Twins | null;
+  excerpt: () => string;
+  parsed: boolean;
+  anchor: Anchor;
+};
 
 const SETTLE_MS = 100;
-const PAINT = "owc-picked";
+const KEPT = "owc-kept";
 
 function anchorOf(range: Range, content: Element) {
   const words = range.getBoundingClientRect();
@@ -28,25 +36,16 @@ function twinsOf(read: Highlighted): Twins | null {
   }
 }
 
-function paint(name: string, ranges: readonly Range[]) {
-  if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
-  if (ranges.length > 0) CSS.highlights.set(name, new Highlight(...ranges));
-  else CSS.highlights.delete(name);
-}
-
-export function useKeptHighlight(leaves: readonly Element[]) {
+export function useKeptHighlight({ leaves, range }: Pick) {
   useEffect(() => {
     leaves[0]?.scrollIntoView({ block: "center" });
-    paint(
-      "owc-kept",
-      leaves.map((leaf) => {
-        const range = leaf.ownerDocument.createRange();
-        range.selectNodeContents(leaf);
-        return range;
-      }),
-    );
-    return () => paint("owc-kept", []);
-  }, [leaves]);
+    if (typeof CSS === "undefined" || !("highlights" in CSS)) return;
+    const kept = new Highlight(range);
+    CSS.highlights.set(KEPT, kept);
+    return () => {
+      if (CSS.highlights.get(KEPT) === kept) CSS.highlights.delete(KEPT);
+    };
+  }, [leaves, range]);
 }
 
 export function useHighlight(content: RefObject<HTMLElement | null>) {
@@ -77,7 +76,8 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
       setPick({
         selections: read.selections,
         leaves: read.leaves,
-        twins: twinsOf(read),
+        range: next,
+        twins: () => twinsOf(read),
         excerpt: () => excerptAround(read.leaves, read.root),
         parsed: read.root.tagName !== "PRE",
         anchor: anchorOf(next, content.current),
@@ -107,7 +107,6 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
 
   useEffect(() => {
     if (!range) return;
-    paint(PAINT, [range]);
     const follow = () => {
       if (content.current) {
         const anchor = anchorOf(range, content.current);
@@ -117,7 +116,6 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
     window.addEventListener("scroll", follow, true);
     window.addEventListener("resize", follow);
     return () => {
-      paint(PAINT, []);
       window.removeEventListener("scroll", follow, true);
       window.removeEventListener("resize", follow);
     };

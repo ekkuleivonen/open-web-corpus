@@ -115,7 +115,7 @@ test("names and values from a page cannot change the SQL", (t) => {
   const evil = [1, 2, 3].map((n) => `<li class="x'y"><b class="a'); DROP">it's ${n}</b></li>`).join("");
   const { twins } = highlight(t, `<ul>${evil}</ul>`, "it's 2");
   const sql = twins.sql("o'neil.example");
-  const outside = `${sql}${rowsSql(sql, "https://o'neil.example/", twins.columns, true)}`.replace(/'(?:[^']|'')*'/g, "");
+  const outside = `${sql}${rowsSql(sql, "https://o'neil.example/", true)}`.replace(/'(?:[^']|'')*'/g, "");
   assert.doesNotMatch(outside, /DROP|neil|it's|y"/);
   assert.match(sql, /o''neil/);
 });
@@ -138,7 +138,7 @@ test("the SQL runs on a peer for HTML, single pages, JSON and CSV", { skip: !pro
     csv,
   ]) {
     const sql = twins.sql("o'neil.example");
-    for (const query of [rowsSql(sql, "https://o'neil.example/", twins.columns, true), rowsSql(sql, "https://o'neil.example/", [], false), countSql(sql, "https://o'neil.example/")]) {
+    for (const query of [rowsSql(sql, "https://o'neil.example/", true), rowsSql(sql, "https://o'neil.example/", false), countSql(sql, "https://o'neil.example/")]) {
       owc("sql", peer.empty(query));
     }
     owc("view", "save", "found", sql, "--replace");

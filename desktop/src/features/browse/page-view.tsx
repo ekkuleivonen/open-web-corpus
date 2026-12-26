@@ -106,11 +106,12 @@ export function PageView({
   const selectedPage = selectedCapture && {
     url: hit.url,
     site: hit.site,
-    title: hit.title,
+    title: selectedCapture.id === preferredCapture?.id ? hit.title : null,
     captureId: selectedCapture.id,
     observedAt: selectedCapture.observedAt,
   };
-  const pickKey = `${targetKey}:${selectedCapture?.id ?? ""}:${tab}`;
+  const pickKey = `${targetKey}:${selectedCapture?.id ?? ""}`;
+  const openView = newView?.key === pickKey ? newView : null;
 
   useEffect(() => setNewView(null), [pickKey]);
 
@@ -333,33 +334,41 @@ export function PageView({
             </p>
           ) : renderTab ? (
             renderTab({ scope, hit, capture: selectedCapture, tab, onOpenUrl })
-          ) : tab === "content" ? (
-            <ContentView
-              scope={scope}
-              site={hit.site}
-              url={hit.url}
-              capture={selectedCapture}
-              onOpenUrl={onOpenUrl}
-              refreshTick={refreshTick}
-            />
-          ) : tab === "links" ? (
-            <LinksView
-              scope={scope}
-              hit={hit}
-              capture={selectedCapture}
-              onOpenUrl={onOpenUrl}
-              refreshTick={refreshTick}
-            />
           ) : (
-            <RowsView
-              scope={scope}
-              hit={hit}
-              capture={selectedCapture}
-              refreshTick={refreshTick}
-            />
+            <>
+              {(tab === "content" || openView) && (
+                <div hidden={tab !== "content"} className="flex min-h-0 flex-1 flex-col overflow-hidden">
+                  <ContentView
+                    scope={scope}
+                    site={hit.site}
+                    url={hit.url}
+                    capture={selectedCapture}
+                    onOpenUrl={onOpenUrl}
+                    refreshTick={refreshTick}
+                  />
+                </div>
+              )}
+              {tab === "links" && (
+                <LinksView
+                  scope={scope}
+                  hit={hit}
+                  capture={selectedCapture}
+                  onOpenUrl={onOpenUrl}
+                  refreshTick={refreshTick}
+                />
+              )}
+              {tab === "rows" && (
+                <RowsView
+                  scope={scope}
+                  hit={hit}
+                  capture={selectedCapture}
+                  refreshTick={refreshTick}
+                />
+              )}
+            </>
           )}
         </div>
-        {research && selectedPage && (
+        {research && selectedPage && tab === "content" && (
           <HighlightMenu
             key={pickKey}
             content={contentRef}
@@ -369,12 +378,14 @@ export function PageView({
             }
           />
         )}
-        {research && selectedPage && newView?.key === pickKey && (
+        {research && selectedPage && openView && (
           <ViewTray
-            key={newView.number}
+            key={openView.number}
+            hidden={tab !== "content"}
             scope={scope}
             page={selectedPage}
-            pick={newView.pick}
+            refreshTick={refreshTick}
+            pick={openView.pick}
             research={research}
             onClose={() => setNewView(null)}
           />

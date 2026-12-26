@@ -27,7 +27,7 @@ export function selectionKey(selection: Selection): string {
 }
 
 function clip(text: string): string {
-  return text.slice(0, MAX_TEXT_LENGTH);
+  return text.slice(0, MAX_TEXT_LENGTH).replace(/[\uD800-\uDBFF]$/, "");
 }
 
 export function isReaderFold(element: Element | null): boolean {

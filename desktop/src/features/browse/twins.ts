@@ -325,13 +325,11 @@ function wrapped(sql: string): string {
   return `(\n${sql}\n) AS found`;
 }
 
-const SHOWN_ROWS = 25;
+export const SHOWN_ROWS = 25;
+const MAX_ROWS_HERE = 500;
 
-export function rowsSql(sql: string, url: string, columns: readonly Column[], here: boolean): string {
-  const same = columns.map(({ name, value }) => `CASE WHEN ${quoteIdentifier(name)} = ${quote(value ?? "")} THEN 0 ELSE 1 END`);
-  const names = columns.map(({ name }) => quoteIdentifier(name));
-  const order = here ? [...same, ...names, "1"] : ["url", ...names, "1"];
-  return `SELECT * FROM ${wrapped(sql)}\nWHERE url ${here ? "=" : "<>"} ${quote(url)}\nORDER BY ${order.join(", ")}\nLIMIT ${SHOWN_ROWS}`;
+export function rowsSql(sql: string, url: string, here: boolean): string {
+  return `SELECT * FROM ${wrapped(sql)}\nWHERE url ${here ? "=" : "<>"} ${quote(url)}\nORDER BY ${here ? "1" : "url, 1"}\nLIMIT ${here ? MAX_ROWS_HERE : SHOWN_ROWS}`;
 }
 
 export function countSql(sql: string, url: string): string {

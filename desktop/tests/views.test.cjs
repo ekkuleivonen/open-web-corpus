@@ -455,7 +455,7 @@ test("ViewsWorkspace renders highlighted SQL without FYI clutter, requires two-s
   await flush();
 
   assert.deepEqual(deleteCalls.at(-1), { name: "ok_pages", cascade: true });
-  assert.equal(document.querySelector("aside"), null);
+  assert.ok(!document.querySelector("aside"));
 });
 
 const savedView = {

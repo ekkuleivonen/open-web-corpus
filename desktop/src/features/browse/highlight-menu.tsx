@@ -41,7 +41,7 @@ export function HighlightMenu({
         type="button"
         size="xs"
         variant="ghost"
-        className="text-muted-foreground"
+        className="text-muted-foreground hover:text-foreground"
         onClick={() => {
           drop();
           onAsk(pick);

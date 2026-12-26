@@ -104,6 +104,10 @@ test("a highlight leaves out what the reader keeps closed or hidden", (t) => {
   assert.equal(ui.highlight("Dune", "£9")[0].selectedText, "Dune More £9");
 });
 
+test("a long value is never cut through a character", () => {
+  assert.equal(selection.csvSelection(0, 0, `${"a".repeat(4999)}😀`).value, "a".repeat(4999));
+});
+
 test("JSON paths are written the way the parser writes them", () => {
   const { jsonSelection } = selection;
   assert.equal(jsonSelection(["a\nb\t", 0, "c\\n", 'q"'], 1).path, '["a\\u000ab\\u0009",null,"c\\\\n","q\\""]');

@@ -600,5 +600,5 @@ test("VisualCard reports SQL errors and shows rows it cannot draw as a table", a
 
   await resize(500);
   assert.match(document.querySelector("table[role='grid']")?.textContent ?? "", /a.*-1/);
-  assert.equal(document.querySelector("[role='img']"), null);
+  assert.ok(!document.querySelector("[role='img']"));
 });
