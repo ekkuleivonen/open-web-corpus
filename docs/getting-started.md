@@ -10,7 +10,7 @@ On macOS or Linux, run:
 curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
 ```
 
-This puts the latest release of `owc` in `~/.local/bin` and installs its [browser](running-a-peer.md#the-browser-and-a-complete-peer). It works on x86-64 and ARM64. Linux needs glibc 2.38 or newer, as in Ubuntu 24.04 or Debian 13. The installer doesn’t create a peer. If you installed `owc` this way before and its peer is running, the installer stops the peer, upgrades it and starts it again.
+This puts the latest release of `owc` in `~/.local/bin` and installs its [browser](running-a-peer.md#the-browser-and-a-complete-peer). It works on x86-64 and ARM64. Linux needs glibc 2.35 or newer, as in Ubuntu 22.04 or Debian 12. The installer doesn’t create a peer. If you installed `owc` this way before and its peer is running, the installer stops the peer, upgrades it and starts it again.
 
 If the installer says it added the folder to your `PATH`, open a new terminal or run the command it prints. Then check that your terminal finds `owc`:
 
