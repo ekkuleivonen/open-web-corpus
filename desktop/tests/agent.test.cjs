@@ -1032,6 +1032,9 @@ test("the AI makes a view from the page itself, and only a click starts it", asy
   );
   assert.match(ui.text(), /Saved as views\.price_plans/);
   assert.equal(calls.closeSession.length, 1);
+  await ui.click("Continue in chat");
+  assert.deepEqual(ui.getResearch().active.agent.contexts.map((chip) => chip.label).slice(1), ["views.price_plans"]);
+  await ui.click("Browse");
 
   await highlight(0);
   await act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
@@ -1049,8 +1052,20 @@ test("without an answer from the AI, what OWC worked out is shown and can be sav
       : { columns: ["title", "url"], rows: [["Team", "x"]] },
   );
   await ui.click("Make into a view");
+  assert.equal(ui.findButton("Continue in chat"), null);
   await ui.click("Cancel");
   assert.equal(ui.mockAgent.calls.closeSession.length, 1);
+  assert.match(ui.text(), /4 rows/);
+  await nameView(ui, "plans");
+  await ui.click("Continue in chat");
+  const { agent, view } = ui.getResearch().active;
+  assert.equal(view, "agent");
+  assert.equal(agent.draft, "Change this view: ");
+  assert.equal(agent.contexts[0].selections[0].selectedText, "Team");
+  assert.equal(agent.contexts[1].label, "plans");
+  assert.match(agent.contexts[1].sql, /li\.plan h3/);
+  assert.equal(ui.mockAgent.calls.prompt.length, 1);
+  await ui.click("Browse");
   assert.match(ui.text(), /4 rows/);
   await ui.click("Improve with AI");
   await nameView(ui, "mine");

@@ -209,6 +209,7 @@ Highlight one thing in **Browse → Content**, such as a book’s title and pric
 Type a name, or keep the suggested one, and click **Save view** to share it with your computers. New saved pages appear in it by themselves.
 
 - **Without AI.** If you cancel, have no AI harness or it finds nothing, you see what OWC can work out from the page’s structure alone. That is often right on clear lists and tables. **Improve with AI** or **Find with AI** tries again.
+- **To change it,** choose **Continue in chat**. Your highlight and the view go to this research’s **Agent** chat, where you can say what you want. The Agent asks before it saves a view.
 - **The harness cannot save.** It can only read. Closing the view or leaving the page stops it.
 - **When there is no view.** Plain text files offer only **Ask**. If the page could not be parsed, the panel says so. Ordinary paragraphs rarely make a useful view, and the harness says why.
 

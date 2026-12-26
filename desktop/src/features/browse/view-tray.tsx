@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, Check, X } from "lucide-react";
+import { ArrowUpRight, Check, Sparkles, X } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
 import { AgentIcon } from "@/components/icons/agent-icon";
@@ -12,6 +12,8 @@ import {
   type AgentTab,
   type SelectionsPage,
   buildSelectionsContextChip,
+  buildSqlContextChip,
+  buildViewContextChip,
   toPromptContexts,
 } from "@/features/agent/state";
 import { readSqlFixProposal } from "@/features/query/sql-fix-state";
@@ -175,6 +177,17 @@ export function ViewTray({
     return () => stop.current?.();
   }, [source.isPending]);
 
+  function continueInChat() {
+    const highlight = buildSelectionsContextChip({ ...page, selections: pick.selections });
+    const view = save.data
+      ? buildViewContextChip(save.data)
+      : { ...buildSqlContextChip({ sql: table.sql, error: failed?.message }), label: name.trim() || "New view" };
+    research.openAgent({
+      contexts: table.sql ? [highlight, view] : [highlight],
+      draft: table.sql ? "Change this view: " : "Make a view of everything like this: ",
+    });
+  }
+
   function saveView() {
     save.mutate({
       name: name.trim(),
@@ -191,7 +204,7 @@ export function ViewTray({
       aria-label="New view"
       className="flex h-[46%] min-h-48 shrink-0 animate-[owc-row-in_180ms_ease-out_both] flex-col border-t bg-background text-xs motion-reduce:animate-none"
     >
-      <header className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
+      <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-4 py-2">
         <p role="status" className="flex min-w-0 items-center gap-2 whitespace-nowrap">
           {busy ? (
             <span className="font-medium">New view</span>
@@ -210,8 +223,14 @@ export function ViewTray({
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {!save.isSuccess && !save.isPending && !busy && !parseError && ai.status !== "done" && (
             <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={improve}>
-              <AgentIcon />
+              <Sparkles />
               {failed || missing ? "Find with AI" : "Improve with AI"}
+            </Button>
+          )}
+          {!busy && !save.isPending && !parseError && (
+            <Button type="button" size="xs" variant="ghost" className="text-muted-foreground" onClick={continueInChat}>
+              <AgentIcon />
+              Continue in chat
             </Button>
           )}
           {save.isSuccess ? (
