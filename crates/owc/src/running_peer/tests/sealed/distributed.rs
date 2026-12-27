@@ -1266,7 +1266,7 @@ async fn broken_store_is_reported_by_doctor_and_falls_back_in_sql() -> Result<()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_from_other_fleets()
+async fn distributed_query_through_views_narrows_sites_and_stays_private_from_other_peers()
 -> Result<()> {
     let net = Network::new(None).unwrap();
     let lookup = MemoryLookup::new();
@@ -1320,7 +1320,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
 
     let mut column_descriptions = BTreeMap::new();
     column_descriptions.insert("price".into(), "Price in cents".into());
-    a.service
+    b.service
         .save_view(owc_control::SaveViewRequest {
             name: "product_prices".into(),
             sql: "SELECT p.site, p.url, CAST(j.string_value AS BIGINT) AS price FROM json j JOIN pages p USING (capture_id) WHERE j.path = '[\"offers\",\"price\"]'".into(),
@@ -1330,7 +1330,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
             create_only: false,
         })
         .await?;
-    a.service
+    b.service
         .save_view(owc_control::SaveViewRequest {
             name: "expensive_products".into(),
             sql: "SELECT site, url, price FROM views.product_prices WHERE price >= 100".into(),
@@ -1340,16 +1340,7 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
             create_only: false,
         })
         .await?;
-
-    let synced = async {
-        while b.service.list_views().await.unwrap().len() != 2 {
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::select! {
-        _ = b.service.share_views() => unreachable!(),
-        result = timeout(Duration::from_secs(5), synced) => result?,
-    }
+    assert!(a.service.list_views().await?.is_empty());
 
     let tables_run = start(&b, "SHOW TABLES").await?;
     assert!(matches!(tables_run.status, QueryStatus::Local));

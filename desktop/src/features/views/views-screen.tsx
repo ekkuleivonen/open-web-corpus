@@ -317,7 +317,7 @@ export function ViewsWorkspace({ scope }: { scope: Scope }) {
                 >
                   <div className="min-w-0 space-y-0.5">
                     <p className="font-medium text-foreground">
-                      Delete <span className="type-telemetry">views.{deleteConfirm.name}</span> on all your computers?
+                      Delete <span className="type-telemetry">views.{deleteConfirm.name}</span>?
                     </p>
                     {deleteConfirm.cascade && deleteConfirm.dependents.length > 0 && (
                       <p className="text-destructive-foreground">

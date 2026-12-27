@@ -19,7 +19,6 @@ export function StatusBar() {
   const network = data?.network;
   const isSolo = Boolean(peer?.solo);
   const moving = peer?.moving ?? null;
-  const skippedViews = moving?.skippedViews ?? [];
   const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
   const alone = noNeighbours && (peer?.boardPeers ?? 0) <= 1;
 
@@ -134,17 +133,11 @@ export function StatusBar() {
               <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
               <span
                 role={moving.error ? "alert" : "status"}
-                title={
-                  skippedViews.length > 0
-                    ? `Views with a name that was taken: ${skippedViews.join(", ")}`
-                    : undefined
-                }
                 className={`whitespace-nowrap font-sans text-[11px] tracking-normal ${moving.error ? "text-warning-foreground" : "text-info-foreground"}`}
               >
                 {moving.error
                   ? `Moving your pages paused: ${moving.error}`
                   : `Moving your pages (${formatNumber(moving.imported)} of ${formatNumber(moving.total)})…`}
-                {skippedViews.length > 0 && ` · Skipped views: ${skippedViews.join(", ")}`}
               </span>
             </span>
           )}

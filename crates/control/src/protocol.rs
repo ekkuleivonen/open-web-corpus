@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 31;
+pub const PROTOCOL_VERSION: u32 = 32;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -261,8 +261,6 @@ pub struct MoveStatus {
     pub total: u64,
     #[n(2)]
     pub bytes_remaining: u64,
-    #[n(3)]
-    pub skipped_views: Vec<String>,
     #[n(4)]
     pub error: Option<String>,
 }
@@ -891,8 +889,6 @@ pub struct ViewInfo {
     pub description: String,
     #[n(3)]
     pub updated_at: u64,
-    #[n(4)]
-    pub author: String,
     #[n(5)]
     pub columns: Vec<ViewColumn>,
     #[n(6)]

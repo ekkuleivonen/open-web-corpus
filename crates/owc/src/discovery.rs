@@ -447,7 +447,6 @@ impl Discovery {
                                 continue;
                             }
                             tracing::debug!(peer = %id, "neighbour connected");
-                            self.running_peer.fleet_neighbour_changed(id);
                             self.neighbours().connected(id);
                             self.running_peer.compare_board_now.notify_one();
                             sharing.entry(id).or_insert_with(|| {
@@ -458,7 +457,6 @@ impl Discovery {
                         }
                         Event::NeighborDown(id) => {
                             tracing::debug!(peer = %id, "neighbour disconnected");
-                            self.running_peer.fleet_neighbour_changed(id);
                             if let Some(task) = sharing.remove(&id) {
                                 task.abort();
                             }

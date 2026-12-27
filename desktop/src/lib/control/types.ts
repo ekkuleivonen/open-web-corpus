@@ -43,7 +43,6 @@ export type MoveStatus = {
   imported: number;
   total: number;
   bytesRemaining: number;
-  skippedViews: string[];
   error: string | null;
 };
 
@@ -113,7 +112,6 @@ export type ViewInfo = {
   sql: string;
   description: string;
   updated_at: number;
-  author: string;
   columns: ViewColumn[];
   uses: string[];
   used_by: string[];

@@ -202,7 +202,7 @@ enum Command {
         #[command(subcommand)]
         command: NetworkCommand,
     },
-    #[command(about = "List, inspect, save or delete documented fleet views under views.*")]
+    #[command(about = "List, inspect, save or delete documented views under views.*")]
     View {
         #[command(subcommand)]
         command: ViewCommand,
@@ -228,12 +228,12 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ViewCommand {
-    #[command(about = "List saved fleet views under views.*")]
+    #[command(about = "List saved views under views.*")]
     List {
         #[arg(long, help = "Print JSON instead")]
         json: bool,
     },
-    #[command(about = "Show a saved fleet view’s SQL, description, columns and dependencies")]
+    #[command(about = "Show a saved view’s SQL, description, columns and dependencies")]
     Show {
         #[arg(help = "View name under views.*")]
         name: String,
@@ -241,7 +241,7 @@ enum ViewCommand {
         json: bool,
     },
     #[command(
-        about = "Save or validate a fleet view under views.*",
+        about = "Save or validate a view under views.*",
         group(
             ArgGroup::new("view_sql_input")
                 .required(true)
@@ -277,7 +277,7 @@ enum ViewCommand {
         #[arg(long, help = "Print JSON instead")]
         json: bool,
     },
-    #[command(about = "Delete a saved fleet view")]
+    #[command(about = "Delete a saved view")]
     Delete {
         #[arg(help = "View name under views.*")]
         name: String,

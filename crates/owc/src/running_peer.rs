@@ -7,8 +7,6 @@ mod disk_level;
 mod dispatch;
 mod dispatcher;
 pub(crate) mod fleet;
-mod fleet_sync;
-pub(crate) mod fleet_views;
 pub(crate) mod health;
 mod keep;
 pub(crate) mod management;
@@ -22,6 +20,7 @@ pub(crate) use sql::Running;
 mod status;
 mod transfer;
 pub(crate) mod uptime;
+pub(crate) mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -60,7 +59,7 @@ struct SealedChunk {
 
 pub(crate) struct RunningPeer {
     crawls: Arc<crawls::Crawls>,
-    fleet_views: Arc<fleet_views::FleetViews>,
+    views: Arc<views::Views>,
     keep: keep::Keep,
     segment_writes: Arc<Mutex<BTreeMap<String, u64>>>,
     dispatch: Arc<dispatch::Store>,
@@ -184,8 +183,7 @@ impl RunningPeer {
         let uptime = uptime::Uptime::open(dir, &clock, policy.uptime_days);
         let segments = segments::inventory(dir)?;
         let (crawls, size) = crawls::Crawls::open(dir)?;
-        let (fleet_views, views_size) =
-            fleet_views::FleetViews::open(dir, fleets.own.binding.fleet_id)?;
+        let (views, views_size) = views::Views::open(dir)?;
         let index_bytes = disk::index_bytes(dir)?;
         let dispatch = Arc::new(dispatch::Store::default());
         let used = index_bytes
@@ -206,7 +204,7 @@ impl RunningPeer {
         let storage_baseline = Capacity::measure(dir).storage_recommendation(used);
         let running_peer = Self {
             crawls,
-            fleet_views,
+            views,
             dir: dir.to_owned(),
             peer_reports: Mutex::default(),
             compare_board_now: Notify::new(),
@@ -313,7 +311,6 @@ impl RunningPeer {
             self.keep.run(self),
             self.run_dispatch(),
             self.follow_crawls(),
-            self.share_views(),
             self.keep_measuring_index(),
             self.check_chunks(),
             self.mend_chunks()

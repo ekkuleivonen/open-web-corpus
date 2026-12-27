@@ -122,7 +122,7 @@ pub(super) fn damaged_lists(
         let (list, suffix) = name.to_str()?.split_once(".damaged-")?;
         suffix.parse::<u128>().ok()?;
         let detail = match list {
-            "fleet-views" => "The saved views are in the file set aside at",
+            "views" => "The saved views are in the file set aside at",
             "crawls" => "The crawl list was set aside at",
             "uptime" => "The uptime record was set aside at",
             "held" => "The list of segments this peer held was set aside at",

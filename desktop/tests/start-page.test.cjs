@@ -120,7 +120,6 @@ test("the status bar shows pages on the move and views that were skipped", () =>
               imported: 2,
               total: 5,
               bytesRemaining: 1024,
-              skippedViews: ["shared_view"],
               error: null,
             },
           },
@@ -132,5 +131,5 @@ test("the status bar shows pages on the move and views that were skipped", () =>
     "@/features/update/update-pill": { UpdatePill: () => null },
   })("@/app/status-bar");
   const html = renderToStaticMarkup(React.createElement(statusBarMod.StatusBar)).replace(/<[^>]*>/g, " ");
-  assert.match(html, /2 of 5.*shared_view/);
+  assert.match(html, /Moving your pages \(2 of 5\)/);
 });

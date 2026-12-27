@@ -1128,6 +1128,7 @@ impl Start {
                 None => network.initialise(stage.path()),
             }
             .map_err(|e| e.to_string())?;
+            owc::moving::copy_views(&folder, stage.path())?;
             drop(lock);
             seal_store(&folder)?;
             let manifest = MoveManifest {
@@ -1137,8 +1138,6 @@ impl Start {
                 target_peer: target_saved.peer,
                 target_network_id: target_saved.network.network_id(),
                 target_fleet_id: target_saved.fleet_id,
-                views_done: false,
-                skipped_views: Vec::new(),
                 total_captures: 0,
                 imported_captures: 0,
             };

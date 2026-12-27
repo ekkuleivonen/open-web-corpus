@@ -49,7 +49,7 @@ pub async fn question(sql: &str, limits: QueryLimits) -> Result<Question, String
 pub async fn question_with_views(
     sql: &str,
     limits: QueryLimits,
-    views: &[crate::views::FleetView],
+    views: &[crate::views::View],
 ) -> Result<Question, String> {
     let (context, resolved_views) =
         context_over(session(limits)?, empty_tables(), views, Some(sql)).await?;

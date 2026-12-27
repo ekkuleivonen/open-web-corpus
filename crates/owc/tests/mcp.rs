@@ -1258,7 +1258,7 @@ async fn mcp_visualize_rejects_specs_it_cannot_draw_and_caps_samples() {
 }
 
 #[tokio::test]
-async fn mcp_fleet_views_schema_and_save_delete_flow() {
+async fn mcp_views_schema_and_save_delete_flow() {
     let server = TestServer::start().await;
     let dir = temp_data_dir();
     let peer_path = peer_dir(dir.path());
@@ -1281,7 +1281,7 @@ async fn mcp_fleet_views_schema_and_save_delete_flow() {
         .unwrap();
     let initial_text = serde_json::to_string(&initial_schema.contents).unwrap();
     assert!(
-        initial_text.contains("No fleet views are currently saved."),
+        initial_text.contains("No views are currently saved."),
         "{initial_text}"
     );
 
@@ -1435,7 +1435,7 @@ async fn mcp_fleet_views_schema_and_save_delete_flow() {
         .unwrap();
     let final_text = serde_json::to_string(&final_schema.contents).unwrap();
     assert!(
-        final_text.contains("No fleet views are currently saved."),
+        final_text.contains("No views are currently saved."),
         "{final_text}"
     );
 
