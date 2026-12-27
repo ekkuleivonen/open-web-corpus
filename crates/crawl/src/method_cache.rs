@@ -120,6 +120,39 @@ impl MethodCache {
         self.exact.is_empty() && self.pattern.is_empty()
     }
 
+    pub fn expects_browser(&self, url: &Url) -> bool {
+        self.expects_browser_at(url, Instant::now())
+    }
+
+    pub fn expects_browser_at(&self, url: &Url, now: Instant) -> bool {
+        let (exact_key, pattern_key) = url_keys(url);
+        let exact_hash = hash_key(&exact_key);
+        let pattern_hash = hash_key(&pattern_key);
+
+        if let Some(entry) = self.exact.get(&exact_hash)
+            && entry.is_fresh(now, self.ttl)
+        {
+            if entry.contradictions > 0 {
+                return true;
+            }
+            if entry.sufficient > 0 && entry.last_sufficient {
+                return false;
+            }
+        }
+
+        if let Some(entry) = self.pattern.get(&pattern_hash)
+            && entry.is_fresh(now, self.ttl)
+            && entry.comparisons >= self.pattern_min_comparisons
+            && entry.sufficient >= self.pattern_min_comparisons
+            && entry.contradictions < self.pattern_max_contradictions
+            && entry.last_sufficient
+        {
+            return false;
+        }
+
+        true
+    }
+
     pub fn hint(&mut self, url: &Url) -> RenderHint {
         self.hint_at(url, Instant::now())
     }

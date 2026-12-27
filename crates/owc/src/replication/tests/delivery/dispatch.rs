@@ -492,6 +492,18 @@ fn a_checkpoint_saved_before_redirects_were_counted_keeps_the_bytes_that_were_si
 }
 
 #[test]
+fn an_old_signed_checkpoint_with_recent_and_releases_keeps_its_bytes() {
+    let saved = format!(
+        r#"{{"visited":{{"https://example.com/":"{0}"}},"matched":1,"pending":[],"clock":2,"next_at":3,"interval_micros":10000,"recent":[{{"secs":0,"nanos":50000000}}],"releases":[999999],"capped":false}}"#,
+        Hash::from([1; 32])
+    );
+    let checkpoint: Checkpoint = serde_json::from_str(&saved).unwrap();
+    assert_eq!(serde_json::to_string(&checkpoint).unwrap(), saved);
+    assert_eq!(checkpoint.recent.len(), 1);
+    assert_eq!(checkpoint.releases, vec![999999]);
+}
+
+#[test]
 fn the_size_of_a_checkpoint_is_never_measured_too_small() {
     let mut checkpoint = progress();
     let address = format!("https://example.com/?{}\"", "\\".repeat(500));

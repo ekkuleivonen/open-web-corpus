@@ -183,6 +183,10 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         }
     }
 
+    pub fn site_cooldown(&self, site: &str) -> Option<Duration> {
+        self.peer_sites.cooldown(site)
+    }
+
     pub fn try_take_site(&self, site: &str) -> Result<(), Duration> {
         self.peer_sites.try_take(site)
     }
@@ -533,14 +537,14 @@ fn outcome(capture: &Capture, answered_after: Option<Duration>) -> Outcome {
     if capture.http_status == Some(429) {
         return Outcome::RateLimited(retry_after(&capture.response_headers, SystemTime::now()));
     }
+    if matches!(capture.http_status, Some(502..=504)) {
+        return Outcome::Overloaded(retry_after(&capture.response_headers, SystemTime::now()));
+    }
     if capture.flag == Some(Flag::Blocked) {
         return Outcome::Blocked;
     }
     match (capture.flag, capture.http_status, answered_after) {
         (Some(Flag::NetworkError), _, _) | (_, _, None) => Outcome::NetworkError,
-        (_, Some(502..=504), _) => {
-            Outcome::Overloaded(retry_after(&capture.response_headers, SystemTime::now()))
-        }
         (_, Some(status), _) if status >= 500 => Outcome::ServerError,
         (_, Some(status), _) if (400..500).contains(&status) => Outcome::Neutral,
         (Some(_), _, _) => Outcome::Neutral,
@@ -1213,5 +1217,22 @@ mod tests {
                 .and_then(|v| v.to_str().ok()),
             Some("keep")
         );
+    }
+
+    #[test]
+    fn blocked_503_and_truncated_503_preserve_overloaded_retry_after() {
+        let page_url = url("https://example.com/busy");
+        for flag in [Flag::Blocked, Flag::NetworkError] {
+            let mut capture = Capture::new(&page_url, HeaderMap::new(), SystemTime::now());
+            capture.http_status = Some(503);
+            capture.flag = Some(flag);
+            capture
+                .response_headers
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("12"));
+            assert_eq!(
+                outcome(&capture, Some(Duration::from_millis(50))),
+                Outcome::Overloaded(Some(Duration::from_secs(12)))
+            );
+        }
     }
 }

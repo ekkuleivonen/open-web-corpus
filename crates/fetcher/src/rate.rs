@@ -22,6 +22,7 @@ const PEER_RECOVERY_NUM: u32 = 9;
 const PEER_RECOVERY_DEN: u32 = 10;
 const CONSECUTIVE_FORBIDDEN: u32 = 3;
 const CONSECUTIVE_NETWORK: u32 = 2;
+const PEER_STREAK_TTL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
@@ -169,15 +170,38 @@ impl Site {
     }
 }
 
-#[derive(Default)]
 struct PeerSite {
     interval: Duration,
     next: Option<Instant>,
     forbidden_streak: u32,
     network_streak: u32,
+    last_event: Instant,
 }
 
 impl PeerSite {
+    fn new(now: Instant) -> Self {
+        Self {
+            interval: Duration::ZERO,
+            next: None,
+            forbidden_streak: 0,
+            network_streak: 0,
+            last_event: now,
+        }
+    }
+
+    fn expire(&mut self, now: Instant) {
+        if self.next.is_some_and(|next| next <= now) {
+            self.next = None;
+        }
+        if now.saturating_duration_since(self.last_event) >= PEER_STREAK_TTL {
+            self.forbidden_streak = 0;
+            self.network_streak = 0;
+            if self.next.is_none() {
+                self.interval = Duration::ZERO;
+            }
+        }
+    }
+
     fn is_clean(&self, now: Instant) -> bool {
         self.interval.is_zero()
             && self.forbidden_streak == 0
@@ -199,6 +223,25 @@ impl PeerSites {
         }
     }
 
+    pub fn cooldown(&self, site: &str) -> Option<Duration> {
+        self.cooldown_at(site, Instant::now())
+    }
+
+    fn cooldown_at(&self, site: &str, now: Instant) -> Option<Duration> {
+        let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = sites.get_mut(site)?;
+        entry.expire(now);
+        if let Some(next) = entry.next
+            && next > now
+        {
+            return Some(next.duration_since(now));
+        }
+        if entry.is_clean(now) {
+            sites.remove(site);
+        }
+        None
+    }
+
     pub fn try_take(&self, site: &str) -> Result<(), Duration> {
         self.try_take_at(site, Instant::now())
     }
@@ -208,6 +251,7 @@ impl PeerSites {
         let Some(entry) = sites.get_mut(site) else {
             return Ok(());
         };
+        entry.expire(now);
         if let Some(next) = entry.next
             && next > now
         {
@@ -215,11 +259,9 @@ impl PeerSites {
         }
         if !entry.interval.is_zero() {
             entry.next = Some(now + entry.interval);
-        } else {
-            entry.next = None;
-            if entry.is_clean(now) {
-                sites.remove(site);
-            }
+            entry.last_event = now;
+        } else if entry.is_clean(now) {
+            sites.remove(site);
         }
         Ok(())
     }
@@ -230,6 +272,12 @@ impl PeerSites {
 
     fn record_at(&self, site: &str, outcome: Outcome, forbidden: bool, now: Instant) -> Outcome {
         let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
+        if sites.len() > 64 {
+            sites.retain(|_, entry| {
+                entry.expire(now);
+                !entry.is_clean(now)
+            });
+        }
         if !forbidden
             && matches!(
                 outcome,
@@ -242,7 +290,11 @@ impl PeerSites {
         {
             return outcome;
         }
-        let entry = sites.entry(site.to_owned()).or_default();
+        let entry = sites
+            .entry(site.to_owned())
+            .or_insert_with(|| PeerSite::new(now));
+        entry.expire(now);
+        entry.last_event = now;
         let effective = if forbidden {
             entry.forbidden_streak += 1;
             if entry.forbidden_streak >= CONSECUTIVE_FORBIDDEN {
@@ -502,6 +554,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn peer_sites_allow_concurrent_healthy_fetches_and_cool_down_on_rate_limit_or_block() {
         let sites = PeerSites::new(Duration::from_secs(60));
+        assert_eq!(sites.cooldown("example.com"), None);
         assert_eq!(sites.try_take("example.com"), Ok(()));
         assert_eq!(sites.try_take("example.com"), Ok(()));
         assert_eq!(
@@ -511,9 +564,12 @@ mod tests {
         assert_eq!(sites.try_take("example.com"), Ok(()));
 
         sites.record("example.com", Outcome::RateLimited(Some(SECOND * 5)), false);
+        assert_eq!(sites.cooldown("example.com"), Some(SECOND * 5));
         assert_eq!(sites.try_take("example.com"), Err(SECOND * 5));
         assert_eq!(sites.try_take("other.test"), Ok(()));
         tokio::time::advance(SECOND * 5).await;
+        assert_eq!(sites.cooldown("example.com"), None);
+        assert_eq!(sites.cooldown("example.com"), None);
         assert_eq!(sites.try_take("example.com"), Ok(()));
         assert_eq!(sites.try_take("example.com"), Err(PEER_RATE_LIMIT_INITIAL));
 
@@ -531,18 +587,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn isolated_403_is_neutral_but_repeated_403_triggers_block_cooldown() {
+    async fn isolated_403_is_neutral_and_old_streaks_expire() {
         let sites = PeerSites::new(Duration::from_secs(60));
         assert_eq!(
             sites.record("example.com", Outcome::Neutral, true),
             Outcome::Neutral
         );
-        assert_eq!(sites.try_take("example.com"), Ok(()));
         assert_eq!(
             sites.record("example.com", Outcome::Neutral, true),
             Outcome::Neutral
         );
-        assert_eq!(sites.try_take("example.com"), Ok(()));
+        tokio::time::advance(PEER_STREAK_TTL + SECOND).await;
+        assert_eq!(
+            sites.record("example.com", Outcome::Neutral, true),
+            Outcome::Neutral
+        );
+        assert_eq!(
+            sites.record("example.com", Outcome::Neutral, true),
+            Outcome::Neutral
+        );
         assert_eq!(
             sites.record("example.com", Outcome::Neutral, true),
             Outcome::Blocked

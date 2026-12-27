@@ -28,13 +28,16 @@ async fn frontier_paces_starts_at_initial_rate_and_ceiling() -> Result<()> {
         let host = format!("{n}.test");
         let url = format!("http://{host}:{}/", server.main).parse()?;
         let sent = n + 2;
+        let starts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         stream::iter(0..sent)
             .for_each_concurrent(None, |_| {
                 let pace = keep.pace(&host, n.try_into().unwrap());
                 let fetcher = &fetcher;
                 let url = &url;
+                let starts = Arc::clone(&starts);
                 async move {
                     let mut place = pace.start(false).await;
+                    starts.lock().unwrap().push(Instant::now());
                     place.lent(Instant::now() + fetcher.fetch_timeout());
                     let (capture, outcome) = fetcher
                         .lent(url, owc_fetcher::fetch::CaptureClock::Local)
@@ -44,57 +47,92 @@ async fn frontier_paces_starts_at_initial_rate_and_ceiling() -> Result<()> {
                 }
             })
             .await;
+        let mut admitted = starts.lock().unwrap().clone();
+        admitted.sort();
+        assert_eq!(admitted.len(), sent as usize);
+        let min_gap = Duration::from_micros((1_000_000 / u64::from(n)) * 8 / 10);
+        for pair in admitted.windows(2) {
+            let gap = pair[1].saturating_duration_since(pair[0]);
+            assert!(gap >= min_gap, "{n} req/s gap {gap:?} < {min_gap:?}");
+        }
         let times = arrivals(&server, &host).await;
         assert_eq!(times.len(), sent as usize);
-        let min_span = i64::from(sent - 1) * (1_000_000 / i64::from(n)) * 8 / 10;
-        assert!(
-            times.last().unwrap() - times.first().unwrap() >= min_span,
-            "{n} requests/s: {times:?}"
-        );
     }
     Ok(())
 }
 
 #[tokio::test]
 async fn frontier_overloaded_delays_one_site_but_not_another() -> Result<()> {
-    let keep = keep::Keep::new();
-    let server = TestServer::start().await;
-    let fetcher = server.fetcher();
-    let request = |host: &'static str, path: &'static str| {
-        let pace = keep.pace(host, 1000.try_into().unwrap());
-        let url = format!("http://{host}:{}{path}", server.main)
-            .parse()
-            .unwrap();
-        let fetcher = &fetcher;
-        async move {
-            let place = pace.start(false).await;
-            let (capture, outcome) = fetcher
-                .lent(&url, owc_fetcher::fetch::CaptureClock::Local)
-                .await;
-            place.finish([1; 32], outcome);
-            capture.http_status
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let responder = tokio::spawn(async move {
+        let mut count = 0usize;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            count += 1;
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let body = if count == 1 {
+                "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            };
+            let _ = stream.write_all(body.as_bytes()).await;
+            if count >= 2 {
+                break;
+            }
         }
-    };
-    let overloaded = keep.pace("status.test", 1000.try_into().unwrap());
-    let first = overloaded.start(false).await;
-    let url = format!("http://status.test:{}/code/503", server.main).parse()?;
-    let (capture, outcome) = fetcher
-        .lent(&url, owc_fetcher::fetch::CaptureClock::Local)
+    });
+    let server = TestServer::start().await;
+    let keep = keep::Keep::new();
+    let busy_fetcher = owc_fetcher::Fetcher::with(
+        test_server::TestLookup::new(),
+        test_server::OnlyThis(addr),
+        owc_fetcher::Limits::default(),
+        test_server::fast_pace(),
+    );
+    let other_fetcher = server.fetcher();
+    let busy_url: url::Url = format!("http://busy.test:{}/", addr.port()).parse()?;
+    let other_url: url::Url = format!("http://other.test:{}/landing", server.main).parse()?;
+
+    let busy_pace = keep.pace("busy.test", 1000.try_into().unwrap());
+    let first = busy_pace.start(false).await;
+    let (capture, outcome) = busy_fetcher
+        .lent(&busy_url, owc_fetcher::fetch::CaptureClock::Local)
         .await;
     assert_eq!(capture.http_status, Some(503));
-    assert!(matches!(outcome, owc_fetcher::rate::Outcome::Overloaded(_)));
-    first.finish(
-        [1; 32],
-        owc_fetcher::rate::Outcome::Overloaded(Some(Duration::from_secs(2))),
+    assert_eq!(
+        outcome,
+        owc_fetcher::rate::Outcome::Overloaded(Some(Duration::from_secs(2)))
     );
-    let (a, b) = tokio::join!(
-        request("status.test", "/"),
-        request("other.test", "/landing")
-    );
-    assert!(a.is_some() && b.is_some());
-    let times = arrivals(&server, "status.test").await;
-    assert!(times[1] - times[0] >= 1_900_000);
-    assert!(arrivals(&server, "other.test").await[0] < times[1]);
+    first.finish([1; 32], outcome);
+
+    let started = Instant::now();
+    let second_busy = async {
+        let place = busy_pace.start(false).await;
+        let elapsed = started.elapsed();
+        let (capture, outcome) = busy_fetcher
+            .lent(&busy_url, owc_fetcher::fetch::CaptureClock::Local)
+            .await;
+        place.finish([1; 32], outcome);
+        (capture.http_status, elapsed)
+    };
+    let other = async {
+        let pace = keep.pace("other.test", 1000.try_into().unwrap());
+        let place = pace.start(false).await;
+        let elapsed = started.elapsed();
+        let (capture, outcome) = other_fetcher
+            .lent(&other_url, owc_fetcher::fetch::CaptureClock::Local)
+            .await;
+        place.finish([1; 32], outcome);
+        (capture.http_status, elapsed)
+    };
+    let ((busy_status, busy_wait), (other_status, other_wait)) = tokio::join!(second_busy, other);
+    responder.await?;
+    assert_eq!(busy_status, Some(200));
+    assert!(other_status.is_some());
+    assert!(busy_wait >= Duration::from_millis(1800), "{busy_wait:?}");
+    assert!(other_wait < Duration::from_millis(500), "{other_wait:?}");
     Ok(())
 }
 
@@ -511,8 +549,7 @@ async fn a_page_reaches_a_working_fetcher_after_many_that_fail() -> Result<()> {
     let loans = &working.service.keep.loans;
     assert_eq!(loans.load(std::sync::atomic::Ordering::Relaxed), 1);
     let rate = own.service.policy.site_requests_per_second;
-    let (.., charged) = keep.pace(&site, rate).snapshot();
-    assert_eq!(charged.len(), 9);
+    assert_eq!(keep.pace(&site, rate).charged_total(), 9);
     Ok(())
 }
 
@@ -834,7 +871,6 @@ async fn solo_peer_waits_out_429_cooldown_instead_of_failing_with_waiting_fetche
             owc_fetcher::rate::Outcome::RateLimited(Some(_))
         ));
 
-        let started = Instant::now();
         let (second, _) = own
             .service
             .visit(
@@ -844,10 +880,11 @@ async fn solo_peer_waits_out_429_cooldown_instead_of_failing_with_waiting_fetche
             )
             .await?;
         assert_eq!(second.capture.status, Some(200));
+        let times = arrivals(&server, "status.test").await;
+        assert_eq!(times.len(), 2);
         assert!(
-            started.elapsed() >= Duration::from_millis(1800),
-            "solo peer did not honour Retry-After cooldown: {:?}",
-            started.elapsed()
+            times[1] - times[0] >= 1_900_000,
+            "solo peer did not honour Retry-After cooldown: {times:?}"
         );
         Ok::<_, anyhow::Error>(())
     };

@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque},
     num::NonZeroU32,
 };
 use tokio::sync::Notify;
@@ -18,6 +18,7 @@ const ACTIVE_PEER_WINDOW: Duration = Duration::from_secs(10);
 const ESCALATION_WINDOW: Duration = Duration::from_secs(30);
 const ESCALATION_PEERS: usize = 2;
 const MAX_TRACKED_PEERS: usize = 256;
+const MAX_RECENT_OK: usize = 2000;
 const LATENCY_SAMPLES: u32 = 5;
 const SHORT_ALPHA: f64 = 0.3;
 const LONG_ALPHA: f64 = 0.05;
@@ -91,7 +92,6 @@ struct State {
     next: Option<Instant>,
     window_start: Instant,
     window_ok: u32,
-    window_errors: u32,
     backoff_epoch: u64,
     last_site_backoff: Option<Instant>,
     completed: u64,
@@ -100,9 +100,12 @@ struct State {
     browser_share: f64,
     peers: HashMap<PeerKey, PeerLatency>,
     peer_limits: Vec<(PeerKey, Instant)>,
+    server_errors: Vec<Instant>,
+    recent_ok: VecDeque<Instant>,
     network_errors: Vec<(PeerKey, Instant)>,
     active: BTreeMap<u64, Option<Instant>>,
     serial: u64,
+    charged_total: u64,
     restored: BinaryHeap<Reverse<Instant>>,
     charged: BinaryHeap<Reverse<Instant>>,
 }
@@ -148,14 +151,14 @@ impl State {
 
     fn in_flight_limit(&self, ceiling: f64) -> usize {
         let cold = COLD_START_PROBES.min(ceiling.ceil() as usize).max(1);
+        let floor = if self.rate < 1.0 { 1 } else { cold };
         if self.completed == 0 {
-            return cold;
+            return floor;
         }
         let http = self.http_lease_ema.unwrap_or(0.1);
         let browser = self.browser_lease_ema.unwrap_or(http);
         let expected = self.browser_share * browser + (1.0 - self.browser_share) * http;
         let needed = (self.rate * expected * HEADROOM).ceil() as usize;
-        let floor = if self.rate < 1.0 { 1 } else { cold };
         let cap = if ceiling < 2.0 { 1 } else { MAX_IN_FLIGHT };
         needed.clamp(floor, cap)
     }
@@ -193,7 +196,8 @@ impl State {
                 }
             }
         }
-        (active == 1 && inflated == 1) || (active >= 2 && inflated * 2 >= active)
+        (active == 1 && inflated == 1)
+            || (active >= 2 && inflated >= ESCALATION_PEERS && inflated * 2 >= active)
     }
 
     fn can_backoff(&self, epoch: u64) -> bool {
@@ -242,6 +246,18 @@ impl State {
             })
             .count()
     }
+
+    fn prune_error_windows(&mut self, now: Instant) {
+        self.server_errors
+            .retain(|&at| now.saturating_duration_since(at) <= ESCALATION_WINDOW);
+        while self
+            .recent_ok
+            .front()
+            .is_some_and(|&at| now.saturating_duration_since(at) > ESCALATION_WINDOW)
+        {
+            self.recent_ok.pop_front();
+        }
+    }
 }
 
 impl FrontierPace {
@@ -261,7 +277,6 @@ impl FrontierPace {
                 next: None,
                 window_start: Instant::now(),
                 window_ok: 0,
-                window_errors: 0,
                 backoff_epoch: 0,
                 last_site_backoff: None,
                 completed: 0,
@@ -270,9 +285,12 @@ impl FrontierPace {
                 browser_share: 0.0,
                 peers: HashMap::new(),
                 peer_limits: Vec::new(),
+                server_errors: Vec::new(),
+                recent_ok: VecDeque::new(),
                 network_errors: Vec::new(),
                 active: Default::default(),
                 serial: 0,
+                charged_total: 0,
                 restored: BinaryHeap::new(),
                 charged: BinaryHeap::new(),
             }),
@@ -285,6 +303,10 @@ impl FrontierPace {
 
     pub fn rate(&self) -> f64 {
         self.state.lock().unwrap().rate
+    }
+
+    pub fn charged_total(&self) -> u64 {
+        self.state.lock().unwrap().charged_total
     }
 
     pub fn snapshot(&self) -> (i64, u64, Vec<i64>) {
@@ -315,6 +337,11 @@ impl FrontierPace {
 
     pub fn restore(&self, checkpoint: i64, next: i64, interval: u64, releases: &[i64]) {
         let mut state = self.state.lock().unwrap();
+        let fresh = state.completed == 0
+            && state.last_site_backoff.is_none()
+            && state.active.is_empty()
+            && state.next.is_none()
+            && state.restored.is_empty();
         let wall = wall_micros().max(checkpoint / 1000);
         let now = Instant::now();
         let instant = |t: i64| {
@@ -330,7 +357,10 @@ impl FrontierPace {
             let restored_interval = Duration::from_micros(interval).min(self.longest_wait);
             let restored_rate =
                 (1.0 / restored_interval.as_secs_f64()).clamp(self.min_rate, self.ceiling);
-            if restored_rate < state.rate {
+            if fresh {
+                state.rate = restored_rate;
+                state.slow_start = restored_rate >= INITIAL_RATE.min(self.ceiling);
+            } else if restored_rate < state.rate {
                 state.rate = restored_rate;
                 state.slow_start = false;
             }
@@ -354,6 +384,9 @@ impl FrontierPace {
     pub async fn start(&self, expected_browser: bool) -> Place<'_> {
         let _turn = self.turn.lock().await;
         loop {
+            let notified = self.changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let wake = {
                 let mut state = self.state.lock().unwrap();
                 let now = Instant::now();
@@ -386,10 +419,10 @@ impl FrontierPace {
             if let Some(when) = wake {
                 tokio::select! {
                     _ = tokio::time::sleep_until(when) => (),
-                    _ = self.changed.notified() => (),
+                    _ = notified => (),
                 }
             } else {
-                self.changed.notified().await;
+                notified.await;
             }
         }
     }
@@ -404,51 +437,58 @@ impl FrontierPace {
     ) {
         let mut state = self.state.lock().unwrap();
         let now = Instant::now();
-        state.record_lease(expected_browser, now.saturating_duration_since(started_at));
+        state.prune_error_windows(now);
         match outcome {
             Outcome::Answered(ttfb) => {
+                state.record_lease(expected_browser, now.saturating_duration_since(started_at));
+                if state.recent_ok.len() >= MAX_RECENT_OK {
+                    state.recent_ok.pop_front();
+                }
+                state.recent_ok.push_back(now);
                 let ttfb_secs = ttfb.as_secs_f64();
-                state
+                let peer_entry = state
                     .peers
                     .entry(peer)
                     .and_modify(|p| p.record(ttfb_secs, now))
                     .or_insert_with(|| PeerLatency::new(ttfb_secs, now));
+                let reporting_inflated = peer_entry.is_inflated();
                 state.evict_stale_peers();
                 state.window_ok = state.window_ok.saturating_add(1);
-                if state.site_latency_inflated(now) {
+                if reporting_inflated && state.site_latency_inflated(now) {
                     if state.can_backoff(epoch) {
                         state.apply_cut(LATENCY_TRIM, self.min_rate, self.longest_wait, now, None);
                     }
                     state.window_start = now;
                     state.window_ok = 0;
-                    state.window_errors = 0;
-                } else if now.saturating_duration_since(state.window_start) >= WINDOW {
-                    let elapsed = now
-                        .saturating_duration_since(state.window_start)
-                        .as_secs_f64();
-                    let observed = f64::from(state.window_ok) / elapsed.max(1.0);
+                } else {
                     let min_samples = (COLD_START_PROBES as u32)
                         .min(self.ceiling.ceil() as u32)
                         .max(1);
-                    let quiet = state
-                        .last_site_backoff
-                        .is_none_or(|t| now.saturating_duration_since(t) >= WINDOW);
-                    if state.window_errors == 0
-                        && quiet
-                        && state.window_ok >= min_samples
-                        && observed >= state.rate * UTILISATION_RATIO
-                        && state.rate < self.ceiling
-                    {
-                        if state.slow_start {
-                            state.rate = (state.rate * SLOW_START_GROW).min(self.ceiling);
-                        } else {
-                            let step = (state.rate * AVOIDANCE_FRACTION).max(AVOIDANCE_MIN_STEP);
-                            state.rate = (state.rate + step).min(self.ceiling);
+                    let eval_window =
+                        WINDOW.max(Duration::from_secs_f64(f64::from(min_samples) / state.rate));
+                    let elapsed = now.saturating_duration_since(state.window_start);
+                    if elapsed >= eval_window {
+                        let observed = f64::from(state.window_ok) / elapsed.as_secs_f64().max(1.0);
+                        let quiet = state
+                            .last_site_backoff
+                            .is_none_or(|t| now.saturating_duration_since(t) >= WINDOW);
+                        if state.server_errors.is_empty()
+                            && quiet
+                            && state.window_ok >= min_samples
+                            && observed >= state.rate * UTILISATION_RATIO
+                            && state.rate < self.ceiling
+                        {
+                            if state.slow_start {
+                                state.rate = (state.rate * SLOW_START_GROW).min(self.ceiling);
+                            } else {
+                                let step =
+                                    (state.rate * AVOIDANCE_FRACTION).max(AVOIDANCE_MIN_STEP);
+                                state.rate = (state.rate + step).min(self.ceiling);
+                            }
                         }
+                        state.window_start = now;
+                        state.window_ok = 0;
                     }
-                    state.window_start = now;
-                    state.window_ok = 0;
-                    state.window_errors = 0;
                 }
             }
             Outcome::Neutral => {}
@@ -464,7 +504,6 @@ impl FrontierPace {
                     state.peer_limits.clear();
                     state.window_start = now;
                     state.window_ok = 0;
-                    state.window_errors = 0;
                 }
             }
             Outcome::Overloaded(asked) => {
@@ -475,20 +514,17 @@ impl FrontierPace {
                     state.apply_cut(ERROR_CUT, self.min_rate, self.longest_wait, now, asked);
                     state.window_start = now;
                     state.window_ok = 0;
-                    state.window_errors = 0;
                 }
             }
             Outcome::ServerError => {
-                state.window_errors = state.window_errors.saturating_add(1);
-                let total = state.window_ok.saturating_add(state.window_errors);
-                if state.window_errors >= 2
-                    && state.window_errors.saturating_mul(10) >= total
-                    && state.can_backoff(epoch)
-                {
+                state.server_errors.push(now);
+                let errors = state.server_errors.len();
+                let total = state.recent_ok.len().saturating_add(errors);
+                if errors >= 2 && errors.saturating_mul(10) >= total && state.can_backoff(epoch) {
                     state.apply_cut(ERROR_CUT, self.min_rate, self.longest_wait, now, None);
+                    state.server_errors.clear();
                     state.window_start = now;
                     state.window_ok = 0;
-                    state.window_errors = 0;
                 }
             }
             Outcome::NetworkError => {
@@ -500,14 +536,12 @@ impl FrontierPace {
                     state.network_errors.iter().map(|&(id, _)| id).collect();
                 let others_healthy = state.active_healthy_peers(now, peer) > 0;
                 let site_wide = distinct.len() >= ESCALATION_PEERS
-                    || (!others_healthy
-                        && (state.network_errors.len() >= 2 || state.completed <= 1));
+                    || (!others_healthy && state.network_errors.len() >= 2);
                 if site_wide && state.can_backoff(epoch) {
                     state.apply_cut(ERROR_CUT, self.min_rate, self.longest_wait, now, None);
                     state.network_errors.clear();
                     state.window_start = now;
                     state.window_ok = 0;
-                    state.window_errors = 0;
                 }
             }
         }
@@ -515,6 +549,18 @@ impl FrontierPace {
 }
 
 impl Place<'_> {
+    pub fn still_admitted(&self) -> bool {
+        let state = self.frontier.state.lock().unwrap();
+        state.backoff_epoch == self.epoch || state.next.is_none_or(|next| next <= Instant::now())
+    }
+
+    pub fn sending(&mut self, expected_browser: bool) {
+        let state = self.frontier.state.lock().unwrap();
+        self.started_at = Instant::now();
+        self.epoch = state.backoff_epoch;
+        self.expected_browser = expected_browser;
+    }
+
     pub fn lent(&mut self, until: Instant) {
         self.frontier
             .state
@@ -531,7 +577,7 @@ impl Place<'_> {
         if state.next == Some(self.set_next) {
             state.next = self.prev_next;
         }
-        self.frontier.changed.notify_one();
+        self.frontier.changed.notify_waiters();
     }
 
     pub fn lost(self) {
@@ -567,6 +613,7 @@ impl Drop for Place<'_> {
         }
         let mut state = self.frontier.state.lock().unwrap();
         let until = state.active.remove(&self.id).unwrap();
+        state.charged_total = state.charged_total.saturating_add(1);
         let now = Instant::now();
         let end = until.unwrap_or(now).max(now);
         let release = end + Duration::from_secs(1);
@@ -681,6 +728,45 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn rate_recovers_from_floor_when_site_becomes_healthy() {
+        let pace = FrontierPace::new(1000.try_into().unwrap());
+        while pace.rate() > MIN_RATE {
+            pace.start(false)
+                .await
+                .finish(PEER_A, Outcome::Overloaded(None));
+        }
+        assert_eq!(pace.rate(), MIN_RATE);
+
+        for _ in 0..40 {
+            let p = pace.start(false).await;
+            p.finish(PEER_A, OK);
+        }
+        assert!(
+            pace.rate() > 0.5,
+            "rate stayed stuck near floor: {}",
+            pace.rate()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_cold_start_probes_do_not_expand_in_flight_limit() {
+        let pace = FrontierPace::new(1000.try_into().unwrap());
+        let mut probes = Vec::new();
+        for _ in 0..5 {
+            probes.push(pace.start(false).await);
+        }
+        advance(Duration::from_secs(30)).await;
+        for (i, p) in probes.into_iter().enumerate() {
+            p.finish([i as u8 + 1; 32], Outcome::NetworkError);
+        }
+        assert!(
+            pace.in_flight_limit() <= COLD_START_PROBES,
+            "timed-out probes ballooned in_flight_limit to {}",
+            pace.in_flight_limit()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn under_utilised_slow_crawler_does_not_inflate_rate() {
         let pace = FrontierPace::new(1000.try_into().unwrap());
         for _ in 0..4 {
@@ -728,7 +814,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn single_slow_peer_does_not_throttle_site_when_others_stay_flat() {
+    async fn single_slow_peer_does_not_throttle_two_peer_site() {
         let pace = FrontierPace::new(1000.try_into().unwrap());
         for _ in 0..6 {
             pace.start(false)
@@ -737,45 +823,37 @@ mod tests {
             pace.start(false)
                 .await
                 .finish(PEER_B, Outcome::Answered(Duration::from_millis(200)));
-            pace.start(false)
-                .await
-                .finish(PEER_C, Outcome::Answered(Duration::from_millis(60)));
         }
         let baseline_rate = pace.rate();
-        for _ in 0..5 {
+        for _ in 0..6 {
             pace.start(false)
                 .await
                 .finish(PEER_A, Outcome::Answered(Duration::from_millis(500)));
             pace.start(false)
                 .await
                 .finish(PEER_B, Outcome::Answered(Duration::from_millis(200)));
-            pace.start(false)
-                .await
-                .finish(PEER_C, Outcome::Answered(Duration::from_millis(60)));
         }
         assert!(pace.rate() >= baseline_rate);
 
-        for _ in 0..5 {
+        for _ in 0..6 {
             pace.start(false)
                 .await
                 .finish(PEER_A, Outcome::Answered(Duration::from_millis(500)));
             pace.start(false)
                 .await
                 .finish(PEER_B, Outcome::Answered(Duration::from_millis(700)));
-            pace.start(false)
-                .await
-                .finish(PEER_C, Outcome::Answered(Duration::from_millis(500)));
         }
         assert!(pace.rate() < baseline_rate);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn isolated_500_is_tolerated_while_500_burst_and_503_cut_rate() {
+    async fn isolated_500_far_apart_is_tolerated_while_500_burst_and_503_cut_rate() {
         let pace = FrontierPace::new(1000.try_into().unwrap());
-        for _ in 0..10 {
-            pace.start(false).await.finish(PEER_A, OK);
-        }
         let before = pace.rate();
+        pace.start(false).await.finish(PEER_A, Outcome::ServerError);
+        assert_eq!(pace.rate(), before);
+
+        advance(ESCALATION_WINDOW + Duration::from_secs(1)).await;
         pace.start(false).await.finish(PEER_A, Outcome::ServerError);
         assert_eq!(pace.rate(), before);
 
@@ -790,6 +868,21 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn initial_single_network_error_does_not_cut_site_rate() {
+        let pace = FrontierPace::new(1000.try_into().unwrap());
+        let before = pace.rate();
+        pace.start(false)
+            .await
+            .finish(PEER_A, Outcome::NetworkError);
+        assert_eq!(pace.rate(), before);
+
+        pace.start(false)
+            .await
+            .finish(PEER_B, Outcome::NetworkError);
+        assert_eq!(pace.rate(), before * 0.5);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn concurrent_503_burst_from_same_flight_only_cuts_rate_once() {
         let pace = FrontierPace::new(1000.try_into().unwrap());
         let first = pace.start(false).await;
@@ -800,6 +893,24 @@ mod tests {
         second.finish(PEER_B, Outcome::Overloaded(None));
         third.finish(PEER_C, Outcome::Overloaded(None));
         assert_eq!(pace.rate(), before * 0.5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_place_detects_new_site_pause_before_sending() {
+        let pace = FrontierPace::new(1000.try_into().unwrap());
+        let first = pace.start(false).await;
+        let queued = pace.start(false).await;
+        assert!(queued.still_admitted());
+        first.finish(PEER_A, Outcome::Overloaded(Some(Duration::from_secs(10))));
+        assert!(!queued.still_admitted());
+        queued.unused();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fresh_takeover_restores_saved_rate_above_initial() {
+        let pace = FrontierPace::new(1000.try_into().unwrap());
+        pace.restore(0, 0, 10_000, &[]);
+        assert!((pace.rate() - 100.0).abs() < 0.01, "{}", pace.rate());
     }
 
     #[tokio::test(start_paused = true)]

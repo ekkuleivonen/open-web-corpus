@@ -12,6 +12,7 @@ pub(super) const FETCH_MEMORY: u64 = 768 << 20;
 
 pub(super) trait Helper: Send + Sync {
     fn fetch_timeout(&self) -> std::time::Duration;
+    fn site_cooldown(&self, site: &str) -> Option<std::time::Duration>;
     fn try_take_site(&self, site: &str) -> Result<(), std::time::Duration>;
     fn borrow<'a>(
         &'a self,
@@ -28,6 +29,9 @@ struct Local<L, C> {
 impl<L: Lookup, C: AddressCheck> Helper for Local<L, C> {
     fn fetch_timeout(&self) -> std::time::Duration {
         self.fetcher.fetch_timeout()
+    }
+    fn site_cooldown(&self, site: &str) -> Option<std::time::Duration> {
+        self.fetcher.site_cooldown(site)
     }
     fn try_take_site(&self, site: &str) -> Result<(), std::time::Duration> {
         self.fetcher.try_take_site(site)

@@ -1040,23 +1040,9 @@ impl Replication {
         };
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
-        if job.render_hint.is_none() {
-            job.render_hint = Some(
-                self.keep
-                    .method_cache(&name)
-                    .lock()
-                    .unwrap()
-                    .hint(&job.address),
-            );
-        }
-        let expected_browser = !matches!(
-            job.render_hint,
-            Some(owc_fetcher::RenderHint::SkipIfUsual { canary: false, .. })
-        );
         let mut board = self.keep.board_view();
         let mut last = anyhow::anyhow!("no fetcher available");
-        let mut visit_started = Instant::now();
-        let mut pace_waited = Duration::ZERO;
+        let mut busy_waited = Duration::ZERO;
         let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
         let mut backoff = INITIAL_BACKOFF;
         loop {
@@ -1067,13 +1053,13 @@ impl Replication {
             dispatching()?;
             let (ask, unanswered) = self.keep.fetchers(job.address.as_str().as_bytes());
             let mut busy = false;
-            let mut min_cooldown: Option<Duration> = None;
+            let mut min_cooldown_until: Option<Instant> = None;
             let mut short = 0;
             let mut available = 0;
             let to_try_now = ask.len();
             let count = to_try_now + unanswered.len();
             for (place, id) in ask.into_iter().chain(unanswered).enumerate() {
-                if place == to_try_now && (busy || min_cooldown.is_some()) {
+                if place == to_try_now && (busy || min_cooldown_until.is_some()) {
                     break;
                 }
                 dispatching()?;
@@ -1091,29 +1077,62 @@ impl Replication {
                     if limit == 0 {
                         continue;
                     }
+                    if let Some(wait) = helper.site_cooldown(&name) {
+                        let until = Instant::now() + wait;
+                        min_cooldown_until =
+                            Some(min_cooldown_until.map_or(until, |prev| prev.min(until)));
+                        continue;
+                    }
                     Some(limit)
                 } else {
                     None
                 };
-                let wait_started = Instant::now();
-                let mut slot = pace.start(expected_browser).await;
-                pace_waited += wait_started.elapsed();
-                if let Err(e) = dispatching() {
-                    slot.unused();
-                    return Err(e);
-                }
-                let fetcher = if let Some(limit) = own_limit {
-                    Fetcher::Own(limit)
-                } else {
+                let Some((mut slot, fetcher)) = (loop {
+                    let expected_browser = self
+                        .keep
+                        .method_cache(&name)
+                        .lock()
+                        .unwrap()
+                        .expects_browser(&job.address);
+                    let wait_started = Instant::now();
+                    let slot = pace.start(expected_browser).await;
+                    let waited = wait_started.elapsed();
+                    if waited >= Duration::from_secs(1) {
+                        tracing::info!(
+                            site = %name,
+                            wait_ms = waited.as_millis() as u64,
+                            "waiting for site pace"
+                        );
+                    }
+                    if let Err(e) = dispatching() {
+                        slot.unused();
+                        return Err(e);
+                    }
+                    if let Some(limit) = own_limit {
+                        break Some((slot, Fetcher::Own(limit)));
+                    }
                     let place = self.requests.place(id, Place::Borrow).await;
-                    match self.frontier_stream(self.address(id).await).await {
-                        Ok((conn, tx, rx)) => Fetcher::Peer(place, conn, tx, rx),
+                    let (conn, tx, rx) = match self.frontier_stream(self.address(id).await).await {
+                        Ok(stream) => stream,
                         Err(e) => {
                             slot.unused();
                             last = e;
-                            continue;
+                            break None;
                         }
+                    };
+                    if let Err(e) = dispatching() {
+                        drop((place, conn, tx, rx));
+                        slot.unused();
+                        return Err(e);
                     }
+                    if !slot.still_admitted() {
+                        drop((place, conn, tx, rx));
+                        slot.unused();
+                        continue;
+                    }
+                    break Some((slot, Fetcher::Peer(place, conn, tx, rx)));
+                }) else {
+                    continue;
                 };
                 let _loan = lending.lend();
                 let permit = if let Fetcher::Own(limit) = fetcher {
@@ -1125,16 +1144,39 @@ impl Replication {
                     if let Err(wait) = helper.try_take_site(&name) {
                         drop(permit);
                         slot.unused();
-                        min_cooldown = Some(min_cooldown.map_or(wait, |prev| prev.min(wait)));
+                        let until = Instant::now() + wait;
+                        min_cooldown_until =
+                            Some(min_cooldown_until.map_or(until, |prev| prev.min(until)));
                         continue;
                     }
                     Some(permit)
                 } else {
                     None
                 };
+                let mut send_job = job.clone();
+                if send_job.render_hint.is_none() {
+                    let hint = self
+                        .keep
+                        .method_cache(&name)
+                        .lock()
+                        .unwrap()
+                        .hint(&send_job.address);
+                    let sending_browser = !matches!(
+                        hint,
+                        owc_fetcher::RenderHint::SkipIfUsual { canary: false, .. }
+                    );
+                    slot.sending(sending_browser);
+                    send_job.render_hint = Some(hint);
+                } else {
+                    let sending_browser = !matches!(
+                        send_job.render_hint,
+                        Some(owc_fetcher::RenderHint::SkipIfUsual { canary: false, .. })
+                    );
+                    slot.sending(sending_browser);
+                }
                 let result = match fetcher {
                     Fetcher::Own(_) => {
-                        self.fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
+                        self.fetch(send_job, CaptureClock::Dispatcher(clock.clone()), keep)
                             .await
                     }
                     Fetcher::Peer(_place, conn, mut tx, mut rx) => {
@@ -1143,7 +1185,7 @@ impl Replication {
                         let lent = clock.date(self.dispatcher_date()?, &[]);
                         let started = Instant::now();
                         let request = Request::Frontier(Box::new(FrontierRequest::Borrow(
-                            Box::new(job.clone()),
+                            Box::new(send_job),
                             lent,
                             keep,
                         )));
@@ -1188,8 +1230,9 @@ impl Replication {
                             }
                             Ok(LoanReply::Cooldown(wait)) => {
                                 slot.unused();
-                                min_cooldown =
-                                    Some(min_cooldown.map_or(wait, |prev| prev.min(wait)));
+                                let until = Instant::now() + wait;
+                                min_cooldown_until =
+                                    Some(min_cooldown_until.map_or(until, |prev| prev.min(until)));
                                 continue;
                             }
                             Ok(reason @ (LoanReply::Refused | LoanReply::Memory(_))) => {
@@ -1235,12 +1278,13 @@ impl Replication {
                     }
                 }
             }
-            if busy {
-                let busy_elapsed = visit_started.elapsed().saturating_sub(pace_waited);
-                if busy_elapsed >= max_busy_wait {
-                    return Err(last.context(waiting_for_fetcher(count, short, available)));
+            if busy && busy_waited < max_busy_wait {
+                let remaining = max_busy_wait.saturating_sub(busy_waited);
+                let mut wait = backoff.min(remaining);
+                if let Some(until) = min_cooldown_until {
+                    wait = wait.min(until.saturating_duration_since(Instant::now()));
                 }
-                let remaining = max_busy_wait.saturating_sub(busy_elapsed);
+                let slept = Instant::now();
                 tokio::select! {
                     _ = slot_freed => {
                         backoff = INITIAL_BACKOFF;
@@ -1248,18 +1292,28 @@ impl Replication {
                     _ = board.changed() => {
                         backoff = INITIAL_BACKOFF;
                     }
-                    _ = tokio::time::sleep(backoff.min(remaining)) => {
+                    _ = tokio::time::sleep(wait) => {
                         backoff = (backoff * 2).min(MAX_BACKOFF);
                     }
                 }
-            } else if let Some(wait) = min_cooldown {
-                visit_started = Instant::now();
-                pace_waited = Duration::ZERO;
-                backoff = INITIAL_BACKOFF;
+                busy_waited += slept.elapsed();
+            } else if let Some(until) = min_cooldown_until {
+                let wait = until
+                    .saturating_duration_since(Instant::now())
+                    .min(MAX_COOLDOWN_WAIT);
+                if wait >= Duration::from_secs(1) {
+                    tracing::info!(
+                        site = %name,
+                        wait_ms = wait.as_millis() as u64,
+                        "waiting for fetcher cooldown"
+                    );
+                }
                 tokio::select! {
                     _ = board.changed() => {}
-                    _ = tokio::time::sleep(wait.min(MAX_COOLDOWN_WAIT)) => {}
+                    _ = tokio::time::sleep(wait) => {}
                 }
+                busy_waited = Duration::ZERO;
+                backoff = INITIAL_BACKOFF;
             } else {
                 return Err(last.context(waiting_for_fetcher(count, short, available)));
             }
@@ -1340,6 +1394,14 @@ impl Replication {
             } else {
                 tx.write_all(&LOAN_REFUSED.to_le_bytes()).await?;
             }
+            tx.finish()?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        }
+        if let Some(wait) = helper.site_cooldown(&name) {
+            let millis = (wait.as_millis() as u64).max(1);
+            tx.write_all(&LOAN_COOLDOWN.to_le_bytes()).await?;
+            tx.write_all(&millis.to_le_bytes()).await?;
             tx.finish()?;
             timeout(HANDSHAKE, tx.stopped()).await??;
             return Ok(());
