@@ -2193,13 +2193,12 @@ test("@ mention menu filters and attaches open Browse and SQL tabs, and removes 
   assert.ok(document.querySelector('[role="listbox"][aria-label="Attach context"]') === null);
 });
 
-test("@ mention attaches a fleet view and keeps its name in the message", async (t) => {
+test("@ mention attaches a view and keeps its name in the message", async (t) => {
   const view = (name) => ({
     name,
     sql: `SELECT site FROM pages WHERE site = '${name}'`,
     description: "Sites with the most pages",
     updated_at: 1,
-    author: "peer-1",
     columns: [{ name: "site", data_type: "Utf8", description: null }],
     uses: [],
     used_by: [],
@@ -3849,7 +3848,7 @@ test("ViewApprovalCard renders save, replace and cascade delete with highlighted
   const deleteCard = document.querySelector('section[aria-label="Delete view approval for views.ok_pages"]');
   assert.ok(deleteCard !== null);
   assert.match(deleteCard.textContent, /Delete views\.ok_pages & dependents/);
-  assert.match(deleteCard.textContent, /Removes views\.ok_pages and any dependent views on all your computers\./);
+  assert.match(deleteCard.textContent, /Removes views\.ok_pages and any dependent views\./);
 
   await ui.click("Decline");
   assert.deepEqual(ui.mockAgent.calls.respondPermission[1], {

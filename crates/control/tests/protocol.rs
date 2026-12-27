@@ -496,7 +496,6 @@ async fn view_requests_and_responses_round_trip_over_cbor_and_the_wire() {
         sql: "SELECT url, observed_at FROM captures".into(),
         description: "Most recently observed pages".into(),
         updated_at: 1_800_000_000,
-        author: "peer-1".into(),
         columns: vec![
             ViewColumn {
                 name: "url".into(),

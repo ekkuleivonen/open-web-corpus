@@ -819,7 +819,7 @@ fn describe_status(
         sections
     };
     if let Some(import) = &info.moving {
-        let mut line = if let Some(error) = &import.error {
+        let line = if let Some(error) = &import.error {
             theme.warn(format!(
                 "Moving captures paused ({}/{} captures, {} left): {error}",
                 import.imported,
@@ -834,15 +834,6 @@ fn describe_status(
                 format_bytes(import.bytes_remaining)
             ))
         };
-        if !import.skipped_views.is_empty() {
-            line.push_str(&format!(
-                "\n{}",
-                theme.warn(format!(
-                    "Kept existing fleet views instead of imported views: {}",
-                    import.skipped_views.join(", ")
-                ))
-            ));
-        }
         sections.push(line);
     }
     sections.join("\n\n")
@@ -1146,7 +1137,7 @@ pub fn views_list(views: &[ViewInfo], json_output: bool, theme: &Theme) -> Strin
         return json!(views).to_string();
     }
     if views.is_empty() {
-        return "No fleet views saved yet.".to_owned();
+        return "No views saved yet.".to_owned();
     }
     let now = now_secs();
     let mut table = Table::new();
@@ -1798,7 +1789,6 @@ mod tests {
             sql: "SELECT 1 AS price".into(),
             description: "\x1b[31mRed title\x1b[0m\r\n\x1b]0;evil-title\x07Clean body".into(),
             updated_at: 1_800_000_000_000,
-            author: "peer-1".into(),
             columns: vec![ViewColumn {
                 name: "price".into(),
                 data_type: "integer".into(),

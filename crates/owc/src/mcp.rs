@@ -38,7 +38,7 @@ Rules:
 - Never mention internal holder peer IDs or who holds data. Fetcher attribution (`captures.peer`, `captures.fleet_id`) is evidence of who collected a capture and may be reported when asked.
 - Use `pages` for the latest unflagged capture of each URL and `captures` for full history including failed or flagged fetches. Check `documents.parse_error` before treating empty parsed tables as empty pages.
 - Only crawl public pages with permission. OWC ignores `robots.txt`. Check background crawls with `status`. Full results need finished or limit reached, ready_captures equal to captures and both last_known and ready_last_known false. Flag incomplete results if indexing stalls.
-Tables: hosts, pages, captures, documents, links, dom, json, csv, and fleet views (`views.<name>`). Read `owc://schema` or run `SHOW TABLES` / `DESCRIBE <table>`.";
+Tables: hosts, pages, captures, documents, links, dom, json, csv, and saved views (`views.<name>`). Read `owc://schema` or run `SHOW TABLES` / `DESCRIBE <table>`.";
 
 pub fn schema_tables() -> &'static str {
     SCHEMA_MD
@@ -51,13 +51,13 @@ pub fn mcp_instructions() -> String {
     MCP_INSTRUCTIONS.to_owned()
 }
 
-pub fn format_fleet_views_markdown(views: &[ViewInfo]) -> String {
+pub fn format_views_markdown(views: &[ViewInfo]) -> String {
     if views.is_empty() {
-        return "## Fleet views (views.*)\n\nNo fleet views are currently saved.".to_owned();
+        return "## Saved views (views.*)\n\nNo views are currently saved.".to_owned();
     }
 
     let mut out = String::from(
-        "## Fleet views (views.*)\n\nPlain SQL views shared privately across your fleet. Query them as `views.<name>`.",
+        "## Saved views (views.*)\n\nPlain SQL views saved on this peer. Query them as `views.<name>`.",
     );
 
     for view in views {
@@ -1106,7 +1106,7 @@ impl OwcMcp {
 
     #[tool(
         name = "save_view",
-        description = "Create or replace a documented fleet view under views.*. Refuses to overwrite an existing view unless replace is true. Validates the read-only SELECT query and returns the saved view metadata, columns, types and dependencies.",
+        description = "Create or replace a documented view under views.*. Refuses to overwrite an existing view unless replace is true. Validates the read-only SELECT query and returns the saved view metadata, columns, types and dependencies.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -1143,7 +1143,7 @@ impl OwcMcp {
                     "uses": view.uses,
                     "used_by": view.used_by,
                     "error": view.error,
-                    "message": format!("Saved fleet view views.{}", view.name),
+                    "message": format!("Saved view views.{}", view.name),
                 }))
             }
             Err(error) => tool_error(format_client_error(error, self.data_flag.as_deref())),
@@ -1152,7 +1152,7 @@ impl OwcMcp {
 
     #[tool(
         name = "delete_view",
-        description = "Delete a fleet view under views.*. Refuses if other views depend on it unless cascade is true.",
+        description = "Delete a saved view under views.*. Refuses if other views depend on it unless cascade is true.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -1215,9 +1215,7 @@ impl ServerHandler for OwcMcp {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
         let resource = Resource::new(SCHEMA_RESOURCE_URI, "OWC SQL schema")
-            .with_description(
-                "Public SQL table, column and fleet view reference for Open Web Corpus.",
-            )
+            .with_description("Public SQL table, column and view reference for Open Web Corpus.")
             .with_mime_type("text/markdown");
         Ok(ListResourcesResult::with_all_items(vec![resource]))
     }
@@ -1238,7 +1236,7 @@ impl ServerHandler for OwcMcp {
             && let Ok(views) = client.list_views().await
         {
             text.push_str("\n\n");
-            text.push_str(&format_fleet_views_markdown(&views));
+            text.push_str(&format_views_markdown(&views));
         }
         Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
             vec![ResourceContents::text(text, SCHEMA_RESOURCE_URI).with_mime_type("text/markdown")],
@@ -1270,10 +1268,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn format_fleet_views_markdown_handles_empty_and_populated_lists() {
+    fn format_views_markdown_handles_empty_and_populated_lists() {
         assert_eq!(
-            format_fleet_views_markdown(&[]),
-            "## Fleet views (views.*)\n\nNo fleet views are currently saved."
+            format_views_markdown(&[]),
+            "## Saved views (views.*)\n\nNo views are currently saved."
         );
 
         let views = vec![
@@ -1282,7 +1280,6 @@ mod tests {
                 sql: "SELECT site, url FROM pages WHERE status = 200".into(),
                 description: "Latest HTTP 200 pages.".into(),
                 updated_at: 100,
-                author: "peer-1".into(),
                 columns: vec![
                     ViewColumn {
                         name: "site".into(),
@@ -1304,7 +1301,6 @@ mod tests {
                 sql: "SELECT * FROM views.missing".into(),
                 description: String::new(),
                 updated_at: 101,
-                author: "peer-1".into(),
                 columns: Vec::new(),
                 uses: Vec::new(),
                 used_by: Vec::new(),
@@ -1312,7 +1308,7 @@ mod tests {
             },
         ];
 
-        let rendered = format_fleet_views_markdown(&views);
+        let rendered = format_views_markdown(&views);
         assert!(rendered.contains("### views.ok_pages"), "{rendered}");
         assert!(rendered.contains("Latest HTTP 200 pages."), "{rendered}");
         assert!(

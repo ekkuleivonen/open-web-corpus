@@ -19,14 +19,11 @@ use url::Url;
 use crate::discovery::Discovery;
 use crate::network::Membership;
 use crate::running_peer::fleet::Fleets;
-use crate::running_peer::fleet_views::{StoredView, ViewError};
 
 pub const STAGED_DIR: &str = "solo-import";
 const MANIFEST_FILE: &str = "solo-import.json";
 const FOLLOWS_FILE: &str = "solo-follows.json";
-const VIEWS_FILE: &str = "fleet-views.json";
 const BOARD_WAIT: Duration = Duration::from_secs(3);
-const MAX_VIEW_RETRIES: usize = 3;
 const MAX_CAPTURE_ATTEMPTS: usize = 4;
 const DEFERRED_CHUNK_PAUSE: Duration = Duration::from_secs(15);
 
@@ -40,10 +37,6 @@ pub struct MoveManifest {
     pub target_network_id: [u8; 32],
     pub target_fleet_id: EndpointId,
     #[serde(default)]
-    pub views_done: bool,
-    #[serde(default)]
-    pub skipped_views: Vec<String>,
-    #[serde(default)]
     pub total_captures: u64,
     #[serde(default)]
     pub imported_captures: u64,
@@ -51,6 +44,16 @@ pub struct MoveManifest {
 
 pub fn staged_dir(data: &Path) -> PathBuf {
     data.join(STAGED_DIR)
+}
+
+pub fn copy_views(from: &Path, to: &Path) -> Result<(), String> {
+    let name = crate::running_peer::views::FILE;
+    match fs::read(from.join(name)) {
+        Ok(bytes) => owc_keys::save_private(&to.join(name), &bytes)
+            .map_err(|e| format!("copying saved views: {e}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("reading saved views: {error}")),
+    }
 }
 
 pub fn write_manifest(dir: &Path, manifest: &MoveManifest) -> Result<(), String> {
@@ -101,14 +104,12 @@ pub fn disk_status(data: &Path) -> Option<MoveStatus> {
             imported: manifest.imported_captures,
             total: manifest.total_captures,
             bytes_remaining,
-            skipped_views: manifest.skipped_views,
             error: None,
         }),
         Ok(None) => Some(MoveStatus {
             imported: 0,
             total: 0,
             bytes_remaining,
-            skipped_views: Vec::new(),
             error: Some(format!(
                 "{} is missing its moving manifest",
                 staged.display()
@@ -118,7 +119,6 @@ pub fn disk_status(data: &Path) -> Option<MoveStatus> {
             imported: 0,
             total: 0,
             bytes_remaining,
-            skipped_views: Vec::new(),
             error: Some(error),
         }),
     }
@@ -392,7 +392,6 @@ fn update_status(
             imported: manifest.imported_captures,
             total: manifest.total_captures,
             bytes_remaining,
-            skipped_views: manifest.skipped_views.clone(),
             error,
         }),
     );
@@ -409,77 +408,6 @@ async fn wait_backoff(backoff: &mut Duration, shutdown: &mut watch::Receiver<Sig
         _ = sleep(wait) => !is_shutdown(shutdown),
         _ = shutdown.changed() => false,
     }
-}
-
-async fn migrate_views(
-    staged: &Path,
-    manifest: &mut MoveManifest,
-    discovery: &Discovery,
-    bytes_remaining: u64,
-    shutdown: &mut watch::Receiver<Signal>,
-) -> Option<String> {
-    if manifest.views_done {
-        return None;
-    }
-    let views_path = staged.join(VIEWS_FILE);
-    let views: Vec<StoredView> = match fs::read(&views_path) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(views) => views,
-            Err(error) => {
-                let msg = format!("reading views: {error}");
-                tracing::error!(error = %msg, "moving pages failed");
-                update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
-                return Some(msg);
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => {
-            let msg = format!("reading views: {error}");
-            tracing::error!(error = %msg, "moving pages failed");
-            update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
-            return Some(msg);
-        }
-    };
-    let mut backoff = Duration::from_secs(1);
-    for attempt in 0..MAX_VIEW_RETRIES {
-        if is_shutdown(shutdown) {
-            return None;
-        }
-        let outcome = tokio::select! {
-            result = discovery.running_peer.import_views(views.clone()) => result,
-            _ = shutdown.changed() => return None,
-        };
-        match outcome {
-            Ok(skipped) => {
-                manifest.views_done = true;
-                manifest.skipped_views = skipped;
-                if let Err(error) = write_manifest(staged, manifest) {
-                    let msg = format!("saving moving state: {error}");
-                    tracing::error!(error = %msg, "moving pages failed");
-                    update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
-                    return Some(msg);
-                }
-                update_status(discovery, manifest, bytes_remaining, None);
-                return None;
-            }
-            Err(ViewError::Invalid(msg)) => {
-                tracing::error!(error = %msg, "moving pages failed");
-                update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
-                return Some(msg);
-            }
-            Err(ViewError::Internal(msg)) => {
-                tracing::warn!(error = %msg, "moving pages failed; retrying");
-                update_status(discovery, manifest, bytes_remaining, Some(msg.clone()));
-                if attempt + 1 == MAX_VIEW_RETRIES {
-                    return Some(msg);
-                }
-                if !wait_backoff(&mut backoff, shutdown).await {
-                    return None;
-                }
-            }
-        }
-    }
-    None
 }
 
 enum ChunkOutcome {
@@ -727,18 +655,6 @@ pub(crate) async fn run(
         }
     }
 
-    let view_error = migrate_views(
-        &staged,
-        &mut manifest,
-        &discovery,
-        bytes_remaining,
-        &mut shutdown,
-    )
-    .await;
-    if is_shutdown(&shutdown) {
-        return;
-    }
-
     let ctx = ImportContext {
         former: &former,
         follows_map: &follows_map,
@@ -782,12 +698,7 @@ pub(crate) async fn run(
                         tracing::error!(error = %msg, "moving pages failed");
                         chunk_error = Some(msg.clone());
                     }
-                    update_status(
-                        &discovery,
-                        &manifest,
-                        bytes_remaining,
-                        chunk_error.clone().or_else(|| view_error.clone()),
-                    );
+                    update_status(&discovery, &manifest, bytes_remaining, chunk_error.clone());
                 }
                 ChunkOutcome::Shutdown => return,
                 ChunkOutcome::Deferred(error) => {
@@ -811,9 +722,8 @@ pub(crate) async fn run(
         chunk_error = None;
     }
 
-    let final_error = chunk_error.or(view_error);
-    if permanent_failures > 0 || final_error.is_some() || !manifest.views_done {
-        update_status(&discovery, &manifest, bytes_remaining, final_error);
+    if permanent_failures > 0 || chunk_error.is_some() {
+        update_status(&discovery, &manifest, bytes_remaining, chunk_error);
         return;
     }
 
@@ -825,11 +735,5 @@ pub(crate) async fn run(
     }
     let _ = File::open(&data_dir).and_then(|dir| dir.sync_all());
     set_status(&discovery, None);
-    let skipped_views =
-        (!manifest.skipped_views.is_empty()).then(|| manifest.skipped_views.join(", "));
-    tracing::info!(
-        imported = manifest.imported_captures,
-        skipped_views,
-        "moved pages"
-    );
+    tracing::info!(imported = manifest.imported_captures, "moved pages");
 }

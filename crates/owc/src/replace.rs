@@ -251,7 +251,7 @@ impl Found {
             Existing::Older => "This folder has data from an older OWC version that this build can’t use.".to_owned(),
             Existing::Unreadable => "This folder has a peer this build can’t read. It is damaged or from an older build.".to_owned(),
             Existing::Peer { name, .. } => format!(
-                "This computer’s peer is in {name}. Deleting it leaves {name}. If this is the only computer in your fleet, you also lose your crawls and saved views. If you haven’t yet, back up its fleet secret with `owc fleet backup <file>`."
+                "This computer’s peer is in {name}. Deleting it leaves {name} and removes this computer’s crawl list and saved views. If you haven’t yet, back up its fleet secret with `owc fleet backup <file>`."
             ),
         };
         if let Some(older) = self

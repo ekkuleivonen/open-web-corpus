@@ -1457,7 +1457,7 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
 }
 
 #[tokio::test]
-async fn fleet_views_control_sql_and_cli_work_end_to_end() {
+async fn views_control_sql_and_cli_work_end_to_end() {
     use owc_control::{DeleteViewRequest, SaveViewRequest, ViewInfo};
     use std::collections::BTreeMap;
 
@@ -1782,7 +1782,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     assert!(empty_list.status.success(), "{empty_list:?}");
     assert_eq!(
         String::from_utf8(empty_list.stdout).unwrap().trim(),
-        "No fleet views saved yet."
+        "No views saved yet."
     );
 
     let dry_cli = run_cli(&[
