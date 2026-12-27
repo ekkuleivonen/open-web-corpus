@@ -18,7 +18,7 @@ pub(crate) struct Settings {
 }
 
 const RELEASE: Settings = Settings {
-    site_requests_per_second: NonZeroU32::new(100).unwrap(),
+    site_requests_per_second: NonZeroU32::new(1000).unwrap(),
     report_stay_up_seconds: NonZeroU32::new(3 * 86400).unwrap(),
     max_age_seconds: owc_store::ArchivePolicy::MAX_AGE_SECONDS,
     segment_archive_bytes: NonZeroU64::new(256 << 20).unwrap(),

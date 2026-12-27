@@ -19,7 +19,7 @@ use crate::capture::{Capture, Flag, RenderHint, RenderObservation, Transfer};
 use crate::compare;
 use crate::html;
 use crate::lookup::{Lookup, SystemLookup};
-use crate::rate::{Outcome, Pace, Sites, retry_after};
+use crate::rate::{Outcome, Pace, PeerSites, Sites, retry_after};
 use crate::site::site;
 use crate::text::is_text;
 
@@ -51,6 +51,7 @@ pub struct Fetcher<L = SystemLookup, C = PublicOnly> {
     check: Arc<C>,
     limits: Limits,
     sites: Sites,
+    peer_sites: PeerSites,
     tls: Option<rustls::ClientConfig>,
     browser: Option<BrowserRunner>,
 }
@@ -138,6 +139,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             check: Arc::new(check),
             limits,
             sites: Sites::new(pace),
+            peer_sites: PeerSites::new(pace.longest_wait),
             tls: trusted_tls(),
             browser: None,
         }
@@ -181,12 +183,8 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         }
     }
 
-    pub fn ready(&self, site: &str) -> bool {
-        self.sites.ready(site)
-    }
-
-    pub async fn wait_ready(&self, site: &str) {
-        self.sites.slot(site).await.unused();
+    pub fn try_take_site(&self, site: &str) -> Result<(), Duration> {
+        self.peer_sites.try_take(site)
     }
 
     pub async fn fetch(&self, url: &Url) -> Capture {
@@ -233,11 +231,7 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
         let asked = Instant::now();
         let mut capture = Capture::new(url, request_headers(), clock.now());
         let Some(site) = site(url).filter(|_| refuse_url(url).is_none()) else {
-            return (
-                capture.flagged(Flag::Refused),
-                Outcome::Strained(None),
-                None,
-            );
+            return (capture.flagged(Flag::Refused), Outcome::Neutral, None);
         };
         let slot = if lent {
             None
@@ -251,19 +245,17 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
                 if let Some(slot) = slot {
                     slot.unused();
                 }
-                return (
-                    capture.flagged(Flag::Refused),
-                    Outcome::Strained(None),
-                    None,
-                );
+                return (capture.flagged(Flag::Refused), Outcome::Neutral, None);
             }
             Err(Unreachable::NotFound) => {
                 if let Some(slot) = slot {
-                    slot.finish(Outcome::Strained(None));
+                    slot.finish(Outcome::NetworkError);
+                } else {
+                    self.peer_sites.record(&site, Outcome::NetworkError, false);
                 }
                 return (
                     capture.flagged(Flag::NetworkError),
-                    Outcome::Strained(None),
+                    Outcome::NetworkError,
                     None,
                 );
             }
@@ -273,10 +265,14 @@ impl<L: Lookup, C: AddressCheck> Fetcher<L, C> {
             Some(runner) => self.maybe_render(runner, capture, hint).await,
             None => (capture, None),
         };
-        let result = outcome(&capture, answered_after);
-        if let Some(slot) = slot {
-            slot.finish(result);
-        }
+        let raw = outcome(&capture, answered_after);
+        let result = if let Some(slot) = slot {
+            slot.finish(raw);
+            raw
+        } else {
+            let forbidden = capture.http_status == Some(403) && capture.flag != Some(Flag::Blocked);
+            self.peer_sites.record(&site, raw, forbidden)
+        };
         (capture, result, observation)
     }
 
@@ -531,12 +527,24 @@ fn trusted_tls() -> Option<rustls::ClientConfig> {
 }
 
 fn outcome(capture: &Capture, answered_after: Option<Duration>) -> Outcome {
+    if capture.flag == Some(Flag::Refused) {
+        return Outcome::Neutral;
+    }
+    if capture.http_status == Some(429) {
+        return Outcome::RateLimited(retry_after(&capture.response_headers, SystemTime::now()));
+    }
+    if capture.flag == Some(Flag::Blocked) {
+        return Outcome::Blocked;
+    }
     match (capture.flag, capture.http_status, answered_after) {
-        (Some(Flag::NetworkError), _, _) | (_, _, None) => Outcome::Strained(None),
-        (_, Some(status), _) if status == 429 || status >= 500 => {
-            Outcome::Strained(retry_after(&capture.response_headers, SystemTime::now()))
+        (Some(Flag::NetworkError), _, _) | (_, _, None) => Outcome::NetworkError,
+        (_, Some(502..=504), _) => {
+            Outcome::Overloaded(retry_after(&capture.response_headers, SystemTime::now()))
         }
-        (_, _, Some(answered_after)) => Outcome::Answered(answered_after),
+        (_, Some(status), _) if status >= 500 => Outcome::ServerError,
+        (_, Some(status), _) if (400..500).contains(&status) => Outcome::Neutral,
+        (Some(_), _, _) => Outcome::Neutral,
+        (None, _, Some(answered_after)) => Outcome::Answered(answered_after),
     }
 }
 

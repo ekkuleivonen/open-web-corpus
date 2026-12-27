@@ -1,5 +1,5 @@
 mod frontier;
-pub use frontier::{FrontierPace, Place};
+pub use frontier::{FrontierPace, PeerKey, Place};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -13,6 +13,15 @@ const ENOUGH_TO_JUDGE: usize = 5;
 const SLOW_FACTOR: u32 = 3;
 const SLOW_MARGIN: Duration = Duration::from_millis(100);
 const RECOVERY_STEPS: u32 = 10;
+
+const PEER_RATE_LIMIT_INITIAL: Duration = Duration::from_millis(200);
+const PEER_BLOCK_INITIAL: Duration = Duration::from_secs(2);
+const PEER_NETWORK_INITIAL: Duration = Duration::from_millis(250);
+const PEER_CLEAR_BELOW: Duration = Duration::from_millis(10);
+const PEER_RECOVERY_NUM: u32 = 9;
+const PEER_RECOVERY_DEN: u32 = 10;
+const CONSECUTIVE_FORBIDDEN: u32 = 3;
+const CONSECUTIVE_NETWORK: u32 = 2;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
@@ -32,7 +41,12 @@ impl Default for Pace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Outcome {
     Answered(Duration),
-    Strained(Option<Duration>),
+    Neutral,
+    RateLimited(Option<Duration>),
+    Blocked,
+    Overloaded(Option<Duration>),
+    ServerError,
+    NetworkError,
 }
 
 pub struct Sites {
@@ -58,16 +72,6 @@ impl Sites {
             pace,
             sites: Mutex::new(HashMap::new()),
         }
-    }
-
-    pub(crate) fn ready(&self, name: &str) -> bool {
-        let sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
-        sites.get(name).is_none_or(|lock| {
-            lock.try_lock().is_ok_and(|site| {
-                site.next
-                    .is_none_or(|next| next <= Instant::now() + self.pace.interval)
-            })
-        })
     }
 
     pub async fn slot(&self, site: &str) -> Slot {
@@ -125,16 +129,18 @@ impl Drop for Slot {
 
 impl Site {
     fn record(&mut self, pace: Pace, now: Instant, outcome: Outcome) -> bool {
-        let (strained, asked) = match outcome {
+        let (strained, asked, recover) = match outcome {
             Outcome::Answered(took) => {
                 let slow = self.is_slow(took);
                 self.recent.push_back(took);
                 if self.recent.len() > RECENT {
                     self.recent.pop_front();
                 }
-                (slow, None)
+                (slow, None, !slow)
             }
-            Outcome::Strained(asked) => (true, asked),
+            Outcome::Neutral => (false, None, false),
+            Outcome::RateLimited(asked) | Outcome::Overloaded(asked) => (true, asked, false),
+            Outcome::Blocked | Outcome::ServerError | Outcome::NetworkError => (true, None, false),
         };
         let wait = if strained {
             self.interval = (self.interval * 2).clamp(pace.interval, pace.longest_wait);
@@ -143,7 +149,9 @@ impl Site {
                 .max(self.interval)
                 .min(pace.longest_wait)
         } else {
-            self.interval -= (self.interval - pace.interval) / RECOVERY_STEPS;
+            if recover {
+                self.interval -= (self.interval - pace.interval) / RECOVERY_STEPS;
+            }
             self.interval
         };
         self.next = Some(now + wait);
@@ -158,6 +166,151 @@ impl Site {
         recent.sort();
         let median = recent[recent.len() / 2];
         took > median * SLOW_FACTOR && took > median + SLOW_MARGIN
+    }
+}
+
+#[derive(Default)]
+struct PeerSite {
+    interval: Duration,
+    next: Option<Instant>,
+    forbidden_streak: u32,
+    network_streak: u32,
+}
+
+impl PeerSite {
+    fn is_clean(&self, now: Instant) -> bool {
+        self.interval.is_zero()
+            && self.forbidden_streak == 0
+            && self.network_streak == 0
+            && self.next.is_none_or(|next| next <= now)
+    }
+}
+
+pub struct PeerSites {
+    longest_wait: Duration,
+    sites: Mutex<HashMap<String, PeerSite>>,
+}
+
+impl PeerSites {
+    pub fn new(longest_wait: Duration) -> Self {
+        Self {
+            longest_wait,
+            sites: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn try_take(&self, site: &str) -> Result<(), Duration> {
+        self.try_take_at(site, Instant::now())
+    }
+
+    fn try_take_at(&self, site: &str, now: Instant) -> Result<(), Duration> {
+        let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = sites.get_mut(site) else {
+            return Ok(());
+        };
+        if let Some(next) = entry.next
+            && next > now
+        {
+            return Err(next.duration_since(now));
+        }
+        if !entry.interval.is_zero() {
+            entry.next = Some(now + entry.interval);
+        } else {
+            entry.next = None;
+            if entry.is_clean(now) {
+                sites.remove(site);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn record(&self, site: &str, outcome: Outcome, forbidden: bool) -> Outcome {
+        self.record_at(site, outcome, forbidden, Instant::now())
+    }
+
+    fn record_at(&self, site: &str, outcome: Outcome, forbidden: bool, now: Instant) -> Outcome {
+        let mut sites = self.sites.lock().unwrap_or_else(|e| e.into_inner());
+        if !forbidden
+            && matches!(
+                outcome,
+                Outcome::Answered(_)
+                    | Outcome::Neutral
+                    | Outcome::Overloaded(_)
+                    | Outcome::ServerError
+            )
+            && !sites.contains_key(site)
+        {
+            return outcome;
+        }
+        let entry = sites.entry(site.to_owned()).or_default();
+        let effective = if forbidden {
+            entry.forbidden_streak += 1;
+            if entry.forbidden_streak >= CONSECUTIVE_FORBIDDEN {
+                Outcome::Blocked
+            } else {
+                Outcome::Neutral
+            }
+        } else {
+            if !matches!(outcome, Outcome::Blocked) {
+                entry.forbidden_streak = 0;
+            }
+            outcome
+        };
+        match effective {
+            Outcome::Answered(_) => {
+                entry.network_streak = 0;
+                if !entry.interval.is_zero() {
+                    entry.interval = entry.interval * PEER_RECOVERY_NUM / PEER_RECOVERY_DEN;
+                    if entry.interval < PEER_CLEAR_BELOW {
+                        entry.interval = Duration::ZERO;
+                    }
+                }
+            }
+            Outcome::RateLimited(asked) => {
+                entry.network_streak = 0;
+                entry.interval = if entry.interval.is_zero() {
+                    PEER_RATE_LIMIT_INITIAL
+                } else {
+                    entry.interval.saturating_mul(2)
+                }
+                .min(self.longest_wait);
+                let wait = asked
+                    .unwrap_or_default()
+                    .max(entry.interval)
+                    .min(self.longest_wait);
+                let until = now + wait;
+                entry.next = Some(entry.next.map_or(until, |prev| prev.max(until)));
+            }
+            Outcome::Blocked => {
+                entry.network_streak = 0;
+                entry.interval = if entry.interval.is_zero() {
+                    PEER_BLOCK_INITIAL
+                } else {
+                    entry.interval.saturating_mul(2)
+                }
+                .min(self.longest_wait);
+                let until = now + entry.interval;
+                entry.next = Some(entry.next.map_or(until, |prev| prev.max(until)));
+            }
+            Outcome::NetworkError => {
+                entry.network_streak += 1;
+                if entry.network_streak >= CONSECUTIVE_NETWORK {
+                    entry.interval = if entry.interval.is_zero() {
+                        PEER_NETWORK_INITIAL
+                    } else {
+                        entry.interval.saturating_mul(2)
+                    }
+                    .min(self.longest_wait);
+                    let until = now + entry.interval;
+                    entry.next = Some(entry.next.map_or(until, |prev| prev.max(until)));
+                }
+            }
+            Outcome::Overloaded(_) | Outcome::ServerError | Outcome::Neutral => {}
+        }
+        if entry.is_clean(now) {
+            sites.remove(site);
+        }
+        effective
     }
 }
 
@@ -181,21 +334,6 @@ mod tests {
             interval: SECOND,
             longest_wait: Duration::from_secs(60),
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_busy_site_and_a_long_backoff_decline_help_until_the_normal_interval() {
-        let sites = Sites::new(pace());
-        let slot = sites.slot("example.com").await;
-        assert!(!sites.ready("example.com"));
-        slot.finish(Outcome::Strained(Some(SECOND * 40)));
-        assert!(!sites.ready("example.com"));
-        assert!(sites.ready("other.test"));
-        tokio::time::advance(SECOND * 39).await;
-        assert!(sites.ready("example.com"));
-        let start = Instant::now();
-        sites.slot("example.com").await.unused();
-        assert_eq!(start.elapsed(), SECOND);
     }
 
     #[tokio::test(start_paused = true)]
@@ -273,7 +411,7 @@ mod tests {
         let mut site = site();
         let now = Instant::now();
         for expected in [2, 4, 8, 16, 32, 60, 60] {
-            site.record(pace(), now, Outcome::Strained(None));
+            site.record(pace(), now, Outcome::Overloaded(None));
             assert_eq!(site.interval, Duration::from_secs(expected));
             assert_eq!(site.next, Some(now + Duration::from_secs(expected)));
         }
@@ -286,14 +424,14 @@ mod tests {
         site.record(
             pace(),
             now,
-            Outcome::Strained(Some(Duration::from_secs(10))),
+            Outcome::RateLimited(Some(Duration::from_secs(10))),
         );
         assert_eq!(site.next, Some(now + Duration::from_secs(10)));
         assert_eq!(site.interval, Duration::from_secs(2));
         site.record(
             pace(),
             now,
-            Outcome::Strained(Some(Duration::from_secs(99_999_999))),
+            Outcome::RateLimited(Some(Duration::from_secs(99_999_999))),
         );
         assert_eq!(site.next, Some(now + Duration::from_secs(60)));
     }
@@ -359,5 +497,56 @@ mod tests {
         assert_eq!(retry_after(&headers(&earlier), now), Some(Duration::ZERO));
         assert_eq!(retry_after(&headers("soon"), now), None);
         assert_eq!(retry_after(&HeaderMap::new(), now), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn peer_sites_allow_concurrent_healthy_fetches_and_cool_down_on_rate_limit_or_block() {
+        let sites = PeerSites::new(Duration::from_secs(60));
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+        assert_eq!(
+            sites.record("example.com", Outcome::Overloaded(Some(SECOND * 10)), false),
+            Outcome::Overloaded(Some(SECOND * 10))
+        );
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+
+        sites.record("example.com", Outcome::RateLimited(Some(SECOND * 5)), false);
+        assert_eq!(sites.try_take("example.com"), Err(SECOND * 5));
+        assert_eq!(sites.try_take("other.test"), Ok(()));
+        tokio::time::advance(SECOND * 5).await;
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+        assert_eq!(sites.try_take("example.com"), Err(PEER_RATE_LIMIT_INITIAL));
+
+        for _ in 0..40 {
+            tokio::time::advance(SECOND).await;
+            assert_eq!(sites.try_take("example.com"), Ok(()));
+            sites.record(
+                "example.com",
+                Outcome::Answered(Duration::from_millis(20)),
+                false,
+            );
+        }
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn isolated_403_is_neutral_but_repeated_403_triggers_block_cooldown() {
+        let sites = PeerSites::new(Duration::from_secs(60));
+        assert_eq!(
+            sites.record("example.com", Outcome::Neutral, true),
+            Outcome::Neutral
+        );
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+        assert_eq!(
+            sites.record("example.com", Outcome::Neutral, true),
+            Outcome::Neutral
+        );
+        assert_eq!(sites.try_take("example.com"), Ok(()));
+        assert_eq!(
+            sites.record("example.com", Outcome::Neutral, true),
+            Outcome::Blocked
+        );
+        assert_eq!(sites.try_take("example.com"), Err(PEER_BLOCK_INITIAL));
     }
 }

@@ -31,9 +31,11 @@ use url::Url;
 pub(super) type Visit = (ResultPage, SignedCapture, Outcome);
 
 const LOAN_BUSY: u32 = 0;
+const LOAN_COOLDOWN: u32 = u32::MAX - 3;
 const LOAN_DAMAGED: u32 = u32::MAX - 2;
 const LOAN_MEMORY: u32 = u32::MAX - 1;
 const LOAN_REFUSED: u32 = u32::MAX;
+const MAX_COOLDOWN_WAIT: Duration = Duration::from_secs(15 * 60);
 const INITIAL_BACKOFF: Duration = Duration::from_millis(25);
 const MAX_BACKOFF: Duration = Duration::from_secs(1);
 const SHORTEST_SAVE_WAIT: Duration = Duration::from_millis(50);
@@ -105,6 +107,7 @@ impl Drop for Loan<'_> {
 pub(super) enum LoanReply {
     Done(Box<ResultPage>, Outcome),
     Busy,
+    Cooldown(Duration),
     Refused,
     Memory(u64),
 }
@@ -731,13 +734,7 @@ impl Replication {
         let c = &state.checkpoint;
         clock.date(self.dispatcher_date()?, &[state.crawl.began, c.clock]);
         if c.clock != 0 {
-            pace.restore(
-                c.clock,
-                c.next_at,
-                c.interval_micros,
-                &c.recent,
-                &c.releases,
-            );
+            pace.restore(c.clock, c.next_at, c.interval_micros, &c.releases);
             links = registration
                 .restore(
                     request,
@@ -756,8 +753,6 @@ impl Replication {
         }
         let mut changes = registration.changes();
         let mut board = self.keep.board_view();
-        let parallel =
-            super::routes::CONTACTS.min(self.policy.site_requests_per_second.get() as usize);
         let lending = Lending::default();
         let starting = matches!(progress, Progress::Observer(Some(_)));
         let bytes = state.footprint()?.0;
@@ -784,7 +779,7 @@ impl Replication {
             if paused.is_some() && lending.all_returned() && !dirty {
                 return Ok(None);
             }
-            while !lending.stopped() && links.is_empty() && pending.len() < parallel {
+            while !lending.stopped() && links.is_empty() && pending.len() < pace.in_flight_limit() {
                 let Some(address) = registration.next_address()? else {
                     break;
                 };
@@ -810,7 +805,8 @@ impl Replication {
                     let c = &mut dispatch.checkpoint;
                     c.count(&registration.tally);
                     c.clock = clock.date(self.dispatcher_date()?, &[]);
-                    (c.next_at, c.interval_micros, c.recent, c.releases) = pace.snapshot();
+                    (c.next_at, c.interval_micros, c.releases) = pace.snapshot();
+                    c.recent.clear();
                     c.pending = links
                         .iter()
                         .chain(registration.pending()?.iter())
@@ -1044,9 +1040,23 @@ impl Replication {
         };
         let clock = self.keep.clock(&name);
         let pace = self.keep.pace(&name, self.policy.site_requests_per_second);
+        if job.render_hint.is_none() {
+            job.render_hint = Some(
+                self.keep
+                    .method_cache(&name)
+                    .lock()
+                    .unwrap()
+                    .hint(&job.address),
+            );
+        }
+        let expected_browser = !matches!(
+            job.render_hint,
+            Some(owc_fetcher::RenderHint::SkipIfUsual { canary: false, .. })
+        );
         let mut board = self.keep.board_view();
         let mut last = anyhow::anyhow!("no fetcher available");
-        let visit_started = Instant::now();
+        let mut visit_started = Instant::now();
+        let mut pace_waited = Duration::ZERO;
         let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
         let mut backoff = INITIAL_BACKOFF;
         loop {
@@ -1057,16 +1067,17 @@ impl Replication {
             dispatching()?;
             let (ask, unanswered) = self.keep.fetchers(job.address.as_str().as_bytes());
             let mut busy = false;
+            let mut min_cooldown: Option<Duration> = None;
             let mut short = 0;
             let mut available = 0;
             let to_try_now = ask.len();
             let count = to_try_now + unanswered.len();
             for (place, id) in ask.into_iter().chain(unanswered).enumerate() {
-                if place == to_try_now && busy {
+                if place == to_try_now && (busy || min_cooldown.is_some()) {
                     break;
                 }
                 dispatching()?;
-                let fetcher = if id == own {
+                let own_limit = if id == own {
                     let limit = if self.renders_pages() {
                         let capacity = self.capacity()?;
                         if let Some(bytes) = super::crawl::shortfall(&capacity) {
@@ -1080,22 +1091,30 @@ impl Replication {
                     if limit == 0 {
                         continue;
                     }
+                    Some(limit)
+                } else {
+                    None
+                };
+                let wait_started = Instant::now();
+                let mut slot = pace.start(expected_browser).await;
+                pace_waited += wait_started.elapsed();
+                if let Err(e) = dispatching() {
+                    slot.unused();
+                    return Err(e);
+                }
+                let fetcher = if let Some(limit) = own_limit {
                     Fetcher::Own(limit)
                 } else {
                     let place = self.requests.place(id, Place::Borrow).await;
                     match self.frontier_stream(self.address(id).await).await {
                         Ok((conn, tx, rx)) => Fetcher::Peer(place, conn, tx, rx),
                         Err(e) => {
+                            slot.unused();
                             last = e;
                             continue;
                         }
                     }
                 };
-                let mut slot = pace.start().await;
-                if let Err(e) = dispatching() {
-                    slot.unused();
-                    return Err(e);
-                }
                 let _loan = lending.lend();
                 let permit = if let Fetcher::Own(limit) = fetcher {
                     let Some(permit) = self.fetching.try_acquire(limit) else {
@@ -1103,19 +1122,16 @@ impl Replication {
                         busy = true;
                         continue;
                     };
+                    if let Err(wait) = helper.try_take_site(&name) {
+                        drop(permit);
+                        slot.unused();
+                        min_cooldown = Some(min_cooldown.map_or(wait, |prev| prev.min(wait)));
+                        continue;
+                    }
                     Some(permit)
                 } else {
                     None
                 };
-                if job.render_hint.is_none() {
-                    job.render_hint = Some(
-                        self.keep
-                            .method_cache(&name)
-                            .lock()
-                            .unwrap()
-                            .hint(&job.address),
-                    );
-                }
                 let result = match fetcher {
                     Fetcher::Own(_) => {
                         self.fetch(job.clone(), CaptureClock::Dispatcher(clock.clone()), keep)
@@ -1170,6 +1186,12 @@ impl Replication {
                                 busy = true;
                                 continue;
                             }
+                            Ok(LoanReply::Cooldown(wait)) => {
+                                slot.unused();
+                                min_cooldown =
+                                    Some(min_cooldown.map_or(wait, |prev| prev.min(wait)));
+                                continue;
+                            }
                             Ok(reason @ (LoanReply::Refused | LoanReply::Memory(_))) => {
                                 if let LoanReply::Memory(bytes) = reason {
                                     short += 1;
@@ -1194,7 +1216,7 @@ impl Replication {
                                 .unwrap()
                                 .record(&job.address, obs);
                         }
-                        slot.finish(outcome);
+                        slot.finish(*id.as_bytes(), outcome);
                         return Ok((page, outcome));
                     }
                     Err(e) => {
@@ -1213,20 +1235,33 @@ impl Replication {
                     }
                 }
             }
-            if !busy || visit_started.elapsed() >= max_busy_wait {
+            if busy {
+                let busy_elapsed = visit_started.elapsed().saturating_sub(pace_waited);
+                if busy_elapsed >= max_busy_wait {
+                    return Err(last.context(waiting_for_fetcher(count, short, available)));
+                }
+                let remaining = max_busy_wait.saturating_sub(busy_elapsed);
+                tokio::select! {
+                    _ = slot_freed => {
+                        backoff = INITIAL_BACKOFF;
+                    }
+                    _ = board.changed() => {
+                        backoff = INITIAL_BACKOFF;
+                    }
+                    _ = tokio::time::sleep(backoff.min(remaining)) => {
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                    }
+                }
+            } else if let Some(wait) = min_cooldown {
+                visit_started = Instant::now();
+                pace_waited = Duration::ZERO;
+                backoff = INITIAL_BACKOFF;
+                tokio::select! {
+                    _ = board.changed() => {}
+                    _ = tokio::time::sleep(wait.min(MAX_COOLDOWN_WAIT)) => {}
+                }
+            } else {
                 return Err(last.context(waiting_for_fetcher(count, short, available)));
-            }
-            let remaining = max_busy_wait.saturating_sub(visit_started.elapsed());
-            tokio::select! {
-                _ = slot_freed => {
-                    backoff = INITIAL_BACKOFF;
-                }
-                _ = board.changed() => {
-                    backoff = INITIAL_BACKOFF;
-                }
-                _ = tokio::time::sleep(backoff.min(remaining)) => {
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
-                }
             }
         }
     }
@@ -1246,6 +1281,12 @@ impl Replication {
         let tag = u32::from_le_bytes(size);
         if tag == LOAN_BUSY {
             return Ok(LoanReply::Busy);
+        }
+        if tag == LOAN_COOLDOWN {
+            let mut millis = [0; 8];
+            rx.read_exact(&mut millis).await?;
+            let wait = Duration::from_millis(u64::from_le_bytes(millis)).min(MAX_COOLDOWN_WAIT);
+            return Ok(LoanReply::Cooldown(wait));
         }
         if tag == LOAN_DAMAGED {
             return Err(Waiting::DamagedFile.into());
@@ -1289,9 +1330,7 @@ impl Replication {
         let helper = self.helper.get().context("fetcher not running")?;
         #[cfg(test)]
         self.keep.loans.fetch_add(1, Ordering::Relaxed);
-        let permitted = self.renders_pages()
-            && helper.ready(&name)
-            && keep.dispatchers(&name).contains(&conn.remote_id());
+        let permitted = self.renders_pages() && keep.dispatchers(&name).contains(&conn.remote_id());
         let capacity = permitted.then(|| self.capacity()).transpose()?;
         let limit = capacity.as_ref().map_or(0, super::crawl::fetch_concurrency);
         if limit == 0 {
@@ -1311,6 +1350,15 @@ impl Replication {
             timeout(HANDSHAKE, tx.stopped()).await??;
             return Ok(());
         };
+        if let Err(wait) = helper.try_take_site(&name) {
+            drop(permit);
+            let millis = (wait.as_millis() as u64).max(1);
+            tx.write_all(&LOAN_COOLDOWN.to_le_bytes()).await?;
+            tx.write_all(&millis.to_le_bytes()).await?;
+            tx.finish()?;
+            timeout(HANDSHAKE, tx.stopped()).await??;
+            return Ok(());
+        }
         let fetch = async {
             let clock = CaptureClock::Loan {
                 lent: std::time::UNIX_EPOCH + std::time::Duration::from_nanos(lent.try_into()?),
