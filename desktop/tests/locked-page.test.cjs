@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const { JSDOM } = require("jsdom");
 const { act, createElement } = require("react");
 const { renderToStaticMarkup } = require("react-dom/server");
-const { QueryClient, QueryClientProvider, notifyManager } = require("@tanstack/react-query");
+const { QueryClient, QueryClientProvider, notifyManager, onlineManager } = require("@tanstack/react-query");
 const loader = require("./loader.cjs");
 
 const LOCKS = [
@@ -487,4 +487,344 @@ test("StatusBar and BrowserStatusSection reflect unified lock state, low memory 
   assert.match(document.body.textContent, /Complete \(without sandbox\).*Require sandbox/);
   await act(async () => document.querySelector("button").click());
   assert.deepEqual(calls, [{ allowNoSandbox: false, generation: 5 }]);
+});
+
+test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without losing SQL or blocking clicks", async (t) => {
+  const { client, root } = setupDom(t);
+  const prevCustomEvent = global.CustomEvent;
+  const prevEvent = global.Event;
+  global.HTMLElement = window.HTMLElement;
+  global.Element = window.Element;
+  global.Node = window.Node;
+  global.Event = window.Event;
+  global.CustomEvent = window.CustomEvent;
+  global.KeyboardEvent = window.KeyboardEvent;
+  global.MouseEvent = window.MouseEvent;
+  global.PointerEvent = window.MouseEvent;
+  global.getComputedStyle = window.getComputedStyle;
+  global.MutationObserver = window.MutationObserver;
+  global.NodeFilter = window.NodeFilter;
+  global.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+  t.after(() => {
+    delete global.HTMLElement;
+    delete global.Element;
+    delete global.Node;
+    global.Event = prevEvent;
+    global.CustomEvent = prevCustomEvent;
+    delete global.KeyboardEvent;
+    delete global.MouseEvent;
+    delete global.PointerEvent;
+    delete global.getComputedStyle;
+    delete global.MutationObserver;
+    delete global.NodeFilter;
+    delete global.ResizeObserver;
+  });
+
+  const dialogMod = loader({})("@/components/ui/dialog");
+  const { Dialog, DialogContent, DialogTitle } = dialogMod;
+  const researchState = loader({})("@/app/research-state");
+  const researchMod = loader({
+    "@/app/research-state": researchState,
+    "./research-state": researchState,
+    "@/features/agent/state": loader({})("@/features/agent/state"),
+    "@/features/browse/fetch-now": { fetchUrlNow: async () => {} },
+    "@/features/browse/history": {
+      canGoBack: () => false,
+      canGoForward: () => false,
+      goBack: (h) => h,
+      goForward: (h) => h,
+      pushHistory: (h) => h,
+    },
+    "@/lib/control": { control: { sql: async () => ({ columns: [], rows: [], coverage: "", indexingUncertain: false, elapsedMs: 0 }) } },
+    "@/lib/native": { isMac: false, shortcut: (k) => `Ctrl+${k}` },
+  })("@/app/research");
+  const peerLock = loader({ "@/lib/control": { control: {} } })("@/features/peer/peer-lock");
+  const { LoadingProgress } = loader({})("@/components/loading-progress");
+
+  let escapeCancels = 0;
+  let lockedClicks = 0;
+  let openDialogNow = null;
+
+  const { Workspace } = loader({
+    "@tanstack/react-router": {
+      useNavigate: () => () => {},
+      useRouterState: () => "/browse",
+    },
+    "@/components/ui/dialog": dialogMod,
+    "@/features/peer/peer-lock": peerLock,
+    "@/features/peer/locked-page": {
+      LockedPage: ({ lock }) =>
+        createElement(
+          "div",
+          { "data-locked-page": lock.reason, className: "pointer-events-auto" },
+          createElement("h1", null, lock.title),
+          createElement(
+            "button",
+            {
+              type: "button",
+              "data-testid": "locked-action",
+              onClick: () => {
+                lockedClicks += 1;
+              },
+            },
+            "Logs",
+          ),
+        ),
+    },
+    "@/features/network/setup": {
+      MessagePage: ({ children }) => createElement("div", null, children),
+      WaitingPage: ({ children }) => createElement("div", null, children),
+    },
+    "@/features/update/use-app-update": { useFleetUpdateWatcher: () => {} },
+    "@/features/crawls/crawls-screen": {
+      CrawlsScreen: () => null,
+      CrawlView: ({ children }) => children,
+    },
+    "@/features/crawls/new-crawl-dialog": { NewCrawlDialog: () => null },
+    "@/features/browse/browse-screen": {
+      BrowseScreen: ({ researchId }) => {
+        const { useResearch } = researchMod;
+        const { setResearchView } = useResearch();
+        return createElement(
+          "button",
+          { type: "button", "data-testid": `open-sql-${researchId}`, onClick: () => setResearchView("sql") },
+          "SQL",
+        );
+      },
+    },
+    "@/features/agent/agent-screen": { AgentScreen: () => null },
+    "@/features/logs/logs-screen": { LogsScreen: () => null },
+    "@/features/network/network-screen": { NetworkScreen: () => null },
+    "@/features/views/views-screen": { ViewsScreen: () => null },
+    "@/features/peer/queries": { useStatus: () => ({}) },
+    "@/features/network/queries": {
+      replacingPeer: ["replacing"],
+      useChoices: () => ({ data: null }),
+      useChangeConnection: () => ({ isPending: false, mutate: () => {} }),
+    },
+    "@/features/network/start-page": { StartPage: () => null },
+    "@/features/network/connection-state": { connectionState: () => "workspace" },
+    "@/features/peer/peer-action": { RunPeerAction: { Provider: ({ children }) => children } },
+    "@/lib/control": { control: {} },
+    "./menu-bar": { MenuBar: () => null },
+    "./menu-commands": { MenuCommands: () => null },
+    "./network-scope": { NetworkScope: () => null },
+    "./research-header": { ResearchHeader: () => null },
+    "./research-sidebar": { ResearchSidebar: () => null },
+    "./status-bar": { StatusBar: () => null },
+    "./research": researchMod,
+    "@/features/query/query-screen": {
+      QueryScreen: ({ researchId, sqlState }) => {
+        const { useState } = require("react");
+        const { setSqlText } = researchMod.useResearch();
+        const [dialogOpen, setDialogOpen] = useState(false);
+        openDialogNow = () => setDialogOpen(true);
+        return createElement(
+          "div",
+          null,
+          createElement("textarea", {
+            "data-testid": "real-sql-editor",
+            "data-research": researchId,
+            value: sqlState.sql,
+            onChange: (event) => setSqlText(researchId, event.target.value),
+          }),
+          createElement(LoadingProgress, {
+            startedAt: Date.now(),
+            label: "Running SQL…",
+            onCancel: () => {
+              escapeCancels += 1;
+            },
+          }),
+          dialogOpen &&
+            createElement(
+              Dialog,
+              { open: dialogOpen, onOpenChange: setDialogOpen },
+              createElement(
+                DialogContent,
+                null,
+                createElement(DialogTitle, null, "Save view"),
+                createElement("input", { "data-testid": "save-view-input", defaultValue: "my_view" }),
+              ),
+            ),
+        );
+      },
+    },
+  })("@/app/shell");
+
+  const scope = { generation: 1, networkId: "net1" };
+  const renderWorkspace = (peer) =>
+    act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(Workspace, { scope, peer, network: "lab" }),
+        ),
+      ),
+    );
+
+  await renderWorkspace(makePeer({ browser: readyBrowser, lock: null }));
+  await act(async () => document.querySelector('[data-testid="open-sql-research-1"]').click());
+
+  const editor = document.querySelector('[data-testid="real-sql-editor"]');
+  const initialId = editor.getAttribute("data-research");
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    setter.call(editor, "SELECT url FROM pages LIMIT 5");
+    editor.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(document.querySelector('[data-testid="real-sql-editor"]').value, "SELECT url FROM pages LIMIT 5");
+
+  await act(async () => openDialogNow());
+  assert.ok(document.querySelector('[role="dialog"]'));
+
+  await renderWorkspace(
+    makePeer({
+      browser: { ...readyBrowser, lock: LOCKS[0] },
+      lock: LOCKS[0],
+    }),
+  );
+
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.notEqual(document.body.style.pointerEvents, "none");
+
+  const lockedBtn = document.querySelector('[data-testid="locked-action"]');
+  assert.ok(lockedBtn);
+  lockedBtn.focus();
+  assert.equal(document.activeElement, lockedBtn);
+  await act(async () => lockedBtn.click());
+  assert.equal(lockedClicks, 1);
+
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+  assert.equal(escapeCancels, 0);
+
+  await renderWorkspace(makePeer({ browser: readyBrowser, lock: null }));
+  const restoredEditor = document.querySelector('[data-testid="real-sql-editor"]');
+  assert.equal(restoredEditor.getAttribute("data-research"), initialId);
+  assert.equal(restoredEditor.value, "SELECT url FROM pages LIMIT 5");
+  assert.ok(document.querySelector('[role="dialog"]'));
+});
+
+test("Logs loads from the locked page when the browser reports offline", async (t) => {
+  const { client, root } = setupDom(t);
+  onlineManager.setOnline(false);
+  t.after(() => {
+    onlineManager.setOnline(true);
+  });
+
+  let logCalls = 0;
+  const control = {
+    logs: async (generation, level) => {
+      logCalls += 1;
+      return [
+        {
+          id: "log-1",
+          fields: {
+            timestamp: "2026-12-27T08:00:00Z",
+            level: "WARN",
+            message: "browser check failed",
+            detail: "net::ERR_TUNNEL_CONNECTION_FAILED",
+          },
+        },
+      ];
+    },
+  };
+
+  const logsQueries = loader({ "@/lib/control": { control } })("@/features/logs/queries");
+  const statusData = {
+    generation: 9,
+    ssh: null,
+    confirm: null,
+    network: "lab",
+    peer: makePeer({
+      browser: { ...startingBrowser, checkedAt: 1700000000, lock: LOCKS[0] },
+      lock: LOCKS[0],
+    }),
+  };
+  const resizable = loader({})("@/components/layout/resizable");
+  const { LogsScreen } = loader({
+    "./queries": logsQueries,
+    "./resizable": resizable,
+    "@/components/layout/resizable": resizable,
+    "@/features/peer/queries": {
+      useStatus: () => ({ isSuccess: true, data: statusData }),
+    },
+    "@/lib/native": { copyText: () => {}, showContextMenu: async () => {} },
+    "@/components/data-table": {
+      DataTable: ({ rows, columns }) =>
+        createElement(
+          "div",
+          { "data-testid": "logs-table" },
+          rows.map((row) =>
+            createElement(
+              "div",
+              { key: row.id },
+              columns.map((col) => createElement("span", { key: col.key }, col.cell(row))),
+            ),
+          ),
+        ),
+    },
+  })("@/features/logs/logs-screen");
+
+  const peerLock = loader({ "@/lib/control": { control } })("@/features/peer/peer-lock");
+  const { RunPeerAction } = loader({})("@/features/peer/peer-action");
+  const { LockedPage } = loader({
+    "@/lib/control": { control },
+    "@/features/peer/peer-lock": peerLock,
+    "@/features/peer/peer-action": { RunPeerAction },
+    "@/features/logs/logs-screen": { LogsScreen },
+    "@/features/network/setup": {
+      Heading: ({ children }) => createElement("h1", null, children),
+      SetupColumn: ({ children }) => createElement("div", null, children),
+      JoinNetwork: () => null,
+      DeletePeer: () => null,
+    },
+    "@/features/update/use-app-update": {
+      useAppUpdate: () => ({
+        data: undefined,
+        checkNow: () => {},
+        applyUpdate: () => {},
+        applyError: null,
+        isApplying: false,
+      }),
+    },
+  })("@/features/peer/locked-page");
+
+  await act(async () =>
+    root.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          RunPeerAction.Provider,
+          { value: () => {} },
+          createElement(LockedPage, {
+            lock: LOCKS[0],
+            peer: statusData.peer,
+            browser: statusData.peer.browser,
+            generation: 9,
+            network: "lab",
+          }),
+        ),
+      ),
+    ),
+  );
+
+  const logsBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Logs");
+  await act(async () => logsBtn.click());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  assert.ok(logCalls >= 1, `expected control.logs to be called offline, got ${logCalls}`);
+  assert.ok(document.querySelector('[data-testid="logs-table"]'));
+  assert.match(document.body.textContent, /browser check failed/);
+  assert.match(document.body.textContent, /net::ERR_TUNNEL_CONNECTION_FAILED/);
 });

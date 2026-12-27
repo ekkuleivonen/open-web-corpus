@@ -3,6 +3,7 @@ import { useIsMutating } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { RunPeerAction, type PeerAction } from "@/features/peer/peer-action";
 import { Button } from "@/components/ui/button";
+import { DialogSuspension } from "@/components/ui/dialog";
 import { AgentScreen } from "@/features/agent/agent-screen";
 import { BrowseScreen } from "@/features/browse/browse-screen";
 import { CrawlsScreen, CrawlView } from "@/features/crawls/crawls-screen";
@@ -103,29 +104,31 @@ export function Workspace({
     <>
       {!blocked && <NewCrawlDialog />}
       {showWorkspace && (
-        <ResearchProvider scope={scope}>
-          <div
-            aria-hidden={blocked || undefined}
-            inert={blocked || undefined}
-            className="flex h-screen flex-col overflow-hidden bg-background text-foreground"
-          >
-            <ResearchHeader />
-            <div className="relative flex min-h-0 flex-1 overflow-hidden">
-              <ResearchSidebar />
-              <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                <CrawlView>
-                  <ResearchPanels />
-                </CrawlView>
-              </main>
+        <DialogSuspension.Provider value={blocked}>
+          <ResearchProvider scope={scope} suspended={blocked}>
+            <div
+              aria-hidden={blocked || undefined}
+              inert={blocked || undefined}
+              className="flex h-screen flex-col overflow-hidden bg-background text-foreground"
+            >
+              <ResearchHeader />
+              <div className="relative flex min-h-0 flex-1 overflow-hidden">
+                <ResearchSidebar />
+                <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  <CrawlView>
+                    <ResearchPanels />
+                  </CrawlView>
+                </main>
+              </div>
+              <StatusBar />
+              {!blocked && <MenuCommands scope={scope} />}
+              <RouteResearchBridge />
             </div>
-            <StatusBar />
-            {!blocked && <MenuCommands scope={scope} />}
-            <RouteResearchBridge />
-          </div>
-        </ResearchProvider>
+          </ResearchProvider>
+        </DialogSuspension.Provider>
       )}
       {readiness === "starting" && (
-        <div className="fixed inset-0 z-[60] bg-background">
+        <div className="fixed inset-0 z-[60] pointer-events-auto bg-background">
           <WaitingPage>Starting OWC…</WaitingPage>
         </div>
       )}

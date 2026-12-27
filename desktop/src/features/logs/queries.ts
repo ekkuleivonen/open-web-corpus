@@ -11,6 +11,7 @@ export function logsQuery(generation: number, paused: boolean, level: LogLevel |
     enabled: !paused,
     refetchInterval: paused ? false : 3000,
     refetchOnWindowFocus: !paused,
+    networkMode: "always",
     gcTime: 0,
   });
 }

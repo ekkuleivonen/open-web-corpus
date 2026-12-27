@@ -94,7 +94,7 @@ export function LockedPage({
   return (
     <div
       data-locked-page={lock.reason}
-      className="fixed inset-0 z-[60] flex flex-col bg-background text-sm text-foreground"
+      className="fixed inset-0 z-[60] pointer-events-auto flex flex-col bg-background text-sm text-foreground"
     >
       <div data-tauri-drag-region className="flex h-10 shrink-0 items-center px-3 mac:pl-24">
         <OwcLogo className="pointer-events-none h-3.5 w-auto" />
@@ -190,7 +190,10 @@ export function LockedPage({
 
 function OverlayShell({ onBack, children }: { onBack: () => void; children: React.ReactNode }) {
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col bg-background text-sm text-foreground">
+    <div
+      data-locked-page="subview"
+      className="fixed inset-0 z-[60] pointer-events-auto flex flex-col bg-background text-sm text-foreground"
+    >
       <div
         data-tauri-drag-region
         className="flex h-10 shrink-0 items-center gap-2 border-b bg-sidebar px-3 mac:pl-24"

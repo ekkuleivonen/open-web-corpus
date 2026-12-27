@@ -1542,7 +1542,30 @@ async fn all_five_lock_reasons_match_across_cli_and_mcp_without_raw_errors() {
                             &mut stream,
                             &Response::logs(RecentLogs {
                                 peer_id: "peer-1".into(),
-                                entries: Vec::new(),
+                                entries: vec![
+                                    LogEntry {
+                                        id: "1".into(),
+                                        line: json!({
+                                            "timestamp": "2026-12-27T08:00:00Z",
+                                            "level": "WARN",
+                                            "message": "browser check failed",
+                                            "problem": lock.refusal(),
+                                            "detail": "no check page rendered: https://www.wikipedia.org/: net::ERR_TUNNEL_CONNECTION_FAILED; status 503; FATAL:zygote_host_impl_linux",
+                                            "reason": format!("{:?}", lock.reason),
+                                        })
+                                        .to_string(),
+                                    },
+                                    LogEntry {
+                                        id: "2".into(),
+                                        line: json!({
+                                            "timestamp": "2026-12-27T08:00:05Z",
+                                            "level": "WARN",
+                                            "message": "internet check failed",
+                                            "detail": "https://detectportal.firefox.com/success.txt: net::ERR_NAME_NOT_RESOLVED",
+                                        })
+                                        .to_string(),
+                                    },
+                                ],
                             }),
                         )
                         .await;
@@ -1610,10 +1633,21 @@ async fn all_five_lock_reasons_match_across_cli_and_mcp_without_raw_errors() {
             .await
             .unwrap();
         assert_eq!(mcp_status.is_error, Some(false));
-        let status_json: Value = serde_json::from_str(&result_text(&mcp_status)).unwrap();
+        let status_text = result_text(&mcp_status);
+        let status_json: Value = serde_json::from_str(&status_text).unwrap();
         assert_eq!(status_json["network"]["complete"], false);
         assert_eq!(status_json["network"]["lock"]["title"], lock.title);
         assert_eq!(status_json["network"]["lock"]["advice"], lock.advice);
+        assert_eq!(status_json["recent_problems"].as_array().unwrap().len(), 2);
+        assert_eq!(status_json["recent_problems"][0]["problem"], expected);
+        assert!(status_json["recent_problems"][1].get("problem").is_none());
+        assert!(!status_text.contains("ERR_"), "{status_text}");
+        assert!(!status_text.contains("503"), "{status_text}");
+        assert!(!status_text.contains("zygote"), "{status_text}");
+        assert!(
+            !status_text.contains("no check page rendered"),
+            "{status_text}"
+        );
 
         if lock.reason == owc_control::LockReason::WrongClock {
             assert!(expected.contains("time zone"), "{expected}");

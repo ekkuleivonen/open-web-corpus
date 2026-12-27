@@ -1911,6 +1911,7 @@ async fn internet_drop_brief_blip_does_not_lock_while_sustained_drop_locks_and_u
             retry_interval: Duration::from_millis(50),
             lock_after: Duration::from_millis(400),
             probe_timeout: Duration::from_millis(500),
+            clock_retry_interval: Duration::from_secs(60),
         },
         ..DaemonOptions::default()
     };
@@ -2064,6 +2065,92 @@ async fn missing_browser_locks_with_browser_broken_and_refuses_cli_without_raw_e
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert_eq!(stderr.trim(), format!("owc: {}", lock.refusal()));
     assert!(!stderr.contains("missing/"), "{stderr}");
+
+    Client::connect(&data).await.unwrap().stop().await.unwrap();
+    daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn missing_clock_reading_keeps_retrying_until_confirmed() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let data = owc_control::peer_dir(root.path());
+    fs::create_dir(&data).unwrap();
+    Network::new(None).unwrap().initialise(&data).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let send_date = Arc::new(AtomicBool::new(false));
+    let send_date_flag = Arc::clone(&send_date);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let body = "<!doctype html><h1>OWC clock retry test</h1>";
+            let date_header = if send_date_flag.load(Ordering::SeqCst) {
+                format!(
+                    "Date: {}\r\n",
+                    chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT")
+                )
+            } else {
+                String::new()
+            };
+            let _ = write!(
+                &stream,
+                "HTTP/1.1 200 OK\r\n{date_header}Content-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let options = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            pages: vec![format!("http://{address}/")],
+            ..check_page::browsers()
+        }),
+        online_check: owc::daemon::OnlineCheck {
+            probe_interval: Duration::from_secs(60),
+            retry_interval: Duration::from_millis(50),
+            lock_after: Duration::from_secs(60),
+            probe_timeout: Duration::from_secs(2),
+            clock_retry_interval: Duration::from_millis(100),
+        },
+        ..DaemonOptions::default()
+    };
+    let fetcher = server.fetcher();
+    let peer_data = data.clone();
+    let daemon = tokio::spawn(async move {
+        serve_with_options(peer_data, fetcher, options, std::future::pending()).await
+    });
+    wait::peer_answers(&data, &daemon).await;
+
+    wait::until("peer to complete with unconfirmed clock", || async {
+        let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+        let browser = status.browser?;
+        (browser.complete()
+            && browser.problem.as_deref() == Some("This computer's clock could not be checked."))
+        .then_some(())
+    })
+    .await;
+
+    send_date.store(true, Ordering::SeqCst);
+
+    wait::until(
+        "peer to retry and confirm clock once Date header appears",
+        || async {
+            let status = Client::connect(&data).await.ok()?.status().await.ok()?;
+            let browser = status.browser?;
+            (browser.complete() && browser.problem.is_none()).then_some(())
+        },
+    )
+    .await;
 
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();

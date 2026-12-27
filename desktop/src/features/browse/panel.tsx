@@ -29,7 +29,13 @@ export function Tooltip({ anchor, onClose, children }: { anchor: Anchor; onClose
   }, [children]);
 
   const escape = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Escape" || box.current?.closest("[hidden]")) return;
+    if (
+      event.key !== "Escape" ||
+      document.querySelector("[data-locked-page]") ||
+      box.current?.closest('[hidden], [inert], [aria-hidden="true"]')
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     onClose();

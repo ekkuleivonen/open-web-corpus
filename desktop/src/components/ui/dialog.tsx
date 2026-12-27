@@ -5,10 +5,29 @@ import { Dialog as DialogPrimitive } from "radix-ui"
 
 import { Button } from "@/components/ui/button"
 
+const DialogSuspension = React.createContext(false)
+
 function Dialog({
+  open,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+  const suspended = React.useContext(DialogSuspension)
+  if (open === undefined) {
+    return (
+      <DialogPrimitive.Root
+        key={suspended ? "suspended" : "active"}
+        data-slot="dialog"
+        {...props}
+      />
+    )
+  }
+  return (
+    <DialogPrimitive.Root
+      data-slot="dialog"
+      {...props}
+      open={suspended ? false : open}
+    />
+  )
 }
 
 function DialogTrigger({
@@ -151,6 +170,7 @@ export {
   DialogHeader,
   DialogOverlay,
   DialogPortal,
+  DialogSuspension,
   DialogTitle,
   DialogTrigger,
 }
