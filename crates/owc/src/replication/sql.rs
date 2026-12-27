@@ -34,8 +34,6 @@ use wire::{Budget, Wire};
 
 pub(super) const MIN_MEMORY: u64 = 32 << 20;
 
-pub(super) type SegmentCounts = BTreeMap<String, u32>;
-
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Indexer {
     pub weight: owc_ranking::Weight,
@@ -49,7 +47,7 @@ pub(super) struct Indexers {
     pub peers: BTreeMap<EndpointId, Indexer>,
 }
 
-pub(super) type Displaced = BTreeMap<EndpointId, BTreeMap<String, u32>>;
+pub(super) type Displaced = BTreeMap<EndpointId, BTreeSet<String>>;
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(untagged)]
@@ -71,14 +69,12 @@ struct Tasks {
     segments: Vec<owc_store::SegmentFiles>,
     guard: Arc<owc_store::ReaderGuard>,
     work: BTreeMap<EndpointId, (EndpointAddr, Work)>,
-    segment_counts: SegmentCounts,
     status: QueryStatus,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Job {
     pub work: Work,
-    pub segment_counts: SegmentCounts,
     pub fragments: Vec<Fragment>,
     pub message_bytes: usize,
 }
@@ -178,6 +174,20 @@ impl Running {
         }
         Ok(rows)
     }
+    fn failed(&self, own: EndpointId) -> Vec<EndpointId> {
+        let unreadable = self.answer.unreadable();
+        let failed = self.remotes.iter().filter_map(|remote| {
+            let id = remote.conn.remote_id();
+            let reason = remote.conn.close_reason();
+            let disconnected = reason
+                .is_some_and(|reason| worker_error(reason) == "required SQL worker disconnected");
+            let named = matches!(unreadable, Some(Unreadable::Indexer(indexer)) if *indexer == id.to_string());
+            (disconnected || named).then_some(id)
+        });
+        let here = unreadable == Some(&Unreadable::Here);
+        failed.chain(here.then_some(own)).collect()
+    }
+
     pub(crate) async fn restart(
         mut self,
         peer: &Replication,
@@ -187,26 +197,12 @@ impl Running {
         error: String,
     ) -> Result<Self, String> {
         let retry = !self.report.retry_read && self.answer.unreadable().is_some();
-        let failed = self.remotes.iter().filter_map(|remote| {
-            let id = remote.conn.remote_id();
-            let disconnected = remote
-                .conn
-                .close_reason()
-                .is_some_and(|reason| worker_error(reason) == "required SQL worker disconnected");
-            let unreadable = matches!(
-                self.answer.unreadable(),
-                Some(Unreadable::Indexer(indexer)) if *indexer == id.to_string()
-            );
-            (disconnected || unreadable).then_some(id)
-        });
         let before = self.report.unavailable.len();
         if retry {
             self.report.retry_read = true;
         } else {
+            let failed = self.failed(peer.endpoint.id());
             self.report.unavailable.extend(failed);
-            if self.answer.unreadable() == Some(&Unreadable::Here) {
-                self.report.unavailable.insert(peer.endpoint.id());
-            }
         }
         if !matches!(self.status, QueryStatus::Holders { .. })
             || (!retry && self.report.unavailable.len() == before)
@@ -221,7 +217,7 @@ impl Running {
         self.report.let_go_of_plans();
         peer.attempt(sql, readers, limits, self.report)
             .await
-            .map_err(|again| format!("{again}; {error}"))
+            .map_err(|again| format!("{again:#}; {error}"))
     }
 
     pub(crate) fn finish(&mut self, result: &Result<(), Option<String>>) {
@@ -254,8 +250,9 @@ impl Replication {
         readers: &Arc<Readers>,
         limits: QueryLimits,
     ) -> Result<Running, String> {
-        self.attempt(sql, readers, limits, self.sql.report("requester", limits))
-            .await
+        let report = self.sql.report("requester", limits);
+        let run = self.attempt(sql, readers, limits, report).await;
+        run.map_err(|error| format!("{error:#}"))
     }
 
     async fn attempt(
@@ -264,7 +261,7 @@ impl Replication {
         readers: &Arc<Readers>,
         limits: QueryLimits,
         mut report: Report,
-    ) -> Result<Running, String> {
+    ) -> Result<Running> {
         let deadline = report.started + limits.time;
         match timeout_at(
             deadline,
@@ -272,7 +269,19 @@ impl Replication {
         )
         .await
         {
-            Ok(Ok((answer, remotes, status))) => {
+            Ok(Ok((answer, remotes, mut status))) => {
+                if let QueryStatus::Holders {
+                    captures,
+                    unchecked_versions,
+                    ..
+                } = &mut status
+                {
+                    *unchecked_versions = report.unchecked_versions
+                        || report.later > 0
+                            && report.checked.as_ref().is_some_and(|(later, archived)| {
+                                *later != report.later || archived.iter().ne([&captures.archived])
+                            });
+                }
                 report.moving = status.moving_warning().is_some();
                 report.costs.push(answer.cost.clone());
                 Ok(Running {
@@ -284,17 +293,17 @@ impl Replication {
             }
             Ok(Err(e)) => {
                 let error = if report.budget.traffic().exhausted {
-                    "coordinator SQL transfer limit exceeded".to_owned()
+                    anyhow::anyhow!("coordinator SQL transfer limit exceeded")
                 } else {
-                    format!("{e:#}")
+                    e
                 };
-                report.failed(&error);
+                report.failed(&format!("{error:#}"));
                 Err(error)
             }
             Err(_) => {
                 let error = limits.time_exceeded();
                 report.failed(&error);
-                Err(error)
+                Err(anyhow::Error::msg(error))
             }
         }
     }
@@ -315,6 +324,7 @@ impl Replication {
                 Err(error) => error,
             };
             if let Some(&id) = error.downcast_ref::<EndpointId>()
+                && report.assigned.is_none()
                 && report.unavailable.insert(id)
             {
                 earlier = Some(error);
@@ -339,7 +349,6 @@ impl Replication {
             segments,
             guard,
             work,
-            segment_counts,
             mut status,
         } = tasks;
         let own = self.endpoint.id();
@@ -356,13 +365,12 @@ impl Replication {
             report.costs.extend(holder.costs);
             Some((target(own), holder.worker))
         };
-        let buffer = (limits.memory / 4 / work.len() / plan.fragments.len().max(1))
+        let buffer = (limits.memory / 4 / work.len().max(1) / plan.fragments.len().max(1))
             .min(distributed::MAX_MESSAGE);
         let mut jobs = Vec::new();
         for (_, (address, work)) in work {
             let request = Session::Sql(Job {
                 work,
-                segment_counts: segment_counts.clone(),
                 fragments: plan.fragments.clone(),
                 message_bytes: buffer,
             });
@@ -375,6 +383,7 @@ impl Replication {
         for remote in &remotes {
             if let Some(progress) = &remote.progress {
                 progress.add_to(&mut status)?;
+                report.later += progress.later;
             }
         }
         let channels = remotes
@@ -493,7 +502,6 @@ impl Replication {
                 let (segments, progress) = self
                     .site_inputs(
                         job.work,
-                        &job.segment_counts,
                         job.fragments.iter().any(|fragment| fragment.searches),
                         &guard,
                     )

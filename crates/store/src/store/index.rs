@@ -18,8 +18,12 @@ pub(super) fn finish(root: &Path) -> io::Result<()> {
     crate::parsed::write(&tmp, file)?;
     fs::rename(tmp, dir.join(hash.to_hex().as_str()))?;
     sync_dir(&dir)?;
-    remove_file(&writer::sealed(root, file.id, hash))?;
-    forget(root, file.id, &takeover::location(root, &site, file))?;
+    for same in writer::segment_files(root, &site)? {
+        if same.hash == hash {
+            remove_file(&same.path)?;
+            forget(root, same.id, &same.location)?;
+        }
+    }
     remove_file(&dir.with_file_name(format!("through-{hash}")))?;
     remove_file(&pending)
 }
@@ -81,7 +85,7 @@ impl Store {
             remove_file(&marker)?;
         } else if !marker.try_exists()?
             && self.open_chunk(site).is_none()
-            && self.sealed_chunks(site)?.is_empty()
+            && writer::segment_files(&self.dir, site)?.is_empty()
         {
             make_dirs(&dir)?;
             File::create(marker)?.sync_all()?;
@@ -148,41 +152,44 @@ impl Store {
         if files.is_empty() {
             return Ok(0);
         }
-        let (view, read) = ReadView::open(&self.dir, Segment::from_key(site), None)?;
-        let dir = self.segment_dir(&view.segment);
-        let ready = read.ready_prefix();
-        read.check()?;
-        let mut freed = 0;
-        for file in files.iter().filter(|f| confirmed(f)) {
-            if ready < view.committed {
-                let path = dir.join(format!("through-{}", hex(&file.hash)));
-                if !path.try_exists()?
-                    || minicbor::decode::<u64>(&crate::parsed::checked(&path)?)
-                        .map_err(io::Error::other)?
-                        > ready
-                {
-                    continue;
+        let readers = self.publications.clone();
+        when_free(readers.as_deref(), || {
+            let (view, read) = ReadView::open(&self.dir, Segment::from_key(site), None)?;
+            let dir = self.segment_dir(&view.segment);
+            let ready = read.ready_prefix();
+            read.check()?;
+            let mut freed = 0;
+            for file in files.iter().filter(|f| confirmed(f)) {
+                if ready < view.committed {
+                    let path = dir.join(format!("through-{}", hex(&file.hash)));
+                    if !path.try_exists()?
+                        || minicbor::decode::<u64>(&crate::parsed::checked(&path)?)
+                            .map_err(io::Error::other)?
+                            > ready
+                    {
+                        continue;
+                    }
                 }
+                let tmp = self.dir.join("dropping-input.tmp");
+                crate::parsed::write(
+                    &tmp,
+                    (
+                        site,
+                        Commit {
+                            id: file.id,
+                            end: file.end,
+                            hash: file.hash,
+                        },
+                    ),
+                )?;
+                fs::rename(tmp, self.dir.join("dropping-input"))?;
+                let result = sync_dir(&self.dir).and_then(|_| finish(&self.dir));
+                self.broken |= result.is_err();
+                result?;
+                freed += file.end;
             }
-            let tmp = self.dir.join("dropping-input.tmp");
-            crate::parsed::write(
-                &tmp,
-                (
-                    site,
-                    Commit {
-                        id: file.id,
-                        end: file.end,
-                        hash: file.hash,
-                    },
-                ),
-            )?;
-            fs::rename(tmp, self.dir.join("dropping-input"))?;
-            let result = sync_dir(&self.dir).and_then(|_| finish(&self.dir));
-            self.broken |= result.is_err();
-            result?;
-            freed += file.end;
-        }
-        Ok(freed)
+            Ok(freed)
+        })?
     }
 
     pub fn discard_tables(&self, site: &str) -> io::Result<()> {

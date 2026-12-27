@@ -1,4 +1,5 @@
 mod capture;
+mod chunks;
 mod crawl;
 mod crawls;
 mod disk;
@@ -32,9 +33,9 @@ use std::sync::{
 
 use anyhow::{Result, ensure};
 use chrono::NaiveDate;
+use iroh::Endpoint;
 #[cfg(test)]
 use iroh::EndpointId;
-use iroh::{Endpoint, EndpointAddr};
 use iroh_blobs::{Hash, store::fs::FsStore};
 use owc_crawl::CrawlStore;
 use serde::{Deserialize, Serialize};
@@ -100,8 +101,8 @@ pub(crate) struct Replication {
     pub(crate) browser_recheck: Notify,
     pub(crate) browser: tokio::sync::watch::Sender<owc_control::BrowserCheck>,
     pub neighbours: Mutex<crate::discovery::Neighbours>,
-    inviter: Option<EndpointAddr>,
-    checked: Mutex<BTreeMap<SealedChunk, disk::Stamp>>,
+    checked: Mutex<BTreeMap<SealedChunk, (disk::Stamp, tokio::time::Instant)>>,
+    chunks: chunks::Chunks,
     pub(crate) live_bytes: Arc<Semaphore>,
     used: Arc<AtomicU64>,
     index_bytes: AtomicU64,
@@ -249,11 +250,8 @@ impl Replication {
             writer: OnceLock::new(),
             own_contribution: Mutex::default(),
             neighbours: Mutex::default(),
-            inviter: network
-                .bootstrap
-                .as_ref()
-                .map(|ticket| ticket.endpoint_addr().clone()),
             checked: Mutex::default(),
+            chunks: chunks::Chunks::open(dir),
             live_bytes: Arc::new(Semaphore::new(LIVE_BYTES)),
             used: Arc::new(AtomicU64::new(used)),
             index_bytes: AtomicU64::new(index_bytes),
@@ -316,7 +314,9 @@ impl Replication {
             self.run_dispatch(),
             self.follow_crawls(),
             self.share_views(),
-            self.keep_measuring_index()
+            self.keep_measuring_index(),
+            self.check_chunks(),
+            self.mend_chunks()
         );
     }
 
@@ -358,7 +358,8 @@ impl Replication {
                 "damaged archive"
             );
         }
-        if self.checked.lock().unwrap().get(&chunk) == Some(&stamp) {
+        let checked = self.checked.lock().unwrap().get(&chunk).cloned();
+        if checked.is_some_and(|(checked, _)| checked == stamp) {
             return Ok((path, stamp.size()));
         }
         let network_id = self.fleets.own.binding.network_id;
@@ -366,15 +367,13 @@ impl Replication {
         let checked = protocol::blocking(move || chunk.check(&file, network_id))
             .await?
             .inspect_err(|error| {
-                if disk::damaged_content(error)
-                    && let Ok(writer) = self.archive_writer()
-                {
-                    writer.with_store(|store| store.report_damage(&path, stamp.clone()));
+                if disk::damaged_content(error) {
+                    self.note_damage(chunk, Some(stamp.clone()));
                 }
             })?;
         ensure!(stamp == checked);
         std::fs::File::open(path.parent().unwrap())?.sync_all()?;
-        self.checked.lock().unwrap().insert(chunk, checked);
+        self.note_read(chunk, checked);
         Ok((path, stamp.size()))
     }
 }

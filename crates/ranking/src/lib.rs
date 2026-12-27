@@ -11,8 +11,10 @@ use plan::{Plan, REST, holders};
 pub use plan::{next_total_step, total_bytes};
 pub use sketch::{PLACES, Sketch, add_segment, one_copy};
 
+pub const MOST_SEGMENTS: u32 = 1 << 16;
+
 pub fn is_valid_segment_count(count: u32) -> bool {
-    count.is_power_of_two()
+    (1..=MOST_SEGMENTS).contains(&count)
 }
 
 pub fn segment_key(site: &str, segment: u32) -> String {
@@ -46,14 +48,6 @@ pub fn place_of_address(address: &str) -> u64 {
     u64::from_le_bytes(hash.as_bytes()[..8].try_into().unwrap())
 }
 
-pub fn segment_of_place(place: u64, count: u32) -> u32 {
-    (place % u64::from(count.max(1))) as u32
-}
-
-pub fn segment_of_address(address: &str, count: u32) -> u32 {
-    segment_of_place(place_of_address(address), count)
-}
-
 const FRACTION_BITS: u32 = 32;
 
 const GIB: u64 = 1 << 30;
@@ -65,6 +59,7 @@ const ARCHIVE_SHARE: u64 = 5;
 pub const MAX_BYTES: u64 = (1 << 53) - 1;
 pub const MAX_MILLICORES: u64 = 8192 * 1000;
 const DISPATCHERS: usize = 3;
+pub const CONTACTS: usize = 3;
 pub const MOST_HOLDERS: usize = 6;
 const LINK: [u64; 3] = [16, 18, 20];
 const MIXED: u8 = 1;
@@ -77,6 +72,7 @@ pub enum Job {
     Index,
     Dispatch,
     Fetch,
+    Contact,
 }
 
 impl Job {
@@ -86,6 +82,7 @@ impl Job {
             Self::Index => b"index",
             Self::Dispatch => b"dispatch",
             Self::Fetch => b"fetch",
+            Self::Contact => b"contact",
         };
         [domain, key].concat()
     }
@@ -113,7 +110,7 @@ pub struct Offer<I> {
 
 impl<I> Offer<I> {
     pub fn takes(&self, job: Job) -> bool {
-        self.storage > 0 && (self.renders_pages || matches!(job, Job::Archive | Job::Index))
+        self.storage > 0 && (self.renders_pages || !matches!(job, Job::Dispatch | Job::Fetch))
     }
 
     fn step(&self) -> u8 {
@@ -140,7 +137,7 @@ impl<I> Offer<I> {
         match job {
             Job::Index => self.holds_index,
             Job::Archive => self.holds_archive,
-            Job::Dispatch | Job::Fetch => None,
+            Job::Dispatch | Job::Fetch | Job::Contact => None,
         }
     }
 
@@ -170,6 +167,7 @@ impl<I> Offer<I> {
                 let twice = job == Job::Dispatch && self.step() == HIGHEST_STEP;
                 self.cpu_millicores.min((memory as u64).max(1)) << u32::from(twice)
             }
+            Job::Contact => return u64::from(self.storage > 0),
         };
         weight * self.link()
     }
@@ -224,6 +222,7 @@ impl<I> Board<I> {
                     Job::Archive => archive,
                     Job::Index => index,
                     Job::Dispatch | Job::Fetch => (REST, offer.weight(job)),
+                    Job::Contact => (offer.step(), offer.weight(job)),
                 };
                 (offer, weight)
             })
@@ -253,7 +252,7 @@ fn ranked_offers<'a, I: AsRef<[u8]> + PartialEq>(
             .map(|(offer, weight)| (offer, offer.id.as_ref(), weight)),
         &key,
     );
-    if matches!(job, Job::Archive | Job::Dispatch) {
+    if matches!(job, Job::Archive | Job::Dispatch | Job::Contact) {
         second_from_another_fleet(&mut order, job);
     }
     order
@@ -268,9 +267,21 @@ pub fn job_order<'a, I: AsRef<[u8]> + PartialEq>(
     match job {
         Job::Archive | Job::Index => ranked.truncate(holders(board.copies(job), key)),
         Job::Dispatch => ranked.truncate(DISPATCHERS),
+        Job::Contact => ranked.truncate(CONTACTS),
         Job::Fetch => {}
     }
     ranked
+}
+
+pub fn contacts<I: AsRef<[u8]> + Clone + PartialEq>(
+    board: &Board<I>,
+    invitation: &[u8],
+    inviter: &I,
+) -> Vec<I> {
+    let others = board.iter().filter(|offer| offer.id != *inviter);
+    let board = Board::from(others.cloned().collect::<Vec<_>>());
+    let order = job_order(&board, Job::Contact, invitation);
+    order.into_iter().map(|offer| offer.id.clone()).collect()
 }
 
 pub fn root_archivers<'a, I: AsRef<[u8]> + PartialEq>(
@@ -295,6 +306,8 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
     };
     let earlier = &indexes[..rank];
     let archives = job_order(board, Job::Archive, key);
+    let later = indexes[rank + 1..].iter().copied();
+    let later = later.filter(|p| !archives.contains(p)).collect::<Vec<_>>();
     let sources = earlier
         .iter()
         .rev()
@@ -304,6 +317,7 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
                 .into_iter()
                 .filter(|p| p.id != *own && !earlier.contains(p)),
         )
+        .chain(later)
         .collect();
     ready_first(ask_first(sources), |p| {
         if earlier.contains(&p) {
@@ -612,25 +626,6 @@ mod tests {
             "a/4294967296",
         ] {
             assert_eq!(split_segment_key(key), None, "{key}");
-        }
-    }
-
-    #[test]
-    fn doubling_moves_only_the_half_with_the_next_bit_set() {
-        assert_eq!(segment_of_address("a", 0), 0);
-        for count in [1, 2, 4, 8] {
-            let mut moved = 0;
-            for i in 0..10000 {
-                let address = format!("https://example.com/{i}");
-                let old = segment_of_address(&address, count);
-                let new = segment_of_address(&address, 2 * count);
-                assert!(old < count);
-                if new != old {
-                    assert_eq!(new, old + count);
-                    moved += 1;
-                }
-            }
-            assert!((4800..=5200).contains(&moved));
         }
     }
 
@@ -1306,6 +1301,40 @@ mod tests {
         (0..count)
             .map(|index| format!("site-{index}.test"))
             .collect()
+    }
+
+    #[test]
+    fn contacts_come_by_reliability_step_with_the_second_from_another_fleet() {
+        let mut board = ["a", "b", "c", "d", "e", "f"].map(|id| offer(id, 64, 1, 2));
+        for (peer, step) in board.iter_mut().zip([3, 3, 3, 2, 0, 3]) {
+            peer.reliability_step = Some(step);
+        }
+        let named = |board: &[Offer<&'static str>], key: &str| {
+            contacts(&board.to_vec().into(), key.as_bytes(), &"f")
+        };
+        assert_eq!(named(&board, "one"), ["a", "b", "c"]);
+        assert_eq!(named(&board, "two"), ["b", "a", "c"]);
+        board[3].fleet = "other";
+        let mut first = std::collections::BTreeSet::new();
+        for key in keys(50) {
+            let order = named(&board, &key);
+            assert_eq!(order.len(), 3);
+            assert_eq!(order[1], "d");
+            first.insert(order[0]);
+            board[0].fleet = "third";
+            assert!(!named(&board, &key).contains(&"d"));
+            board[0].fleet = "fleet";
+        }
+        assert_eq!(first.len(), 3);
+        for peer in &mut board {
+            peer.renders_pages = false;
+            peer.connection = Some(0);
+            peer.no_answer = peer.id < "c";
+            peer.not_ready.extend(JOBS);
+        }
+        board[1].storage = 0;
+        assert_eq!(named(&board[1..], "one"), ["c", "d", "e"]);
+        assert!(named(&board[5..], "one").is_empty());
     }
 
     #[test]

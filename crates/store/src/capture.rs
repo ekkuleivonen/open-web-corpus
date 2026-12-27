@@ -197,11 +197,11 @@ impl SignedCapture {
     }
 
     pub fn segment(&self) -> io::Result<crate::Segment> {
-        crate::Segment::of(&Url::parse(&self.record.url).map_err(io::Error::other)?)
+        segment_of(&self.record)
     }
 
-    pub(crate) fn belongs_to(&self, segment: &crate::Segment) -> io::Result<bool> {
-        belongs_to(&self.record.url, &segment.site)
+    pub(crate) fn is_from_site_of(&self, segment: &crate::Segment) -> io::Result<bool> {
+        is_from_site_of(&self.record, segment)
     }
 
     pub fn record(&self) -> &CaptureRecord {
@@ -229,14 +229,22 @@ impl SignedCapture {
     }
 }
 
-pub(crate) fn belongs_to(address: &str, key: &str) -> io::Result<bool> {
-    let Some((root, number)) = owc_ranking::split_segment_key(key) else {
-        return Ok(false);
-    };
-    let site = crate::Segment::of(&Url::parse(address).map_err(io::Error::other)?)?.site;
-    Ok(site == root
-        && number
-            .checked_add(1)
-            .and_then(u32::checked_next_power_of_two)
-            .is_some_and(|count| owc_ranking::segment_of_address(address, count) == number))
+pub(crate) fn is_from_site_of(
+    record: &CaptureRecord,
+    segment: &crate::Segment,
+) -> io::Result<bool> {
+    Ok(site_of(record)? == owc_ranking::root_site(&segment.site))
+}
+
+fn site_of(record: &CaptureRecord) -> io::Result<String> {
+    let address = Url::parse(&record.url).map_err(io::Error::other)?;
+    Ok(crate::Segment::of(&address)?.site)
+}
+
+pub(crate) fn segment_of(record: &CaptureRecord) -> io::Result<crate::Segment> {
+    let site = site_of(record)?;
+    let number = record.segment.unwrap_or(0);
+    Ok(crate::Segment::from_key(&owc_ranking::segment_key(
+        &site, number,
+    )))
 }

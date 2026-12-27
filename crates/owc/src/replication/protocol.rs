@@ -55,7 +55,6 @@ pub(super) enum FrontierRequest {
 pub(super) struct Follower {
     pub known: super::Hash,
     pub open: Option<owc_store::ArchiveChunk>,
-    pub count: u32,
     pub keeps: bool,
 }
 
@@ -64,7 +63,7 @@ pub(super) enum Session {
     #[serde(skip)]
     Feed,
     Follow(String, Follower),
-    Split(super::keep::Delivery),
+    Chunk(String, super::Hash),
     Requests,
     Sql(super::sql::Job),
 }
@@ -100,7 +99,7 @@ pub(super) enum Reply {
     Staying(Vec<(String, Vec<super::Hash>)>),
     Available(Vec<String>),
     Partial(Vec<String>, Vec<String>),
-    Displaced(bool, Vec<(String, Option<u32>)>),
+    Displaced(bool, Vec<(String, bool)>),
     WordCounts(super::sql::Counted),
     Answering(super::sql::Progress),
     GossipApproval([u8; 16]),
@@ -204,7 +203,11 @@ pub(super) struct Requests {
     #[cfg(test)]
     pub(super) other_version: std::sync::atomic::AtomicBool,
     #[cfg(test)]
+    pub(super) off: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
     pub(super) board_digest_only: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(super) delay_ms: std::sync::atomic::AtomicU64,
     places: Mutex<BTreeMap<(EndpointId, Place), Weak<Semaphore>>>,
     pub(super) openings: Semaphore,
     pub(super) pool: ConnectionPool,
@@ -220,6 +223,21 @@ pub(super) struct Requests {
 }
 
 impl Requests {
+    fn check_on(&self) -> Result<()> {
+        #[cfg(test)]
+        ensure!(!self.off.load(super::Ordering::Relaxed), "switched off");
+        Ok(())
+    }
+
+    pub(super) async fn switched_off(&self) {
+        #[cfg(test)]
+        while !self.off.load(super::Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        #[cfg(not(test))]
+        std::future::pending().await
+    }
+
     pub(super) fn version(&self) -> &'static [u8] {
         #[cfg(test)]
         if self.other_version.load(super::Ordering::Relaxed) {
@@ -260,7 +278,11 @@ impl Requests {
             #[cfg(test)]
             other_version: Default::default(),
             #[cfg(test)]
+            off: Default::default(),
+            #[cfg(test)]
             board_digest_only: Default::default(),
+            #[cfg(test)]
+            delay_ms: Default::default(),
             openings: Semaphore::new(routes::FANOUT),
             pool: ConnectionPool::new(endpoint.clone(), ALPN, options),
             #[cfg(test)]
@@ -444,6 +466,7 @@ impl Replication {
         peer: EndpointAddr,
         deadline: Instant,
     ) -> Result<ConnectionRef> {
+        self.requests.check_on()?;
         let id = peer.id;
         let counter = self.renewal_number(id);
         let fresh = self.requests.hint(peer);
@@ -497,6 +520,10 @@ impl Replication {
     ) -> Result<Reply> {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
+        #[cfg(test)]
+        if let delay @ 1.. = self.requests.delay_ms.load(super::Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
         #[cfg(test)]
         if matches!(
             request,
@@ -584,6 +611,7 @@ impl Replication {
         peer: EndpointAddr,
         kind: Place,
     ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
+        self.requests.check_on()?;
         let id = peer.id;
         self.requests.hint(peer);
         let mut backoff = Duration::from_millis(5);
@@ -683,10 +711,8 @@ impl Replication {
         peer: EndpointAddr,
         request: &Session,
     ) -> Result<(Connection, SendStream, RecvStream)> {
-        let _opening = if matches!(
-            request,
-            Session::Feed | Session::Follow(..) | Session::Split(_)
-        ) {
+        self.requests.check_on()?;
+        let _opening = if matches!(request, Session::Feed | Session::Follow(..)) {
             Some(self.requests.opening(peer.id, Place::Opening).await)
         } else {
             None
@@ -702,11 +728,7 @@ impl Replication {
                         source: ConnectWithOptsError::NoAddress { .. },
                         ..
                     },
-                ) if matches!(
-                    request,
-                    Session::Feed | Session::Follow(..) | Session::Split(_)
-                ) =>
-                {
+                ) if matches!(request, Session::Feed | Session::Follow(..)) => {
                     let addr = self.holder_address(id).await.ok_or(error)?;
                     Ok::<_, anyhow::Error>(self.endpoint.connect(addr, ALPN).await?)
                 }
@@ -964,8 +986,8 @@ impl Replication {
         ensure!(!self.fleets.removed(conn.remote_id()), "removed peer ID");
         match request {
             Session::Feed => self.accept_feed(conn, tx, rx).await,
-            Session::Split(delivery) => self.accept_split(conn, tx, delivery).await,
             Session::Follow(site, follower) => self.serve_follow(conn, tx, site, follower).await,
+            Session::Chunk(site, hash) => self.serve_chunk(conn, tx, site, hash).await,
             Session::Requests => self.serve_requests(conn, tx).await,
             Session::Sql(job) => self.serve_sql(conn, tx, job, size).await,
         }
@@ -974,9 +996,11 @@ impl Replication {
 
 impl ProtocolHandler for Replication {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        self.respond(connection)
-            .await
-            .map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))
+        let answered = tokio::select! {
+            answered = self.respond(connection) => answered,
+            _ = self.requests.switched_off() => Ok(()),
+        };
+        answered.map_err(|e| AcceptError::from_boxed(e.into_boxed_dyn_error()))
     }
 
     async fn shutdown(&self) {

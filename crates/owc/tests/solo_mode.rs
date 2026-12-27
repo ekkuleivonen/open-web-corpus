@@ -947,6 +947,11 @@ async fn fleet_invitation(data: &Path) -> Vec<u8> {
 }
 
 fn record_page(peer: &Path, url: &str, observed_at: i64) {
+    let site = Segment::of(&url::Url::parse(url).unwrap()).unwrap().site;
+    record_in(peer, &site, url, observed_at);
+}
+
+fn record_in(peer: &Path, key: &str, url: &str, observed_at: i64) {
     let (_, _, mut store) = Membership::open_store(peer).unwrap();
     let html = format!("<html><body>{url}</body></html>");
     let mut page = CaptureRecord::new(url, observed_at, "c1");
@@ -954,9 +959,13 @@ fn record_page(peer: &Path, url: &str, observed_at: i64) {
     page.media_type = Some("text/html".into());
     page.format = Some("html".into());
     page.response_headers = vec![header(b"content-type", b"text/html")];
-    let segment = Segment::of(&url::Url::parse(url).unwrap()).unwrap();
     store
-        .record_response(&segment, page, Some(html.as_bytes()), Some(html.as_bytes()))
+        .record_response(
+            &Segment::from_key(key),
+            page,
+            Some(html.as_bytes()),
+            Some(html.as_bytes()),
+        )
         .unwrap();
 }
 
@@ -1015,7 +1024,8 @@ async fn share_a_page_each(pair: [&Path; 2]) {
         stop_peer(data).await;
     }
     record_page(&peer_dir(pair[0]), "https://example.com/one", 1);
-    record_page(&peer_dir(pair[1]), "https://example.com/two", 2);
+    let second = &peer_dir(pair[1]);
+    record_in(second, "example.com/1", "https://example.com/two", 2);
     for seconds in [3, 6, 12, 24, 48] {
         for data in pair {
             succeed(&["--data", data.to_str().unwrap(), "peer", "start"], b"").await;

@@ -311,6 +311,7 @@ async fn fetch_page(own: &Peer, server: &TestServer, page: &str) -> Result<()> {
         linked: address,
         crawl: String::new(),
         follows: None,
+        segment: 0,
         render_hint: None,
     };
     own.service.visit(job, true, &Default::default()).await?;
@@ -2106,6 +2107,7 @@ async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save
             linked: url,
             crawl: "loan".into(),
             follows: None,
+            segment: 0,
             render_hint: None,
         };
         let sent = std::time::SystemTime::UNIX_EPOCH.elapsed()?.as_nanos() as i64;
@@ -2136,6 +2138,43 @@ async fn a_damaged_open_file_explains_a_solo_wait_and_the_next_archiver_can_save
         anyhow::Ok(())
     };
     tokio::select! { _=peer.service.run()=>unreachable!(), _=other.service.run()=>unreachable!(), r=timeout(Duration::from_secs(15),work)=>r? }
+}
+
+#[tokio::test]
+async fn a_damaged_sealed_chunk_does_not_stop_the_crawl_of_a_peer_on_its_own() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let peer = Peer::new(&net, &MemoryLookup::new()).await;
+    let server = TestServer::start().await;
+    let path = {
+        let mut store = Store::open(peer.dir.path())?;
+        let old = CaptureRecord::new("http://resume.test/old", 1, "old");
+        store.record_response(&Segment::from_key(SITE), old, None, None)?;
+        store.seal()?.unwrap()
+    };
+    let mut damaged = fs::read(&path)?;
+    damaged[20..60].iter_mut().for_each(|byte| *byte ^= 0xff);
+    fs::write(&path, &damaged)?;
+    let store = peer.attach()?;
+    peer.service.enable_crawling(Arc::new(server.fetcher()));
+    peer.service.keep.refresh(offers(&[peer.id()]));
+    let work = async {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let watch = async { while rx.recv().await.is_some() {} };
+        let request = request(&server)?;
+        let (report, ()) = tokio::join!(peer.service.register(&request, tx), watch);
+        let report = report?;
+        assert!(report.captured > 0);
+        let next = Segment::from_key(&owc_ranking::segment_key(SITE, 1));
+        let saved = store.with_store(|s| s.captures(&next))?.len();
+        assert_eq!(saved as u64, report.captured);
+        assert_eq!(peer.service.segment_count(SITE).await?, 2);
+        assert_eq!(fs::read(&path)?, damaged);
+        anyhow::Ok(())
+    };
+    tokio::select! {
+        _ = peer.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), work) => result?,
+    }
 }
 
 const LONG: &str = "big.test";

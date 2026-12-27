@@ -1008,6 +1008,11 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
         COMMAND_INVITE => {
             let response = if discovery.is_solo() {
                 Response::error(ErrorCode::InvalidRequest, SOLO_REFUSAL)
+            } else if discovery.is_removed() {
+                Response::error(
+                    ErrorCode::InvalidRequest,
+                    "Not a current member of this network.",
+                )
             } else {
                 Response::invitation(discovery.invite())
             };

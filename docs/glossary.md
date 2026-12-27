@@ -30,7 +30,9 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Fleet secret** — The private key shared by your fleet. Keep a copy somewhere safe so you can recover the same fleet. Its public key is the **fleet ID**. The desktop app calls the computers in your fleet **your computers**.
 
-**Invitation** — A signed message that lets a new peer join a network. It includes the network name, if any, and one inviting peer’s contact details. It can be checked offline. Signing doesn’t hide its contents.
+**Invitation** — A signed message that lets a new peer join a network. It includes the network name, if any, the contact details of the peer that made it and the peer IDs of its other **contacts**. It can be checked offline. Signing doesn’t hide its contents.
+
+**Contact** — A peer that an invitation names, so that a new peer can find the network. The peer that made the invitation, the **inviter**, is always one. The **ranking** picks up to three more, the most reliable first, and the invitation gives only their peer IDs. Being a contact gives a peer no say in who may join.
 
 **Network invitation** — A reusable invitation to join a network with your own fleet. It doesn’t contain the sender’s fleet secret. Anyone with a copy can join and invite others.
 
@@ -88,19 +90,19 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **No-answer note** — A line in a peer’s own report saying that another peer gave it no answer, and giving that peer’s renewal number. The **ranking** then names that peer last when choosing who to ask first. When every reply matters, it can leave the peer out and count it as unanswered. It doesn’t change who keeps data. The note stops counting when that peer starts again, clears the note or renews its report on schedule.
 
-**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive and dispatch, second place goes to a peer from another fleet when there is one. For fetching, peers known to be in a data centre come after the others that can fetch.
+**Ranking** — An ordering of the peers on the board for one job, such as keeping a segment’s captures or fetching a URL. Every peer computes it the same way, so peers with the same board get the same ranking without asking each other. For the archive, dispatch and the **contacts** of an invitation, second place goes to a peer from another fleet when there is one. For fetching, peers known to be in a data centre come after the others that can fetch.
 
 ## Keeping sites
 
 **Site** — A group of hosts under the same registered domain, ignoring private suffix entries. An IP address or a host consisting entirely of a registry suffix is its own site.
 
-**Segment** — A fixed part of a site, shared by the archive and index. A site starts with one segment. As it grows, the count doubles to 2, 4, 8 and so on. A hash of the URL determines the segment, so all captures of one address stay together.
+**Segment** — A fixed part of a site, shared by the archive and index. A site starts with one segment. When the newest one is full, new captures go to the next. A capture stays in the segment it was made for.
 
 **Capture** — A snapshot recorded from one attempt to retrieve a URL, including a redirect, a failure or an attempt with no response. To **capture** a page is to record a fresh snapshot of it through the ranking. The site’s dispatcher supplies the clock, even when another peer performs the fetch. Copies share the same **capture ID**. Capturing the same URL again creates a new capture. The `captures` table contains indexed captures.
 
 **Chunk** — One `.warc.gz` file in a segment’s archive. A segment can accumulate many chunks. An **open chunk** can grow. To **seal** it, the writer fixes its end and records its hash. A **sealed chunk** never changes. The size target is at most 256 MiB; a chunk can also seal on age or at midnight UTC.
 
-**Damaged file** — A file that fails a check when the peer reads it. The peer keeps the file and does not count it as a copy. If an open chunk is damaged, the peer pauses writes to that site.
+**Damaged file** — A file that fails a check when the peer reads it. The peer keeps the file and does not count it as a copy. It replaces a damaged sealed chunk with a good copy from another archiver. If an open chunk is damaged, the peer pauses writes to that site.
 
 **Holder** — A peer ranked to keep data for a site or segment: an archiver, indexer or dispatcher. A peer can do several [jobs](running-a-peer.md#how-holders-keep-a-site). A fetcher need not be a holder.
 

@@ -121,6 +121,23 @@ test("joining says who can use the pages, and every computer that can follow is 
   assert.equal(ui.joiningIn.get(), null);
 });
 
+test("a newer invitation to the same network adds contacts and moves no computer", async (t) => {
+  const ui = mount(t, {
+    solo: false,
+    review: async () => ({ action: "contacts", name: "Old network", fingerprint: "abc", recommended, replaces: null }),
+    computers: [computer("studio", "running")],
+  });
+  await act(async () => ui.joiningIn.set(3));
+  await ui.show("@/features/network/network-screen", "NetworkScreen");
+  await ui.paste(document.querySelector("input"), "invitation");
+  assert.match(ui.text(), /already in Old network/);
+  assert.doesNotMatch(ui.text(), /studio|store and search your pages/);
+  await ui.click("Add contacts");
+  assert.deepEqual(ui.marked, []);
+  assert.deepEqual(ui.finished[0].slice(1), ["abc", {}, false, 3, false]);
+  assert.equal(ui.joiningIn.get(), null);
+});
+
 test("pages only this computer has are deleted by a move only after a second yes", async (t) => {
   const ui = mount(t, {
     solo: false,

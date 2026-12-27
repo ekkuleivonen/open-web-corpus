@@ -1,3 +1,4 @@
+mod contacts;
 mod scale;
 
 const FRESH: u64 = 3 * 86400;
@@ -2694,7 +2695,8 @@ async fn a_segment_that_cannot_be_read_counts_as_last_known_beside_the_rest() ->
     let bytes = std::fs::read(&damaged)?;
     std::fs::write(&damaged, [&[bytes[0] ^ 1], &bytes[1..]].concat())?;
     let stamp = owc_store::Stamp::read(&damaged)?;
-    store.with_store(|s| s.report_damage(&damaged, stamp));
+    let kept = owc_store::kept_file(dir.path(), store.with_store(|s| s.segments()), &damaged);
+    store.with_store(|s| s.report_damage(&kept.unwrap(), Some(stamp)));
     assert!(store.with_store(|s| s.damaged("damaged.com")));
     assert_eq!(service.archive_sketch().unwrap(), whole);
     service.peer_reports.lock().unwrap().time = Some(now() + 2 * FRESH);

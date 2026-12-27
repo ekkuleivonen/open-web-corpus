@@ -127,14 +127,6 @@ pub(super) fn stored(dir: &Path, fleets: &Fleets, site: &str) -> Stored {
     }
 }
 
-pub(super) fn local_count(dir: &Path, fleets: &Fleets, site: &str) -> Result<u32> {
-    match stored(dir, fleets, site) {
-        Stored::Missing => Ok(1),
-        Stored::Valid(record) => Ok(record.count),
-        Stored::Corrupt => bail!("corrupt segment count for {site}"),
-    }
-}
-
 pub(super) fn inventory(dir: &Path) -> Result<BTreeMap<String, u64>> {
     let dir = dir.join("pieces");
     let mut sizes = BTreeMap::new();
@@ -159,11 +151,6 @@ impl Replication {
         Ok(self.read_segments(site, &self.keep.board()).await?.0.count)
     }
 
-    pub(super) async fn saved_segment_count(&self, site: &str) -> Result<Option<u32>> {
-        let (record, _) = self.read_segments(site, &self.keep.board()).await?;
-        Ok((!record.witnesses.is_empty()).then_some(record.count))
-    }
-
     pub(super) async fn read_segments(
         &self,
         site: &str,
@@ -183,23 +170,28 @@ impl Replication {
             })
         };
         let (mut whole, mut unknown, mut failed) = (0, 0, [0; 2]);
-        let (mut asked, mut found) = (BTreeSet::new(), None);
-        'groups: for (group, (ask, unanswered)) in board.read_archivers(key).into_iter().enumerate()
-        {
-            if group == 1 && unknown == 0 && failed[0] != 1 {
+        let (mut asked, mut found) = (BTreeSet::<EndpointId>::new(), None::<SegmentRecord>);
+        for (group, (ask, unanswered)) in board.read_archivers(key).into_iter().enumerate() {
+            if group == 1 && (found.is_some() || unknown == 0 && failed[0] != 1) {
                 break;
             }
             failed[group] = unanswered.len();
-            for id in ask {
-                asked.insert(id);
-                match read(id).await {
+            asked.extend(&ask);
+            let mut waiting = ask.len();
+            let mut replies =
+                stream::iter(ask.into_iter().map(&read)).buffer_unordered(MOST_HOLDERS);
+            while let Some(reply) = replies.next().await {
+                waiting -= 1;
+                match reply {
                     Ok(Some(record)) if !record.witnesses.is_empty() => {
-                        found = Some(record);
-                        break 'groups;
+                        found = found.into_iter().chain([record]).max_by_key(|r| r.count);
                     }
                     Ok(Some(_)) => whole += 1,
                     Ok(None) => unknown += usize::from(group == 0),
                     Err(_) => failed[group] += 1,
+                }
+                if found.is_some() && failed[group] + waiting <= 1 {
+                    break;
                 }
             }
         }
@@ -220,7 +212,7 @@ impl Replication {
             }
         }
         if let Some(record) = found {
-            return Ok((record, true));
+            return Ok((record, failed[0] <= 1));
         }
         ensure!(
             whole + unknown > 0,
@@ -264,17 +256,20 @@ impl Replication {
     }
 
     pub(super) async fn raise_segment_count(&self, site: &str, min_count: u32) -> Result<u32> {
-        ensure!(
-            is_valid_segment_count(min_count),
-            "segment count must be a power of two"
-        );
+        ensure!(is_valid_segment_count(min_count), "invalid segment count");
         let record = self.route_segments(site, Action::Raise(min_count)).await?;
         Ok(record.count)
     }
 
-    async fn route_segments(&self, key: &str, action: Action) -> Result<SegmentRecord> {
+    pub(super) fn is_usable(&self, site: &str, record: &SegmentRecord) -> bool {
+        let signers = self.keep.archivers(site).len().min(2);
+        record.count == 1 || record.witnesses.len() >= signers
+    }
+
+    pub(super) async fn route_segments(&self, key: &str, action: Action) -> Result<SegmentRecord> {
         let (site, _) = root(key)?;
         let own = self.endpoint.id();
+        let mut answered = false;
         for id in self.keep.ask_first(Job::Archive, site.as_bytes()) {
             let result = if id == own {
                 self.receive_segments(own, key, action.clone()).await
@@ -282,10 +277,17 @@ impl Replication {
                 self.ask_segments(id, key, action.clone()).await
             };
             if let Ok(record) = result {
-                return Ok(record);
+                if self.is_usable(site, &record) {
+                    return Ok(record);
+                }
+                answered = true;
             }
         }
-        bail!("no root archiver confirmed the segment count for {site}")
+        ensure!(
+            answered && matches!(action, Action::Read),
+            "no root archiver confirmed the segment count for {site}"
+        );
+        Ok(SegmentRecord::new(1))
     }
 
     async fn ask_segments(
@@ -320,7 +322,7 @@ impl Replication {
             record.prune(&self.fleets);
             ensure!(record.signed_by(id));
         }
-        ensure!(record.count >= min && (!raise || record.witnesses.len() >= 2));
+        ensure!(record.count >= min && (!raise || self.is_usable(root(key)?.0, &record)));
         Ok(Reply::Segments(record))
     }
 
@@ -433,11 +435,12 @@ impl Replication {
         };
         let expected = ranks.clone();
         let key = key.to_owned();
+        let alone = ranks.len() == 1;
         let record = self
-            .save_segments(site, &ranks, incoming, move |board, current, _| {
+            .save_segments(site, &ranks, incoming, move |board, _, incoming| {
                 ensure!(
                     expected.contains(&sender)
-                        || (matches!(current, Stored::Valid(old) if segment < old.count)
+                        || (incoming.count <= segment + 2
                             && keep::holders(board, &key).contains(&sender)),
                     "not an archiver of this site"
                 );
@@ -456,11 +459,11 @@ impl Replication {
                 return Ok(confirmed);
             }
         }
-        ensure!(copy, "only one archiver saved the segment count");
+        ensure!(copy || alone, "only one archiver saved the segment count");
         Ok(record)
     }
 
-    pub(super) async fn split_sites(&self) -> Vec<String> {
+    pub(super) async fn counted_sites(&self) -> Vec<String> {
         let lock = self.segment_writes.clone();
         blocking(move || lock.lock().unwrap().keys().cloned().collect())
             .await
@@ -566,7 +569,7 @@ impl Replication {
     }
 
     pub(super) async fn reconcile_segments(&self, only: Option<EndpointId>) {
-        stream::iter(self.split_sites().await)
+        stream::iter(self.counted_sites().await)
             .for_each_concurrent(
                 8,
                 |site| async move { self.repair_segments(&site, only).await },

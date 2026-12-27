@@ -30,6 +30,7 @@ PAIRS = {
     "disk": (("fast", ""), ("slow", "slow-disk")),
 }
 HOLDERS = 3
+INVITERS = ((1, 10), (3, 10), (3, 30))
 DAYS = 364
 DAYTIME = range(8, 20)
 GIB = 1 << 30
@@ -150,6 +151,29 @@ def reach(chosen, hours, window):
     return sum(known[peers] for peers in chosen.values()) / len(chosen)
 
 
+def invitations(keys, seed):
+    print("Invitations made on a laptop that is off again when someone joins. Laptops are on for 5 to 11 hours on most days.")
+    print("Each figure is the share of invitations with at least one ranked contact on.")
+    print("  always on      laptops    first 4 days    after that")
+    for steady, laptops in INVITERS:
+        names = [f"laptop-{i}" for i in range(laptops)]
+        hours = hours_on(names, seed) | {f"server-{i}": set(range(24 * DAYS)) for i in range(steady)}
+        cells = []
+        for step in (1, 3):
+            board = {f"server-{i}": (1000, 4, 8, "servers", step) for i in range(steady)}
+            board |= {name: (200, 4, 8, name, 1) for name in names}
+            shares = []
+            for i, inviter in enumerate(names):
+                others = {peer: offer for peer, offer in board.items() if peer != inviter}
+                off = set(range(24 * DAYS)) - hours[inviter]
+                for contacts in holders(others, keys[i::laptops], "contact", GIB)[0].values():
+                    on = off & set().union(*(hours[peer] for peer in contacts))
+                    shares.append(len(on) / len(off))
+            cells.append(f"{sum(shares) / len(shares):.1%}")
+        print(f"  {steady:<15}{laptops:<11}{cells[0]:16}{cells[1]}")
+    print()
+
+
 def only_laptops(sites, seed):
     print("Laptops alone, each on for 5 to 11 hours on most days. Day is from 8 to 20 h. Full means three copies as a share of all offers.")
     print("Each pair is three to six copies, then three for everyone. Data moved counts every copy that arrives, in GiB.")
@@ -267,6 +291,7 @@ def main():
     sites = [f"site-{index:06}.test" for index in range(arguments.sites)]
     fleet_networks(sites)
     pairs(sites)
+    invitations(sites, arguments.seed)
     only_laptops(sites, arguments.seed)
     print("Full means three copies as a share of the servers’ room, or of everyone’s without a server.")
     print("Offers alone is the ranking for a board without any step or total. Moves count tables as four fifths.")

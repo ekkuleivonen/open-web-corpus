@@ -136,7 +136,9 @@ Try `owc sql "SELECT count(*) FROM captures"` for all sites. Your peer checks it
 
 An empty peer can receive pages as soon as it joins. Once it reports its first tables, it takes part. While it copies segments and builds their tables, ready holders answer first. When other computers take over a site’s tables, the old ones keep theirs and go on answering until all the new ones can. If the answering peers disagree about which computers index the sites, the answer warns you. Try again after their boards agree.
 
-**Some computers that keep this site didn’t answer, so some pages may be missing.** Your peer could read one segment but could not confirm whether the site had split. This can happen when two root archivers fail to answer, or when a new root archiver has nothing yet and a displaced archiver fails to answer. The answer counts as incomplete, though it may have everything. In a network of laptops that keeps more than three copies you will see this often, because two of them are usually off.
+**Some pages could not be checked for newer versions, so some results may show an older version of a page.** On a site with several segments, a search looks for newer versions of the best 1,000 matches. If more pages match, search for less common words to have every match checked. You can also see this when new pages arrive during the search. Then ask again.
+
+**Some computers that keep this site didn’t answer, so some pages may be missing.** Your peer could read one segment but could not confirm whether the site has more. This can happen when two root archivers fail to answer, or when a new root archiver has nothing yet and a displaced archiver fails to answer. The answer counts as incomplete, though it may have everything. In a network of laptops that keeps more than three copies you will see this often, because two of them are usually off.
 
 **Some computers are still moving data, so some pages may be missing.** Computers are copying pages or tables, or passing them on to others, for example after a new computer joined. You usually get all the rows, but OWC can’t promise it until the move is over. A question about everything shows this while any computer asked is moving data. A question about one site shows it only if the computers that keep that site are. Ask again later for a complete answer.
 
@@ -247,7 +249,7 @@ A peer checks each file of the [text index](glossary.md) before the first search
 
 ### Recover a damaged parsed index
 
-If the error names a missing or damaged parsed file, run `owc doctor` while the peer is running. If it names damaged captures, sealed chunks or SQLite files, keep the data folder as it is and check your backup. Don’t try to repair the archive by moving index files.
+If the error names a missing or damaged parsed file, run `owc doctor` while the peer is running. If it names damaged captures, SQLite files or sealed chunks that no other archiver could replace, keep the data folder as it is and check your backup. Don’t try to repair the archive by moving index files.
 
 If the doctor reports no other problem and only the parsed index is damaged, stop the peer and back up the whole data folder. Then move **both** the affected version folder and its matching manifest outside the data folder while the peer is stopped. For example, for `peer/index/parsed/-example.com/-/v2/0/2-links.arrows`, move `peer/index/parsed/-example.com/-/v2` and `peer/parts/-example.com/-/parsed-v2`. Leave the offsets, checkpoints and original responses in place. Restart the peer. It rebuilds those tables from saved captures without fetching the pages again. As during a crawl, only rows already built are visible. Keep the backup until you have checked the results.
 
@@ -283,23 +285,37 @@ If the connection drops, add the computer again to finish.
 
 ### Invite another person
 
-Run `owc network invite` and send the output to Alice. This reusable network invitation **never includes your fleet secret**. It contains the network secret, the name if set and the inviting peer’s ID and contact details, which can include IP addresses. Check who sent it. A signature detects damage but doesn’t make the invitation private or tell you whom to trust.
+Run `owc network invite` and send the output to Alice. This reusable network invitation **never includes your fleet secret**. It contains the network secret, the name if set, the inviting peer’s ID and contact details, which can include IP addresses, and the peer IDs of up to three other [contacts](glossary.md). It gives no IP addresses for those. Check who sent it. A signature detects damage but doesn’t make the invitation private or tell you whom to trust.
 
 You can share a network invitation privately or publish it as-is on a static website. Anyone with a copy can join and invite others. Taking it down doesn’t revoke copies. Publishing it doesn’t make untrusted participation safe. **Never publish a fleet invitation or backup.**
 
 With a matching build, Alice runs `owc join`, pastes the complete invitation at the hidden prompt and presses Return. A valid invitation prints `✓ Invitation read` without echoing what was pasted. For a file she can use `owc join --stdin < news.invitation` and still review in the terminal. Either way, she should see **Nordic news** and a new fleet before she confirms. She should save her own fleet secret. A network ID or a damaged invitation is rejected before a peer is created. Ask for another invitation and try again.
 
-Verification and setup don’t need a connection to the inviter. Setup waits up to 15 seconds for a neighbour. **Still looking for other peers in the background** means setup succeeded but there’s no neighbour yet. Don’t join again. Bring the inviter online and check `owc status` on both computers. They should show the same network ID, distinct fleet and peer IDs and, once connected, each other’s contributions. Each new peer starts with one contact and uses normal discovery. If many people join at once that contact can get busy. Another member can send an invitation from their own peer.
+You can close your computer once you’ve sent the invitation. Verification and setup don’t need a connection to the inviter. The [ranking](glossary.md) picks the other contacts, the most reliable first, and Alice’s peer tries all of them and yours at once. One that answers is enough. Every invitation has its own ranking, so two invitations can name different contacts. It doesn’t expire. It works for as long as one of its contacts is still in the network and can be reached.
+
+Setup waits up to 15 seconds for a neighbour. **None of the contacts in your invitation has answered yet** means setup succeeded, but all of them are off or can’t be reached. The peer keeps trying and connects by itself when one is back. `owc status` and **Network** in the app say so until then. If all of the contacts have since been removed from the network, they say that Alice needs a new invitation. Alice can wait, or [add contacts from a newer invitation](#add-contacts-from-a-newer-invitation).
+
+A new peer finds the other contacts’ addresses from their IDs through n0’s lookup service. With `OWC_DIRECT_ONLY=1` it can’t, so it can only start from the inviter.
+
+### Add contacts from a newer invitation
+
+Any member can make an invitation, but a peer that knows it was removed can’t. If your peer is already in that network, run `owc join` and paste it, or choose **Paste an invitation** on **Network** in the app. OWC asks first, then adds its contacts to the ones your peer has and restarts the peer. For unattended use, add `--yes`. The peer keeps its ID, fleet, pages and saved views. If it has all the contacts already, OWC says so and leaves it running.
+
+A peer saves up to 16 contacts, as many as four invitations can name, with the newest address of each. When the list is full, the oldest go. While it is alone, it tries all of them about once a minute.
+
+A fleet invitation works too if it is from your own fleet. If you had stopped the peer, this starts it, unless you add `--no-start`.
+
+An invitation to another network [moves your computers there](#move-to-another-network) instead.
 
 ### Reconnect after a restart
 
 Start the peer with its usual data folder. If `owc peer stop` says the store is still closing, wait before restarting it. Even the peer that created the network can reconnect without a new invitation. Check `owc status` for neighbours and fresh contributions. One reachable contact is enough to get back in touch. While isolated, Iroh Gossip retries at increasing intervals, eventually about once a minute. A peer that still has neighbours also looks for peers it has stopped hearing from. Each time it renews its [report](glossary.md), it asks up to four known peers whose reports are overdue or off the board, and connects to the first that answers. In this release that can take up to about 18 hours. Without internet discovery it can reach only peers whose address it has learned since it started. To learn them, a peer asks each new neighbour for the addresses of peers that neighbour knows. A peer left with no neighbours relies on Iroh Gossip’s retries or on another peer finding it.
 
-Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses about once a minute. A joining peer also keeps its inviter’s contact details. When a peer learns of a removal, it drops that peer ID from its recent contacts and skips it even if it was the inviter. These are hints about where to connect, not contributions or permission to work. Addresses can go out of date.
+Each peer privately keeps up to four recent neighbours’ IDs and direct or relay addresses for this network in `peer/iroh-contacts.json`. It favours neighbours that are still connected and refreshes their addresses about once a minute. A joining peer also keeps the contacts of its invitation in `peer/network.json`. When a peer learns of a removal, it drops that peer ID from its recent neighbours and skips it even if it was a contact. These are hints about where to connect, not contributions or permission to work. Addresses can go out of date.
 
 Without internet discovery, at least one side needs a working route to the other. Each peer tries to reuse its original UDP ports. If a port is busy, it starts on an available port and logs a warning in `peer/run/peer.log`. Free the original port and restart that peer to try it again.
 
-If no known route works, bring a former neighbour back online or restore connectivity. If neither side can reach the other, you need a fresh contact. A new invitation doesn’t update the contacts of a stopped peer, and `owc join` refuses on a computer whose peer is already in that network.
+If no known route works, wait for a former neighbour or a contact to come back, or [add contacts from a newer invitation](#add-contacts-from-a-newer-invitation).
 
 ### Recognise, remove or recover peers
 
@@ -366,6 +382,8 @@ The share counts over the last 7 days and over the last 30, and the lower one de
 Iroh authenticates the peer ID, tries direct connections and can use relays. Even a peer on its own may contact n0’s address discovery and relay services. To skip these services, set `OWC_DIRECT_ONLY=1` in the environment every time you start a peer, including when creating or joining a network. Peers must then be able to reach each other directly. This doesn’t restrict crawls.
 
 Connecting can reveal network addresses to peers and services. Members can pass on your signed [peer report](glossary.md), including your fleet, contribution, IP country when known, software version, whether your peer mostly connects directly or through a relay, and whether its data folder is on a slow disk. Your report says whether you keep any original captures and whether you have any tables. Others can see when either changes. It gives your [reliability step](#see-how-much-of-the-time-a-peer-is-on), which says roughly how much of the time the computer is on, though not at which hours. It gives your peer’s estimate of how much the whole network holds, which says nothing about you. It also holds a **sketch**, 256 bytes that show roughly how much original data your peer keeps. The sketch names no site, but someone who suspects that your peer keeps a certain site can use it to test the guess. Others also learn which jobs your peer is not ready for. They can see when it is copying data, building tables or offering too little memory to fetch one page. These fields give no site names or page counts. Others can also see when your public address is known to belong to a [data centre](#data-centre-addresses). That can show that you use a rented server, or a VPN that runs in a data centre, and roughly when that changes. Your report says nothing about homes, and a missing answer only means not known. It never contains your address or the name or number of its network. Each [no-answer note](glossary.md) gives the short ID and renewal number of a peer that gave yours no answer. Your report includes as many notes as fit. It also says when your computer has handed over its last site while leaving.
+
+Anyone who has an invitation learns the peer IDs of its [contacts](glossary.md): the inviter and up to three of the network’s most reliable peers. That suggests these computers are often on. If the invitation is public, so are the IDs. It gives an IP address for the inviter only, but someone who joins with it can learn the others’ addresses by connecting to them, like any member.
 
 A dispatcher sees the pattern, starting address and limit. A fetcher learns the address it fetches. Holders can read the signed captures, including the fetcher’s identity.
 
@@ -457,7 +475,7 @@ On first launch, the desktop app starts this computer’s peer in [solo mode](gl
 - **Moves when it’s back** and **Resets when it’s back** finish by themselves while the app is open.
 - **Not added yet** is a computer an older version of the app had saved. Choose it to add it.
 
-**Join a network** in the status bar, or **Join another network…** on **Network**, takes an invitation from someone in that network. Paste, drop or open it. **Invite someone** on **Network** makes an invitation. While nobody else is in your network, it’s in the status bar too. In solo mode, you choose a network name before OWC creates the invitation.
+**Join a network** in the status bar, or **Join another network…** on **Network**, takes an invitation from someone in that network. Paste, drop or open it. An invitation to the network you’re in only [adds contacts](#add-contacts-from-a-newer-invitation). **Invite someone** on **Network** makes an invitation. While nobody else is in your network, it’s in the status bar too. In solo mode, you choose a network name before OWC creates the invitation.
 
 If this computer’s peer is missing, stopped, older or newer than the app, the app says so and offers the one step that fixes it.
 
@@ -591,6 +609,8 @@ Each release sets the request limit per site, the lifetime of a peer report, the
 
 If you created the network with the defaults in 0.1.29, peers still see each other’s reports during the upgrade. They share work again once their versions match. Existing invitations still work.
 
+Invitations made by earlier releases also work in 0.1.32, with the inviter as their only contact. An invitation made by 0.1.32 that names other contacts doesn’t work in earlier releases, which say it is invalid. Update OWC there first. Existing peers keep the contact they have. Paste a newer invitation to give them more.
+
 If you chose different values, upgrade all peers together. Peers on the old release won’t connect to those on the new one. Ask an upgraded peer for a fresh invitation.
 
 Both the CLI and the desktop app show the installed OWC version (`owc --version`, `owc status`, and the desktop status bar and start screen), along with the **connected peer**’s version when they differ. While the status bar offers an update, point at it to see the installed version.
@@ -605,7 +625,7 @@ A site starts as one segment. The archive and index use the same segments, with 
 
 This release aims for **256 MiB of sealed archive bytes per segment**. In our sample that meant about 0.9–1.1 GiB of tables. This is a target, not a disk limit.
 
-A later increase in the target won’t merge existing segments. When a segment reaches the target and its addresses can be divided, the count doubles: **1 → 2 → 4** and so on. A hash of the address keeps roughly half the addresses in each old segment and moves the rest to a new one. All versions of a page stay together. The old holders keep the moving captures until the new archive chain confirms them. On a network of one, the site stays together because there is no second archiver to confirm the split.
+When the newest segment reaches the target, the next one begins and new captures go there. Nothing already saved moves, so a page’s earlier versions can be in different segments. A crawl notices a new segment within about 30 seconds, so a segment can pass the target. A computer on its own begins new segments too. A later change of the target leaves existing segments as they are.
 
 The three chains can overlap. On one computer all four jobs run locally. With two peers each chain has two places. With three or more, the Dispatch chain has three places, and the Archive and Index chains have three to six. The peers can differ. If a peer cannot take a job, the next peer in that ranking gets a chance. A failure in one job doesn’t change the other rankings.
 
@@ -622,9 +642,9 @@ The three chains can overlap. On one computer all four jobs run locally. With tw
 
 **Archive 1 → 2 → 3 and on.** The fetcher tries the archivers in the order the ranking gives, with those that have a no-answer note last. When Archive 1 takes the capture, it replies `Saved` as soon as it has written the capture. It passes the capture to Archive 2 in the background. If Archive 2 fails, Archive 1 tries Archive 3. Each copy counts as durable once the next available archiver has saved it. Until then, switching off the only holder can leave the capture unavailable, and a takeover can lose it. Each pair shares one feed for all the segments they share. A broken transfer resumes from the saved end.
 
-**Index 1 → 2 → 3 and on.** Index 1 follows the open chunk from Archive 1 and passes it down the Index chain. Each indexer builds all the tables, including `dom`. A peer in both chains uses its archive copy. An index-only peer needs temporary space for chunks until it has published the rows, passed the chunks on where required and checked that a current archiver has the same sealed chunks. Each chunk can be confirmed by a different archiver. The indexer keeps unconfirmed files and tries again. You can still query the published tables. After releasing the chunks, the indexer keeps signed inputs, compressed document text and chunk hashes. After a restart it compares hashes and asks earlier indexers, then archivers, for missing chunks. The ranking puts anyone with a no-answer note at the end of that list.
+**Index 1 → 2 → 3 and on.** Index 1 follows the open chunk from Archive 1 and passes it down the Index chain. Each indexer builds all the tables, including `dom`. A peer in both chains uses its archive copy. An index-only peer needs temporary space for chunks until it has published the rows, passed the chunks on where required and checked that two current archivers have read the same sealed chunks within the last day, or the only one if there is just one. Each chunk can be confirmed by different archivers. If other archivers are away, the chunks stay until they return or their reports go off the board after three days. The indexer keeps unconfirmed files and tries again. You can still query the published tables. After releasing the chunks, the indexer keeps signed inputs, compressed document text and chunk hashes. After a restart it compares hashes and asks earlier indexers, then archivers, for missing chunks. The ranking puts anyone with a no-answer note at the end of that list.
 
-Archivers compare sealed chunks by hash, one segment at a time, waiting ten seconds between segments. A holder asks the other holders in turn until one answers, with anyone who has a no-answer note last. When an archiver returns or the board changes, holders check for missing open and sealed chunks without waiting for another capture or a restart.
+Archivers compare sealed chunks by hash, one segment at a time, waiting ten seconds between segments. A holder compares with every other holder the ranking says to try now, not just the first that answers. When an archiver returns or the board changes, holders check for missing open and sealed chunks without waiting for another capture or a restart.
 
 When the ranking changes, a [displaced](glossary.md) indexer keeps its tables until every current indexer can answer for the segment. For that time the tables take up space on both. If the peer runs out of space, it drops these tables first, one site at a time, starting with those that others have confirmed. It never deletes archive chunks to make room.
 
@@ -676,13 +696,21 @@ The default limit is 24 MiB both before and after gzip decompression. A refused,
 
 After a crash, an error message or restoring a backup, start the peer and run `owc doctor`. The peer checks the saved part of each open archive chunk before it discards an unconfirmed tail. If the saved part is damaged, the peer keeps the whole file and pauses writes for that site. Other sites carry on. If the site paused at start-up, restart the peer after restoring the file.
 
+**A peer reads all its sealed chunks about once a month.** It reads one at a time and rests in between, so crawls and SQL can carry on. A computer that is off for part of the day reads faster while it is on. If a chunk is damaged, the peer asks the site’s other archivers for a good copy, in the order of the ranking, and puts it in the place of the damaged one. You don’t need to do anything. `owc status` then shows a line like this:
+
+```
+  Damage:        2 damaged chunks found, 1 repaired, 1 not repaired yet
+```
+
+If no archiver has a good copy, the peer keeps the damaged file and asks again every ten minutes. It also asks as soon as an archiver comes back. A peer on its own can only find damage and report it. Until a damaged chunk is repaired, its segment may refuse new pages because the peer can’t tell whether it already has them. The next archiver takes them. If there is no other archiver, the peer begins the next segment.
+
 `owc status` names each known damaged file and the site it belongs to. For example, you might see **Damaged file for example.com** followed by a path ending in `.warc.gz`. The peer keeps a damaged file and leaves it out when offering or counting copies. It can still answer from readable tables and will warn you about [incomplete answers](schema.md#coverage-and-remote-work).
 
 If the damaged file is a crawl checkpoint, the peer can take a good copy from another dispatcher. It keeps the old file with a name ending in `.damaged` and logs that name. The warning clears when the good copy is in place.
 
 If the peer finds a damaged crawl list or list of saved views, it sets the file aside and starts with an empty list. The same goes for a damaged [uptime record](#see-how-much-of-the-time-a-peer-is-on), which starts again from then. The log, `owc status` and `owc doctor` tell you where the file is. A damaged list of held segments starts again with what the peer holds now. Crawls already running carry on. Saved views can come back from other computers in your fleet. On a computer working alone, the saved views are in the file set aside. Keep that file and check your backup.
 
-Starting the peer does not check every sealed chunk. After a restart a damaged file may only show up when the peer next reads it, even if it appeared in the previous status report. Run `owc doctor` to check the files now.
+Starting the peer does not check every sealed chunk. The monthly check carries on where it stopped, and the peer reads chunks it already knew were damaged again first. Run `owc doctor` to check everything now.
 
 `owc doctor` asks the running peer to check, without stopping crawls or SQL:
 
@@ -690,8 +718,10 @@ Starting the peer does not check every sealed chunk. After a restart a damaged f
 - the local SQL inputs
 - the BLAKE3 hash of each sealed chunk
 
+It also tries to repair the damaged chunks it finds. For these the next step says that there is nothing to do.
+
 `owc doctor` checks the signed segment counts stored here and checks each local segment according to this peer’s jobs. An archive-only peer can be healthy with sealed chunks and zero SQL segments. An index-only peer can be healthy with SQL segments but no sealed chunks after forwarding. A peer doing both checks both. If it joins the archive ranking before its copies have arrived, the doctor can report missing archive copies. Check again after catch-up. A peer that only dispatches or fetches may have neither files nor tables. The report describes this computer, not the whole network.
 
 The report ends with `healthy` or a list of problems. Each problem names the file or part and the next step. The command exits with a non-zero status if there is a problem. `owc doctor --json` gives the same report as the control socket. Its `captures` field counts signed captures checked in the archives.
 
-If the doctor reports damage, keep the data folder as it is, stop the peer and check your backup. Don’t move, truncate or delete files to make the report pass.
+If the doctor reports damage it couldn’t repair, keep the data folder as it is, stop the peer and check your backup. Don’t move, truncate or delete files to make the report pass.

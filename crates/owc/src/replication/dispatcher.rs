@@ -1,6 +1,6 @@
 use super::{
     Replication, Request,
-    dispatch::{Activity, Crawl as DispatchState, Pending, RankingChanged},
+    dispatch::{Activity, Crawl as DispatchState, Kept, Pending, RankingChanged},
     protocol::{FrontierRequest, HANDSHAKE, MAX_METADATA, NoAnswer, Place},
 };
 use anyhow::{Context, Result, ensure};
@@ -946,7 +946,10 @@ impl Replication {
             links.extend(accepted.links);
             state.checkpoint.visited.insert(
                 capture.address.to_string(),
-                capture.id.filter(|_| accepted.kept).map(Into::into),
+                capture
+                    .id
+                    .filter(|_| accepted.kept)
+                    .map(|id| Kept::new(id.into(), capture.segment())),
             );
             dirty = true;
             if accepted.kept {
@@ -976,9 +979,20 @@ impl Replication {
             linked: address.linked,
             follows: address.follows,
             crawl: crawl.to_owned(),
+            segment: 0,
             render_hint: None,
         };
-        self.visit(job, keep, lending).await.map(|v| v.0)
+        let before = self.delivery_count(name).await?;
+        let mut visited = self.visit(job.clone(), keep, lending).await;
+        if let Err(error) = &visited
+            && error.downcast_ref::<Waiting>() == Some(&Waiting::DamagedFile)
+        {
+            self.keep.delivery_counts.lock().unwrap().remove(name);
+            if self.delivery_count(name).await? > before {
+                visited = self.visit(job, keep, lending).await;
+            }
+        }
+        visited.map(|v| v.0)
     }
 
     pub(super) async fn fetch(
@@ -997,10 +1011,10 @@ impl Replication {
         };
         ensure!(self.renders_pages(), self.browser_check().refusal());
         if keep {
-            let (holder, segments, copies) = self.deliver_capture(&signed).await?;
+            let (holder, copies) = self.deliver_capture(&signed).await?;
             page.capture.archive = Archive::Saved {
                 holder,
-                segments,
+                segment: signed.record().segment.unwrap_or(0),
                 copies,
             };
         } else {
@@ -1017,6 +1031,7 @@ impl Replication {
     ) -> Result<(ResultPage, Outcome)> {
         let helper = self.helper.get().context("fetcher not running")?;
         let name = site(&job.address).context("no site")?;
+        job.segment = self.delivery_count(&name).await? - 1;
         let own = self.endpoint.id();
         let dispatching = || -> Result<()> {
             ensure!(

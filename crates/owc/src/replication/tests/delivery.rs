@@ -1,9 +1,11 @@
 const TERMS: &str = "https://example.com/terms";
 use super::*;
+use crate::replication::dispatch::Kept;
 
 mod archive;
+mod damage;
 mod dispatch;
-mod ends;
+pub(super) mod ends;
 mod index;
 mod pace;
 mod resume;
@@ -65,7 +67,11 @@ pub(super) async fn ready(peer: &Replication, count: u64) -> Result<()> {
 }
 
 pub(super) fn prepare_capture(store: &CrawlStore, url: &str, at: i64) -> SignedCapture {
-    let mut record = CaptureRecord::new(url, at, "terms");
+    prepare_in(store, url, at, 0)
+}
+
+pub(super) fn prepare_in(store: &CrawlStore, url: &str, at: i64, segment: u32) -> SignedCapture {
+    let mut record = CaptureRecord::new(url, at, "terms").in_segment(segment);
     record.http_status = Some(200);
     record.format = Some("html".into());
     let body = b"<h2>Cancellation</h2>";
@@ -154,7 +160,7 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     let mut leaving = a.service.leave(a.id()).await.unwrap();
     let first = store.with_store(|s| s.sealed_chunks(site))?;
     let hash = first[0].hash;
-    keep.confirm(&a.service, site, b, 1, first).await?;
+    keep.confirm(&a.service, site, b, first).await?;
     let waiting = async |guard: &mut management::Leaving| {
         let owc_control::fleet::Reply::Details(details) = guard.progress().await else {
             panic!()
@@ -169,7 +175,6 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
         &a.service,
         site,
         c,
-        1,
         files
             .iter()
             .copied()
@@ -178,7 +183,7 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     )
     .await?;
     assert_eq!(waiting(&mut leaving).await, 0);
-    keep.confirm(&a.service, site, b, 1, files.clone()).await?;
+    keep.confirm(&a.service, site, b, files.clone()).await?;
     assert_eq!(waiting(&mut leaving).await, 0);
     let copied = keep.handover(&a.service)?;
     assert_eq!(copied.one_copy, 1);
@@ -192,7 +197,7 @@ async fn deletion_keeps_the_original_and_counts_only_current_copies_of_every_chu
     keep.refresh(offers(&[b, d]));
     assert_eq!(waiting(&mut leaving).await, 1);
     for id in [b, d] {
-        keep.confirm(&a.service, site, id, 1, files.clone()).await?;
+        keep.confirm(&a.service, site, id, files.clone()).await?;
     }
     assert_eq!(waiting(&mut leaving).await, 0);
     assert_eq!(a.service.sites_held(), Some(0));
@@ -214,7 +219,7 @@ async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Resu
     for site in &sites[..21] {
         store.with_store(|s| s.seal_site(site))?;
         let files = store.with_store(|s| s.sealed_chunks(site))?;
-        keep.confirm(&a.service, site, b, 1, files).await?;
+        keep.confirm(&a.service, site, b, files).await?;
     }
     let progress = keep.handover(&a.service)?;
     assert_eq!(progress.one_copy, 21);
@@ -233,17 +238,29 @@ async fn handover_counts_all_sites_but_names_only_twenty_in_each_group() -> Resu
             .iter()
             .all(|site| sites[21..].contains(site))
     );
-    let url = (0..)
-        .map(|n| format!("http://{}/{n}", sites[0]))
-        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
-        .unwrap();
-    let extra = prepare_capture(&store, &url, 2);
+    let url = format!("http://{}/more", sites[0]);
+    let extra = prepare_in(&store, &url, 2, 1);
     let segment = format!("{}/1", sites[0]);
     store.with_store(|s| s.archive_group_in(&segment, &[extra]))?;
-    let split = keep.handover(&a.service)?;
-    assert_eq!(split.one_copy, 20);
-    assert_eq!(split.without_copy, 23);
-    assert!(split.without_copy_sites.contains(&sites[0]));
+    let progress = keep.handover(&a.service)?;
+    assert_eq!(progress.one_copy, 20);
+    assert_eq!(progress.without_copy, 23);
+    assert!(progress.without_copy_sites.contains(&sites[0]));
+    Ok(())
+}
+
+fn copy_archive(from: &CrawlStore, to: &CrawlStore, site: &str) -> Result<()> {
+    let files = from.with_store(|s| s.sealed_chunks(site))?;
+    let paths = from.with_store(|s| s.sealed_files(site))?;
+    for path in paths {
+        let bytes = fs::read(path)?;
+        let hash = *blake3::hash(&bytes).as_bytes();
+        let file = *files.iter().find(|file| file.hash == hash).unwrap();
+        to.with_store(|s| {
+            s.select_storage(site, true)?;
+            s.receive_sealed(site, file, &bytes)
+        })?;
+    }
     Ok(())
 }
 
@@ -254,10 +271,11 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
     let a = Peer::new(&net, &lookup).await;
     let b = Peer::new(&net, &lookup).await;
     let c = Peer::new(&net, &lookup).await;
+    let d = Peer::new(&net, &lookup).await;
     let a = with_board(a, &[b.id(), c.id()], &net, &lookup).await?;
     let c = with_board(c, &[b.id()], &net, &lookup).await?;
     let store = a.attach()?;
-    let _other = c.attach()?;
+    let others = [b.attach()?, c.attach()?, d.attach()?];
     let site = "example.com";
     let keep = &a.service.keep;
     for n in 1..=2 {
@@ -274,20 +292,25 @@ async fn a_named_holder_must_confirm_every_file_before_the_writer_lets_go() -> R
         )
         .await?;
     assert_eq!(rx.read_to_end(1).await?, [0]);
-    keep.confirm(&a.service, site, b.id(), 1, files.clone())
+    keep.confirm(&a.service, site, b.id(), files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.sealed_chunks(site))?, files);
-    keep.confirm(&a.service, site, c.id(), 1, files[..1].to_vec())
+    keep.confirm(&a.service, site, c.id(), files[..1].to_vec())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    let newcomer = SecretKey::generate().public();
-    keep.refresh(offers(&[newcomer, b.id(), c.id()]));
-    keep.confirm(&a.service, site, c.id(), 1, files.clone())
+    let newcomer = d.id();
+    let board = offers(&[newcomer, b.id(), c.id()]);
+    keep.refresh(board.clone());
+    for (peer, other) in [&b, &c, &d].iter().zip(&others) {
+        peer.service.keep.refresh(board.clone());
+        copy_archive(&store, other, site)?;
+    }
+    keep.confirm(&a.service, site, c.id(), files.clone())
         .await?;
-    keep.confirm(&a.service, site, newcomer, 1, files.clone())
+    keep.confirm(&a.service, site, newcomer, files.clone())
         .await?;
     assert_eq!(store.with_store(|s| s.verify())?, 2);
-    keep.confirm(&a.service, site, b.id(), 1, files).await?;
+    keep.confirm(&a.service, site, b.id(), files).await?;
     assert_eq!(store.with_store(|s| s.verify())?, 0);
     assert!(store.with_store(|s| s.sealed_chunks(site))?.is_empty());
     Ok(())
@@ -302,7 +325,13 @@ async fn a_new_plan_step_or_number_of_copies_moves_an_archive_only_after_every_h
     let store = a.attach()?;
     let keep = &a.service.keep;
     let mut ids = vec![a.id()];
-    ids.extend((0..3).map(|_| SecretKey::generate().public()));
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        let peer = Peer::new(&net, &lookup).await;
+        ids.push(peer.id());
+        let other = peer.attach()?;
+        others.push((peer, other));
+    }
     let board = |own_step, other_step, total| {
         let mut board = offers(&ids);
         for offer in &mut board {
@@ -335,15 +364,19 @@ async fn a_new_plan_step_or_number_of_copies_moves_an_archive_only_after_every_h
         keep.refresh(after.clone());
         let holders = keep.archivers(&site);
         assert!(holders.len() == 3 && !holders.contains(&a.id()));
+        for (peer, other) in &others {
+            peer.service.keep.refresh(after.clone());
+            copy_archive(&store, other, &site)?;
+        }
         for holder in &holders[..2] {
-            keep.confirm(&a.service, &site, *holder, 1, files.clone())
+            keep.confirm(&a.service, &site, *holder, files.clone())
                 .await?;
         }
         keep.refresh(before);
         keep.refresh(after);
         for holder in [2, 0, 1] {
             assert_eq!(store.with_store(|s| s.sealed_chunks(&site))?, files);
-            keep.confirm(&a.service, &site, holders[holder], 1, files.clone())
+            keep.confirm(&a.service, &site, holders[holder], files.clone())
                 .await?;
         }
         assert!(store.with_store(|s| s.sealed_chunks(&site))?.is_empty());
@@ -420,7 +453,6 @@ async fn recover_from_holder(running: bool) -> Result<()> {
     drop(conn);
     a.router.shutdown().await?;
     drop((a, source));
-    assert!(late.with_store(|s| s.sealed_chunks(site))?.is_empty());
     tokio::select! { _=b.service.run()=>unreachable!(), _=c.service.run()=>unreachable!(), result=caught_up(late.clone())=>result }
 }
 
@@ -601,6 +633,7 @@ async fn frontier_shares_a_site_between_crawls_and_ignores_unranked_neighbours()
             linked: url.parse()?,
             crawl: String::new(),
             follows: None,
+            segment: 0,
             render_hint: None,
         }),
         1,
@@ -1550,10 +1583,10 @@ async fn save_listed(peer: &Replication, captures: &[SignedCapture]) -> Result<(
     };
     for capture in captures {
         let count = state.checkpoint.visited.len();
-        state
-            .checkpoint
-            .visited
-            .insert(format!("{TERMS}?{count}"), Some(capture.id().into()));
+        state.checkpoint.visited.insert(
+            format!("{TERMS}?{count}"),
+            Some(Kept::First(capture.id().into())),
+        );
     }
     peer.save_dispatch(&state).await?;
     Ok(())
@@ -1846,7 +1879,7 @@ async fn interrupted_forwarding(stop: bool) -> Result<()> {
 }
 
 #[tokio::test]
-async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
+async fn a_chunk_with_a_different_start_is_taken_whole_beside_the_open_one() -> Result<()> {
     use owc_store::ArchiveChunk;
     use std::sync::atomic::Ordering::Relaxed;
     let [a, b, c] = chain().await?;
@@ -1877,9 +1910,11 @@ async fn a_different_prefix_gets_no_suffix_open_or_sealed() -> Result<()> {
         drop(first.wait_for(|r| r.get(&c.id()) == Some(&next)).await?);
         assert_eq!(b.service.keep.received.load(Relaxed), 0);
         source.with_store(|s| s.seal())?;
-        assert!(b.service.follow(site, a.id(), true).await.is_err());
-        assert_eq!(b.service.keep.received.load(Relaxed), 0);
-        assert_eq!(middle.with_store(|s| s.open_chunk(site)), Some(wrong));
+        b.service.follow(site, a.id(), false).await?;
+        let files = middle.with_store(|s| s.sealed_chunks(site))?;
+        assert!(files.contains(&wrong) && files.iter().any(|file| file.hash == next.hash));
+        assert_eq!(b.service.keep.received.load(Relaxed), next.end);
+        assert_eq!(middle.with_store(|s| s.verify())?, 3);
         Ok(())
     };
     tokio::select! { _=a.service.run()=>unreachable!(), result=timeout(Duration::from_secs(8),check)=>result? }
@@ -2201,7 +2236,7 @@ async fn deletion_asks_again_after_a_holder_loses_a_file_or_starts_leaving() -> 
     let hash = files[0].hash.into();
     a.service
         .keep
-        .confirm(&a.service, site, b.id(), 1, files)
+        .confirm(&a.service, site, b.id(), files)
         .await?;
     assert_eq!(a.service.keep.handover(&a.service)?.without_copy, 0);
     let backup = b.dir.path().join("saved");
@@ -2307,7 +2342,9 @@ fn damage_file(store: &CrawlStore, site: &str, file: &std::path::Path) -> Result
     bytes[0] ^= 1;
     fs::write(file, bytes)?;
     let stamp = owc_store::Stamp::read(file)?;
-    store.with_store(|s| s.report_damage(file, stamp));
+    let dir = file.ancestors().nth(3).unwrap();
+    let kept = owc_store::kept_file(dir, store.with_store(|s| s.segments()), file);
+    store.with_store(|s| s.report_damage(&kept.unwrap(), Some(stamp)));
     assert!(store.with_store(|s| s.damaged(site)));
     Ok(original)
 }

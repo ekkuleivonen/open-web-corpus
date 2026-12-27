@@ -582,7 +582,7 @@ impl Question {
     pub fn with_word_counts(
         mut self,
         searches: &[String],
-        counts: &[WordCounts],
+        counts: &[(WordCounts, std::collections::BTreeSet<u64>)],
     ) -> Result<Self, String> {
         self.plan = search::with_counts(self.plan, |text| {
             let at = searches.iter().position(|search| search == text)?;

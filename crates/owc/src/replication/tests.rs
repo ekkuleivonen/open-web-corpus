@@ -1,13 +1,16 @@
 mod collection;
 mod delivery;
 mod fleet_management;
+mod grow;
 mod requests;
 mod sealed;
 mod segments;
-mod split;
 
 use super::*;
-use iroh::{SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets, protocol::Router};
+use iroh::{
+    EndpointAddr, SecretKey, address_lookup::memory::MemoryLookup, endpoint::presets,
+    protocol::Router,
+};
 use std::{fs, sync::Arc, time::Duration};
 use tempfile::TempDir;
 use tokio::time::timeout;

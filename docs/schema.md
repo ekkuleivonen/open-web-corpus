@@ -2,11 +2,11 @@
 
 Use `owc sql` or the desktop app for read-only questions. The selected peer [asks the network](running-a-peer.md#ask-from-any-peer). [Try a first query](getting-started.md).
 
-Every `site` column, including `captures.site`, gives the root site name. Even when [holders split a site](running-a-peer.md#how-holders-keep-a-site), use `example.com` in SQL, never a segment key such as `example.com/1`.
+Every `site` column, including `captures.site`, gives the root site name. Even when a site has [more than one segment](running-a-peer.md#how-holders-keep-a-site), use `example.com` in SQL, never a segment key such as `example.com/1`.
 
 ## Coverage and remote work
 
-`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per needed segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. Equality or `IN` on `url` routes only to the specific segment or segments that hash to those addresses. For each needed segment the asker tries one holder at a time in Index ranking order until one answers. Ready peers come first. Peers with a no-answer note come last in each group. A holder with none of the segment’s files cannot answer. A [displaced](glossary.md) indexer that still has the site for others answers first.
+`SHOW TABLES`, `DESCRIBE` and other questions that read no collection data run locally. To ask one indexer per needed segment, limit every input to named sites, directly or through a join on `capture_id`. Examples include `WHERE c.site IN ('example.org', 'example.com')` and equality on `host` or `url`. A question about a `url` asks every segment of its site, because any of them can have a version of the page. For each needed segment the asker tries one holder at a time in Index ranking order until one answers. Ready peers come first. Peers with a no-answer note come last in each group. A holder with none of the segment’s files cannot answer. A [displaced](glossary.md) indexer that still has the site for others answers first.
 
 For both kinds of question the Index ranking skips peers that report no tables, unless nobody eligible reports tables yet. It keeps peers whose reports lack that field. A question about everything expects a reply from each peer the ranking names. The ranking leaves out peers with a [no-answer note](glossary.md) unless they all have one. Those left out count as unanswered. This applies to partial site names, unrestricted inputs and subqueries it cannot narrow to named sites. Each segment counts once. The first ready indexer taking part counts it. If none is ready, the first indexer taking part counts it. While tables move to other indexers, a [displaced](glossary.md) indexer that still has them reads the segment instead. All use the asker’s list of indexers, weights and readiness.
 
@@ -15,6 +15,8 @@ A stopped peer can still appear on the board until its report expires. Check the
 A [leaving peer](glossary.md) is outside the count of expected replies. While it may still hold pages, even a named-site answer is incomplete. `owc sql --json` reports `complete: false` and the number of computers still copying pages in `handingOver`. MCP calls that count `handing_over`.
 
 A named site may have more than one segment. Without a signed count, a question can read one segment but warn that pages may be missing. This happens if at least two current root archivers did not answer, or if one has nothing yet and a displaced archiver asked in its place did not answer. JSON shows `unconfirmedSegments: true`. MCP calls this `unconfirmed_segments`.
+
+On a site with several segments, a [`search`](#search) checks the best 1,000 matches for newer versions of the pages and leaves older ones out. If more pages match, or captures arrive during the search, it still answers, but some results may show an older version of a page. `owc sql --json` then shows `uncheckedVersions: true` and `complete: false`. MCP calls this `unchecked_versions`.
 
 While computers copy pages or tables or pass them on, `owc sql --json` shows `movingData: true` and `complete: false`, even if every row is there. MCP calls this `moving_data`. A question about named sites shows it only if the peers that keep those sites are moving data.
 
@@ -34,7 +36,7 @@ Holders can select and compute columns, filter (including timestamps, `IN` lists
 
 If a holder can’t do an operation, it streams the necessary columns in batches for DataFusion on the requesting peer to finish the question. That can cost much more than the answer: a non-pushable condition can transfer whole columns, even for rows that don’t match. No archive chunks are downloaded for SQL. [Check who can see your conditions](running-a-peer.md#what-others-learn).
 
-The requester merges partial aggregates across holders and combines captures for cross-holder joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest capture of a URL can temporarily be on a different holder from an earlier capture during a split, so the requester still completes the final `pages` selection. For predictable ordering, include a tie-breaker such as `capture_id`.
+The requester merges partial aggregates across holders and combines captures for cross-holder joins on URL, `pages`, `hosts`, windows, distinct counts, ordering, offsets and limits. The latest capture of a URL can be in a later segment on a different holder from an earlier capture, so the requester completes the final `pages` selection. For predictable ordering, include a tie-breaker such as `capture_id`.
 
 `EXPLAIN` shows the query plan, not a directory of peers or their holdings. `EXPLAIN ANALYZE` also runs the question.
 

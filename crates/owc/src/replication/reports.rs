@@ -479,6 +479,11 @@ impl Replication {
         drop(self.current_reports(self.report_time()));
     }
 
+    pub(crate) fn contacts(&self) -> Vec<EndpointId> {
+        self.expire_reports();
+        self.keep.board().contacts(self.endpoint.id())
+    }
+
     fn refresh_holders(&self, reports: &Reports) {
         let noted: std::collections::BTreeSet<_> = reports
             .latest

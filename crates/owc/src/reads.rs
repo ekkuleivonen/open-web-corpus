@@ -61,6 +61,7 @@ pub fn query(reply: QueryReply, json_output: bool, is_tty: bool, theme: &Theme) 
                 "unconfirmedSegments": reply.status.segment_warning().is_some(),
                 "differentIndexers": reply.status.indexer_warning().is_some(),
                 "movingData": reply.status.moving_warning().is_some(),
+                "uncheckedVersions": reply.status.version_warning().is_some(),
                 "complete": !indexing_uncertain,
                 "answered": answered,
                 "expected": expected,
@@ -651,6 +652,12 @@ fn describe_status(
             format!("  Damaged file for {site}: {file}")
         }));
     }
+    if info.chunks.found > 0 {
+        peer_lines.push(format!(
+            "  Damage:        {}",
+            owc::format::chunks_line(info.chunks)
+        ));
+    }
     let peer_section = peer_lines.join("\n");
 
     let mut contribution_lines = vec![
@@ -763,6 +770,9 @@ fn describe_status(
             "  Neighbours: {}",
             theme.muted("no neighbours yet (looking for other peers)")
         ));
+        if let Some(waiting) = info.waiting() {
+            peers_lines.push(format!("  {waiting} Paste it with `owc join`."));
+        }
     } else {
         peers_lines.push(format!("  Neighbours ({}):", info.neighbours.len()));
         let limit = if full {
@@ -1003,6 +1013,7 @@ pub async fn status(
         "removed": status.as_ref().map(|s| &s.removed),
         "activeCrawls": status.as_ref().map(|s| s.active_crawls),
         "damagedFiles": status.as_ref().map(|s| &s.damaged_files),
+        "chunks": status.as_ref().map(|s| s.chunks),
         "complete": status.as_ref().and_then(|s| s.browser.as_ref()).map(BrowserCheck::complete),
         "browser": status.as_ref().and_then(|s| s.browser.as_ref()),
         "fetchMemory": status.as_ref().and_then(|s| s.fetch_memory),
@@ -1010,6 +1021,7 @@ pub async fn status(
         "contribution": status.as_ref().map(|s| &s.contribution),
         "neighbourCount": status.as_ref().map(|s| s.neighbours.len()),
         "boardPeers": status.as_ref().map(|s| s.board_peers),
+        "contacts": status.as_ref().and_then(|s| s.contacts),
         "neighbours": status.as_ref().map(|s| &s.neighbours),
         "connections": status.as_ref().map(|s| &s.connections),
         "uptime": status.as_ref().and_then(|s| s.uptime).map(uptime_json),
@@ -1344,6 +1356,8 @@ mod tests {
             fleet_ids,
             removed: Vec::new(),
             board_peers: peer_count as u32,
+            contacts: None,
+            chunks: Default::default(),
             software_version: Some(env!("CARGO_PKG_VERSION").into()),
             fetch_memory: None,
             browser: Some(BrowserCheck {
@@ -1686,6 +1700,7 @@ mod tests {
             unconfirmed_segments: false,
             different_indexers: false,
             moving: false,
+            unchecked_versions: false,
             damaged: None,
             answered: 1,
             expected: 2,

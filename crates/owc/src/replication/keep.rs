@@ -2,13 +2,12 @@ mod copying;
 mod displaced;
 mod end;
 mod feed;
+mod grow;
 mod index;
-mod split;
 use super::{
     Replication, Reply, Request, Reservation, SealedChunk, Session,
     capture::Receipt,
     protocol::{Follower, FrontierRequest, HANDSHAKE, Place, TRANSFER, blocking},
-    segments,
     transfer::receive_blob,
 };
 use anyhow::{Context, Result, ensure};
@@ -18,11 +17,8 @@ use iroh::{
     endpoint::{Connection, SendStream},
 };
 use iroh_blobs::Hash;
-use owc_ranking::{
-    Job, Offer, Purpose, job_order, segment_key, segment_of_address, split_segment_key,
-};
+use owc_ranking::{Job, Offer, Purpose, job_order, split_segment_key};
 use owc_store::{ArchiveChunk, SignedCapture};
-pub(super) use split::Delivery;
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -35,8 +31,10 @@ use tokio::{
 };
 
 const WINDOW: Duration = Duration::from_millis(50);
+const ANSWER_LASTS: Duration = Duration::from_secs(3600);
+const MOST_CHUNKS: u64 = 1 << 20;
 const RETRY_OFFERS: Duration = Duration::from_secs(10);
-const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
+pub(super) const MAX_FILE: u64 = (256 << 20) + owc_store::MAX_CAPTURE;
 const MAX_METHOD_CACHES: usize = 256;
 type Opening = (EndpointId, Arc<feed::Feed>);
 type Board = owc_ranking::Board<String>;
@@ -96,16 +94,18 @@ impl View {
         ids(owc_ranking::try_now(order, Purpose::Handover).ask)
     }
 
+    pub(super) fn contacts(&self, inviter: EndpointId) -> Vec<EndpointId> {
+        let invitation: [u8; 32] = rand::random();
+        owc_ranking::contacts(&self.board, &invitation, &inviter.to_string())
+            .iter()
+            .map(|id| id.parse().unwrap())
+            .collect()
+    }
+
     fn offers(&self, id: EndpointId) -> bool {
         let id = id.to_string();
         let board = &self.board;
         owc_ranking::candidates(board, Job::Index).any(|(offer, _)| offer.id == id)
-    }
-
-    fn has_files_for_others(&self, id: EndpointId) -> bool {
-        let id = id.to_string();
-        let mut offers = self.board.iter();
-        offers.any(|offer| offer.id == id && (offer.displaced || offer.storage == 0))
     }
 
     pub(super) fn accepts_pages(&self, id: EndpointId) -> bool {
@@ -231,7 +231,7 @@ struct SegmentState {
     receipts: watch::Sender<BTreeMap<EndpointId, ArchiveChunk>>,
     pace: Option<Arc<owc_fetcher::rate::FrontierPace>>,
     frontier: Weak<owc_crawl::frontier::Frontier>,
-    forwarded: BTreeMap<(u32, [u8; 32]), EndpointId>,
+    forwarded: BTreeMap<[u8; 32], EndpointId>,
     confirmed: BTreeMap<EndpointId, BTreeSet<Hash>>,
 }
 
@@ -252,8 +252,7 @@ impl Change {
 #[derive(Default)]
 struct Announcements {
     cleanup: Queue<BTreeSet<String>>,
-    split: Queue<BTreeSet<String>>,
-    start_index: Mutex<BTreeSet<String>>,
+    grow: Queue<BTreeSet<String>>,
     unforwarded: Mutex<BTreeSet<String>>,
     archive: Queue<BTreeMap<(String, Option<EndpointId>), Change>>,
     index: Queue<BTreeMap<(String, Option<EndpointId>), Change>>,
@@ -272,7 +271,7 @@ impl Announcements {
 
     fn announce(&self, site: &str, live: bool, failed: Option<EndpointId>) {
         if !live && failed.is_none() {
-            self.split.push(site);
+            self.grow.push(site);
         }
         let change = if live { Change::Live } else { Change::Sealed };
         self.archive.push(site, change, failed);
@@ -344,7 +343,6 @@ fn holds(s: &owc_store::Store, site: &str, archive: bool, hash: [u8; 32]) -> io:
 }
 
 struct Pending {
-    count: u32,
     capture: SignedCapture,
     site: String,
     permit: tokio::sync::OwnedSemaphorePermit,
@@ -355,7 +353,7 @@ pub(super) struct Keep {
     copying: Mutex<copying::Copying>,
     displaced: Mutex<displaced::Displaced>,
     pub(super) refused: AtomicU64,
-    pub(super) delivery_counts: Mutex<BTreeMap<String, (u32, Instant)>>,
+    pub(super) delivery_counts: Mutex<BTreeMap<String, (super::segments::SegmentRecord, Instant)>>,
     #[cfg(test)]
     pub(super) feed_yielded: tokio::sync::Notify,
     #[cfg(test)]
@@ -366,6 +364,8 @@ pub(super) struct Keep {
     pub(super) followed: Mutex<Vec<EndpointId>>,
     #[cfg(test)]
     pub(super) offers: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(super) hurry: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     break_after_chunk: Mutex<Option<oneshot::Sender<()>>>,
     #[cfg(test)]
@@ -476,6 +476,8 @@ impl Keep {
             followed: Default::default(),
             #[cfg(test)]
             offers: Default::default(),
+            #[cfg(test)]
+            hurry: Default::default(),
             #[cfg(test)]
             break_after_chunk: Default::default(),
             #[cfg(test)]
@@ -589,6 +591,14 @@ impl Keep {
             self.warned.lock().unwrap().clear();
             self.dispatch_changed.notify_one();
         }
+    }
+
+    fn round(&self) -> Duration {
+        #[cfg(test)]
+        if self.hurry.load(super::Ordering::Relaxed) {
+            return Duration::from_secs(1);
+        }
+        RETRY_OFFERS
     }
 
     pub(super) fn reconnected(&self) {
@@ -850,13 +860,11 @@ impl Keep {
         &self,
         capture: SignedCapture,
         site: String,
-        count: u32,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> io::Result<Receipt<(u64, u64)>> {
         let (reply, rx) = oneshot::channel();
         self.send
             .send(Pending {
-                count,
                 capture,
                 site,
                 permit,
@@ -871,20 +879,18 @@ impl Keep {
         &self,
         peer: &Replication,
         capture: SignedCapture,
-        count: u32,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<Receipt> {
-        ensure!(owc_ranking::is_valid_segment_count(count));
         ensure!(
             *capture.record().network_id == peer.fleets.own.binding.network_id,
             "wrong network"
         );
-        let segment = segment_of_address(&capture.record().url, count);
-        let site = segment_key(&capture.segment()?.site, segment);
+        let site = capture.segment()?.site;
         let own = peer.endpoint.id();
         ensure!(self.archivers(&site).contains(&own));
+        peer.count_segment(&site).await?;
         let receipts = self.receipts(&site);
-        match self.enqueue(capture, site, count, permit).await? {
+        match self.enqueue(capture, site.clone(), permit).await? {
             Receipt::Saved((file, end)) => {
                 let copies = receipts
                     .borrow()
@@ -893,8 +899,12 @@ impl Keep {
                     .count();
                 Ok(Receipt::Saved(1 + copies as u8))
             }
-            Receipt::DamagedFile => Ok(Receipt::DamagedFile),
-            Receipt::WrongSegment(actual) => Ok(Receipt::WrongSegment(actual)),
+            Receipt::DamagedFile => {
+                if let Err(error) = peer.begin_next_segment(&site).await {
+                    tracing::warn!(%site, error = format!("{error:#}"), "cannot begin the next segment");
+                }
+                Ok(Receipt::DamagedFile)
+            }
         }
     }
 
@@ -921,14 +931,9 @@ impl Keep {
                 groups.entry(item.site.clone()).or_default().push(item);
             }
             let announcements = self.announcements.clone();
-            let dir = peer.dir.clone();
-            let fleets = peer.fleets.clone();
             if let Err(e) = blocking(move || {
                 for (site, mut group) in groups {
                     let result = (|| -> Result<Vec<owc_store::Kept>> {
-                        let (root, segment) =
-                            split_segment_key(&site).context("invalid segment")?;
-                        let count = segments::local_count(&dir, &fleets, root)?;
                         let board = view.borrow();
                         ensure!(
                             holders(&board, &site).contains(&own),
@@ -948,22 +953,19 @@ impl Keep {
                                 return Ok(Vec::new());
                             }
                             store.select_storage(&site, true)?;
-                            let actual = count.max(store.compacted_count(&site)?);
-                            for item in group.extract_if(.., |item| {
-                                actual > item.count
-                                    && segment_of_address(&item.capture.record().url, actual)
-                                        != segment
-                            }) {
-                                let _ = item.reply.send(Ok(Receipt::WrongSegment(actual)));
-                            }
-                            if group.is_empty() {
-                                return Ok(Vec::new());
-                            }
                             if store.following(&site) {
                                 store.seal_site(&site)?;
                             }
-                            let kept = store
-                                .archive_group_in(&site, group.iter().map(|item| &item.capture))?;
+                            let captures = group.iter().map(|item| &item.capture);
+                            let kept = match store.archive_group_in(&site, captures) {
+                                Err(error) if owc_store::is_unchecked(&error) => {
+                                    for item in group.drain(..) {
+                                        let _ = item.reply.send(Ok(Receipt::DamagedFile));
+                                    }
+                                    return Ok(Vec::new());
+                                }
+                                kept => kept?,
+                            };
                             space.commit(kept.iter().map(|k| k.warc_bytes).sum());
                             announcements.committed(&site, store.open_chunk(&site).is_some());
                             Ok(kept)
@@ -1044,7 +1046,7 @@ impl Keep {
                     peer.start_copying(&site, false, true);
                 }
                 if holders.contains(&peer.endpoint.id()) {
-                    self.announcements.split.push(&site);
+                    self.announcements.grow.push(&site);
                 }
                 let index = self.index_reconcile(peer, &site, only, open.is_some());
                 let archive = async {
@@ -1122,17 +1124,30 @@ impl Keep {
         }
     }
 
+    pub(super) async fn after_repair(&self, peer: &Replication, site: &str) {
+        self.announcements.committed(site, false);
+        if self.archivers(site).contains(&peer.endpoint.id()) {
+            self.repair(peer, site).await;
+        } else {
+            self.catch_up(peer, site, None).await;
+        }
+    }
+
     pub(in crate::replication) async fn repair(&self, peer: &Replication, site: &str) {
         let own = peer.endpoint.id();
         let (ranks, order) = self.holders_and_order(Job::Archive, site);
         if !ranks.contains(&own) {
             return;
         }
+        let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
+        let mut told = false;
         for other in order {
-            if other == own {
+            if other == own || silent.contains(&other) {
                 continue;
             }
-            let Ok(Ok(same)) = timeout(TRANSFER, peer.follow(site, other, false)).await else {
+            let mut compared = Compared::default();
+            let same = peer.compare(site, other, false, &mut compared).await;
+            let Ok(same) = same else {
                 continue;
             };
             let Ok(writer) = peer.archive_writer() else {
@@ -1143,21 +1158,22 @@ impl Keep {
             if !self.archivers(site).contains(&own) {
                 return;
             }
-            if open.is_some() {
+            if open.is_none() && !same {
+                let _ = self.offer_sealed(peer, other, site).await;
+            } else if open.is_some() && !std::mem::replace(&mut told, true) {
                 self.tell(peer, site, Change::Live, None, None).await;
-            } else if !same && self.offer_sealed(peer, other, site).await.is_err() {
-                continue;
             }
-            break;
         }
+        peer.note_unheld(site, false);
+        peer.lacks_any(site);
     }
 
     async fn repair_segment_counts(&self, peer: &Replication) {
         let mut sites = Vec::new().into_iter();
         loop {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::time::sleep(self.round()).await;
             if sites.len() == 0 {
-                sites = peer.split_sites().await.into_iter();
+                sites = peer.counted_sites().await.into_iter();
             }
             if let Some(site) = sites.next() {
                 peer.repair_segments(&site, None).await;
@@ -1168,7 +1184,14 @@ impl Keep {
     async fn slow_round(&self, peer: &Replication) {
         let mut segments = Vec::new().into_iter();
         loop {
-            tokio::time::sleep(Duration::from_secs(10)).await;
+            tokio::time::sleep(self.round()).await;
+            for site in self.lacking() {
+                if self.archivers(&site).contains(&peer.endpoint.id()) {
+                    self.repair(peer, &site).await;
+                } else {
+                    self.catch_up(peer, &site, None).await;
+                }
+            }
             let Ok(writer) = peer.archive_writer() else {
                 continue;
             };
@@ -1193,7 +1216,7 @@ impl Keep {
                     continue;
                 }
                 drop(writer);
-                self.announcements.split.push(&site);
+                self.announcements.grow.push(&site);
                 self.repair(peer, &site).await;
                 self.index_reconcile(peer, &site, None, false).await;
                 break;
@@ -1221,7 +1244,7 @@ impl Keep {
             collecting,
             self.groups(peer),
             self.events(peer),
-            self.splits(peer),
+            self.grow(peer),
             self.dial_feeds(peer),
             self.slow_round(peer),
             self.repeat_offers(peer, limit),
@@ -1467,7 +1490,6 @@ impl Keep {
         peer: &Replication,
         site: &str,
         holder: EndpointId,
-        count: u32,
         files: &[ArchiveChunk],
     ) -> Result<()> {
         let own = peer.endpoint.id();
@@ -1477,7 +1499,7 @@ impl Keep {
             && !files.is_empty()
             && !writer.with_store(|s| s.damaged(site))
         {
-            self.forwarded(&writer, site, count, holder, files);
+            self.forwarded(&writer, site, holder, files);
         }
         Ok(())
     }
@@ -1487,7 +1509,6 @@ impl Keep {
         peer: &Replication,
         site: &str,
         holder: EndpointId,
-        count: u32,
         files: Vec<ArchiveChunk>,
     ) -> Result<()> {
         let holders = self.archivers(site);
@@ -1499,7 +1520,7 @@ impl Keep {
         if writer.with_store(|s| s.damaged(site)) {
             return Ok(());
         }
-        self.passed_on(peer, site, holder, count, &files)?;
+        self.passed_on(peer, site, holder, &files)?;
         if !holders.contains(&holder) || writer.with_store(|s| s.transient(site)) {
             return Ok(());
         }
@@ -1522,35 +1543,93 @@ impl Keep {
             {
                 return Ok(());
             }
-            segment.confirmed.clear();
         }
-        let site = site.to_owned();
-        let used = peer.used.clone();
-        let view = self.view.subscribe();
-        let keeps_tables = peer.keeps_tables(&site);
-        let announcements = self.announcements.clone();
-        blocking(move || {
-            free_space(&writer, &used, || {
-                let current = view.borrow();
-                if current.has_changed() || self::holders(&current, &site) != holders {
-                    return Ok(None);
-                }
-                writer.with_store(|s| {
-                    if keeps_tables || current.indexes(&site).contains(&own) {
-                        s.retain_index(&site, &files)?;
-                        if s.transient(&site) {
-                            announcements.index.push(&site, Change::Sealed, None);
-                        }
-                        Ok(Some(0))
-                    } else {
-                        s.let_go(&site, &files).map(Some)
-                    }
-                })
-            })
-        })
-        .await??;
+        self.delete_once_read(peer, site, || self.ask_to_let_go(peer, site, &files))
+            .await?;
         peer.report_changed.notify_one();
         Ok(())
+    }
+
+    async fn delete_once_read<T, A, F>(
+        &self,
+        peer: &Replication,
+        site: &str,
+        ask: impl Fn() -> F,
+    ) -> Result<Option<T>>
+    where
+        T: Send + 'static,
+        A: FnMut(&View) -> io::Result<(u64, T)> + Send + 'static,
+        F: Future<Output = Result<Option<A>>>,
+    {
+        let ranks = |view: &View, site: &str| (holders(view, site), view.indexes(site));
+        loop {
+            let writer = peer.archive_writer()?;
+            blocking(move || writer.readers().wait_until_free()).await?;
+            let (asked, view) = (Instant::now(), self.view.subscribe());
+            let before = ranks(&view.borrow(), site);
+            let Some(mut attempt) = ask().await? else {
+                return Ok(None);
+            };
+            let (writer, used) = (peer.archive_writer()?, peer.used.clone());
+            let site = site.to_owned();
+            let done = blocking(move || {
+                let mut done = None;
+                free_space(&writer, &used, || {
+                    let view = view.borrow();
+                    if asked.elapsed() >= ANSWER_LASTS || ranks(&view, &site) != before {
+                        return Ok(None);
+                    }
+                    let (freed, result) = attempt(&view)?;
+                    done = Some(result);
+                    Ok(Some(freed))
+                })?;
+                Ok::<_, io::Error>(done)
+            });
+            if let Some(done) = done.await?? {
+                return Ok(Some(done));
+            }
+        }
+    }
+
+    async fn ask_to_let_go(
+        &self,
+        peer: &Replication,
+        site: &str,
+        files: &[ArchiveChunk],
+    ) -> Result<Option<impl FnMut(&View) -> io::Result<(u64, ())> + Send + use<>>> {
+        let own = peer.endpoint.id();
+        let mut lacking = self.archivers(site);
+        if lacking.is_empty() || lacking.contains(&own) {
+            return Ok(None);
+        }
+        let hashes: Vec<_> = files.iter().map(|file| chunk(*file).hash).collect();
+        for (id, read) in peer.read_by(&lacking.clone(), site, &hashes).await {
+            lacking.retain(|other| *other != id || !hashes.iter().all(|hash| read.contains(hash)));
+        }
+        if !lacking.is_empty() {
+            let mut unconfirmed = self.unconfirmed.lock().unwrap();
+            for id in lacking {
+                unconfirmed.entry(id).or_default().insert(site.to_owned());
+            }
+            return Ok(None);
+        }
+        let (site, files) = (site.to_owned(), files.to_vec());
+        let writer = peer.archive_writer()?;
+        let keeps_tables = peer.keeps_tables(&site);
+        let announcements = self.announcements.clone();
+        Ok(Some(move |current: &View| {
+            writer.with_store(|s| {
+                if keeps_tables || current.indexes(&site).contains(&own) {
+                    s.retain_index(&site, &files)?;
+                    if s.transient(&site) {
+                        announcements.index.push(&site, Change::Sealed, None);
+                    }
+                    Ok((0, ()))
+                } else {
+                    Ok((s.let_go(&site, &files)?, ()))
+                }
+            })
+        }))
     }
 }
 
@@ -1581,6 +1660,13 @@ async fn check_prefix(
 
 const TAKEOVER: u8 = 0x80;
 
+#[derive(Default)]
+struct Compared {
+    missing: Option<BTreeSet<Hash>>,
+    unheld: bool,
+    empty: bool,
+}
+
 fn archive_end(bytes: &[u8]) -> Result<ArchiveChunk> {
     let file = ArchiveChunk {
         id: u64::from_le_bytes(bytes[..8].try_into()?),
@@ -1593,15 +1679,13 @@ fn archive_end(bytes: &[u8]) -> Result<ArchiveChunk> {
 
 fn inventory(files: &[ArchiveChunk]) -> Hash {
     let mut hash = blake3::Hasher::new();
-    let mut hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
-    hashes.sort_unstable();
-    for value in hashes {
+    for value in files.iter().map(|file| file.hash).collect::<BTreeSet<_>>() {
         hash.update(&value);
     }
     Hash::from_bytes(*hash.finalize().as_bytes())
 }
 
-fn chunk(file: ArchiveChunk) -> SealedChunk {
+pub(super) fn chunk(file: ArchiveChunk) -> SealedChunk {
     SealedChunk {
         day: chrono::DateTime::from_timestamp_nanos(file.id as i64).date_naive(),
         hash: Hash::from_bytes(file.hash),
@@ -1672,6 +1756,9 @@ impl Replication {
         }
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
+        if accepted && !index && !current.contains(&writer) {
+            keep.repair(self, &site).await;
+        }
         Ok(())
     }
 
@@ -1685,7 +1772,6 @@ impl Replication {
         let Follower {
             known: inventory_hash,
             open: mut prefix,
-            count: remote_count,
             keeps,
         } = follower;
         let keep = &self.keep;
@@ -1702,42 +1788,27 @@ impl Replication {
         let mut ends = BTreeMap::new();
         let writer = self.archive_writer()?;
         let name = site.clone();
-        let (mut sealed, inputs, count) = blocking(move || {
+        let (mut sealed, inputs, open) = blocking(move || {
             writer.with_store(|s| {
                 let inputs = s
                     .transient(&name)
                     .then(|| s.known_inputs(&name))
                     .transpose()?;
-                Ok::<_, io::Error>((s.sealed_chunks(&name)?, inputs, s.compacted_count(&name)?))
+                Ok::<_, io::Error>((s.sealed_chunks(&name)?, inputs, s.open_chunk(&name)))
             })
         })
         .await??;
+        let here = |file: ArchiveChunk| sealed.iter().chain(&open).any(|f| f.id == file.id);
+        let unheld = prefix.is_some_and(|file| !here(file));
         let advertised = inputs.as_deref().unwrap_or(&sealed);
-        if remote_count > count {
-            keep.announcements.split.push(&site);
-        }
-        ensure!(
-            remote_count.is_power_of_two() && remote_count <= count,
-            "old archive generation"
-        );
-        tx.write_all(&count.to_le_bytes()).await?;
-        if count > remote_count {
-            ensure!(
-                inputs.is_none() || inventory(advertised) == inventory(&sealed),
-                "index retired compacted inputs"
-            );
-            return self
-                .send_replacement(conn, tx, &site, count, sealed, keeps)
-                .await;
-        }
         let same = inventory(advertised) == inventory_hash;
         tx.write_all(&[u8::from(same)]).await?;
         let mut stream = timeout(HANDSHAKE, conn.accept_uni()).await??;
-        timeout(HANDSHAKE, async {
+        timeout(TRANSFER, async {
             let mut count = [0; 8];
             stream.read_exact(&mut count).await?;
             let count = u64::from_le_bytes(count);
-            ensure!(count <= (super::protocol::MAX_METADATA / 49) as u64);
+            ensure!(count <= MOST_CHUNKS);
             if same {
                 ensure!(count == 0);
                 known.extend(advertised.iter().map(|f| chunk(*f).hash));
@@ -1761,9 +1832,8 @@ impl Replication {
                 && remote.end < local.end
                 && !known.contains(&chunk(local).hash)
             {
-                replaced |= self
-                    .take_seal(&site, conn.remote_id(), local, remote)
-                    .await?;
+                let taken = self.take_seal(&site, conn.remote_id(), local, remote);
+                replaced |= taken.await.unwrap_or(false);
             }
         }
         if replaced {
@@ -1772,15 +1842,19 @@ impl Replication {
                 .with_store(|s| s.sealed_chunks(&site))?;
         }
         let files = sealed.clone();
-        if self.archive_writer()?.with_store(|s| s.transient(&site))
-            && holders.contains(&conn.remote_id())
-        {
-            ensure!(files.iter().all(|f| known.contains(&chunk(*f).hash)));
-        }
         if let Some(open) = prefix {
             sealed.sort_by_key(|f| f.id != open.id);
         }
         sealed.retain(|f| !known.contains(&chunk(*f).hash));
+        let kept = self
+            .archive_writer()?
+            .with_store(|s| s.hashes_to_keep(&site))?;
+        let mut kept: BTreeSet<_> = kept.into_iter().map(Hash::from_bytes).collect();
+        kept.retain(|hash| !known.contains(hash));
+        tx.write_all(&(kept.len() as u64).to_le_bytes()).await?;
+        for hash in kept {
+            tx.write_all(hash.as_bytes()).await?;
+        }
         for file in sealed {
             let resume = prefix.take().filter(|f| f.id == file.id);
             let takeover = self.archive_writer()?.with_store(|s| s.took_over(file))?;
@@ -1788,9 +1862,14 @@ impl Replication {
                 && resume
                     .or_else(|| ends.get(&file.id).map(|(f, _)| *f))
                     .is_some_and(|f| f.end > file.end);
+            let mut suffix = None;
+            if !ahead && let Some(open) = resume {
+                let input = tokio::fs::File::open(chunk(file).path(&self.dir)).await?;
+                suffix = check_prefix(input, file, open).await.ok();
+            }
             let mut header = vec![if ahead {
                 4
-            } else if resume.is_some() {
+            } else if suffix.is_some() {
                 1
             } else {
                 2
@@ -1802,10 +1881,8 @@ impl Replication {
             header.extend(file.end.to_le_bytes());
             header.extend(file.hash);
             tx.write_all(&header).await?;
-            if !ahead && let Some(open) = resume {
+            if let (Some(input), Some(open)) = (suffix, resume) {
                 use tokio::io::AsyncReadExt;
-                let input = tokio::fs::File::open(chunk(file).path(&self.dir)).await?;
-                let input = check_prefix(input, file, open).await?;
                 let length = file.end - open.end;
                 ensure!(
                     timeout(
@@ -1823,24 +1900,46 @@ impl Replication {
             }
             let mut ack = [0; 48];
             timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
+            if ahead && ack == [0; 48] {
+                timeout(TRANSFER, self.provide(&conn, chunk(file))).await??;
+                timeout(TRANSFER, stream.read_exact(&mut ack)).await??;
+            }
             ensure!(ack == header[1..]);
             self.saved(&site, conn.remote_id(), file, keeps).await?;
             known.insert(chunk(file).hash);
         }
         let advertised = inputs.as_deref().unwrap_or(&files);
-        if inputs.is_some() {
+        if inputs.is_some() && !holders.contains(&conn.remote_id()) {
             ensure!(
                 advertised.iter().all(|f| known.contains(&chunk(*f).hash)),
                 "index has retired a requested archive"
             );
         }
         let mut end = [3; 49];
+        end[1] = u8::from(unheld);
         end[17..].copy_from_slice(inventory(advertised).as_bytes());
         tx.write_all(&end).await?;
         tx.finish()?;
         let _ = timeout(HANDSHAKE, tx.stopped()).await;
         if !keeps {
-            return keep.passed_on(self, &site, conn.remote_id(), count, &files);
+            return keep.passed_on(self, &site, conn.remote_id(), &files);
+        }
+        let mut files = files;
+        if self.leaving.load(super::Ordering::Acquire) && holders.contains(&conn.remote_id()) {
+            let asked = known.iter().copied().collect();
+            let read = self.check_held(
+                conn.remote_id(),
+                vec![(site.clone(), asked)],
+                Request::Staying,
+            );
+            let read = read.await?.remove(&site).unwrap_or_default();
+            if read.len() < known.len() {
+                let mut unconfirmed = keep.unconfirmed.lock().unwrap();
+                let sites = unconfirmed.entry(conn.remote_id()).or_default();
+                sites.insert(site.clone());
+            }
+            files.retain(|file| read.contains(&chunk(*file).hash));
+            known = read;
         }
         if self.leaving.load(super::Ordering::Acquire)
             && holders.contains(&conn.remote_id())
@@ -1859,8 +1958,7 @@ impl Replication {
             }
             return Ok(());
         }
-        keep.confirm(self, &site, conn.remote_id(), count, files)
-            .await
+        keep.confirm(self, &site, conn.remote_id(), files).await
     }
 
     pub(super) async fn follow(
@@ -1868,6 +1966,36 @@ impl Replication {
         site: &str,
         writer: EndpointId,
         finish_previous: bool,
+    ) -> Result<bool> {
+        let mut compared = Compared::default();
+        self.compare(site, writer, finish_previous, &mut compared)
+            .await
+    }
+
+    async fn compare(
+        &self,
+        site: &str,
+        writer: EndpointId,
+        finish_previous: bool,
+        compared: &mut Compared,
+    ) -> Result<bool> {
+        let followed = self.follow_files(site, writer, finish_previous, compared);
+        let result = timeout(TRANSFER, followed).await;
+        let result = result.unwrap_or_else(|late| Err(late.into()));
+        if let Some(missing) = compared.missing.take()
+            && (result.is_err() || !finish_previous)
+        {
+            self.note_lacking(site, writer, missing);
+        }
+        result
+    }
+
+    async fn follow_files(
+        &self,
+        site: &str,
+        writer: EndpointId,
+        finish_previous: bool,
+        compared: &mut Compared,
     ) -> Result<bool> {
         #[cfg(test)]
         self.keep.followed.lock().unwrap().push(writer);
@@ -1878,34 +2006,19 @@ impl Replication {
         if indexing {
             ensure!(keep.view.borrow().index_input(site, writer, own));
         }
-        let (sealed, mut open, count) = self.archive_writer()?.with_store(|s| {
+        let (sealed, mut open) = self.archive_writer()?.with_store(|s| {
             if !indexing && s.transient(site) {
                 s.select_storage(site, true)?;
             }
-            Ok::<_, io::Error>((
-                inputs(s, site, !indexing)?,
-                s.open_chunk(site),
-                s.compacted_count(site)?,
-            ))
+            Ok::<_, io::Error>((inputs(s, site, !indexing)?, s.open_chunk(site)))
         })?;
         let follower = Follower {
             known: inventory(&sealed),
             open,
-            count,
             keeps: !indexing,
         };
         let request = Session::Follow(site.to_owned(), follower);
         let (conn, mut rx) = self.begin(self.address(writer).await, &request).await?;
-        let mut remote = [0; 4];
-        timeout(HANDSHAKE, rx.read_exact(&mut remote)).await??;
-        let remote = u32::from_le_bytes(remote);
-        ensure!(remote.is_power_of_two() && remote >= count);
-        if remote > count {
-            let _copying = self.copying_segment(site);
-            self.pull_replacement(conn, rx, site, remote, count, indexing)
-                .await?;
-            return Ok(true);
-        }
         let mut ready = [0];
         timeout(HANDSHAKE, rx.read_exact(&mut ready)).await??;
         ensure!(ready[0] <= 1);
@@ -1915,19 +2028,33 @@ impl Replication {
             None
         };
         let mut ack = conn.open_uni().await?;
-        let missing = if ready == [0] { sealed.as_slice() } else { &[] };
-        ack.write_all(&(missing.len() as u64).to_le_bytes()).await?;
-        for file in missing {
+        let own_files = if ready == [0] { sealed.as_slice() } else { &[] };
+        ack.write_all(&(own_files.len() as u64).to_le_bytes())
+            .await?;
+        for file in own_files {
             ack.write_all(&file.id.to_le_bytes()).await?;
             ack.write_all(&file.end.to_le_bytes()).await?;
             ack.write_all(&file.hash).await?;
             let takeover = self.archive_writer()?.with_store(|s| s.took_over(*file))?;
             ack.write_all(&[u8::from(takeover)]).await?;
         }
+        let mut count = [0; 8];
+        timeout(TRANSFER, rx.read_exact(&mut count)).await??;
+        let count = u64::from_le_bytes(count);
+        ensure!(count <= MOST_CHUNKS);
+        let mut missing = BTreeSet::new();
+        for _ in 0..count {
+            let mut hash = [0; 32];
+            timeout(HANDSHAKE, rx.read_exact(&mut hash)).await??;
+            missing.insert(Hash::from_bytes(hash));
+        }
+        let missing = compared.missing.insert(missing);
         loop {
             let mut header = [0; 49];
             rx.read_exact(&mut header).await?;
             if header[0] == 3 {
+                compared.unheld = header[1] == 1;
+                compared.empty = inventory(&[]).as_bytes() == &header[17..];
                 if indexing || keep.archivers(site).contains(&writer) {
                     let files = self
                         .archive_writer()?
@@ -1949,38 +2076,42 @@ impl Replication {
                 return Ok(false);
             }
             let previous = open.filter(|f| f.id == file.id);
-            let start = previous.map_or(0, |f| f.end);
             if header[0] == 4 {
                 let old = previous
                     .or_else(|| sealed.iter().find(|f| f.id == file.id).copied())
                     .context("missing longer archive")?;
                 ensure!(old.end > file.end);
-                if !self.take_seal(site, writer, old, file).await? {
-                    return Ok(false);
+                let taken = self.take_seal(site, writer, old, file);
+                if taken.await.unwrap_or(false) {
+                    if previous.is_some() {
+                        open = None;
+                    }
+                    missing.remove(&chunk(file).hash);
+                    ack.write_all(&header[1..]).await?;
+                    if finish_previous {
+                        return Ok(false);
+                    }
+                    continue;
                 }
-                if previous.is_some() {
-                    open = None;
-                }
-                ack.write_all(&header[1..]).await?;
                 if finish_previous {
                     return Ok(false);
                 }
-                continue;
+                ack.write_all(&[0; 48]).await?;
+                header[0] = 2;
             }
             let takeover = header[0] & TAKEOVER != 0;
             header[0] &= !TAKEOVER;
+            let start = previous.filter(|_| header[0] == 1).map_or(0, |f| f.end);
 
             ensure!((matches!(header[0], 1 | 2)) && start <= file.end);
             let blob = header[0] == 2;
             ensure!(
                 !self.archive_writer()?.with_store(|s| {
-                    (!blob || s.following(site))
-                        && s.open_chunk(site).is_some_and(|f| f.id != file.id)
+                    !blob && s.open_chunk(site).is_some_and(|f| f.id != file.id)
                 }),
                 "finish the open chunk before catch-up"
             );
             let length = file.end - start;
-            ensure!(!blob || start == 0);
             let space = length * (1 + u64::from(blob) + u64::from(indexing))
                 + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(space));
@@ -2006,6 +2137,7 @@ impl Replication {
 
             let view = keep.view.subscribe();
             let announcements = keep.announcements.clone();
+            let used = self.used.clone();
             blocking(move || {
                 let board = view.borrow();
                 let archive = holders(&board, &name).contains(&own);
@@ -2014,39 +2146,35 @@ impl Replication {
                 } else {
                     archive
                 });
+                let mut replaced = 0;
                 let (sealed_here, kept) = holder.with_store(|s| -> Result<(bool, bool)> {
-                    ensure!(s.compacted_count(&name)? == count);
                     s.select_storage(&name, archive)?;
                     if holds(s, &name, archive, file.hash)? {
                         return Ok((false, false));
                     }
-                    let mut sealed_here = false;
                     if start == 0 {
-                        if !s.following(&name) && s.open_chunk(&name).is_some() {
-                            s.seal_site(&name)?;
-                            sealed_here = true;
-                            if holds(s, &name, archive, file.hash)? {
-                                return Ok((true, false));
-                            }
+                        let sealed_here = s.open_chunk(&name).is_some();
+                        s.seal_open(&name)?;
+                        if holds(s, &name, archive, file.hash)? {
+                            return Ok((true, false));
                         }
-                        if !takeover {
-                            s.receive_sealed(&name, file, &bytes)?;
-                            return Ok((sealed_here, true));
-                        }
+                        replaced = s.receive_chunk(&name, file, &bytes, takeover)?;
+                        return Ok((sealed_here, true));
                     }
                     if !bytes.is_empty() {
                         s.follow(&name, file, start, &bytes)?;
                     }
-                    if takeover {
-                        ensure!(s.open_chunk(&name) == Some(file) && s.following(&name));
+                    if takeover || !s.following(&name) {
+                        ensure!(s.open_chunk(&name) == Some(file));
                         s.seal_site(&name)?;
                     } else {
                         s.seal_followed(&name, file)?;
                     }
-                    Ok((sealed_here, true))
+                    Ok((false, true))
                 })?;
                 if kept {
                     reservation.commit(length);
+                    account(&used, (replaced, 0));
                     announcements.committed(&name, false);
                 } else if sealed_here {
                     announcements.committed(&name, false);
@@ -2055,6 +2183,7 @@ impl Replication {
             })
             .await??;
             open = None;
+            missing.remove(&chunk(file).hash);
             ack.write_all(&header[1..]).await?;
             if finish_previous {
                 return Ok(false);
@@ -2153,12 +2282,28 @@ impl Replication {
         Ok(held)
     }
 
+    async fn read_by(
+        &self,
+        holders: &[EndpointId],
+        site: &str,
+        hashes: &[Hash],
+    ) -> Vec<(EndpointId, BTreeSet<Hash>)> {
+        let asked = holders.iter().map(|&id| async move {
+            let sites = vec![(site.to_owned(), hashes.to_vec())];
+            let read = self.check_held(id, sites, Request::Staying).await;
+            let read = read.unwrap_or_default().remove(site);
+            (id, read.unwrap_or_default())
+        });
+        futures::future::join_all(asked).await
+    }
+
     pub(super) async fn staying(&self, mut sites: Vec<(String, Vec<Hash>)>) -> Result<Reply> {
         let own = self.endpoint.id();
         let view = self.keep.board_view();
         let writer = self.archive_writer()?;
-        let held = blocking(move || {
+        let (mut sites, held) = blocking(move || {
             let board = view.borrow();
+            let mut held = Vec::new();
             writer.with_store(|store| {
                 sites.retain_mut(|(site, hashes)| {
                     if store.is_broken()
@@ -2167,16 +2312,24 @@ impl Replication {
                     {
                         return false;
                     }
-                    let Ok(files) = store.archived_hashes(site) else {
+                    let Ok(files) = store.sealed_chunks(site) else {
                         return false;
                     };
-                    hashes.retain(|hash| files.contains(hash.as_bytes()));
+                    let files = files.into_iter().map(chunk);
+                    let files = files.filter(|file| hashes.contains(&file.hash));
+                    held.extend(files);
                     !hashes.is_empty()
                 });
-                sites
+                (sites, held)
             })
         })
         .await?;
+        let read = self.read_lately(held).await;
+        for (_, hashes) in &mut sites {
+            hashes.retain(|hash| read.contains(hash));
+        }
+        sites.retain(|(_, hashes)| !hashes.is_empty());
+        let held = sites;
         Ok(
             if !held.is_empty() && !self.leaving.load(super::Ordering::Acquire) {
                 Reply::Staying(held)

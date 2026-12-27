@@ -23,10 +23,8 @@ fn build(dir: &Path) -> Arc<Readers> {
     readers
 }
 
-fn segments(keys: &[&str], count: u32) -> Vec<(Segment, u32)> {
-    keys.iter()
-        .map(|key| (Segment::from_key(key), count))
-        .collect()
+fn segments(keys: &[&str]) -> Vec<Segment> {
+    keys.iter().map(|key| Segment::from_key(key)).collect()
 }
 
 fn best(
@@ -68,9 +66,7 @@ fn the_order_is_the_same_however_the_segments_are_shared_out() {
     ] {
         let peers: Vec<SearchedPages> = groups
             .iter()
-            .map(|keys| {
-                SearchedPages::open(&readers.enter(), &segments(keys, 1), &|| true).unwrap()
-            })
+            .map(|keys| SearchedPages::open(&readers.enter(), &segments(keys), &|| true).unwrap())
             .collect();
         let mut counts = WordCounts::default();
         for peer in &peers {
@@ -96,32 +92,6 @@ fn the_order_is_the_same_however_the_segments_are_shared_out() {
 }
 
 #[test]
-fn a_page_that_moved_in_a_split_is_answered_only_by_its_new_segment() {
-    let dir = crate::test_peer::folder().unwrap();
-    let mut store = Store::open(dir.path()).unwrap();
-    let moved = (0..)
-        .map(|n| format!("https://a.test/{n}"))
-        .find(|url| owc_ranking::segment_of_address(url, 2) == 1)
-        .unwrap();
-    page(&mut store, "a.test", &moved, "words before");
-    page(&mut store, "a.test/1", &moved, "words after");
-    let readers = build(dir.path());
-    let both = SearchedPages::open(
-        &readers.enter(),
-        &segments(&["a.test", "a.test/1"], 2),
-        &|| true,
-    )
-    .unwrap();
-    for (words, expected) in [("words", 1), ("after", 1), ("before", 0)] {
-        let search = Search::parse(words).unwrap();
-        let counts = both.count(&search, &|| true).unwrap();
-        assert_eq!(counts.pages_with, [expected], "{words}");
-        let found = both.best(&search, &counts, None, |_| true).unwrap();
-        assert_eq!(found.len() as u64, expected, "{words}");
-    }
-}
-
-#[test]
 fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
     let dir = crate::test_peer::folder().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
@@ -135,7 +105,7 @@ fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
             .unwrap()
             .path();
         let pages =
-            SearchedPages::open(&readers.enter(), &segments(&["a.test"], 1), &|| true).unwrap();
+            SearchedPages::open(&readers.enter(), &segments(&["a.test"]), &|| true).unwrap();
         for entry in fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             if path.to_string_lossy().ends_with(ends) {
@@ -163,7 +133,7 @@ fn a_search_that_meets_damage_fails_and_has_the_index_rebuilt() {
             "{error}"
         );
         let pages =
-            SearchedPages::open(&readers.enter(), &segments(&["a.test"], 1), &|| true).unwrap();
+            SearchedPages::open(&readers.enter(), &segments(&["a.test"]), &|| true).unwrap();
         assert_eq!(
             pages.count(&search, &|| true).unwrap().pages_with,
             [1],

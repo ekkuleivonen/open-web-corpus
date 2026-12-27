@@ -230,9 +230,9 @@ impl Metadata {
         let record = self.decode_record()?;
         if let Some((segment, _)) = expected
             && segment.site.contains('/')
-            && !crate::capture::belongs_to(&record.url, &segment.site)?
+            && !crate::capture::is_from_site_of(&record, segment)?
         {
-            return Err(corrupt(format!("{at} belongs to a different segment")));
+            return Err(corrupt(format!("{at} belongs to a different site")));
         }
         let peer = EndpointId::from_bytes(&record.peer)
             .map_err(|_| corrupt(format!("{at} has an invalid peer id")))?;

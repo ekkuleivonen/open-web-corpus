@@ -70,6 +70,11 @@ pub(crate) fn schema() -> SchemaRef {
 struct Asked {
     text: String,
     counts: Option<WordCounts>,
+    older: BTreeSet<u64>,
+}
+
+pub(crate) fn short_id(id: &[u8; 32]) -> u64 {
+    u64::from_be_bytes(id[..8].try_into().unwrap())
 }
 
 fn parse(text: &str) -> Result<Search> {
@@ -78,7 +83,7 @@ fn parse(text: &str) -> Result<Search> {
 
 #[derive(Debug)]
 pub(crate) struct Source {
-    pub segments: Vec<(Segment, u32)>,
+    pub segments: Vec<Segment>,
     pub guard: Arc<ReaderGuard>,
 }
 
@@ -103,6 +108,7 @@ impl TableFunctionImpl for SearchFunction {
             asked: Asked {
                 text: text.clone(),
                 counts: None,
+                older: BTreeSet::new(),
             },
             source: self.0.clone(),
         }))
@@ -176,10 +182,13 @@ pub(crate) fn texts(plan: &LogicalPlan) -> BTreeSet<String> {
 
 pub(crate) fn with_counts(
     plan: LogicalPlan,
-    counts: impl Fn(&str) -> Option<WordCounts>,
+    counts: impl Fn(&str) -> Option<(WordCounts, BTreeSet<u64>)>,
 ) -> Result<LogicalPlan> {
     replace(plan, |mut table| {
-        table.asked.counts = counts(&table.asked.text);
+        if let Some((counts, older)) = counts(&table.asked.text) {
+            table.asked.counts = Some(counts);
+            table.asked.older = older;
+        }
         Ok(table)
     })
 }
@@ -215,7 +224,7 @@ fn replace(
 
 pub fn count_words(
     texts: &[String],
-    segments: &[(Segment, u32)],
+    segments: &[Segment],
     guard: &ReaderGuard,
     carry_on: &dyn Fn() -> bool,
 ) -> io::Result<Vec<WordCounts>> {
@@ -500,7 +509,7 @@ impl SearchExec {
             .source
             .segments
             .iter()
-            .filter(|(segment, _)| {
+            .filter(|segment| {
                 let site = segment.site.split('/').next().unwrap_or_default();
                 self.sites.as_ref().is_none_or(|sites| sites.contains(site))
             })
@@ -508,7 +517,9 @@ impl SearchExec {
             .collect();
         let pages = SearchedPages::open(guard, &searched, &wanted)?;
         let snippets = pages.snippets(&search, &counts);
+        let older = &self.asked.older;
         let needed = self.most.filter(|_| self.filter.is_none());
+        let needed = needed.map(|most| most + older.len());
         let mut full = None;
         let best = pages.best(&search, &counts, needed, |bytes| {
             full = memory.try_resize(pages.bytes() + bytes).err();
@@ -522,7 +533,8 @@ impl SearchExec {
         let score = SCHEMA.index_of("score")?;
         let snippet = SCHEMA.index_of("snippet")?;
         let filtered = self.filter.iter().flat_map(|filter| &filter.columns);
-        let read_pages = self.columns.iter().chain(filtered).any(|&at| at != score);
+        let read_pages =
+            !older.is_empty() || self.columns.iter().chain(filtered).any(|&at| at != score);
         let with_snippets = self.columns.contains(&snippet);
         let ranked = pages.bytes() + best.capacity() * size_of::<Match>();
         let mut rest = best.as_slice();
@@ -549,6 +561,10 @@ impl SearchExec {
                     snippet: None,
                 });
             }
+            rows.retain(|row| {
+                let page = row.page.as_ref();
+                page.is_none_or(|page| !older.contains(&short_id(&page.capture_id)))
+            });
             if let Some(filter) = &self.filter {
                 let batch = batch_of(&rows, &filter.columns, &filter.schema)?;
                 let kept = filter.keeps.evaluate(&batch)?.into_array(rows.len())?;

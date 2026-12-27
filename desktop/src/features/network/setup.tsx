@@ -89,8 +89,9 @@ export function JoinNetwork({
   const { computers } = useComputers();
   const change = useChangeConnection(replacingPeer);
   const busy = checking || change.isPending;
+  const adding = review?.action === "contacts";
   const others = computers.filter(({ here, mine }) => mine && !here);
-  const follow = others.filter(({ ssh }) => ssh);
+  const follow = adding ? [] : others.filter(({ ssh }) => ssh);
   const now = follow.filter(({ state }) => state === "running");
   const later = follow.filter(({ state }) => state !== "running");
   const stay = others.filter(({ ssh }) => !ssh);
@@ -132,7 +133,7 @@ export function JoinNetwork({
           return await control.finishSetup(
             input.current,
             review.fingerprint,
-            review.moves ? {} : confirmedLimits({}, review.recommended),
+            review.moves || adding ? {} : confirmedLimits({}, review.recommended),
             review.replaces != null,
             generation,
             discard,
@@ -155,7 +156,18 @@ export function JoinNetwork({
           Back
         </Button>
       )}
-      {review ? (
+      {adding ? (
+        <>
+          <Heading>Add contacts to {review.name}?</Heading>
+          <p className="text-muted-foreground">
+            This computer is already in {review.name}. The invitation gives it more peers to connect to. Its pages,
+            saved views and your other computers stay as they are.
+          </p>
+          <Button size="lg" variant="outline" onClick={() => join()}>
+            {change.isPending ? "Adding…" : "Add contacts"}
+          </Button>
+        </>
+      ) : review ? (
         <>
           <Heading>Join {review.name}?</Heading>
           <dl className="divide-y rounded-lg border px-4 py-1 text-[13px]">

@@ -1,6 +1,8 @@
 use super::*;
 use crate::replication::{Reply, Request};
 
+type Forwarded = BTreeMap<[u8; 32], EndpointId>;
+
 impl View {
     pub(in crate::replication) fn indexes(&self, site: &str) -> Vec<EndpointId> {
         ranks(&self.board, Job::Index, site)
@@ -108,14 +110,13 @@ impl Keep {
         &self,
         writer: &owc_crawl::CrawlStore,
         site: &str,
-        count: u32,
         id: EndpointId,
         files: &[ArchiveChunk],
     ) {
         let mut segments = self.segments.lock().unwrap();
         let segment = segments.entry(site.into()).or_default();
         for file in files {
-            segment.forwarded.insert((count, file.hash), id);
+            segment.forwarded.insert(file.hash, id);
         }
         drop(segments);
         if writer.with_store(|s| s.transient(site)) {
@@ -141,7 +142,8 @@ impl Keep {
         keeps_tables: bool,
     ) -> Result<BTreeSet<Hash>> {
         let own = peer.endpoint.id();
-        if self.archivers(site).contains(&own)
+        let archivers = self.archivers(site);
+        if archivers.contains(&own)
             || after(&self.indexers(site), own)
                 .map_or(!keeps_tables, |rest| !rest.is_empty() && !forwarded)
         {
@@ -161,16 +163,16 @@ impl Keep {
             })
         })
         .await??;
-        let mut remaining = hashes;
-        let mut confirmed = BTreeSet::new();
-        for id in self.try_now(Job::Archive, site, Purpose::Handover).0 {
-            if remaining.is_empty() {
-                break;
-            }
-            confirmed.extend(peer.confirmed_hashes(id, site, &remaining).await);
-            remaining.retain(|hash| !confirmed.contains(hash));
+        let mut read = BTreeSet::new();
+        if !hashes.is_empty() {
+            let ask = self.try_now(Job::Archive, site, Purpose::Handover).0;
+            let copies = peer.read_by(&ask, site, &hashes).await;
+            read.extend(hashes.into_iter().filter(|hash| {
+                let copies = copies.iter().filter(|(_, read)| read.contains(hash));
+                copies.count() >= archivers.len().min(2)
+            }));
         }
-        Ok(confirmed)
+        Ok(read)
     }
 
     pub(in crate::replication) async fn cleanup_index(
@@ -178,100 +180,8 @@ impl Keep {
         peer: &Replication,
         site: String,
     ) -> Result<()> {
-        let writer = peer.archive_writer()?;
-        let own = peer.endpoint.id();
-        let view = self.view.subscribe();
-        let keeps_tables = peer.keeps_tables(&site);
-        let used = peer.used.clone();
-        let mut forwarded = self
-            .segments
-            .lock()
-            .unwrap()
-            .get(&site)
-            .map(|p| p.forwarded.clone())
-            .unwrap_or_default();
-        let archived = self
-            .confirmed_inputs(peer, &site, !forwarded.is_empty(), keeps_tables)
-            .await?;
-        let announcements = self.announcements.clone();
-        let removed = blocking(move || {
-            let freed = free_space(&writer, &used, || {
-                let board = view.borrow();
-                let archives = holders(&board, &site);
-                if archives.is_empty() || board.has_changed() {
-                    return Ok(None);
-                }
-                let indexes = board.indexes(&site);
-                let archive = archives.contains(&own);
-                let result = writer.with_store(|s| {
-                    announcements.unforwarded.lock().unwrap().remove(&site);
-                    if archive {
-                        s.select_storage(&site, true)?;
-                    }
-                    if let Some(rest) = after(&indexes, own) {
-                        if archive {
-                            return Ok(0);
-                        }
-                        if !s.transient(&site) {
-                            announcements.archive.push(&site, Change::Sealed, None);
-                            return Ok(0);
-                        }
-                        let count = s.compacted_count(&site)?;
-                        let confirmed = |file: &ArchiveChunk| {
-                            archived.contains(&chunk(*file).hash)
-                                && (rest.is_empty()
-                                    || forwarded
-                                        .get(&(count, file.hash))
-                                        .is_some_and(|id| rest.contains(id)))
-                        };
-                        let bytes = s.drop_inputs(&site, confirmed)?;
-                        let kept = s.sealed_chunks(&site)?;
-                        if !kept.iter().all(confirmed) {
-                            announcements
-                                .unforwarded
-                                .lock()
-                                .unwrap()
-                                .insert(site.clone());
-                        }
-                        if bytes > 0 {
-                            for file in kept {
-                                forwarded.remove(&(count, file.hash));
-                            }
-                        }
-                        return Ok(bytes);
-                    }
-                    if s.transient(&site) {
-                        s.seal_open(&site)?;
-                        let mut freed = 0;
-                        if keeps_tables {
-                            freed =
-                                s.drop_inputs(&site, |file| archived.contains(&chunk(*file).hash))?;
-                        }
-                        if !s.sealed_chunks(&site)?.is_empty() {
-                            s.select_storage(&site, true)?;
-                            announcements.archive.push(&site, Change::Sealed, None);
-                        } else if !keeps_tables {
-                            return s.let_go(&site, &[]);
-                        }
-                        return Ok(freed);
-                    }
-                    if !keeps_tables && s.has_tables(&site) {
-                        s.discard_tables(&site)?;
-                    } else if keeps_tables && !archive {
-                        announcements.archive.push(&site, Change::Sealed, None);
-                    }
-                    Ok(0)
-                });
-                result.map(Some)
-            })?;
-            Ok::<_, io::Error>(
-                freed
-                    .is_some_and(|bytes| bytes > 0)
-                    .then_some((site, forwarded)),
-            )
-        })
-        .await??;
-        if let Some((site, confirmed)) = removed
+        let ask = || self.ask_to_drop_inputs(peer, &site);
+        if let Some(Some(confirmed)) = self.delete_once_read(peer, &site, ask).await?
             && let Some(segment) = self.segments.lock().unwrap().get_mut(&site)
         {
             segment
@@ -281,9 +191,100 @@ impl Keep {
         Ok(())
     }
 
+    async fn ask_to_drop_inputs(
+        &self,
+        peer: &Replication,
+        site: &str,
+    ) -> Result<Option<impl FnMut(&View) -> io::Result<(u64, Option<Forwarded>)> + Send + use<>>>
+    {
+        let writer = peer.archive_writer()?;
+        let own = peer.endpoint.id();
+        let keeps_tables = peer.keeps_tables(site);
+        let mut forwarded = self
+            .segments
+            .lock()
+            .unwrap()
+            .get(site)
+            .map(|p| p.forwarded.clone())
+            .unwrap_or_default();
+        let archived = self
+            .confirmed_inputs(peer, site, !forwarded.is_empty(), keeps_tables)
+            .await?;
+        let announcements = self.announcements.clone();
+        let site = site.to_owned();
+        Ok(Some(move |board: &View| {
+            let archives = holders(board, &site);
+            if archives.is_empty() {
+                return Ok((0, None));
+            }
+            let indexes = board.indexes(&site);
+            let archive = archives.contains(&own);
+            let freed = writer.with_store(|s| {
+                announcements.unforwarded.lock().unwrap().remove(&site);
+                if archive {
+                    s.select_storage(&site, true)?;
+                }
+                if let Some(rest) = after(&indexes, own) {
+                    if archive {
+                        return Ok(0);
+                    }
+                    if !s.transient(&site) {
+                        announcements.archive.push(&site, Change::Sealed, None);
+                        return Ok(0);
+                    }
+                    let confirmed = |file: &ArchiveChunk| {
+                        archived.contains(&chunk(*file).hash)
+                            && (rest.is_empty()
+                                || forwarded
+                                    .get(&file.hash)
+                                    .is_some_and(|id| rest.contains(id)))
+                    };
+                    let bytes = s.drop_inputs(&site, confirmed)?;
+                    let kept = s.sealed_chunks(&site)?;
+                    if !kept.iter().all(confirmed) {
+                        announcements
+                            .unforwarded
+                            .lock()
+                            .unwrap()
+                            .insert(site.clone());
+                    }
+                    if bytes > 0 {
+                        for file in kept {
+                            forwarded.remove(&file.hash);
+                        }
+                    }
+                    return Ok(bytes);
+                }
+                if s.transient(&site) {
+                    s.seal_open(&site)?;
+                    let mut freed = 0;
+                    if keeps_tables {
+                        freed =
+                            s.drop_inputs(&site, |file| archived.contains(&chunk(*file).hash))?;
+                    }
+                    if !s.sealed_chunks(&site)?.is_empty() {
+                        s.select_storage(&site, true)?;
+                        announcements.archive.push(&site, Change::Sealed, None);
+                    } else if !keeps_tables {
+                        return s.let_go(&site, &[]);
+                    }
+                    return Ok(freed);
+                }
+                if !keeps_tables && s.has_tables(&site) {
+                    s.discard_tables(&site)?;
+                } else if keeps_tables && !archive {
+                    announcements.archive.push(&site, Change::Sealed, None);
+                }
+                Ok(0)
+            })?;
+            Ok((freed, (freed > 0).then(|| std::mem::take(&mut forwarded))))
+        }))
+    }
+
     fn feeds_index(&self, peer: &Replication, site: &str, archives: &[EndpointId]) -> bool {
         let own = peer.endpoint.id();
-        archives.first() == Some(&own)
+        let (reachable, _) = self.try_now(Job::Archive, site, Purpose::Handover);
+        reachable.first() == Some(&own)
             || archives.contains(&own)
                 && peer.archive_writer().is_ok_and(|w| {
                     w.with_store(|s| {
@@ -312,10 +313,7 @@ impl Keep {
         if change == Change::Sealed {
             self.announcements.cleanup.push(site);
         }
-        let taking_over =
-            failed.is_none() && self.announcements.start_index.lock().unwrap().remove(site);
-        let primary =
-            (taking_over && archives.contains(&own)) || self.feeds_index(peer, site, &archives);
+        let primary = self.feeds_index(peer, site, &archives);
         let onward = after(&indexes, own).unwrap_or_default();
         let overlap_failed =
             failed.is_some_and(|id| downstream(&archives, own, id) && indexes.contains(&id));
@@ -381,12 +379,15 @@ impl Keep {
                     break;
                 }
             }
-        } else if !archives.contains(&own) && indexes.contains(&own) && only.is_none() {
+        } else if !archives.contains(&own)
+            && indexes.contains(&own)
+            && only.is_none_or(|id| archives.contains(&id))
+        {
             self.catch_up(peer, site, None).await;
         }
     }
 
-    pub(super) async fn catch_up(
+    pub(in crate::replication) async fn catch_up(
         &self,
         peer: &Replication,
         site: &str,
@@ -400,13 +401,56 @@ impl Keep {
                 &peer.endpoint.id().to_string(),
             ))
         };
+        let archivers = self.archivers(site);
+        let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
+        let mut reached = false;
+        let mut unheld = Vec::new();
         for id in sources {
-            if Some(id) != failed
-                && timeout(TRANSFER, peer.follow(site, id, false))
-                    .await
-                    .is_ok_and(|r| r.is_ok())
-            {
-                break;
+            let archiver = archivers.contains(&id);
+            if Some(id) == failed || (reached && (!archiver || silent.contains(&id))) {
+                continue;
+            }
+            let mut compared = Compared::default();
+            let followed = peer.compare(site, id, false, &mut compared).await.is_ok();
+            reached |= followed && (archiver || !compared.empty && !peer.lacks_any(site));
+            if archiver && followed {
+                unheld.push(compared.unheld);
+            }
+        }
+        peer.lacks_any(site);
+        if !unheld.is_empty()
+            && unheld.iter().all(|unheld| *unheld)
+            && let Ok(writer) = peer.archive_writer()
+            && let Err(error) = writer.with_store(|s| s.seal_open(site))
+        {
+            tracing::warn!(%site, %error, "cannot seal an input that no archiver has");
+        }
+        self.offer_unknown_inputs(peer, site).await;
+    }
+
+    async fn offer_unknown_inputs(&self, peer: &Replication, site: &str) {
+        let Ok(writer) = peer.archive_writer() else {
+            return;
+        };
+        let name = site.to_owned();
+        let inputs = blocking(move || {
+            writer.with_store(|s| s.transient(&name).then(|| s.sealed_chunks(&name)))
+        });
+        let inputs = match inputs.await {
+            Ok(Some(Ok(inputs))) => inputs,
+            _ => Vec::new(),
+        };
+        let mut unknown: Vec<_> = inputs.into_iter().map(|file| chunk(file).hash).collect();
+        let archivers = self.try_now(Job::Archive, site, Purpose::Handover).0;
+        for &id in &archivers {
+            let confirmed = peer.confirmed_hashes(id, site, &unknown).await;
+            unknown.retain(|hash| !confirmed.contains(hash));
+        }
+        peer.note_unheld(site, !unknown.is_empty() && !archivers.is_empty());
+        for id in archivers {
+            let offer = FrontierRequest::ArchiveOffer(site.into());
+            if unknown.is_empty() || self.offer_files(peer, id, site, offer, None).await.is_ok() {
+                return;
             }
         }
     }

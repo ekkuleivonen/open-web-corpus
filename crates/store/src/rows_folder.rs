@@ -775,12 +775,10 @@ impl Builder {
                 Err(error) if stop.load(Ordering::Relaxed) => return Err(error),
                 Err(error) => {
                     self.checked.remove(&root);
-                    if crate::store::damaged_file(&error) {
-                        self.readers.damage.record_file(
-                            &segment.site,
-                            &root,
-                            crate::Stamp::read(&root).ok(),
-                        );
+                    if crate::store::damaged_file(&error)
+                        && let Ok(stamp) = crate::Stamp::read(&root)
+                    {
+                        self.readers.damage.record(&segment.site, &root, stamp);
                     }
                     self.failed.insert(root);
                     self.readers

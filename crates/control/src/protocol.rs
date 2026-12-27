@@ -176,6 +176,24 @@ pub struct StatusInfo {
     pub damaged_files: Vec<(String, String)>,
     #[n(22)]
     pub uptime: Option<Uptime>,
+    #[n(23)]
+    pub contacts: Option<u32>,
+    #[n(24)]
+    #[cbor(default)]
+    pub chunks: ChunkHealth,
+}
+
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[cbor(map)]
+pub struct ChunkHealth {
+    #[n(0)]
+    pub found: u64,
+    #[n(1)]
+    pub repaired: u64,
+    #[n(2)]
+    pub unavailable: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -219,6 +237,15 @@ pub struct FetchMemory {
 impl StatusInfo {
     pub fn is_solo(&self) -> bool {
         self.solo.unwrap_or(false)
+    }
+
+    pub fn waiting(&self) -> Option<&'static str> {
+        let contacts = self.contacts.filter(|_| self.neighbours.is_empty())?;
+        Some(if contacts == 0 {
+            "None of the contacts in your invitation is still in the network. Ask a member for a new invitation."
+        } else {
+            "None of the contacts in your invitation has answered yet. OWC keeps trying and connects by itself when one is back. You can also ask a member for a newer invitation."
+        })
     }
 }
 
@@ -332,6 +359,9 @@ pub struct DoctorReport {
     pub sealed: Vec<SealedFile>,
     #[n(6)]
     pub problems: Vec<Problem>,
+    #[n(7)]
+    #[cbor(default)]
+    pub chunks: ChunkHealth,
 }
 
 impl DoctorReport {
@@ -627,6 +657,9 @@ pub enum QueryStatus {
         #[n(9)]
         #[cbor(default)]
         moving: bool,
+        #[n(10)]
+        #[cbor(default)]
+        unchecked_versions: bool,
     },
 }
 
@@ -643,6 +676,7 @@ impl QueryStatus {
                 unconfirmed_segments,
                 different_indexers,
                 moving,
+                unchecked_versions,
                 damaged,
                 ..
             } => {
@@ -650,6 +684,7 @@ impl QueryStatus {
                     && !unconfirmed_segments
                     && !different_indexers
                     && !moving
+                    && !unchecked_versions
                     && *handing_over == 0
                     && answered >= expected
                     && missing.is_empty()
@@ -693,6 +728,19 @@ impl QueryStatus {
     pub fn moving_warning(&self) -> Option<&'static str> {
         matches!(self, Self::Holders { moving: true, .. })
             .then_some("Some computers are still moving data, so some pages may be missing.")
+    }
+
+    pub fn version_warning(&self) -> Option<&'static str> {
+        matches!(
+            self,
+            Self::Holders {
+                unchecked_versions: true,
+                ..
+            }
+        )
+        .then_some(
+            "Some pages could not be checked for newer versions, so some results may show an older version of a page.",
+        )
     }
 
     pub fn segment_warning(&self) -> Option<&'static str> {
@@ -749,6 +797,9 @@ impl fmt::Display for QueryStatus {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.moving_warning() {
+                    write!(f, " {warning}")?;
+                }
+                if let Some(warning) = self.version_warning() {
                     write!(f, " {warning}")?;
                 }
                 if let Some(warning) = self.handover_warning() {

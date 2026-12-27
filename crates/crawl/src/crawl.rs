@@ -133,7 +133,8 @@ fn nanoseconds(time: SystemTime) -> i64 {
 
 fn record_of(capture: &Capture, item: &Job) -> CaptureRecord {
     let mut record =
-        CaptureRecord::new(item.address.as_str(), nanoseconds(capture.observed_at), "");
+        CaptureRecord::new(item.address.as_str(), nanoseconds(capture.observed_at), "")
+            .in_segment(item.segment);
     record.requested_url = item.linked.to_string();
     record.fetch_method = capture.fetch_method.clone();
     record.fetch_browser = capture.fetch_browser.clone();
