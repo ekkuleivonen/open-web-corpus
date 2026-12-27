@@ -1163,17 +1163,13 @@ impl Replication {
                     let revision = cache.generation();
                     let hint = match cached_hint {
                         Some((prev, prev_rev)) if prev_rev == revision => prev,
-                        prev => {
-                            let mut next = cache.hint(&send_job.address);
-                            if let Some((
-                                owc_fetcher::RenderHint::SkipIfUsual { canary: true, .. },
-                                _,
-                            )) = prev
-                                && let owc_fetcher::RenderHint::SkipIfUsual { canary, .. } =
-                                    &mut next
-                            {
-                                *canary = true;
-                            }
+                        Some((prev @ owc_fetcher::RenderHint::SkipIfUsual { .. }, _)) => {
+                            let next = cache.refresh_hint(&send_job.address, prev);
+                            cached_hint = Some((next, revision));
+                            next
+                        }
+                        _ => {
+                            let next = cache.hint(&send_job.address);
                             cached_hint = Some((next, revision));
                             next
                         }
@@ -1181,6 +1177,11 @@ impl Replication {
                     drop(cache);
                     send_job.render_hint = Some(hint);
                 }
+                let sending_browser = !matches!(
+                    send_job.render_hint,
+                    Some(owc_fetcher::RenderHint::SkipIfUsual { canary: false, .. })
+                );
+                slot.set_browser(sending_browser);
                 let result = match fetcher {
                     Fetcher::Own(_) => {
                         self.fetch(send_job, CaptureClock::Dispatcher(clock.clone()), keep)

@@ -160,6 +160,48 @@ impl MethodCache {
         true
     }
 
+    pub fn refresh_hint(&self, url: &Url, previous: RenderHint) -> RenderHint {
+        self.refresh_hint_at(url, previous, Instant::now())
+    }
+
+    pub fn refresh_hint_at(&self, url: &Url, previous: RenderHint, now: Instant) -> RenderHint {
+        let keep_canary = matches!(previous, RenderHint::SkipIfUsual { canary: true, .. });
+        let (exact_key, pattern_key) = url_keys(url);
+        let exact_hash = hash_key(&exact_key);
+        let pattern_hash = hash_key(&pattern_key);
+
+        if let Some(entry) = self.exact.get(&exact_hash)
+            && entry.is_fresh(now, self.ttl)
+        {
+            if entry.contradictions > 0 {
+                return RenderHint::MustRender;
+            }
+            if entry.sufficient > 0 && entry.last_sufficient {
+                let typical_bytes = entry.typical_bytes.round().max(0.0) as u64;
+                return RenderHint::SkipIfUsual {
+                    typical_bytes,
+                    canary: keep_canary,
+                };
+            }
+        }
+
+        if let Some(entry) = self.pattern.get(&pattern_hash)
+            && entry.is_fresh(now, self.ttl)
+            && entry.comparisons >= self.pattern_min_comparisons
+            && entry.sufficient >= self.pattern_min_comparisons
+            && entry.contradictions < self.pattern_max_contradictions
+            && entry.last_sufficient
+        {
+            let typical_bytes = entry.typical_bytes.round().max(0.0) as u64;
+            return RenderHint::SkipIfUsual {
+                typical_bytes,
+                canary: keep_canary,
+            };
+        }
+
+        RenderHint::MustRender
+    }
+
     pub fn hint(&mut self, url: &Url) -> RenderHint {
         self.hint_at(url, Instant::now())
     }
@@ -602,6 +644,44 @@ mod tests {
             }
         }
         assert_eq!(canaries, vec![20, 40]);
+    }
+
+    #[test]
+    fn refresh_hint_updates_without_consuming_canary_approvals() {
+        let mut cache = MethodCache::new();
+        let target = url("https://example.com/doc");
+        cache.record(&target, ok_obs(5000));
+        let mut last = RenderHint::MustRender;
+        for _ in 0..19 {
+            last = cache.hint(&target);
+        }
+        assert!(matches!(
+            last,
+            RenderHint::SkipIfUsual { canary: false, .. }
+        ));
+        cache.record(&target, ok_obs(9000));
+        let refreshed = cache.refresh_hint(&target, last);
+        assert!(matches!(
+            refreshed,
+            RenderHint::SkipIfUsual {
+                canary: false,
+                typical_bytes,
+            } if typical_bytes > 5000
+        ));
+        let twentieth = cache.hint(&target);
+        assert!(matches!(
+            twentieth,
+            RenderHint::SkipIfUsual { canary: true, .. }
+        ));
+        assert!(matches!(
+            cache.refresh_hint(&target, twentieth),
+            RenderHint::SkipIfUsual { canary: true, .. }
+        ));
+        cache.record(&target, fail_obs(9000, false));
+        assert_eq!(
+            cache.refresh_hint(&target, twentieth),
+            RenderHint::MustRender
+        );
     }
 
     #[test]

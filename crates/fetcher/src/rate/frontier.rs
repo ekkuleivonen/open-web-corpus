@@ -91,6 +91,7 @@ struct State {
     rate: f64,
     slow_start: bool,
     next: Option<Instant>,
+    paused_until: Option<Instant>,
     window_start: Instant,
     window_ok: u32,
     backoff_epoch: u64,
@@ -141,11 +142,21 @@ impl State {
     }
 
     fn prune(&mut self, now: Instant) {
+        if self.paused_until.is_some_and(|until| until <= now) {
+            self.paused_until = None;
+        }
         while self.restored.peek().is_some_and(|t| t.0 <= now) {
             self.restored.pop();
         }
         while self.charged.peek().is_some_and(|t| t.0 <= now) {
             self.charged.pop();
+        }
+    }
+
+    fn effective_next(&self) -> Option<Instant> {
+        match (self.next, self.paused_until) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -219,11 +230,13 @@ impl State {
             .max(self.interval(longest_wait))
             .min(longest_wait);
         let until = now + wait;
+        self.paused_until = Some(self.paused_until.map_or(until, |prev| prev.max(until)));
         self.next = Some(self.next.map_or(until, |prev| prev.max(until)));
     }
 
     fn apply_wait(&mut self, asked: Duration, longest_wait: Duration, now: Instant) {
         let until = now + asked.min(longest_wait);
+        self.paused_until = Some(self.paused_until.map_or(until, |prev| prev.max(until)));
         self.next = Some(self.next.map_or(until, |prev| prev.max(until)));
     }
 
@@ -310,6 +323,7 @@ impl FrontierPace {
                 rate,
                 slow_start: true,
                 next: None,
+                paused_until: None,
                 window_start: now,
                 window_ok: 0,
                 backoff_epoch: 0,
@@ -347,7 +361,7 @@ impl FrontierPace {
         let state = self.state.lock().unwrap();
         let now = Instant::now();
         state
-            .next
+            .effective_next()
             .filter(|&next| next > now)
             .map(|next| next.duration_since(now))
     }
@@ -372,7 +386,7 @@ impl FrontierPace {
             )
             .collect();
         (
-            state.next.map_or(0, stamp),
+            state.effective_next().map_or(0, stamp),
             state.interval(self.longest_wait).as_nanos().div_ceil(1000) as u64,
             releases,
         )
@@ -394,7 +408,9 @@ impl FrontierPace {
             )
         };
         if next > wall {
-            state.next = state.next.max(Some(instant(next)));
+            let until = instant(next);
+            state.paused_until = state.paused_until.max(Some(until));
+            state.next = state.next.max(Some(until));
         }
         if interval > 0 {
             let restored_interval = Duration::from_micros(interval).min(self.longest_wait);
@@ -436,8 +452,8 @@ impl FrontierPace {
                 let limit = state.in_flight_limit(self.ceiling);
                 if state.active.len() + state.restored.len() >= limit {
                     state.restored.peek().map(|t| t.0)
-                } else if state.next.is_some_and(|next| next > now) {
-                    state.next
+                } else if state.effective_next().is_some_and(|next| next > now) {
+                    state.effective_next()
                 } else {
                     return;
                 }
@@ -459,7 +475,7 @@ impl FrontierPace {
         state.prune(now);
         let limit = state.in_flight_limit(self.ceiling);
         if state.active.len() + state.restored.len() >= limit
-            || state.next.is_some_and(|next| next > now)
+            || state.effective_next().is_some_and(|next| next > now)
         {
             return None;
         }
@@ -618,6 +634,10 @@ impl FrontierPace {
 }
 
 impl Place<'_> {
+    pub fn set_browser(&mut self, expected_browser: bool) {
+        self.expected_browser = expected_browser;
+    }
+
     pub fn lent(&mut self, until: Instant) {
         self.frontier
             .state
@@ -632,7 +652,10 @@ impl Place<'_> {
         let mut state = self.frontier.state.lock().unwrap();
         state.active.remove(&self.id);
         if state.next == Some(self.set_next) {
-            state.next = self.prev_next;
+            state.next = match (self.prev_next, state.paused_until) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
         }
         self.frontier.changed.notify_waiters();
     }
@@ -1022,6 +1045,24 @@ mod tests {
         let pace = FrontierPace::new(1000.try_into().unwrap());
         pace.restore(0, 0, 10_000, &[]);
         assert!((pace.rate() - 100.0).abs() < 0.01, "{}", pace.rate());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unused_refusal_does_not_erase_shorter_retry_after() {
+        let pace = FrontierPace::new(1000.try_into().unwrap());
+        pace.restore(0, 0, 1_000_000, &[]);
+        assert!((pace.rate() - 1.0).abs() < 0.01);
+        let older = pace.start(false).await;
+        advance(Duration::from_secs(1)).await;
+        let refused = pace.start(false).await;
+        older.finish(
+            PEER_A,
+            Outcome::Overloaded(Some(Duration::from_millis(500))),
+        );
+        refused.unused();
+        assert!(pace.try_start(false).is_none());
+        let wait = pace.next_wait().unwrap();
+        assert!(wait >= Duration::from_millis(450), "{wait:?}");
     }
 
     #[tokio::test(start_paused = true)]
