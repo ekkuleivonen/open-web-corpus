@@ -189,7 +189,7 @@ With a target of 7 days, a remembered address waits like this:
 
 ### Upgrading
 
-- From which moment the stay-up time runs for a peer on an older version. It keeps posting its report, so the report’s own date does not say. One candidate is the release date carried inside the newer version, which is the same on every upgraded peer.
+- When others take over the sites of a peer that stays on an older version. It keeps renewing its report, so today it stays a holder. The stay-up time could run from another moment. One candidate is the release date carried inside the newer version, which is the same on every upgraded peer.
 - Who holds the key that signs releases.
 
 ### Separate rankings

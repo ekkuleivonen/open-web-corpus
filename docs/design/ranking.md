@@ -823,7 +823,7 @@ A newcomer compares with its first neighbours straight away and fetches what it 
 
 | What the release sets | Value |
 |---|---|
-| Most requests to one site per second from each dispatcher | 100 |
+| Most requests to one site per second from each dispatcher | 1,000 |
 | How long a peer report stays on the board | 3 days |
 | Maximum age of an open archive chunk or table stream | 15 minutes |
 | Target sealed archive bytes per segment | 256 MiB |
@@ -845,8 +845,8 @@ Peers keep the admission key used by networks created with the defaults in 0.1.2
  (j990) (c771) upgrade a few hours later   all three are on 13 and work together again.
                                            Nothing was copied in between.
 
- (f400) never upgrades                     to the others it is a peer that went quiet.
-                                           After the stay-up time they take over its sites.
+ (f400) never upgrades                     it stays a holder that is asked nothing
+                                           for as long as it renews its report.
 ```
 
 - **Headless peers follow automatically.** They stagger their restarts. A desktop app downloads the update and waits for its owner to choose **Restart to update**. Setting `OWC_NO_UPDATE_CHECK=1` turns off automatic checks and upgrades.
@@ -854,7 +854,7 @@ Peers keep the admission key used by networks created with the defaults in 0.1.2
 - **A peer on another version is treated as asleep.** It still counts as a holder, so nothing is copied because of it. It does not fetch, keep or answer, and the next in line takes its place for each delivery and each question, as the second [principle](../principles.md) says.
 - **A version difference alone moves no captures.** A peer report stays up for three days, and a release reaches every peer in hours.
 - **A release that changes a ranking can move captures.** The old holders keep them until the new ones confirm.
-- **A peer that never upgrades is treated like any peer that went quiet.** After the stay-up time, section 10 applies and others take over its sites. When it does upgrade, it catches up without losing its disk.
+- **A peer that never upgrades stays a holder while it renews its report.** Nobody takes over its sites until that report goes off the board. Then section 10 applies. When it does upgrade, it catches up without losing its disk.
 - **While a release spreads, a question may reach fewer peers.** It says so, as section 8 sets out.
 
 ### What a tool does
