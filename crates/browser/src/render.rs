@@ -806,6 +806,7 @@ struct NetworkTracker {
     navigation_error: Option<String>,
     inflight_same_site_data: HashSet<RequestId>,
     inflight_scripts: HashSet<RequestId>,
+    ended_requests: HashSet<RequestId>,
     total_data_requests: usize,
     data_requests: Vec<(String, u16)>,
     cdp_encoded_bytes: u64,
@@ -825,6 +826,7 @@ impl NetworkTracker {
             navigation_error: None,
             inflight_same_site_data: HashSet::new(),
             inflight_scripts: HashSet::new(),
+            ended_requests: HashSet::new(),
             total_data_requests: 0,
             data_requests: Vec::new(),
             cdp_encoded_bytes: 0,
@@ -850,6 +852,79 @@ impl NetworkTracker {
             (Some(left), Some(right)) => left == &right,
             _ => false,
         }
+    }
+
+    fn request_started(
+        &mut self,
+        request_id: RequestId,
+        frame_id: Option<&FrameId>,
+        resource_type: Option<&ResourceType>,
+        url: &str,
+        document_url: &str,
+    ) {
+        let is_main_frame = match (&self.main_frame_id, frame_id) {
+            (Some(main), Some(current)) => main == current,
+            _ => false,
+        };
+        if resource_type == Some(&ResourceType::Document)
+            && (is_main_frame || self.main_request_id.is_none())
+        {
+            self.main_request_id = Some(request_id.clone());
+            if let Some(site) = url_site(url) {
+                self.target_site = Some(site);
+            }
+        }
+        if self.downloads.len() < MAX_DOWNLOADS
+            && let Some(clean_url) = without_query(url)
+        {
+            self.downloads.insert(request_id.clone(), (clean_url, 0));
+        }
+        let is_worker = document_url == url;
+        if resource_type == Some(&ResourceType::Script)
+            && is_main_frame
+            && !is_worker
+            && !self.ended_requests.contains(&request_id)
+        {
+            self.inflight_scripts.insert(request_id.clone());
+        }
+        if matches!(resource_type, Some(ResourceType::Fetch | ResourceType::Xhr))
+            && self.is_same_site(url)
+        {
+            if !self.ended_requests.contains(&request_id) {
+                self.inflight_same_site_data.insert(request_id);
+            }
+            self.total_data_requests += 1;
+        }
+    }
+
+    fn request_finished(&mut self, request_id: RequestId, encoded_data_length: f64) {
+        if encoded_data_length > 0.0 {
+            self.cdp_encoded_bytes = self
+                .cdp_encoded_bytes
+                .saturating_add(encoded_data_length as u64);
+            if let Some((_, bytes)) = self.downloads.get_mut(&request_id) {
+                *bytes = encoded_data_length as u64;
+            }
+        }
+        self.mark_ended(request_id);
+    }
+
+    fn request_failed(&mut self, request_id: RequestId, error_text: &str) {
+        if self
+            .main_request_id
+            .as_ref()
+            .is_some_and(|id| id == &request_id)
+            && self.navigation_error.is_none()
+        {
+            self.navigation_error = Some(error_text.to_owned());
+        }
+        self.mark_ended(request_id);
+    }
+
+    fn mark_ended(&mut self, request_id: RequestId) {
+        self.inflight_same_site_data.remove(&request_id);
+        self.inflight_scripts.remove(&request_id);
+        self.ended_requests.insert(request_id);
     }
 }
 
@@ -1019,34 +1094,13 @@ async fn run_page_render(
     let tracker_req = Arc::clone(&tracker);
     listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = req_events.next().await {
-            let mut state = tracker_req.lock().await;
-            let is_main_frame = match (&state.main_frame_id, &ev.frame_id) {
-                (Some(main), Some(current)) => main == current,
-                _ => false,
-            };
-            if ev.r#type == Some(ResourceType::Document)
-                && (is_main_frame || state.main_request_id.is_none())
-            {
-                state.main_request_id = Some(ev.request_id.clone());
-                if let Some(site) = url_site(&ev.request.url) {
-                    state.target_site = Some(site);
-                }
-            }
-            if state.downloads.len() < MAX_DOWNLOADS
-                && let Some(url) = without_query(&ev.request.url)
-            {
-                state.downloads.insert(ev.request_id.clone(), (url, 0));
-            }
-            let is_worker = ev.document_url == ev.request.url;
-            if ev.r#type == Some(ResourceType::Script) && is_main_frame && !is_worker {
-                state.inflight_scripts.insert(ev.request_id.clone());
-            }
-            if matches!(ev.r#type, Some(ResourceType::Fetch | ResourceType::Xhr))
-                && state.is_same_site(&ev.request.url)
-            {
-                state.inflight_same_site_data.insert(ev.request_id.clone());
-                state.total_data_requests += 1;
-            }
+            tracker_req.lock().await.request_started(
+                ev.request_id.clone(),
+                ev.frame_id.as_ref(),
+                ev.r#type.as_ref(),
+                &ev.request.url,
+                &ev.document_url,
+            );
         }
     }));
 
@@ -1099,34 +1153,20 @@ async fn run_page_render(
     let tracker_fin = Arc::clone(&tracker);
     listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = fin_events.next().await {
-            let mut state = tracker_fin.lock().await;
-            state.inflight_same_site_data.remove(&ev.request_id);
-            state.inflight_scripts.remove(&ev.request_id);
-            if ev.encoded_data_length > 0.0 {
-                state.cdp_encoded_bytes = state
-                    .cdp_encoded_bytes
-                    .saturating_add(ev.encoded_data_length as u64);
-                if let Some((_, bytes)) = state.downloads.get_mut(&ev.request_id) {
-                    *bytes = ev.encoded_data_length as u64;
-                }
-            }
+            tracker_fin
+                .lock()
+                .await
+                .request_finished(ev.request_id.clone(), ev.encoded_data_length);
         }
     }));
 
     let tracker_fail = Arc::clone(&tracker);
     listener_tasks.push(tokio::spawn(async move {
         while let Some(ev) = fail_events.next().await {
-            let mut state = tracker_fail.lock().await;
-            state.inflight_same_site_data.remove(&ev.request_id);
-            state.inflight_scripts.remove(&ev.request_id);
-            if state
-                .main_request_id
-                .as_ref()
-                .is_some_and(|id| id == &ev.request_id)
-                && state.navigation_error.is_none()
-            {
-                state.navigation_error = Some(ev.error_text.clone());
-            }
+            tracker_fail
+                .lock()
+                .await
+                .request_failed(ev.request_id.clone(), &ev.error_text);
         }
     }));
 
@@ -1412,6 +1452,126 @@ fn navigation_failure(error: CdpError, arrived: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_that_ended_before_its_start_was_seen_is_not_waited_for() {
+        let frame = FrameId::new("main".to_owned());
+        let page_url = "https://books.toscrape.com/index.html";
+        let mut tracker = NetworkTracker::new(page_url, Some(frame.clone()));
+
+        let failed = RequestId::new("script-failed".to_owned());
+        tracker.request_failed(failed.clone(), "net::ERR_BLOCKED_BY_CLIENT");
+        tracker.request_started(
+            failed,
+            Some(&frame),
+            Some(&ResourceType::Script),
+            "http://ajax.googleapis.com/ajax/libs/jquery/1.9.1/jquery.min.js",
+            page_url,
+        );
+        assert!(tracker.inflight_scripts.is_empty());
+
+        let finished = RequestId::new("script-finished".to_owned());
+        tracker.request_finished(finished.clone(), 512.0);
+        tracker.request_started(
+            finished,
+            Some(&frame),
+            Some(&ResourceType::Script),
+            "https://books.toscrape.com/static/oscar/js/oscar/ui.js",
+            page_url,
+        );
+        assert!(tracker.inflight_scripts.is_empty());
+
+        let redirected = RequestId::new("script-redirected".to_owned());
+        tracker.request_started(
+            redirected.clone(),
+            Some(&frame),
+            Some(&ResourceType::Script),
+            "https://books.toscrape.com/a.js",
+            page_url,
+        );
+        tracker.request_failed(redirected.clone(), "net::ERR_ABORTED");
+        tracker.request_started(
+            redirected,
+            Some(&frame),
+            Some(&ResourceType::Script),
+            "https://books.toscrape.com/b.js",
+            page_url,
+        );
+        assert!(tracker.inflight_scripts.is_empty());
+
+        let normal = RequestId::new("script-normal".to_owned());
+        tracker.request_started(
+            normal.clone(),
+            Some(&frame),
+            Some(&ResourceType::Script),
+            "https://books.toscrape.com/app.js",
+            page_url,
+        );
+        assert_eq!(tracker.inflight_scripts.len(), 1);
+        tracker.request_finished(normal, 1024.0);
+        assert!(tracker.inflight_scripts.is_empty());
+    }
+
+    #[test]
+    fn a_data_request_that_ended_before_its_start_was_seen_is_not_waited_for() {
+        let frame = FrameId::new("main".to_owned());
+        let page_url = "https://example.com/catalogue";
+        let mut tracker = NetworkTracker::new(page_url, Some(frame.clone()));
+
+        let finished = RequestId::new("fetch-finished".to_owned());
+        tracker.request_finished(finished.clone(), 256.0);
+        tracker.request_started(
+            finished,
+            Some(&frame),
+            Some(&ResourceType::Fetch),
+            "https://example.com/api/items.json",
+            page_url,
+        );
+        assert!(tracker.inflight_same_site_data.is_empty());
+        assert_eq!(tracker.total_data_requests, 1);
+
+        let failed = RequestId::new("xhr-failed".to_owned());
+        tracker.request_failed(failed.clone(), "net::ERR_FAILED");
+        tracker.request_started(
+            failed,
+            Some(&frame),
+            Some(&ResourceType::Xhr),
+            "https://example.com/api/reviews.json",
+            page_url,
+        );
+        assert!(tracker.inflight_same_site_data.is_empty());
+        assert_eq!(tracker.total_data_requests, 2);
+
+        let redirected = RequestId::new("fetch-redirected".to_owned());
+        tracker.request_started(
+            redirected.clone(),
+            Some(&frame),
+            Some(&ResourceType::Fetch),
+            "https://example.com/api/old",
+            page_url,
+        );
+        tracker.request_finished(redirected.clone(), 128.0);
+        tracker.request_started(
+            redirected,
+            Some(&frame),
+            Some(&ResourceType::Fetch),
+            "https://example.com/api/new",
+            page_url,
+        );
+        assert!(tracker.inflight_same_site_data.is_empty());
+
+        let normal = RequestId::new("fetch-normal".to_owned());
+        tracker.request_started(
+            normal.clone(),
+            Some(&frame),
+            Some(&ResourceType::Fetch),
+            "https://example.com/api/details.json",
+            page_url,
+        );
+        assert_eq!(tracker.inflight_same_site_data.len(), 1);
+        tracker.request_failed(normal, "net::ERR_ABORTED");
+        assert!(tracker.inflight_same_site_data.is_empty());
+    }
 
     #[test]
     fn a_page_that_loads_too_slowly_fails_only_when_nothing_arrived() {
