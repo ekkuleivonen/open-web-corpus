@@ -5,6 +5,8 @@ use url::Url;
 
 use owc_parse::normal::{consistent_percent, normal_form};
 
+pub const CEILING: u64 = 1_000_000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pattern {
     text: String,
@@ -199,13 +201,13 @@ impl Pattern {
 
     pub fn single_site(&self) -> Option<String> {
         let start = self.start();
-        let site = owc_fetcher::site(&start)?;
+        let site = owc_address::site(start.host_str()?)?;
         if self.any_subdomain {
             let mut example = start.clone();
             example
                 .set_host(Some(&format!("www.{}", start.host_str()?)))
                 .ok()?;
-            if owc_fetcher::site(&example).as_ref() != Some(&site) {
+            if owc_address::site(example.host_str()?).as_ref() != Some(&site) {
                 return None;
             }
         }

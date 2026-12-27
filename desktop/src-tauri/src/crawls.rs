@@ -1,6 +1,6 @@
 use crate::Connections;
 use owc_control::{Client, ClientError, ErrorCode};
-use owc_crawl::{BadPattern, CEILING, Pattern};
+use owc_pattern::{BadPattern, CEILING, Pattern};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::State;

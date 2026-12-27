@@ -5138,6 +5138,7 @@ dependencies = [
  "owc-body",
  "owc-fetcher",
  "owc-parse",
+ "owc-pattern",
  "owc-store",
  "rusqlite",
  "serde",
@@ -5209,6 +5210,16 @@ dependencies = [
  "stats_alloc",
  "url",
  "xmlparser",
+]
+
+[[package]]
+name = "owc-pattern"
+version = "0.1.32"
+dependencies = [
+ "owc-address",
+ "owc-parse",
+ "serde",
+ "url",
 ]
 
 [[package]]
