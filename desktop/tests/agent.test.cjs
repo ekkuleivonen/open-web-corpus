@@ -1155,6 +1155,78 @@ test("stale harness availability refreshes on a new highlight and a failed resca
     await flush();
     assert.ok(ui.findButton("Make into a view"));
   });
+
+  await t.test("unchanged open highlight keeps Make into a view across 30s expiry and refreshes in background", async (t) => {
+    const step = advanceTime(t, 30_001);
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    const timeouts = new Map();
+    const intervals = new Map();
+    let nextId = 100_000;
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms >= 30_000) {
+        const id = nextId++;
+        timeouts.set(id, () => fn(...args));
+        return id;
+      }
+      return realSetTimeout(fn, ms, ...args);
+    };
+    globalThis.clearTimeout = (id) => {
+      if (timeouts.delete(id)) return;
+      realClearTimeout(id);
+    };
+    globalThis.setInterval = (fn, ms, ...args) => {
+      if (ms >= 30_000) {
+        const id = nextId++;
+        intervals.set(id, () => fn(...args));
+        return id;
+      }
+      return realSetInterval(fn, ms, ...args);
+    };
+    globalThis.clearInterval = (id) => {
+      if (intervals.delete(id)) return;
+      realClearInterval(id);
+    };
+    t.after(() => {
+      globalThis.setTimeout = realSetTimeout;
+      globalThis.clearTimeout = realClearTimeout;
+      globalThis.setInterval = realSetInterval;
+      globalThis.clearInterval = realClearInterval;
+    });
+
+    const { ui } = await highlightPrices(t, () => ({ columns: [], rows: [] }), { harnesses: ready });
+    assert.ok(ui.findButton("Make into a view"));
+    const initialCalls = ui.mockAgent.calls.harnesses;
+    assert.ok(timeouts.size > 0);
+    assert.ok(intervals.size > 0);
+
+    step();
+    await act(async () => {
+      for (const [id, run] of [...timeouts]) {
+        timeouts.delete(id);
+        run();
+      }
+    });
+    await flush();
+    assert.ok(ui.findButton("Make into a view"));
+
+    await act(async () => {
+      for (const run of [...intervals.values()]) run();
+    });
+    await flush();
+    assert.ok(ui.mockAgent.calls.harnesses > initialCalls);
+    assert.ok(ui.findButton("Make into a view"));
+
+    ui.mockAgent.setHarnesses(missing);
+    await act(async () => {
+      for (const run of [...intervals.values()]) run();
+    });
+    await flush();
+    assert.ok(!ui.findButton("Make into a view"));
+    assert.ok(ui.findButton("Ask"));
+  });
 });
 
 test("a view that is still loading cannot be saved", async (t) => {

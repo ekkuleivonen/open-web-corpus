@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layers } from "lucide-react";
-import { type RefObject, useEffect, useEffectEvent } from "react";
+import { type RefObject, useEffect } from "react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { Button } from "@/components/ui/button";
 import { type HarnessInfo, agentBridge } from "@/features/agent/bridge";
@@ -22,39 +22,29 @@ export function HighlightMenu({
   const queryClient = useQueryClient();
   const harnesses = useQuery({
     queryKey: ["agent", "harnesses"],
-    queryFn: () => agentBridge.harnesses(false),
+    queryFn: () => {
+      const cached = queryClient.getQueryData<HarnessInfo[]>(["agent", "harnesses"]);
+      const hadAvailable = cached === undefined || cached.some((harness) => harness.available);
+      return agentBridge.harnesses(!hadAvailable);
+    },
     networkMode: "always",
     staleTime: HARNESS_STALE_MS,
+    refetchInterval: pick?.parsed ? HARNESS_STALE_MS : false,
     retry: false,
   });
-  const recheck = useEffectEvent(() => {
-    const state = queryClient.getQueryState<HarnessInfo[]>(["agent", "harnesses"]);
-    if (state?.fetchStatus === "fetching") return;
-    const fresh =
-      state?.status === "success" &&
-      !state.isInvalidated &&
-      Date.now() - state.dataUpdatedAt < HARNESS_STALE_MS;
-    if (fresh) return;
-    const hadAvailable = state?.status === "success" && Boolean(state.data?.some((harness) => harness.available));
-    void queryClient
-      .fetchQuery({
-        queryKey: ["agent", "harnesses"],
-        queryFn: () => agentBridge.harnesses(!hadAvailable),
-        networkMode: "always",
-        staleTime: 0,
-        retry: false,
-      })
-      .catch(() => {});
-  });
+
   useEffect(() => {
-    if (pick?.parsed) recheck();
+    if (!pick?.parsed || harnesses.isFetching) return;
+    if (harnesses.isStale || harnesses.isError || harnesses.isRefetchError) {
+      void harnesses.refetch();
+    }
   }, [pick?.range, pick?.parsed]);
-  const fresh =
-    harnesses.status === "success" &&
-    !harnesses.isStale &&
-    Date.now() - harnesses.dataUpdatedAt < HARNESS_STALE_MS;
+
   const canView = Boolean(
-    pick?.parsed && fresh && harnesses.data.some((harness) => harness.available),
+    pick?.parsed &&
+      harnesses.status === "success" &&
+      !harnesses.error &&
+      harnesses.data.some((harness) => harness.available),
   );
   if (!pick) return null;
   return (
