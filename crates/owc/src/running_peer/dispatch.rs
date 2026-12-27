@@ -682,11 +682,7 @@ impl RunningPeer {
         let planned = board.dispatchers(site);
         let own = self.endpoint.id();
         let (_, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Handover);
-        let earlier = if planned.contains(&own) {
-            self.keep.earlier_dispatchers(site, own)
-        } else {
-            Vec::new()
-        };
+        let earlier = self.keep.earlier_dispatchers(site, own);
         let running = if earlier.is_empty() {
             let Some(running) = self.claim(site, name) else {
                 return Ok(None);
@@ -717,14 +713,51 @@ impl RunningPeer {
             }
         }
         let mut latest = self.dispatch_status_skipping(site, name, &failed).await?;
-        let available = self.earlier_dispatcher_available(site, size, earlier).await;
-        if let Some(id) = available
-            && let Ok(Some((higher, _))) = self.fetch_dispatch(id, site, name).await
-            && latest
-                .as_ref()
-                .is_none_or(|old| higher.wins_over(old, &planned))
-        {
-            latest = Some(higher);
+        let mut available = None;
+        if latest.as_ref().is_none_or(|state| state.end.is_none()) {
+            for id in earlier {
+                match self
+                    .dispatch_request(id, Message::Available(site.into(), size))
+                    .await
+                {
+                    Ok(Reply::Ready) => {
+                        available = Some(id);
+                        if let Ok(Some((higher, activity))) =
+                            self.fetch_dispatch(id, site, name).await
+                        {
+                            if matches!(activity, Activity::Collecting) {
+                                return Ok(None);
+                            }
+                            if latest
+                                .as_ref()
+                                .is_none_or(|old| higher.wins_over(old, &planned))
+                            {
+                                latest = Some(higher);
+                            }
+                        }
+                        break;
+                    }
+                    Ok(_) => {
+                        if self.dispatch_running(id, site, name).await {
+                            return Ok(None);
+                        }
+                        if let Ok(Some((higher, activity))) =
+                            self.fetch_dispatch(id, site, name).await
+                        {
+                            if matches!(activity, Activity::Collecting) {
+                                return Ok(None);
+                            }
+                            if latest
+                                .as_ref()
+                                .is_none_or(|old| higher.wins_over(old, &planned))
+                            {
+                                latest = Some(higher);
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
         }
         let Some(mut state) = latest else {
             return Ok(None);
@@ -784,6 +817,12 @@ impl RunningPeer {
         let own = self.endpoint.id();
         let digest = state.footprint()?.1;
         let active = board.active_dispatchers(site, own);
+        let all = board.all_dispatchers(site);
+        let (_, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Handover);
+        let limit = planned.len();
+        let mut earlier_confirmed = 0usize;
+        let mut checked_planned = false;
+        let mut needs_planned_handover = false;
         if !planned.contains(&own) {
             let is_active = self
                 .dispatch
@@ -799,10 +838,10 @@ impl RunningPeer {
                     return Ok(());
                 }
                 let path = store::path(&self.dir, site, name);
-                let (ask, unanswered) = board.try_now(Job::Dispatch, site, Purpose::Handover);
-                let mut confirmed = unanswered.is_empty() && ask == planned;
+                let (ask, quiet) = board.try_now(Job::Dispatch, site, Purpose::Handover);
+                let mut confirmed = quiet.is_empty() && ask == planned;
                 for id in ask {
-                    confirmed &= match self.fetch_dispatch(id, site, name).await {
+                    let has = match self.fetch_dispatch(id, site, name).await {
                         Ok(Some((copy, _)))
                             if copy == state || copy.supersedes(&state, &planned) =>
                         {
@@ -820,7 +859,10 @@ impl RunningPeer {
                         }
                         Err(_) => false,
                     };
+                    earlier_confirmed += usize::from(has);
+                    confirmed &= has;
                 }
+                checked_planned = true;
                 if confirmed {
                     let guard = self.dispatch_lock(site, name).await;
                     ensure!(
@@ -831,95 +873,98 @@ impl RunningPeer {
                     self.dispatch.track(site.to_owned(), name.to_owned(), false);
                     return Ok(());
                 }
-                if !active.contains(&own) {
-                    anyhow::bail!("missing dispatcher copy");
-                }
-            }
-            if !active.contains(&own) {
-                return Ok(());
+                needs_planned_handover = !active.contains(&own);
             }
         }
-        let all = board.all_dispatchers(site);
-        let (_, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Handover);
-        let chain = if active.contains(&own) {
-            &active
-        } else {
-            &planned
-        };
-        let rank = chain.iter().position(|id| *id == own).unwrap();
-        let mut higher_has_it = rank == 0;
+        if !all.contains(&own) {
+            ensure!(!needs_planned_handover, "missing dispatcher copy");
+            return Ok(());
+        }
+        let mut higher_has_it = earlier_confirmed > 0 || active.first() == Some(&own);
         let [mut later, mut earlier] = board.full_repair_order(Job::Dispatch, site, own);
-        if rank + 1 >= chain.len() {
-            later.clear();
-        } else {
-            later.retain(|id| !unanswered.contains(id));
-        }
-        if higher_has_it {
-            earlier.clear();
-        } else {
-            earlier.retain(|id| !unanswered.contains(id));
-        }
+        later.retain(|id| !unanswered.contains(id));
+        earlier
+            .retain(|id| !unanswered.contains(id) && (!checked_planned || !planned.contains(id)));
         let priority_ranks = if planned.contains(&own) {
             &planned
         } else {
             &active
         };
-        for neighbours in [later, earlier] {
-            for id in neighbours {
-                match self.dispatch_head(id, site, name).await {
-                    Ok(Reply::DispatchHead(author, revision, hash))
-                        if (priority_ranks.contains(&author), revision)
-                            >= state.priority(priority_ranks) =>
-                    {
-                        if digest != hash {
-                            ensure!(
-                                (priority_ranks.contains(&author), revision)
-                                    > state.priority(priority_ranks),
-                                "conflicting dispatcher checkpoints"
-                            );
-                            let (newer, staged) = self
-                                .read_snapshot(id, site, name)
-                                .await?
-                                .context("missing dispatcher copy")?;
-                            if matches!(
-                                self.accept_dispatch(id, newer, staged).await?,
-                                Reply::Saved
-                            ) {
-                                higher_has_it |= super::keep::downstream(&all, id, own);
-                                break;
-                            }
-                            let path = store::path(&self.dir, site, name);
-                            if !matches!(
-                                self.pass_dispatch(site, &path, id).await,
-                                Ok(Reply::Saved)
-                            ) {
-                                continue;
-                            }
+        let sync_peer = async |id: EndpointId| -> Result<Option<bool>> {
+            match self.dispatch_head(id, site, name).await {
+                Ok(Reply::DispatchHead(author, revision, hash))
+                    if (priority_ranks.contains(&author), revision)
+                        >= state.priority(priority_ranks) =>
+                {
+                    if digest != hash {
+                        ensure!(
+                            (priority_ranks.contains(&author), revision)
+                                > state.priority(priority_ranks),
+                            "conflicting dispatcher checkpoints"
+                        );
+                        let (newer, staged) = self
+                            .read_snapshot(id, site, name)
+                            .await?
+                            .context("missing dispatcher copy")?;
+                        if matches!(self.accept_dispatch(id, newer, staged).await?, Reply::Saved) {
+                            return Ok(Some(true));
                         }
-                    }
-                    Ok(Reply::Missing | Reply::DispatchHead(..)) => {
                         let path = store::path(&self.dir, site, name);
-                        match self.pass_dispatch(site, &path, id).await {
-                            Ok(Reply::Saved) => {}
-                            Ok(Reply::Stale) => {
-                                if let Ok(Some((newer, staged))) =
-                                    self.read_snapshot(id, site, name).await
-                                    && newer.continues(&state)
-                                {
-                                    self.accept_dispatch(id, newer, staged).await?;
-                                    higher_has_it |= super::keep::downstream(&all, id, own);
-                                    break;
-                                }
-                                continue;
-                            }
-                            _ => continue,
+                        if !matches!(self.pass_dispatch(site, &path, id).await, Ok(Reply::Saved)) {
+                            return Ok(None);
                         }
                     }
-                    _ => continue,
+                    Ok(Some(false))
                 }
-                higher_has_it |= super::keep::downstream(&all, id, own);
-                if super::keep::downstream(&all, own, id)
-                    && self.keep.dispatchers(site) == planned
+                Ok(Reply::Missing | Reply::DispatchHead(..)) => {
+                    let path = store::path(&self.dir, site, name);
+                    match self.pass_dispatch(site, &path, id).await {
+                        Ok(Reply::Saved) => Ok(Some(false)),
+                        Ok(Reply::Stale) => {
+                            if let Ok(Some((newer, staged))) =
+                                self.read_snapshot(id, site, name).await
+                                && newer.continues(&state)
+                            {
+                                self.accept_dispatch(id, newer, staged).await?;
+                                return Ok(Some(true));
+                            }
+                            Ok(None)
+                        }
+                        _ => Ok(None),
+                    }
+                }
+                _ => Ok(None),
+            }
+        };
+        if earlier_confirmed + 1 >= limit {
+            later.clear();
+            earlier.clear();
+        }
+        let check_earlier_first =
+            !earlier.is_empty() && earlier_confirmed + earlier.len() + 1 >= limit;
+        if check_earlier_first {
+            for id in earlier {
+                let Some(adopted) = sync_peer(id).await? else {
+                    continue;
+                };
+                higher_has_it = true;
+                if adopted {
+                    return Ok(());
+                }
+                earlier_confirmed += 1;
+                if earlier_confirmed + 1 >= limit {
+                    later.clear();
+                    break;
+                }
+            }
+            for id in later {
+                let Some(adopted) = sync_peer(id).await? else {
+                    continue;
+                };
+                if adopted {
+                    return Ok(());
+                }
+                if self.keep.dispatchers(site) == planned
                     && let Some(confirmation) = self
                         .dispatch
                         .active
@@ -937,7 +982,46 @@ impl RunningPeer {
                 }
                 break;
             }
+        } else {
+            for id in later {
+                let Some(adopted) = sync_peer(id).await? else {
+                    continue;
+                };
+                if adopted {
+                    return Ok(());
+                }
+                if self.keep.dispatchers(site) == planned
+                    && let Some(confirmation) = self
+                        .dispatch
+                        .active
+                        .lock()
+                        .unwrap()
+                        .get_mut(&(site.into(), name.into()))
+                        .and_then(Option::take)
+                {
+                    confirmation.send(owc_crawl::Update::Saved {
+                        name: format!("{site}/{name}"),
+                        copies: 2,
+                        holders: planned.len(),
+                        local: true,
+                    });
+                }
+                break;
+            }
+            if !higher_has_it {
+                for id in earlier {
+                    let Some(adopted) = sync_peer(id).await? else {
+                        continue;
+                    };
+                    higher_has_it = true;
+                    if adopted {
+                        return Ok(());
+                    }
+                    break;
+                }
+            }
         }
+        ensure!(!needs_planned_handover, "missing dispatcher copy");
         ensure!(higher_has_it, "no higher dispatcher has the checkpoint");
         Ok(())
     }

@@ -759,8 +759,7 @@ impl RunningPeer {
         let mut board = self.keep.board_view();
         let lending = Lending::default();
         let starting = matches!(progress, Progress::Observer(Some(_)));
-        let mut check_earlier =
-            starting && self.keep.dispatchers(&name).contains(&self.endpoint.id());
+        let mut check_earlier = starting;
         let bytes = state.footprint()?.0;
         let run_earlier = check_earlier;
         let earlier = async {

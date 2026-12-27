@@ -864,7 +864,9 @@ impl RunningPeer {
             let board = view.borrow();
             ensure!(board.sends(&name, id, own));
             let kept = writer.with_store(|s| {
-                let archive = board.archives_for(&name, own);
+                let archive = board.archives_for(&name, own)
+                    || (!board.indexes(&name).contains(&own)
+                        && super::downstream(&board.all_archivers(&name), id, own));
                 if sealed
                     && offset == 0
                     && !bytes.is_empty()

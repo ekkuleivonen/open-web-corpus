@@ -1505,6 +1505,7 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
     let mut state = d.service.new_dispatch(saved_crawl(name));
     state = d.service.save_dispatch(&state).await?;
     state.checkpoint = progress_checkpoint(4);
+    state.end = Some(end_note(name));
     let saved = d.service.save_dispatch(&state).await?;
 
     d.service.traffic.lock().unwrap().clear();
@@ -1521,13 +1522,7 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
                     .map(|(s, _)| s),
                 Some(saved.clone())
             );
-            let (resumed, running) = d
-                .service
-                .resume_dispatch(SITE, name)
-                .await?
-                .context("stand-in did not resume")?;
-            assert_eq!(resumed, saved);
-            drop(running);
+            assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
         }
         anyhow::Ok(())
     })
@@ -1540,5 +1535,271 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
             .any(|(id, _)| [a_id, b_id, c_id].contains(id)),
         "unexpected traffic to silent peers: {traffic:?}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stand_in_does_not_restart_a_crawl_when_a_noted_higher_dispatcher_is_reachable()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let keys = ranked_four_keys(SITE);
+    let mut peers = Vec::new();
+    for key in keys {
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let refs: Vec<&Peer> = peers.iter().collect();
+    share_all(&refs)?;
+    let d = peers.pop().unwrap();
+    let order = d.service.keep.dispatchers(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [a, b, c]: [Peer; 3] = peers.try_into().ok().unwrap();
+    let b_id = b.id();
+    let c_id = c.id();
+    let _ = b.router.shutdown().await;
+    let _ = c.router.shutdown().await;
+    for peer in [&a, &d] {
+        peer.service
+            .no_answer(b_id, peer.service.renewal_number(b_id));
+        peer.service
+            .no_answer(c_id, peer.service.renewal_number(c_id));
+    }
+
+    let name = "noted-rank-one";
+    let mut state = a.service.new_dispatch(saved_crawl(name));
+    let rev1 = a.service.save_dispatch(&state).await?;
+    a.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(
+        d.service.local_dispatch(SITE, name).await?,
+        Some(rev1.clone())
+    );
+    state = rev1;
+    state.checkpoint = progress_checkpoint(10);
+    let rev2 = a.service.save_dispatch(&state).await?;
+
+    d.service
+        .no_answer(a.id(), d.service.renewal_number(a.id()));
+
+    let (resumed_a, running_a) = a
+        .service
+        .resume_dispatch(SITE, name)
+        .await?
+        .context("rank 1 did not resume")?;
+    assert_eq!(resumed_a, rev2);
+    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
+    drop(running_a);
+
+    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
+    assert_eq!(
+        d.service.local_dispatch(SITE, name).await?,
+        Some(rev2.clone())
+    );
+
+    let all = d.service.keep.all_dispatchers(SITE);
+    let mut rev3_state = rev2;
+    rev3_state.checkpoint = progress_checkpoint(20);
+    let rev3 = d.service.commit_dispatch(&rev3_state, &all).await?;
+    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
+    assert_eq!(a.service.local_dispatch(SITE, name).await?, Some(rev3));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_storage_refusal_on_rank_two_forwards_the_third_dispatch_copy_to_rank_four() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let keys = ranked_four_keys(SITE);
+    let mut peers = Vec::new();
+    for key in keys {
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let refs: Vec<&Peer> = peers.iter().collect();
+    share_all(&refs)?;
+    let d = peers.pop().unwrap();
+    let order = d.service.keep.dispatchers(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [a, b, c]: [Peer; 3] = peers.try_into().ok().unwrap();
+
+    Limits {
+        disk_bytes: Some(1),
+        ..Default::default()
+    }
+    .save(b.dir.path())?;
+
+    let name = "disk-full-fallback";
+    let saved = a
+        .service
+        .save_dispatch(&a.service.new_dispatch(saved_crawl(name)))
+        .await?;
+    a.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(b.service.local_dispatch(SITE, name).await?, None);
+    assert_eq!(
+        c.service.local_dispatch(SITE, name).await?,
+        Some(saved.clone())
+    );
+
+    c.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(
+        d.service.local_dispatch(SITE, name).await?,
+        Some(saved.clone())
+    );
+
+    fs::remove_file(b.dir.path().join("contribution.json"))?;
+    a.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(
+        b.service.local_dispatch(SITE, name).await?,
+        Some(saved.clone())
+    );
+    d.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(d.service.local_dispatch(SITE, name).await?, None);
+    for peer in [&a, &b, &c] {
+        assert_eq!(
+            peer.service.local_dispatch(SITE, name).await?,
+            Some(saved.clone())
+        );
+    }
+    Ok(())
+}
+
+fn ranked_five_keys(site: &str) -> [SecretKey; 5] {
+    for seed in 0u32.. {
+        let keys: [SecretKey; 5] = std::array::from_fn(|i| {
+            let mut bytes = [0u8; 32];
+            bytes[..4].copy_from_slice(&seed.to_le_bytes());
+            bytes[4] = i as u8;
+            SecretKey::from_bytes(&bytes)
+        });
+        let board = Board::from(
+            keys.iter()
+                .map(|key| {
+                    let id = key.public().to_string();
+                    Offer {
+                        id: id.clone(),
+                        fleet: id,
+                        storage: 1 << 40,
+                        cpu_millicores: 2000,
+                        memory_bytes: 4 << 30,
+                        renders_pages: true,
+                        reliability_step: Some(1),
+                        total_step: None,
+                        holds_archive: None,
+                        holds_index: None,
+                        displaced: false,
+                        not_ready: Vec::new(),
+                        no_answer: false,
+                        data_centre: false,
+                        connection: None,
+                        slow_disk: false,
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+        let full = owc_ranking::full_order(&board, Job::Archive, site.as_bytes());
+        let planned_index = job_order(&board, Job::Index, site.as_bytes());
+        let fourth = keys[3].public().to_string();
+        let fifth = keys[4].public().to_string();
+        if full.len() == 5
+            && full[3].id == fourth
+            && full[4].id == fifth
+            && !planned_index
+                .iter()
+                .any(|offer| offer.id == fourth || offer.id == fifth)
+        {
+            return keys;
+        }
+    }
+    unreachable!()
+}
+
+#[tokio::test]
+async fn stand_in_archivers_replicate_sealed_chunks_between_stand_ins_until_planned_holders_confirm()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let keys = ranked_five_keys(SITE);
+    let mut nodes = Vec::new();
+    for key in keys {
+        nodes.push(LivePeer::start(&net, &lookup, &server, tempfile::tempdir()?, key).await?);
+    }
+    let refs: Vec<&Peer> = nodes.iter().map(|n| &n.peer).collect();
+    share_all(&refs)?;
+    let rank5 = nodes.pop().unwrap();
+    let rank4 = nodes.pop().unwrap();
+    let planned_ids = rank4.peer.service.keep.archivers(SITE);
+    assert_eq!(planned_ids.len(), 3);
+    assert!(!planned_ids.contains(&rank4.id()));
+    assert!(!planned_ids.contains(&rank5.id()));
+
+    let mut stopped = Vec::new();
+    for node in nodes {
+        let id = node.id();
+        stopped.push(node.stop().await);
+        for stand_in in [&rank4, &rank5] {
+            stand_in
+                .peer
+                .service
+                .no_answer(id, stand_in.peer.service.renewal_number(id));
+        }
+    }
+
+    let page = prepare_capture(&rank4.store, "https://resume.test/", 1);
+    rank4.store.with_store(|s| s.archive_group(&[page]))?;
+    rank4.store.with_store(|s| s.seal_site(SITE))?;
+    rank4.peer.service.archive_sealed(Some(SITE));
+
+    until(|| {
+        rank5
+            .store
+            .with_store(|s| s.has_site(SITE) && !s.transient(SITE) && s.verify().unwrap_or(0) == 1)
+            && rank4.store.with_store(|s| s.verify().unwrap_or(0) == 1)
+    })
+    .await
+    .context("waiting for stand-in rank 4 to replicate sealed chunk to stand-in rank 5")?;
+
+    let (p2_dir, p2_key) = stopped.pop().unwrap();
+    let mut returned = Vec::new();
+    for (dir, key) in stopped {
+        returned.push(LivePeer::start(&net, &lookup, &server, dir, key).await?);
+    }
+    let partial_refs: Vec<&Peer> = returned
+        .iter()
+        .map(|n| &n.peer)
+        .chain([&rank4.peer, &rank5.peer])
+        .collect();
+    share_all(&partial_refs)?;
+
+    until(|| {
+        returned
+            .iter()
+            .all(|n| n.store.with_store(|s| s.verify().unwrap_or(0) == 1))
+    })
+    .await
+    .context("waiting for two returning planned archivers to receive chunk")?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(rank4.store.with_store(|s| s.verify())?, 1);
+    assert_eq!(rank5.store.with_store(|s| s.verify())?, 1);
+
+    returned.push(LivePeer::start(&net, &lookup, &server, p2_dir, p2_key).await?);
+    let all_refs: Vec<&Peer> = returned
+        .iter()
+        .map(|n| &n.peer)
+        .chain([&rank4.peer, &rank5.peer])
+        .collect();
+    share_all(&all_refs)?;
+
+    until(|| {
+        let all_planned = returned
+            .iter()
+            .all(|n| n.store.with_store(|s| s.verify().unwrap_or(0) == 1));
+        let rank4_clean =
+            !rank4.store.with_store(|s| s.has_site(SITE)) && !rank4.peer.service.has_displaced();
+        let rank5_clean =
+            !rank5.store.with_store(|s| s.has_site(SITE)) && !rank5.peer.service.has_displaced();
+        all_planned && rank4_clean && rank5_clean
+    })
+    .await
+    .context("waiting for both stand-ins to retire after all three planned archivers confirm")?;
     Ok(())
 }

@@ -819,14 +819,18 @@ impl Keep {
         id: EndpointId,
         site: &str,
     ) -> Result<()> {
+        let board = self.view.borrow().clone();
+        let archive = board.archives_for(site, id)
+            || (!board.indexes(site).contains(&id)
+                && downstream(&board.all_archivers(site), peer.endpoint.id(), id));
         self.offer_files(
             peer,
             id,
             site,
-            if !self.archives_for(site, id) {
-                FrontierRequest::IndexOffer(site.to_owned())
-            } else {
+            if archive {
                 FrontierRequest::ArchiveOffer(site.to_owned())
+            } else {
+                FrontierRequest::IndexOffer(site.to_owned())
             },
             None,
         )
@@ -841,8 +845,11 @@ impl Keep {
         request: FrontierRequest,
         turn: Option<OwnedSemaphorePermit>,
     ) -> Result<()> {
-        let displaced = !self.archivers(site).contains(&peer.endpoint.id());
-        let handover = displaced && matches!(request, FrontierRequest::ArchiveOffer(_));
+        let planned = self.archivers(site);
+        let displaced = !planned.contains(&peer.endpoint.id());
+        let handover = displaced
+            && planned.contains(&id)
+            && matches!(request, FrontierRequest::ArchiveOffer(_));
         let turn = match turn {
             None if handover => Some(peer.requests.place(id, Place::Handover).await),
             other => other,

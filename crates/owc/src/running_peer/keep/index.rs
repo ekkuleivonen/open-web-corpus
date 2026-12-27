@@ -34,7 +34,10 @@ impl View {
     pub(super) fn sends(&self, site: &str, from: EndpointId, to: EndpointId) -> bool {
         let planned = holders(self, site);
         downstream(&planned, from, to)
-            || (!planned.contains(&to) && downstream(&self.active_archivers(site, to), from, to))
+            || (!planned.contains(&to)
+                && (downstream(&self.active_archivers(site, to), from, to)
+                    || (!self.indexes(site).contains(&to)
+                        && downstream(&self.all_archivers(site), from, to))))
             || (!self.archives_for(site, to) && self.index_source(site, from, to))
     }
 }
