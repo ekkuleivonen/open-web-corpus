@@ -6,14 +6,17 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use iroh::{
     EndpointAddr, EndpointId,
-    endpoint::{AfterHandshakeOutcome, BeforeConnectOutcome, Connection, EndpointHooks, Side},
+    endpoint::{
+        AfterHandshakeOutcome, BeforeConnectOutcome, Connection, ConnectionError, EndpointHooks,
+        Side,
+    },
 };
 use tokio::{
     sync::{oneshot, watch},
     time::{Instant, timeout_at},
 };
 
-use super::{Fleets, GOSSIP_ALPN};
+use super::{Fleets, GOSSIP_ALPN, removal_close_reason};
 use crate::running_peer::{Reply, Request, RunningPeer, protocol::HANDSHAKE};
 
 const PENDING_PER_DIRECTION: usize = 128;
@@ -44,6 +47,11 @@ impl Approvals {
     pub(super) fn clear(&mut self, peer: EndpointId) {
         self.incoming.remove(&peer);
         self.outgoing.remove(&peer);
+    }
+
+    pub(super) fn clear_all(&mut self) {
+        self.incoming.clear();
+        self.outgoing.clear();
     }
 }
 
@@ -202,6 +210,12 @@ impl Admission {
 
 impl EndpointHooks for Admission {
     async fn before_connect(&self, addr: &EndpointAddr, alpn: &[u8]) -> BeforeConnectOutcome {
+        if let Ok(running_peer) = self.running_peer()
+            && running_peer.fleets.removed(running_peer.fleets.own.peer)
+            && !running_peer.is_leaving()
+        {
+            return BeforeConnectOutcome::Reject;
+        }
         if alpn == GOSSIP_ALPN && self.prepare(addr).await.is_err() {
             return BeforeConnectOutcome::Reject;
         }
@@ -216,13 +230,18 @@ impl EndpointHooks for Admission {
         let Ok(running_peer) = self.running_peer() else {
             return reject(b"peer not running");
         };
+        let weak = conn.weak_handle();
         {
             let mut state = running_peer.fleets.state.lock().unwrap();
             if state
                 .known
-                .get(&conn.remote_id())
+                .get(&running_peer.fleets.own.peer)
                 .is_some_and(|e| e.removal.is_some())
+                && !running_peer.is_leaving()
             {
+                return reject(b"removed peer ID");
+            }
+            if let Some(removal) = state.known.get(&conn.remote_id()).and_then(|e| e.removal) {
                 if conn.side() == Side::Server {
                     tracing::warn!(
                         peer = %conn.remote_id(),
@@ -230,14 +249,26 @@ impl EndpointHooks for Admission {
                         "connection rejected"
                     );
                 }
-                return reject(b"removed peer ID");
+                return reject(&removal_close_reason(removal));
             }
             state.connections.retain(|c| c.upgrade().is_some());
-            state.connections.push(conn.weak_handle());
+            state.connections.push(weak.clone());
         }
+        let closed = weak.closed();
+        let fleets = running_peer.fleets.clone();
+        tokio::spawn(async move {
+            if let Some(closed) = closed.await
+                && let ConnectionError::ApplicationClosed(close) = closed.reason
+            {
+                fleets.observe_removal_close(&close.reason).await;
+            }
+        });
         if conn.alpn() == GOSSIP_ALPN
             && let Err(error) = Self::admit(&running_peer, conn).await
         {
+            if let Some(removal) = running_peer.fleets.removal_signature(conn.remote_id()) {
+                return reject(&removal_close_reason(removal));
+            }
             if conn.side() == Side::Server {
                 tracing::warn!(
                     peer = %conn.remote_id(),

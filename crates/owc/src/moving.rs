@@ -9,7 +9,8 @@ use owc_control::MoveStatus;
 use owc_crawl::Signal;
 use owc_keys::replace_private;
 use owc_store::{
-    CaptureRecord, FormerPeer, Segment, SignedCapture, scan_capture_ranges, signed_capture,
+    ArchiveChunk, CaptureRecord, FormerPeer, Segment, SignedCapture, scan_capture_ranges,
+    signed_capture,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -21,6 +22,7 @@ use crate::network::Membership;
 use crate::running_peer::fleet::Fleets;
 
 pub const STAGED_DIR: &str = "solo-import";
+pub const PREVIOUS_DIR: &str = "previous-import";
 const MANIFEST_FILE: &str = "solo-import.json";
 const FOLLOWS_FILE: &str = "solo-follows.json";
 const BOARD_WAIT: Duration = Duration::from_secs(3);
@@ -89,39 +91,56 @@ pub fn seal_store(peer_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn source_chain(staged: &Path) -> Vec<PathBuf> {
+    let mut chain = Vec::new();
+    let mut current = staged.to_path_buf();
+    while current.exists() {
+        chain.push(current.clone());
+        current = current.join(PREVIOUS_DIR);
+    }
+    chain
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    sealed_warc_files(dir)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok().map(|m| m.len()))
+        .sum()
+}
+
 pub fn disk_status(data: &Path) -> Option<MoveStatus> {
     let staged = staged_dir(data);
     if !staged.exists() {
         return None;
     }
-    let files = sealed_warc_files(&staged).unwrap_or_default();
-    let bytes_remaining = files
-        .iter()
-        .filter_map(|path| fs::metadata(path).ok().map(|m| m.len()))
-        .sum();
-    match read_manifest(&staged) {
-        Ok(Some(manifest)) => Some(MoveStatus {
-            imported: manifest.imported_captures,
-            total: manifest.total_captures,
-            bytes_remaining,
-            error: None,
-        }),
-        Ok(None) => Some(MoveStatus {
-            imported: 0,
-            total: 0,
-            bytes_remaining,
-            error: Some(format!(
-                "{} is missing its moving manifest",
-                staged.display()
-            )),
-        }),
-        Err(error) => Some(MoveStatus {
-            imported: 0,
-            total: 0,
-            bytes_remaining,
-            error: Some(error),
-        }),
+    let chain = source_chain(&staged);
+    let bytes_remaining: u64 = chain.iter().map(|dir| dir_bytes(dir)).sum();
+    let mut imported = 0u64;
+    let mut total = 0u64;
+    let mut error = None;
+    for dir in &chain {
+        match read_manifest(dir) {
+            Ok(Some(manifest)) => {
+                imported = imported.saturating_add(manifest.imported_captures);
+                total = total.saturating_add(manifest.total_captures);
+            }
+            Ok(None) => {
+                error.get_or_insert_with(|| {
+                    format!("{} is missing its moving manifest", dir.display())
+                });
+            }
+            Err(err) => {
+                error.get_or_insert(err);
+            }
+        }
     }
+    Some(MoveStatus {
+        imported,
+        total,
+        bytes_remaining,
+        error,
+    })
 }
 
 fn sealed_warc_files(staged: &Path) -> Result<Vec<PathBuf>, String> {
@@ -149,9 +168,8 @@ fn collect_warcs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-fn load_follows_map(staged: &Path) -> Result<BTreeMap<[u8; 32], [u8; 32]>, String> {
-    let path = staged.join(FOLLOWS_FILE);
-    let bytes = match fs::read(&path) {
+fn load_follows_file(path: &Path) -> Result<BTreeMap<[u8; 32], [u8; 32]>, String> {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -167,13 +185,17 @@ fn load_follows_map(staged: &Path) -> Result<BTreeMap<[u8; 32], [u8; 32]>, Strin
     Ok(map)
 }
 
-fn save_follows_map(staged: &Path, map: &BTreeMap<[u8; 32], [u8; 32]>) -> Result<(), String> {
+fn save_follows_file(path: &Path, map: &BTreeMap<[u8; 32], [u8; 32]>) -> Result<(), String> {
     let encoded: BTreeMap<String, String> = map
         .iter()
         .map(|(k, v)| (encode_hex(k), encode_hex(v)))
         .collect();
     let bytes = serde_json::to_vec(&encoded).map_err(|e| e.to_string())?;
-    replace_private(&staged.join(FOLLOWS_FILE), &bytes).map_err(|e| e.to_string())
+    replace_private(path, &bytes).map_err(|e| e.to_string())
+}
+
+fn target_follows_path(staged: &Path, own_network: &[u8; 32]) -> PathBuf {
+    staged.join(format!("solo-follows-{}.json", encode_hex(own_network)))
 }
 
 fn encode_hex(bytes: &[u8; 32]) -> String {
@@ -217,7 +239,6 @@ fn is_mine(record: &CaptureRecord, manifest: &MoveManifest) -> Result<bool, Stri
 }
 
 struct FormerPeers {
-    same_fleet: bool,
     fleets: Arc<Fleets>,
     known: Mutex<BTreeMap<[u8; 32], Arc<FormerPeer>>>,
 }
@@ -235,6 +256,105 @@ impl FormerPeers {
     }
 }
 
+struct SameNetworkChunk {
+    site: String,
+    path: PathBuf,
+    size: u64,
+    chunk: ArchiveChunk,
+    captures: u64,
+}
+
+struct SameNetworkInspection {
+    items: Vec<Result<SameNetworkChunk, String>>,
+    removed_bytes: u64,
+    unique_captures: u64,
+}
+
+fn inspect_same_network_source(
+    src_dir: &Path,
+    own_network: [u8; 32],
+    shutdown: &watch::Receiver<Signal>,
+) -> Result<Option<SameNetworkInspection>, String> {
+    let mut known_meta: BTreeMap<[u8; 32], (String, ArchiveChunk)> = BTreeMap::new();
+    if let Ok((_, _, store)) = Membership::open_store(src_dir) {
+        for segment in store.segments() {
+            if let Ok(chunks) = store.sealed_chunks(&segment.site) {
+                for chunk in chunks {
+                    known_meta.insert(chunk.hash, (segment.site.clone(), chunk));
+                }
+            }
+        }
+    }
+    let files = sealed_warc_files(src_dir)?;
+    let mut items = Vec::with_capacity(files.len());
+    let mut removed_bytes = 0u64;
+    let mut seen_all = BTreeSet::new();
+    for path in files {
+        if is_shutdown(shutdown) {
+            return Ok(None);
+        }
+        let inspected = (|| -> Result<Option<SameNetworkChunk>, String> {
+            let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let size = bytes.len() as u64;
+            verify_chunk_hash(&path, &bytes)?;
+            let entries =
+                scan_capture_ranges(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            if entries.is_empty() {
+                let _ = fs::remove_file(&path);
+                removed_bytes = removed_bytes.saturating_add(size);
+                return Ok(None);
+            }
+            if !entries
+                .iter()
+                .all(|entry| *entry.record.network_id == own_network)
+            {
+                return Err("the old archive contains a capture from a different network".into());
+            }
+            let hash = *blake3::hash(&bytes).as_bytes();
+            let (site, chunk) = match known_meta.get(&hash) {
+                Some((site, chunk)) => (site.clone(), *chunk),
+                None => {
+                    let url = Url::parse(&entries[0].record.url)
+                        .map_err(|e| format!("{}: {e}", path.display()))?;
+                    let segment =
+                        Segment::of(&url).map_err(|e| format!("{}: {e}", path.display()))?;
+                    let id = entries[0].record.observed_at.max(0) as u64;
+                    (
+                        segment.site,
+                        ArchiveChunk {
+                            id,
+                            end: size,
+                            hash,
+                        },
+                    )
+                }
+            };
+            let mut seen_in_chunk = BTreeSet::new();
+            for entry in entries {
+                seen_in_chunk.insert(entry.capture_id);
+                seen_all.insert(entry.capture_id);
+            }
+            Ok(Some(SameNetworkChunk {
+                site,
+                path: path.clone(),
+                size,
+                chunk,
+                captures: seen_in_chunk.len() as u64,
+            }))
+        })();
+        match inspected {
+            Ok(Some(chunk)) => items.push(Ok(chunk)),
+            Ok(None) => {}
+            Err(error) => items.push(Err(error)),
+        }
+    }
+    Ok(Some(SameNetworkInspection {
+        items,
+        removed_bytes,
+        unique_captures: seen_all.len() as u64,
+    }))
+}
+
 struct PlannedChunk {
     site: String,
     path: PathBuf,
@@ -249,13 +369,24 @@ struct Plan {
     follows_map: Arc<BTreeMap<[u8; 32], [u8; 32]>>,
 }
 
+type RemappedByNetwork = BTreeMap<[u8; 32], BTreeMap<[u8; 32], [u8; 32]>>;
+
 fn build_plan(
     staged: &Path,
     manifest: &MoveManifest,
+    own_network: [u8; 32],
     former: &FormerPeers,
+    remapped_by_network: &RemappedByNetwork,
+    persist_all_mappings: bool,
     shutdown: &watch::Receiver<Signal>,
 ) -> Result<Option<Plan>, String> {
-    let mut follows_map = load_follows_map(staged)?;
+    let saved_follows = load_follows_file(&staged.join(FOLLOWS_FILE))?;
+    let same_target = manifest.target_network_id == own_network;
+    let direct_follows = if same_target {
+        BTreeMap::new()
+    } else {
+        load_follows_file(&target_follows_path(staged, &own_network))?
+    };
     let files = sealed_warc_files(staged)?;
     let mut records_by_id: BTreeMap<[u8; 32], CaptureRecord> = BTreeMap::new();
     let mut seen_all = BTreeSet::new();
@@ -308,6 +439,29 @@ fn build_plan(
 
     chunks.sort_by(|a, b| a.site.cmp(&b.site).then_with(|| a.path.cmp(&b.path)));
 
+    let mut follows_map = BTreeMap::new();
+    let mut composed_ids = BTreeSet::new();
+    for (old_id, prev_mapped) in saved_follows {
+        if records_by_id.contains_key(&old_id) {
+            continue;
+        }
+        if same_target {
+            follows_map.insert(old_id, prev_mapped);
+        } else if let Some(next_mapped) = remapped_by_network
+            .get(&manifest.target_network_id)
+            .and_then(|map| map.get(&prev_mapped))
+            .copied()
+        {
+            follows_map.insert(old_id, next_mapped);
+            composed_ids.insert(old_id);
+        }
+    }
+    for (old_id, direct_mapped) in direct_follows {
+        if !records_by_id.contains_key(&old_id) {
+            follows_map.entry(old_id).or_insert(direct_mapped);
+        }
+    }
+
     let mut referenced_follows = BTreeSet::new();
     for record in records_by_id.values() {
         if let Some(prev) = record.follows {
@@ -323,19 +477,44 @@ fn build_plan(
         resolve_new_id(id, &records_by_id, former, &mut follows_map, &mut visiting)?;
     }
 
-    let persisted_follows: BTreeMap<[u8; 32], [u8; 32]> = follows_map
-        .into_iter()
-        .filter(|(k, _)| referenced_follows.contains(k))
-        .collect();
-    if !persisted_follows.is_empty() {
-        save_follows_map(staged, &persisted_follows)?;
+    if persist_all_mappings {
+        let all_ids: Vec<[u8; 32]> = records_by_id.keys().copied().collect();
+        for id in all_ids {
+            if is_shutdown(shutdown) {
+                return Ok(None);
+            }
+            resolve_new_id(id, &records_by_id, former, &mut follows_map, &mut visiting)?;
+        }
+    }
+
+    let effective_follows: BTreeMap<[u8; 32], [u8; 32]> = if persist_all_mappings {
+        follows_map
+    } else {
+        follows_map
+            .into_iter()
+            .filter(|(k, _)| referenced_follows.contains(k))
+            .collect()
+    };
+    if same_target {
+        if !effective_follows.is_empty() {
+            save_follows_file(&staged.join(FOLLOWS_FILE), &effective_follows)?;
+        }
+    } else {
+        let direct_to_save: BTreeMap<[u8; 32], [u8; 32]> = effective_follows
+            .iter()
+            .filter(|(k, _)| !composed_ids.contains(*k))
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        if !direct_to_save.is_empty() {
+            save_follows_file(&target_follows_path(staged, &own_network), &direct_to_save)?;
+        }
     }
 
     Ok(Some(Plan {
         chunks,
         total_bytes,
         unique_captures: seen_all.len() as u64,
-        follows_map: Arc::new(persisted_follows),
+        follows_map: Arc::new(effective_follows),
     }))
 }
 
@@ -367,11 +546,7 @@ fn resolve_new_id(
         None => None,
     };
     visiting.remove(&id);
-    let new_id = if former.same_fleet {
-        id
-    } else {
-        former.of(record)?.capture_id(record, remapped_follows)
-    };
+    let new_id = former.of(record)?.capture_id(record, remapped_follows);
     map.insert(id, new_id);
     Ok(Some(new_id))
 }
@@ -380,17 +555,23 @@ fn set_status(discovery: &Discovery, status: Option<MoveStatus>) {
     *discovery.moving.lock().unwrap() = status;
 }
 
-fn update_status(
+fn update_aggregate_status(
     discovery: &Discovery,
-    manifest: &MoveManifest,
+    manifests: &[(PathBuf, MoveManifest)],
     bytes_remaining: u64,
     error: Option<String>,
 ) {
+    let imported = manifests
+        .iter()
+        .fold(0u64, |acc, (_, m)| acc.saturating_add(m.imported_captures));
+    let total = manifests
+        .iter()
+        .fold(0u64, |acc, (_, m)| acc.saturating_add(m.total_captures));
     set_status(
         discovery,
         Some(MoveStatus {
-            imported: manifest.imported_captures,
-            total: manifest.total_captures,
+            imported,
+            total,
             bytes_remaining,
             error,
         }),
@@ -426,7 +607,8 @@ struct ImportContext<'a> {
 async fn import_chunk(
     ctx: &ImportContext<'_>,
     chunk: &PlannedChunk,
-    manifest: &mut MoveManifest,
+    manifests: &mut [(PathBuf, MoveManifest)],
+    idx: usize,
     delivered_ids: &mut BTreeSet<[u8; 32]>,
     bytes_remaining: u64,
     shutdown: &mut watch::Receiver<Signal>,
@@ -442,9 +624,9 @@ async fn import_chunk(
         Ok(Ok(bytes)) => bytes,
         Ok(Err(error)) => {
             tracing::error!(error = %error, "moving pages failed");
-            update_status(
+            update_aggregate_status(
                 ctx.discovery,
-                manifest,
+                manifests,
                 bytes_remaining,
                 Some(error.clone()),
             );
@@ -453,7 +635,7 @@ async fn import_chunk(
         Err(error) => {
             let msg = error.to_string();
             tracing::error!(error = %msg, "moving pages failed");
-            update_status(ctx.discovery, manifest, bytes_remaining, Some(msg.clone()));
+            update_aggregate_status(ctx.discovery, manifests, bytes_remaining, Some(msg.clone()));
             return ChunkOutcome::PermanentFailure(msg);
         }
     };
@@ -481,14 +663,10 @@ async fn import_chunk(
                 .record()
                 .follows
                 .and_then(|prev| chunk_follows.get(&*prev).copied());
-            let moved = if chunk_former.same_fleet {
-                original
-            } else {
-                chunk_former
-                    .of(original.record())?
-                    .sign(&original, remapped_follows)
-                    .map_err(|e| format!("signing a moved capture: {e}"))?
-            };
+            let moved = chunk_former
+                .of(original.record())?
+                .sign(&original, remapped_follows)
+                .map_err(|e| format!("signing a moved capture: {e}"))?;
             if let Some(&expected_id) = chunk_follows.get(&old_id)
                 && moved.id() != expected_id
             {
@@ -506,9 +684,9 @@ async fn import_chunk(
             Ok(Ok(capture)) => capture,
             Ok(Err(error)) => {
                 tracing::error!(error = %error, "moving pages failed");
-                update_status(
+                update_aggregate_status(
                     ctx.discovery,
-                    manifest,
+                    manifests,
                     bytes_remaining,
                     Some(error.clone()),
                 );
@@ -517,7 +695,12 @@ async fn import_chunk(
             Err(error) => {
                 let msg = error.to_string();
                 tracing::error!(error = %msg, "moving pages failed");
-                update_status(ctx.discovery, manifest, bytes_remaining, Some(msg.clone()));
+                update_aggregate_status(
+                    ctx.discovery,
+                    manifests,
+                    bytes_remaining,
+                    Some(msg.clone()),
+                );
                 return ChunkOutcome::PermanentFailure(msg);
             }
         };
@@ -526,7 +709,7 @@ async fn import_chunk(
         let mut last_error = String::new();
         let mut delivered = false;
         for attempt in 0..MAX_CAPTURE_ATTEMPTS {
-            if is_shutdown(shutdown) {
+            if is_shutdown(shutdown) || ctx.discovery.is_removed() {
                 return ChunkOutcome::Shutdown;
             }
             let outcome = tokio::select! {
@@ -536,17 +719,18 @@ async fn import_chunk(
             match outcome {
                 Ok(_) => {
                     delivered_ids.insert(old_id);
-                    manifest.imported_captures = manifest.imported_captures.saturating_add(1);
-                    update_status(ctx.discovery, manifest, bytes_remaining, None);
+                    manifests[idx].1.imported_captures =
+                        manifests[idx].1.imported_captures.saturating_add(1);
+                    update_aggregate_status(ctx.discovery, manifests, bytes_remaining, None);
                     delivered = true;
                     break;
                 }
                 Err(error) => {
                     last_error = error.to_string();
                     tracing::warn!(error = %last_error, "moving pages failed; retrying");
-                    update_status(
+                    update_aggregate_status(
                         ctx.discovery,
-                        manifest,
+                        manifests,
                         bytes_remaining,
                         Some(last_error.clone()),
                     );
@@ -566,99 +750,221 @@ async fn import_chunk(
     ChunkOutcome::Done
 }
 
-pub(crate) async fn run(
-    data_dir: PathBuf,
-    discovery: Arc<Discovery>,
-    has_bootstrap: bool,
-    mut shutdown: watch::Receiver<Signal>,
-) {
-    let staged = staged_dir(&data_dir);
-    if !staged.exists() {
-        return;
-    }
-    let mut manifest = match read_manifest(&staged) {
-        Ok(Some(manifest)) => manifest,
-        Ok(None) => {
-            let msg = format!("{} is missing its moving manifest", staged.display());
-            tracing::error!(error = %msg, "moving pages failed");
-            set_status(&discovery, disk_status(&data_dir));
-            return;
-        }
-        Err(error) => {
-            tracing::error!(error = %error, "moving pages failed");
-            set_status(&discovery, disk_status(&data_dir));
-            return;
-        }
-    };
-    let own_peer = discovery.running_peer.fleets.own.peer;
-    let own_network = discovery.running_peer.fleets.own.binding.network_id;
-    let own_fleet = discovery.running_peer.fleets.own.binding.fleet_id;
-    if manifest.target_peer != own_peer
-        || manifest.target_network_id != own_network
-        || manifest.target_fleet_id != own_fleet
-    {
-        let msg = "staged move belongs to a different peer or network".to_owned();
-        tracing::error!(error = %msg, "moving pages failed");
-        update_status(&discovery, &manifest, 0, Some(msg));
-        return;
-    }
-
-    let former = Arc::new(FormerPeers {
-        same_fleet: manifest.source_fleet_id == Some(manifest.target_fleet_id),
-        fleets: discovery.running_peer.fleets.clone(),
-        known: Mutex::default(),
-    });
-    let plan_former = Arc::clone(&former);
-    let plan_staged = staged.clone();
-    let plan_manifest = manifest.clone();
-    let plan_shutdown = shutdown.clone();
-    let Some(plan) = (match tokio::task::spawn_blocking(move || {
-        build_plan(&plan_staged, &plan_manifest, &plan_former, &plan_shutdown)
+async fn adopt_same_network_source(
+    discovery: &Discovery,
+    manifests: &mut [(PathBuf, MoveManifest)],
+    idx: usize,
+    own_network: [u8; 32],
+    bytes_remaining: &mut u64,
+    shutdown: &mut watch::Receiver<Signal>,
+) -> Result<(usize, Option<String>), ()> {
+    let src_dir = manifests[idx].0.clone();
+    let inspect_shutdown = shutdown.clone();
+    let Some(inspection) = (match tokio::task::spawn_blocking(move || {
+        inspect_same_network_source(&src_dir, own_network, &inspect_shutdown)
     })
     .await
     {
-        Ok(Ok(Some(plan))) => Some(plan),
-        Ok(Ok(None)) => return,
+        Ok(Ok(Some(inspection))) => Some(inspection),
+        Ok(Ok(None)) => return Err(()),
         Ok(Err(error)) => {
             tracing::error!(error = %error, "moving pages failed");
-            update_status(&discovery, &manifest, 0, Some(error));
-            return;
+            update_aggregate_status(discovery, manifests, *bytes_remaining, Some(error.clone()));
+            return Ok((1, Some(error)));
         }
         Err(error) => {
             let message = error.to_string();
             tracing::error!(error = %message, "moving pages failed");
-            update_status(&discovery, &manifest, 0, Some(message));
-            return;
+            update_aggregate_status(
+                discovery,
+                manifests,
+                *bytes_remaining,
+                Some(message.clone()),
+            );
+            return Ok((1, Some(message)));
         }
     }) else {
-        return;
+        return Err(());
     };
 
-    let mut bytes_remaining = plan.total_bytes;
-    let follows_map = plan.follows_map;
-    if manifest.total_captures < manifest.imported_captures + plan.unique_captures {
-        manifest.total_captures = manifest.imported_captures + plan.unique_captures;
-        if let Err(error) = write_manifest(&staged, &manifest) {
+    *bytes_remaining = bytes_remaining.saturating_sub(inspection.removed_bytes);
+    if manifests[idx].1.total_captures
+        < manifests[idx].1.imported_captures + inspection.unique_captures
+    {
+        manifests[idx].1.total_captures =
+            manifests[idx].1.imported_captures + inspection.unique_captures;
+        let (dir, manifest) = &manifests[idx];
+        if let Err(error) = write_manifest(dir, manifest) {
             let msg = format!("saving moving state: {error}");
             tracing::error!(error = %msg, "moving pages failed");
-            update_status(&discovery, &manifest, bytes_remaining, Some(msg));
-            return;
+            update_aggregate_status(discovery, manifests, *bytes_remaining, Some(msg.clone()));
+            return Ok((1, Some(msg)));
         }
     }
-    update_status(&discovery, &manifest, bytes_remaining, None);
+    update_aggregate_status(discovery, manifests, *bytes_remaining, None);
 
-    if has_bootstrap && discovery.running_peer.board_peers() <= 1 && !is_shutdown(&shutdown) {
-        let notified = discovery.running_peer.board_matched.notified();
-        tokio::select! {
-            _ = timeout(BOARD_WAIT, notified) => {}
-            _ = shutdown.changed() => return,
+    let mut permanent_failures = 0usize;
+    let mut chunk_error: Option<String> = None;
+    for item in inspection.items {
+        if is_shutdown(shutdown) || discovery.is_removed() {
+            return Err(());
+        }
+        let item = match item {
+            Ok(item) => item,
+            Err(error) => {
+                tracing::error!(error = %error, "moving pages failed");
+                chunk_error = Some(error.clone());
+                permanent_failures += 1;
+                update_aggregate_status(discovery, manifests, *bytes_remaining, Some(error));
+                continue;
+            }
+        };
+        let read_path = item.path.clone();
+        let bytes = match tokio::task::spawn_blocking(move || {
+            let bytes =
+                fs::read(&read_path).map_err(|e| format!("{}: {e}", read_path.display()))?;
+            verify_chunk_hash(&read_path, &bytes)?;
+            Ok::<_, String>(bytes)
+        })
+        .await
+        {
+            Ok(Ok(bytes)) => bytes,
+            Ok(Err(error)) => {
+                tracing::error!(error = %error, "moving pages failed");
+                chunk_error = Some(error.clone());
+                permanent_failures += 1;
+                update_aggregate_status(discovery, manifests, *bytes_remaining, Some(error));
+                continue;
+            }
+            Err(error) => {
+                let msg = error.to_string();
+                tracing::error!(error = %msg, "moving pages failed");
+                chunk_error = Some(msg.clone());
+                permanent_failures += 1;
+                update_aggregate_status(discovery, manifests, *bytes_remaining, Some(msg));
+                continue;
+            }
+        };
+        let outcome = tokio::select! {
+            result = discovery.running_peer.adopt_sealed_chunk(&item.site, item.chunk, bytes) => result,
+            _ = shutdown.changed() => return Err(()),
+        };
+        if let Err(error) = outcome {
+            let msg = format!("{}: {error}", item.path.display());
+            tracing::error!(error = %msg, "moving pages failed");
+            chunk_error = Some(msg.clone());
+            permanent_failures += 1;
+            update_aggregate_status(discovery, manifests, *bytes_remaining, Some(msg));
+            continue;
+        }
+        if let Err(error) = fs::remove_file(&item.path) {
+            let msg = format!("removing moved chunk {}: {error}", item.path.display());
+            tracing::error!(error = %msg, "moving pages failed");
+            chunk_error = Some(msg.clone());
+            permanent_failures += 1;
+            update_aggregate_status(discovery, manifests, *bytes_remaining, Some(msg));
+            continue;
+        }
+        if let Some(parent) = item.path.parent() {
+            let _ = File::open(parent).and_then(|dir| dir.sync_all());
+        }
+        manifests[idx].1.imported_captures = manifests[idx]
+            .1
+            .imported_captures
+            .saturating_add(item.captures);
+        *bytes_remaining = bytes_remaining.saturating_sub(item.size);
+        let (dir, manifest) = &manifests[idx];
+        if let Err(error) = write_manifest(dir, manifest) {
+            let msg = format!("saving moving state: {error}");
+            tracing::error!(error = %msg, "moving pages failed");
+            chunk_error = Some(msg);
+        }
+        update_aggregate_status(discovery, manifests, *bytes_remaining, chunk_error.clone());
+    }
+
+    Ok((permanent_failures, chunk_error))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn import_different_network_source(
+    discovery: &Discovery,
+    manifests: &mut [(PathBuf, MoveManifest)],
+    idx: usize,
+    own_network: [u8; 32],
+    former: &Arc<FormerPeers>,
+    remapped_by_network: &mut RemappedByNetwork,
+    bytes_remaining: &mut u64,
+    shutdown: &mut watch::Receiver<Signal>,
+) -> Result<(usize, Option<String>), ()> {
+    let src_dir = manifests[idx].0.clone();
+    let src_manifest = manifests[idx].1.clone();
+    let persist_all_mappings = idx + 1 < manifests.len();
+    let source_bytes_before = dir_bytes(&src_dir);
+    let plan_former = Arc::clone(former);
+    let plan_remapped = remapped_by_network.clone();
+    let plan_shutdown = shutdown.clone();
+    let Some(plan) = (match tokio::task::spawn_blocking(move || {
+        build_plan(
+            &src_dir,
+            &src_manifest,
+            own_network,
+            &plan_former,
+            &plan_remapped,
+            persist_all_mappings,
+            &plan_shutdown,
+        )
+    })
+    .await
+    {
+        Ok(Ok(Some(plan))) => Some(plan),
+        Ok(Ok(None)) => return Err(()),
+        Ok(Err(error)) => {
+            tracing::error!(error = %error, "moving pages failed");
+            update_aggregate_status(discovery, manifests, *bytes_remaining, Some(error.clone()));
+            return Ok((1, Some(error)));
+        }
+        Err(error) => {
+            let message = error.to_string();
+            tracing::error!(error = %message, "moving pages failed");
+            update_aggregate_status(
+                discovery,
+                manifests,
+                *bytes_remaining,
+                Some(message.clone()),
+            );
+            return Ok((1, Some(message)));
+        }
+    }) else {
+        return Err(());
+    };
+
+    let dropped_bytes = source_bytes_before.saturating_sub(plan.total_bytes);
+    *bytes_remaining = bytes_remaining.saturating_sub(dropped_bytes);
+    let follows_map = plan.follows_map;
+    if !follows_map.is_empty() {
+        let entry = remapped_by_network
+            .entry(manifests[idx].1.source_network_id)
+            .or_default();
+        for (&old_id, &new_id) in follows_map.iter() {
+            entry.insert(old_id, new_id);
         }
     }
+    if manifests[idx].1.total_captures < manifests[idx].1.imported_captures + plan.unique_captures {
+        manifests[idx].1.total_captures = manifests[idx].1.imported_captures + plan.unique_captures;
+        let (dir, manifest) = &manifests[idx];
+        if let Err(error) = write_manifest(dir, manifest) {
+            let msg = format!("saving moving state: {error}");
+            tracing::error!(error = %msg, "moving pages failed");
+            update_aggregate_status(discovery, manifests, *bytes_remaining, Some(msg.clone()));
+            return Ok((1, Some(msg)));
+        }
+    }
+    update_aggregate_status(discovery, manifests, *bytes_remaining, None);
 
     let ctx = ImportContext {
-        former: &former,
+        former,
         follows_map: &follows_map,
-        discovery: &discovery,
+        discovery,
     };
     let mut delivered_ids = BTreeSet::new();
     let mut pending = plan.chunks;
@@ -667,16 +973,17 @@ pub(crate) async fn run(
     loop {
         let mut deferred = Vec::new();
         for chunk in pending {
-            if is_shutdown(&shutdown) {
-                return;
+            if is_shutdown(shutdown) || discovery.is_removed() {
+                return Err(());
             }
             match import_chunk(
                 &ctx,
                 &chunk,
-                &mut manifest,
+                manifests,
+                idx,
                 &mut delivered_ids,
-                bytes_remaining,
-                &mut shutdown,
+                *bytes_remaining,
+                shutdown,
             )
             .await
             {
@@ -686,21 +993,27 @@ pub(crate) async fn run(
                         tracing::error!(error = %msg, "moving pages failed");
                         chunk_error = Some(msg.clone());
                         permanent_failures += 1;
-                        update_status(&discovery, &manifest, bytes_remaining, Some(msg));
+                        update_aggregate_status(discovery, manifests, *bytes_remaining, Some(msg));
                         continue;
                     }
                     if let Some(parent) = chunk.path.parent() {
                         let _ = File::open(parent).and_then(|dir| dir.sync_all());
                     }
-                    bytes_remaining = bytes_remaining.saturating_sub(chunk.size);
-                    if let Err(error) = write_manifest(&staged, &manifest) {
+                    *bytes_remaining = bytes_remaining.saturating_sub(chunk.size);
+                    let (dir, manifest) = &manifests[idx];
+                    if let Err(error) = write_manifest(dir, manifest) {
                         let msg = format!("saving moving state: {error}");
                         tracing::error!(error = %msg, "moving pages failed");
-                        chunk_error = Some(msg.clone());
+                        chunk_error = Some(msg);
                     }
-                    update_status(&discovery, &manifest, bytes_remaining, chunk_error.clone());
+                    update_aggregate_status(
+                        discovery,
+                        manifests,
+                        *bytes_remaining,
+                        chunk_error.clone(),
+                    );
                 }
-                ChunkOutcome::Shutdown => return,
+                ChunkOutcome::Shutdown => return Err(()),
                 ChunkOutcome::Deferred(error) => {
                     chunk_error = Some(error);
                     deferred.push(chunk);
@@ -717,23 +1030,142 @@ pub(crate) async fn run(
         pending = deferred;
         tokio::select! {
             _ = sleep(DEFERRED_CHUNK_PAUSE) => {}
-            _ = shutdown.changed() => return,
+            _ = shutdown.changed() => return Err(()),
         }
         chunk_error = None;
     }
 
-    if permanent_failures > 0 || chunk_error.is_some() {
-        update_status(&discovery, &manifest, bytes_remaining, chunk_error);
+    Ok((permanent_failures, chunk_error))
+}
+
+pub(crate) async fn run(
+    data_dir: PathBuf,
+    discovery: Arc<Discovery>,
+    has_bootstrap: bool,
+    mut shutdown: watch::Receiver<Signal>,
+) {
+    let staged = staged_dir(&data_dir);
+    if !staged.exists() || discovery.is_removed() {
+        return;
+    }
+    let chain = source_chain(&staged);
+    let mut manifests = Vec::with_capacity(chain.len());
+    for dir in &chain {
+        match read_manifest(dir) {
+            Ok(Some(manifest)) => manifests.push((dir.clone(), manifest)),
+            Ok(None) => {
+                let msg = format!("{} is missing its moving manifest", dir.display());
+                tracing::error!(error = %msg, "moving pages failed");
+                set_status(&discovery, disk_status(&data_dir));
+                return;
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "moving pages failed");
+                set_status(&discovery, disk_status(&data_dir));
+                return;
+            }
+        }
+    }
+
+    let own_peer = discovery.running_peer.fleets.own.peer;
+    let own_network = discovery.running_peer.fleets.own.binding.network_id;
+    let own_fleet = discovery.running_peer.fleets.own.binding.fleet_id;
+    if manifests[0].1.target_peer != own_peer
+        || manifests[0].1.target_network_id != own_network
+        || manifests[0].1.target_fleet_id != own_fleet
+    {
+        let msg = "staged move belongs to a different peer or network".to_owned();
+        tracing::error!(error = %msg, "moving pages failed");
+        update_aggregate_status(&discovery, &manifests, 0, Some(msg));
         return;
     }
 
-    if let Err(error) = fs::remove_dir_all(&staged) {
-        let msg = format!("removing staged folder: {error}");
-        tracing::error!(error = %msg, "moving pages failed");
-        update_status(&discovery, &manifest, 0, Some(msg));
+    let mut bytes_remaining: u64 = chain.iter().map(|dir| dir_bytes(dir)).sum();
+    update_aggregate_status(&discovery, &manifests, bytes_remaining, None);
+
+    if has_bootstrap && discovery.running_peer.board_peers() <= 1 && !is_shutdown(&shutdown) {
+        let notified = discovery.running_peer.board_matched.notified();
+        tokio::select! {
+            _ = timeout(BOARD_WAIT, notified) => {}
+            _ = shutdown.changed() => return,
+        }
+    }
+
+    if is_shutdown(&shutdown) || discovery.is_removed() {
         return;
     }
-    let _ = File::open(&data_dir).and_then(|dir| dir.sync_all());
+
+    let former = Arc::new(FormerPeers {
+        fleets: discovery.running_peer.fleets.clone(),
+        known: Mutex::default(),
+    });
+    let mut remapped_by_network: RemappedByNetwork = BTreeMap::new();
+    let mut source_ok = vec![false; manifests.len()];
+    let mut last_error: Option<String> = None;
+
+    for idx in 0..manifests.len() {
+        if is_shutdown(&shutdown) || discovery.is_removed() {
+            return;
+        }
+        let outcome = if manifests[idx].1.source_network_id == own_network {
+            adopt_same_network_source(
+                &discovery,
+                &mut manifests,
+                idx,
+                own_network,
+                &mut bytes_remaining,
+                &mut shutdown,
+            )
+            .await
+        } else {
+            import_different_network_source(
+                &discovery,
+                &mut manifests,
+                idx,
+                own_network,
+                &former,
+                &mut remapped_by_network,
+                &mut bytes_remaining,
+                &mut shutdown,
+            )
+            .await
+        };
+        let Ok((permanent_failures, chunk_error)) = outcome else {
+            return;
+        };
+        source_ok[idx] = permanent_failures == 0 && chunk_error.is_none();
+        if let Some(error) = chunk_error {
+            last_error = Some(error);
+        }
+    }
+
+    for idx in (0..manifests.len()).rev() {
+        if !source_ok[idx] {
+            break;
+        }
+        let dir = &manifests[idx].0;
+        if dir.join(PREVIOUS_DIR).exists() {
+            break;
+        }
+        if let Err(error) = fs::remove_dir_all(dir) {
+            let msg = format!("removing staged folder: {error}");
+            tracing::error!(error = %msg, "moving pages failed");
+            last_error = Some(msg);
+            break;
+        }
+        if let Some(parent) = dir.parent() {
+            let _ = File::open(parent).and_then(|d| d.sync_all());
+        }
+    }
+
+    if staged.exists() {
+        update_aggregate_status(&discovery, &manifests, bytes_remaining, last_error);
+        return;
+    }
+
     set_status(&discovery, None);
-    tracing::info!(imported = manifest.imported_captures, "moved pages");
+    let imported: u64 = manifests
+        .iter()
+        .fold(0u64, |acc, (_, m)| acc.saturating_add(m.imported_captures));
+    tracing::info!(imported, "moved pages");
 }

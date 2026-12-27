@@ -13,6 +13,7 @@ pub mod network;
 pub mod query;
 mod release;
 mod running_peer;
+pub use running_peer::fleet::is_removed_on_disk;
 
 #[cfg(test)]
 #[path = "../../query_cases.rs"]

@@ -1,6 +1,6 @@
 # Running a peer
 
-A peer is one running copy of OWC. It uses your internet connection. You can ask about a capture from any computer in the network. Another computer can keep the original. [Try it with a temporary folder](getting-started.md) before starting a collection you want to keep.
+A peer is one running copy of OWC. It uses your internet connection. You can ask about a capture from any computer in the network. Another computer can keep the original. Start in [solo mode](getting-started.md) before joining or sharing a network.
 
 ## Before you crawl
 
@@ -8,7 +8,7 @@ Only collect public pages you have permission to crawl. **OWC does not check `ro
 
 Sites see OWC’s name. Plain requests send `OWCBot/<version>` with a link to this project. The headless browser sends the same name and link together with the Chrome version it runs, because some pages leave content out for a browser they don’t recognise.
 
-Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Each [dispatcher](#share-a-crawl) allows **100 fetches per site per second** (a browser render issues subresource requests in addition to the page fetch). While peers disagree about who dispatches a site, each of those dispatchers allows that pace by itself. Use it only on test sites. Don’t rely on OWC to slow down across all sites if your connection is blocked.
+Sites see your connection’s address. Blocks and challenges can affect everyone sharing it. Complaints may reach your connection provider. Each [dispatcher](#share-a-crawl) adjusts its crawl pace dynamically per site based on latency, errors and rate-limiting (a browser render issues subresource requests in addition to the page fetch). While peers disagree about who dispatches a site, each of those dispatchers paces the site independently. Don’t rely on OWC to slow down across all sites if your connection is blocked.
 
 ## Use the command line
 
@@ -37,7 +37,7 @@ Use `owc --help` and `owc <command> --help` to check your installed version.
 | Install this release’s browser | `owc browser install`. The installers already do this. |
 | Check for or install an OWC update | `owc update --check` or `owc update` (add `--json` for structured output) |
 
-A computer runs one peer, in one network (or in [solo mode](glossary.md) before joining a network). Its data folder is `~/.local/share/owc`. `owc status` starts with the network’s name and how many peers are on its board, for example `Nordic news · 1f3a9c0d7b2e · 3 peers on the board` (or `Solo mode` before you join a network), followed by short 12-character IDs, your contribution in human units and neighbours. Add `--full` for full 64-character IDs and every known peer, or `--json` for structured output. From solo mode, `owc network create --name 'Nordic news'` promotes the peer into a new network in place with the same IDs and data. `owc join` [moves this computer](#move-to-another-network) to the network you were invited to, and your pages and saved views come along. `owc network create` on a peer that is already in a network, and `--replace` on either command, [hand over its pages](#recognise-remove-or-recover-peers) and delete the old peer. With `--yes` this needs `--replace`. If the folder holds data this build can’t read, OWC normally keeps it in `older-data/` in the same folder and starts fresh. Deleting unreadable data requires an explicit choice to discard it. Use `owc --data /path/to/folder` before each command only for a temporary peer, such as the [first query](getting-started.md). A name is a display label, not a way to select a folder or join a network.
+A computer runs one peer, in one network (or in [solo mode](glossary.md) before joining a network). Its data folder is `~/.local/share/owc`. `owc status` starts with the network’s name and how many peers are on its board, for example `Nordic news · 1f3a9c0d7b2e · 3 peers on the board` (or `Solo mode` before you join a network), followed by short 12-character IDs, your contribution in human units and neighbours. Add `--full` for full 64-character IDs and every known peer, or `--json` for structured output. From solo mode, `owc network create --name 'Nordic news'` promotes the peer into a new network in place with the same IDs and data. `owc join` [moves this computer](#move-to-another-network) to the network you were invited to, and your pages and saved views come along. `owc network create` on a peer that is already in a network, and `--replace` on either command, [hand over its pages](#recognise-remove-or-recover-peers) and delete the old peer. With `--yes` this needs `--replace`. If the folder holds data this build can’t read, OWC normally keeps it in `older-data/` in the same folder and starts fresh. Deleting unreadable data requires an explicit choice to discard it. Use `owc --data /path/to/folder` before each command only for a temporary peer, such as an [isolated trial](getting-started.md#run-an-isolated-trial). A name is a display label, not a way to select a folder or join a network.
 
 Quote patterns so your shell leaves `*` alone. Use `example.com/a` for one address, `example.com/docs/*` for a path or `*.example.com/*` to include subdomains. A crawl follows matching links. It may miss unlinked pages or finish below the limit.
 
@@ -72,7 +72,7 @@ On one computer, alone or after [inviting others](#invite-another-computer), run
 owc crawl 'example.com/*' --limit 100
 ```
 
-Use **test sites only**. Ask any peer to crawl a site. It tries the site’s ranked dispatchers in order — falling back past silent peers through the full Dispatch ranking — until one accepts the crawl. Overlapping crawls share a temporary SQLite queue and a fetch of the same address. A matching link to another site costs one place and goes to that site’s dispatcher. It collects the linked page but follows no further links for this crawl. A lost reply can leave a partial result.
+Ask any peer to crawl a site. It tries the site’s ranked dispatchers in order — falling back past silent peers through the full Dispatch ranking — until one accepts the crawl. Overlapping crawls share a temporary SQLite queue and a fetch of the same address. A matching link to another site costs one place and goes to that site’s dispatcher. It collects the linked page but follows no further links for this crawl. A lost reply can leave a partial result.
 
 **If an address has moved,** OWC follows its starting address to the page, even on another site, for up to 10 redirects in a row. It saves each redirect as a capture of its own under its own site. For example, `owc crawl http://status.test/redirect/other-site --limit 1` ends with **1 page captured after 1 redirect** in the test world. If the redirects never end, come back to an address already tried or end in a flagged capture, it says they do not lead to a page. With a `*` in the pattern, the pattern still decides which links and other redirects are followed. If the starting page has moved outside it, OWC keeps that one page, says where it is and does not crawl the new site. Start a crawl there if you want more.
 
@@ -200,7 +200,24 @@ Each desktop **Agent** session detects your installed harness (Claude Code, Code
 - **Tool boundaries:** for Claude Code, OWC disables built-in shell and file tools (`--tools ""`), runs with `--permission-mode default` and `--setting-sources ""` so existing user allow rules cannot skip OWC’s approval prompts, isolates MCP to OWC (`--strict-mcp-config`), passes session instructions via a private file (`--append-system-prompt-file`), and handles tool approvals over stdio (`--permission-prompt-tool stdio`). For Codex, OWC starts `codex app-server` with `--disable apps --disable connectors --disable plugins --disable shell_tool`, disables web search and any user-configured non-OWC MCP servers for the thread, sets an ephemeral `read-only` sandbox with `untrusted` approval policy, forces explicit `prompt` approval mode on `crawl`, `save_view` and `delete_view`, and declines shell, file-edit and foreign-server approval requests. For Pi, OWC turns off its built-in tools, extensions, skills, context files, project settings and saved chats, and adds one extension of its own that asks OWC before every tool call. MCP servers in your own Pi settings still start, but the AI can’t use them. Other harnesses (including Antigravity or custom commands passed via `OWC_AI_AGENT`) are trusted local programs and may retain their own tools, though OWC still gates `crawl` and view mutations behind explicit approval.
 - **Provider independence:** OWC does not read or store your provider credentials; your installed harness handles sign-in and billing under your provider’s own terms.
 
-From the terminal, attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop) by configuring it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`). It serves `sql`, `status`, `visualize` and (unless restricted) `crawl`, `save_view` and `delete_view` over standard input and output, plus the `owc://schema` resource (including active `views.*` documentation and columns, not raw SQL). Pass `--read-only` to disable `crawl`, `save_view` and `delete_view`, `--no-crawl` to disable only `crawl`, or `--no-views` to disable only `save_view` and `delete_view`. Pass `--socket /path/to/control.sock` to connect directly to a peer control Unix socket.
+From the terminal, attach OWC directly to an existing MCP client (such as Claude Code, Codex, Zed or Claude Desktop) by configuring it to run `owc mcp` (or `owc --data /path/to/folder mcp --read-only`):
+
+```sh
+claude mcp add owc -- owc mcp
+```
+
+```json
+{
+  "mcpServers": {
+    "owc": {
+      "command": "owc",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+It serves `sql`, `status`, `visualize` and (unless restricted) `crawl`, `save_view` and `delete_view` over standard input and output, plus the `owc://schema` resource (including active `views.*` documentation and columns, not raw SQL). Pass `--read-only` to disable `crawl`, `save_view` and `delete_view`, `--no-crawl` to disable only `crawl`, or `--no-views` to disable only `save_view` and `delete_view`. Pass `--socket /path/to/control.sock` to connect directly to a peer control Unix socket.
 
 The MCP `status` tool shows the connected peer’s [crawl list](#find-a-saved-crawl). Pass the key returned by `crawl` to check a single crawl. For a complete result, wait for `finished` or `limit_reached`, equal counts and both `last_known` and `ready_last_known` set to false.
 
@@ -346,7 +363,7 @@ The same handover runs when you delete this computer’s peer with `owc peer del
 - If the whole computer is off, it leaves your computers now. The app shows **Resets when it’s back**. When it answers again, it rejoins just long enough to hand its pages over, and is then reset. Keep the app open on a computer that can reach it.
 - Without `--over`, `owc fleet remove` removes only the peer ID. The files on that computer stay.
 
-Peers store signed removals and pass them on to neighbours, including on reconnect. Each peer rejects the removed ID once it learns of the removal, including after restarting. You can’t remove a peer of another fleet. **Anyone still holding your fleet secret can create a new peer and act as your fleet**, so a stolen computer keeps its pages and that secret.
+Peers store signed removals and pass them on to neighbours, including on reconnect. When another peer refuses a removed peer ID, it returns the fleet’s signed removal. The removed computer checks that signature against its own fleet ID, network ID and peer ID, saves the removal, stops reconnecting and locks with **Removed from the network** (ignoring any unsigned or mismatched claim). From there, `owc join` (or **Join again** in the app) with a fleet or network invitation to the same network creates a new peer ID and delivers all valid local captures from that network back through the ranking with their original capture IDs and fleet attribution; joining a different network or running `owc network create --solo` (or **Start afresh** in the app) moves the pages your fleet fetched and your saved views with a new peer ID instead. `owc peer delete` warns before deleting captures stored on a removed computer. You can’t remove a peer of another fleet. **Anyone still holding your fleet secret can create a new peer and act as your fleet**, so a stolen computer keeps its pages and that secret.
 
 If both computers are unavailable, ask Alice for a fresh **network invitation**. Use `owc join --fleet-secret my-fleet.key` and paste the invitation at the hidden prompt. The saved secret must belong to that network. Check for your original fleet ID and a new peer ID. Recovery neither removes other peers nor reverses removals. It doesn’t restore lost data.
 
@@ -474,7 +491,7 @@ Whenever a peer cannot be used, the desktop app shows one locked page over your 
 | **No internet** | Connect. It unlocks by itself. |
 | **Browser sandbox blocked** | Allow running without sandbox (`owc browser allow-without-sandbox`). |
 | **Wrong clock** | Set the right time or time zone. |
-| **Removed from the network** | Join again or start afresh (`owc join` or `owc peer delete`). |
+| **Removed from the network** | Join again or start afresh (`owc join` or `owc network create --solo`). |
 | **Browser missing or broken** | Install it again (`owc browser install`). |
 
 While locked, the peer keeps holding captures and answering other peers. It cannot dispatch, fetch, start a crawl or run your SQL or searches (including on pages saved on the same computer). Before the first check finishes at startup, the desktop app shows a quiet starting screen; if the peer is already running and ready, it opens straight into the workspace. A crawl, SQL query or search requested at startup waits up to 30 seconds for the first check. `owc board` answers straight away.

@@ -1657,3 +1657,144 @@ async fn all_five_lock_reasons_match_across_cli_and_mcp_without_raw_errors() {
     let _ = client.cancel().await;
     server.abort();
 }
+
+#[tokio::test]
+async fn live_mcp_status_returns_removed_lock_without_not_in_this_fleet_error() {
+    let run_cli = async |args: &[&str]| {
+        Command::new(owc_bin())
+            .env("OWC_DIRECT_ONLY", "1")
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+            .args(args)
+            .output()
+            .await
+            .unwrap()
+    };
+    let host_dir = tempfile::Builder::new()
+        .prefix("owc")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let host_data = host_dir.path().to_str().unwrap();
+    let created = run_cli(&[
+        "--data",
+        host_data,
+        "network",
+        "create",
+        "--name",
+        "MCP Removal Lab",
+        "--yes",
+    ])
+    .await;
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let invite_path = host_dir.path().join("fleet.invite");
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "fleet",
+            "invite",
+            invite_path.to_str().unwrap(),
+        ])
+        .await
+        .status
+        .success()
+    );
+    let ticket = std::fs::read(&invite_path).unwrap();
+
+    let member_dir = tempfile::Builder::new()
+        .prefix("owc")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let member_data = member_dir.path().to_str().unwrap();
+    let mut join = Command::new(owc_bin())
+        .env("OWC_DIRECT_ONLY", "1")
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .args(["--data", member_data, "join", "--stdin", "--yes"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    tokio::io::AsyncWriteExt::write_all(&mut join.stdin.take().unwrap(), &ticket)
+        .await
+        .unwrap();
+    let joined = join.wait_with_output().await.unwrap();
+    assert!(
+        joined.status.success(),
+        "{}",
+        String::from_utf8_lossy(&joined.stderr)
+    );
+
+    let host_peer = peer_dir(host_dir.path());
+    let member_peer = peer_dir(member_dir.path());
+    let member_id = owc_control::Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(client) = owc_control::Client::connect(&host_peer).await
+            && let Ok(status) = client.status().await
+            && status.neighbours.contains_key(&member_id)
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    assert!(
+        run_cli(&["--data", host_data, "fleet", "remove", &member_id])
+            .await
+            .status
+            .success()
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(client) = owc_control::Client::connect(&member_peer).await
+            && let Ok(status) = client.status().await
+            && status
+                .effective_lock()
+                .is_some_and(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork)
+        {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let mcp = connect_mcp_flags(member_dir.path(), &[]).await;
+    let status = mcp
+        .call_tool(CallToolRequestParams::new("status").with_arguments(args_map(json!({}))))
+        .await
+        .unwrap();
+    assert_ne!(
+        status.is_error,
+        Some(true),
+        "MCP status failed: {}",
+        result_text(&status)
+    );
+    let payload: Value = serde_json::from_str(&result_text(&status)).unwrap();
+    assert_eq!(payload["network"]["complete"], false);
+    assert_eq!(payload["network"]["lock"]["reason"], "removedFromNetwork");
+    assert_eq!(
+        payload["network"]["lock"]["title"],
+        "Removed from the network"
+    );
+    assert_eq!(
+        payload["network"]["lock"]["advice"],
+        "Join again or start afresh."
+    );
+    assert_eq!(payload["crawls"], json!([]));
+    assert_eq!(payload["total_crawls"], 0);
+
+    let _ = mcp.cancel().await;
+    let _ = run_cli(&["--data", member_data, "peer", "stop"]).await;
+    let _ = run_cli(&["--data", host_data, "peer", "stop"]).await;
+}

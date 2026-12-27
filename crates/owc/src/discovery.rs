@@ -368,7 +368,7 @@ impl Discovery {
     }
 
     pub async fn exchange(&self, dir: &Path) -> anyhow::Result<()> {
-        if self.solo {
+        if self.solo || (self.is_removed() && !self.running_peer.is_leaving()) {
             return self.exchange_solo().await;
         }
         let fleets = &self.running_peer.fleets;
@@ -493,6 +493,19 @@ impl Discovery {
                     }
                 }
                 _ = fleets.changed.notified() => {
+                    if self.is_removed() && !self.running_peer.is_leaving() {
+                        deliveries.abort_all();
+                        sharing.clear();
+                        {
+                            let mut peers = self.neighbours();
+                            peers.connected.clear();
+                            peers.recommended.clear();
+                        }
+                        drop((sender, events));
+                        self.running_peer.board_changed.notify_one();
+                        self.running_peer.changed.notify_one();
+                        return self.exchange_solo().await;
+                    }
                     {
                         let mut peers = self.neighbours();
                         peers.connected.retain(|id| !fleets.removed(*id));

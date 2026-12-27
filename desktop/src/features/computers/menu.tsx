@@ -17,7 +17,7 @@ import { count, fetchMemoryText } from "@/lib/text";
 export function ComputersMenu() {
   const { computers, status, member } = useComputers();
   const dialog = useStore(openDialog);
-  useWaitingComputers();
+  useWaitingComputers(status?.peer);
   if (!status?.peer) return null;
   const memory = status.peer.fetchMemory;
   const open = dialog && "peerId" in dialog ? computers.find(({ peerId }) => peerId === dialog.peerId) : undefined;

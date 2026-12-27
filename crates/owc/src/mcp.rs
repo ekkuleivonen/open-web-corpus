@@ -1013,7 +1013,15 @@ impl OwcMcp {
         let total_crawls;
         let mut crawls_truncated = false;
 
-        if let Some(key) = params.crawl {
+        if let Some(lock) = info
+            .effective_lock()
+            .filter(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork)
+        {
+            if params.crawl.is_some() {
+                return tool_error(lock.refusal());
+            }
+            total_crawls = 0;
+        } else if let Some(key) = params.crawl {
             let client = match self.connect().await {
                 Ok(client) => client,
                 Err(error) => return tool_error(error),

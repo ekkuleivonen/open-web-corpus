@@ -87,6 +87,73 @@ impl RunningPeer {
         Ok(self.remember_count(site, self.route_segments(site, Action::Read).await?))
     }
 
+    pub(crate) async fn adopt_sealed_chunk(
+        &self,
+        site: &str,
+        file: owc_store::ArchiveChunk,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        ensure!(
+            bytes.len() as u64 == file.end && blake3::hash(&bytes).as_bytes() == &file.hash,
+            "sealed chunk bytes do not match expected hash"
+        );
+        let writer = self.archive_writer()?;
+        let name = site.to_owned();
+        let dir = self.dir.clone();
+        let used = self.used.clone();
+        let length = bytes.len() as u64;
+        let (sealed_here, kept) = blocking(move || {
+            let mut replaced = 0;
+            let result = writer.with_store(|s| -> Result<(bool, bool)> {
+                s.select_storage(&name, true)?;
+                let mut sealed_here = false;
+                let existing = match s
+                    .sealed_chunks(&name)?
+                    .into_iter()
+                    .find(|f| f.hash == file.hash)
+                {
+                    Some(found) => Some(found),
+                    None => {
+                        sealed_here = s.open_chunk(&name).is_some();
+                        s.seal_open(&name)?;
+                        s.sealed_chunks(&name)?
+                            .into_iter()
+                            .find(|f| f.hash == file.hash)
+                    }
+                };
+                if let Some(found) = existing {
+                    let path = super::keep::chunk(found).path(&dir);
+                    if std::fs::read(&path).is_ok_and(|raw| {
+                        raw.len() as u64 == file.end && blake3::hash(&raw).as_bytes() == &file.hash
+                    }) {
+                        return Ok((sealed_here, false));
+                    }
+                    replaced = path.metadata().map_or(0, |m| m.len());
+                    let copy = dir.join("mending.tmp");
+                    std::fs::write(&copy, &bytes)?;
+                    s.mend(&path, &copy)?;
+                    s.wake_rows();
+                    return Ok((sealed_here, true));
+                }
+                replaced = s.receive_sealed(&name, file, &bytes)?;
+                s.wake_rows();
+                Ok((sealed_here, true))
+            })?;
+            if result.1 {
+                super::keep::account(&used, (replaced, length));
+            }
+            Ok::<_, anyhow::Error>(result)
+        })
+        .await??;
+        if kept || sealed_here {
+            let _ = self.count_segment(site).await;
+            self.keep.changed(site);
+            self.keep.reconnected();
+            self.report_changed.notify_one();
+        }
+        Ok(())
+    }
+
     pub(crate) async fn deliver_capture(
         &self,
         capture: &SignedCapture,
