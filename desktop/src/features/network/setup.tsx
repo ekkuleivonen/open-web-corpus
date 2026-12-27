@@ -13,6 +13,7 @@ import { useComputers } from "@/features/computers/list";
 import { confirmedLimits } from "@/features/network/contribution";
 import { replacingPeer, useChangeConnection } from "@/features/network/queries";
 import { control, type DeleteReview, type SetupInput, type SetupReview } from "@/lib/control";
+import { amount, count } from "@/lib/text";
 import { handoverProblem, handoverProgress, useStep } from "@/features/computers/steps";
 
 function Page({ className, children }: { className: string; children: ReactNode }) {
@@ -67,11 +68,13 @@ export function Heading({ children }: { children: ReactNode }) {
 
 export function JoinNetwork({
   generation,
+  removed = false,
   leave,
   joined,
   children,
 }: {
   generation: number;
+  removed?: boolean;
   leave?: () => void;
   joined?: () => void;
   children: ReactNode;
@@ -90,7 +93,7 @@ export function JoinNetwork({
   const change = useChangeConnection(replacingPeer);
   const busy = checking || change.isPending;
   const adding = review?.action === "contacts";
-  const others = computers.filter(({ here, mine }) => mine && !here);
+  const others = removed ? [] : computers.filter(({ here, mine }) => mine && !here);
   const follow = adding ? [] : others.filter(({ ssh }) => ssh);
   const now = follow.filter(({ state }) => state === "running");
   const later = follow.filter(({ state }) => state !== "running");
@@ -308,6 +311,73 @@ export function FinishDeletion({ review }: { review: DeleteReview }) {
   );
 }
 
+export function StartAfresh({
+  generation,
+  network,
+  close,
+  started,
+}: {
+  generation: number;
+  network: string;
+  close: () => void;
+  started?: () => void;
+}) {
+  const change = useChangeConnection(replacingPeer);
+  const review = useQuery({
+    queryKey: ["review-solo", generation],
+    queryFn: () => control.reviewSetup({ source: "solo" }),
+    networkMode: "always",
+    retry: false,
+    gcTime: 0,
+  });
+  const data = review.data;
+  const error = change.error ?? review.error;
+  function start() {
+    if (!data || change.isPending) return;
+    change.mutate(
+      () => control.finishSetup({ source: "solo" }, data.fingerprint, {}, false, generation, false),
+      { onSuccess: started },
+    );
+  }
+  return (
+    <>
+      <Heading>Start afresh in solo mode?</Heading>
+      {review.isFetching ? (
+        <p role="status">Looking…</p>
+      ) : data ? (
+        <>
+          <p className="text-muted-foreground">
+            This computer leaves {network} and starts in solo mode with a new peer ID and networking disabled.
+          </p>
+          {data.moves && data.moves.archiveBytes > 0 ? (
+            <p className="text-muted-foreground">
+              The pages your fleet fetched and your saved views stay on this computer. Pages other fleets fetched are
+              not kept.
+            </p>
+          ) : (
+            <p className="text-muted-foreground">Crawl history won’t transfer.</p>
+          )}
+        </>
+      ) : null}
+      {error && (
+        <p role="alert" className="text-destructive-foreground select-text">
+          {String(error)}
+        </p>
+      )}
+      <div className="flex justify-end gap-2">
+        <Button variant="outline" disabled={change.isPending} onClick={close}>
+          Cancel
+        </Button>
+        {data && !review.isFetching && (
+          <Button variant="outline" disabled={change.isPending} onClick={start}>
+            {change.isPending ? "Starting…" : "Start in solo mode"}
+          </Button>
+        )}
+      </div>
+    </>
+  );
+}
+
 export function DeletePeer({ close }: { close: () => void }) {
   const change = useChangeConnection(replacingPeer);
   const { computers } = useComputers();
@@ -320,6 +390,7 @@ export function DeletePeer({ close }: { close: () => void }) {
     gcTime: 0,
   });
   const found = review.data;
+  const removedWithFiles = Boolean(found?.removed && found.archiveFiles > 0);
   const stalled = handoverProblem(change.error);
   const error = stalled ? null : (change.error ?? review.error);
   const step = useStep("", change.isPending);
@@ -348,6 +419,20 @@ export function DeletePeer({ close }: { close: () => void }) {
         <p role="status">Looking…</p>
       ) : !found ? (
         !error && <p>There’s nothing to delete.</p>
+      ) : removedWithFiles ? (
+        <>
+          <p className="wrap-anywhere select-text">
+            This computer was removed from its network and cannot hand over its pages. Deleting it permanently removes{" "}
+            {count(found.archiveFiles, "archive file")} ({amount("disk_bytes", found.archiveBytes)}) stored here.
+          </p>
+          <p className="text-muted-foreground">
+            Join again or start afresh in solo mode to keep the pages your fleet fetched.
+          </p>
+        </>
+      ) : found.removed ? (
+        <p className="wrap-anywhere select-text">
+          This computer was removed from its network. It holds no captures.
+        </p>
       ) : (
         <>
           <p className="wrap-anywhere select-text">
@@ -366,8 +451,8 @@ export function DeletePeer({ close }: { close: () => void }) {
         {found && !review.isFetching && (
           <>
             {stalled && <Button variant="outline" onClick={() => remove(false)}>Wait</Button>}
-            <Button variant="destructive" onClick={() => remove(!!stalled)}>
-              {stalled ? "Delete anyway" : others ? "Remove" : "Delete peer"}
+            <Button variant="destructive" onClick={() => remove(Boolean(stalled || removedWithFiles))}>
+              {stalled || removedWithFiles ? "Delete anyway" : others ? "Remove" : "Delete peer"}
             </Button>
           </>
         )}

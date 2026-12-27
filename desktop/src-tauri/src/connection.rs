@@ -475,6 +475,15 @@ impl Connections {
         self.replace(target, None, None, Some(generation), true)
     }
 
+    pub(crate) fn replace_clearing_pending(
+        &self,
+        target: Option<Target>,
+        confirmed: Option<Connection>,
+        expected: Option<u64>,
+    ) -> Result<(), String> {
+        self.replace_inner(target, confirmed, None, expected, true, true)
+    }
+
     fn replace(
         &self,
         target: Option<Target>,
@@ -482,6 +491,18 @@ impl Connections {
         previous: Option<&Connection>,
         expected: Option<u64>,
         persist: bool,
+    ) -> Result<(), String> {
+        self.replace_inner(target, confirmed, previous, expected, persist, false)
+    }
+
+    fn replace_inner(
+        &self,
+        target: Option<Target>,
+        confirmed: Option<Connection>,
+        previous: Option<&Connection>,
+        expected: Option<u64>,
+        persist: bool,
+        clear_pending: bool,
     ) -> Result<(), String> {
         if let Some(t) = &target
             && t.ssh.is_none()
@@ -504,6 +525,13 @@ impl Connections {
         if let Some(c) = confirmed {
             book.saved.retain(|old| old.target != c.target);
             book.saved.push(c);
+        }
+        if clear_pending {
+            for entry in &mut book.saved {
+                if entry.target.ssh.is_some() {
+                    entry.pending = None;
+                }
+            }
         }
         book.selected = target
             .clone()

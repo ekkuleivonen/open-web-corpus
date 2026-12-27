@@ -271,17 +271,6 @@ where
             ))
         });
 
-    let mover = (!solo)
-        .then(|| data.parent().map(PathBuf::from))
-        .flatten()
-        .map(|root| {
-            tokio::spawn(crate::moving::run(
-                root,
-                Arc::clone(&discovery),
-                has_bootstrap,
-                cancel_rx.clone(),
-            ))
-        });
     let mut crawl_tasks = JoinSet::new();
     let mut conn_tasks = JoinSet::new();
     let mut stop_waiters = Vec::new();
@@ -307,6 +296,14 @@ where
     let exchange = discovery.exchange(&data);
     let mut replicate = Box::pin(discovery.replicate());
     let mut reporting = Box::pin(discovery.reporting());
+    let mover = data.parent().map(PathBuf::from).map(|root| {
+        tokio::spawn(crate::moving::run(
+            root,
+            Arc::clone(&discovery),
+            has_bootstrap,
+            cancel_rx.clone(),
+        ))
+    });
     let mut sealing = Box::pin(seal_when_due(
         Arc::clone(&crawl_store),
         due.clone(),

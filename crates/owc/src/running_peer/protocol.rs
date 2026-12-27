@@ -9,7 +9,10 @@ use futures::{FutureExt, StreamExt, stream::FuturesUnordered};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId,
     address_lookup::MemoryLookup,
-    endpoint::{ConnectError, ConnectWithOptsError, Connection, RecvStream, SendStream},
+    endpoint::{
+        ConnectError, ConnectWithOptsError, ConnectingError, Connection, ConnectionError,
+        RecvStream, SendStream,
+    },
     protocol::{AcceptError, ProtocolHandler},
 };
 use iroh_util::connection_pool::{ConnectionPool, ConnectionRef, Options, PoolConnectError};
@@ -259,14 +262,23 @@ impl Requests {
         let mut options = Options::default().with_on_connected(move |_, conn| {
             let fleets = fleets.clone();
             async move {
-                let (_, mut rx) = start(&conn, &fleets, &secret, &Session::Requests, &[])
-                    .await
-                    .map_err(std::io::Error::other)?;
-                let bytes = rx.read_to_end(32).await.map_err(std::io::Error::other)?;
-                if !matches!(serde_json::from_slice(&bytes)?, Reply::Ready) {
-                    return Err(std::io::Error::other("peer refused requests"));
+                let result: Result<(), std::io::Error> = async {
+                    let (_, mut rx) = start(&conn, &fleets, &secret, &Session::Requests, &[])
+                        .await
+                        .map_err(std::io::Error::other)?;
+                    let bytes = rx.read_to_end(32).await.map_err(std::io::Error::other)?;
+                    if !matches!(serde_json::from_slice(&bytes)?, Reply::Ready) {
+                        return Err(std::io::Error::other("peer refused requests"));
+                    }
+                    Ok(())
                 }
-                Ok(())
+                .await;
+                if result.is_err()
+                    && let Some(ConnectionError::ApplicationClosed(close)) = conn.close_reason()
+                {
+                    fleets.observe_removal_close(&close.reason).await;
+                }
+                result
             }
         });
         options.connect_timeout = HANDSHAKE;
@@ -460,6 +472,20 @@ async fn retry_opening(backoff: &mut Duration) {
     *backoff = (*backoff * 2).min(Duration::from_millis(100));
 }
 
+fn closed_removal_reason(error: &ConnectError) -> Option<bytes::Bytes> {
+    match error {
+        ConnectError::Connecting {
+            source:
+                ConnectingError::ConnectionError {
+                    source: ConnectionError::ApplicationClosed(close),
+                    ..
+                },
+            ..
+        } => Some(close.reason.clone()),
+        _ => None,
+    }
+}
+
 impl RunningPeer {
     async fn request_connection(
         &self,
@@ -467,6 +493,10 @@ impl RunningPeer {
         deadline: Instant,
     ) -> Result<ConnectionRef> {
         self.requests.check_on()?;
+        ensure!(
+            !self.fleets.removed(self.fleets.own.peer) || self.is_leaving(),
+            "removed peer ID"
+        );
         let id = peer.id;
         let counter = self.renewal_number(id);
         let fresh = self.requests.hint(peer);
@@ -474,6 +504,11 @@ impl RunningPeer {
         let mut backoff = Duration::from_millis(5);
         loop {
             let opening = timeout_at(deadline, self.requests.pool.get_or_connect(id)).await;
+            if let Ok(Err(PoolConnectError::ConnectError { source, .. })) = &opening
+                && let Some(reason) = closed_removal_reason(source)
+            {
+                self.fleets.observe_removal_close(&reason).await;
+            }
             match &opening {
                 Ok(Err(PoolConnectError::TooManyPendingConnections { .. })) => {
                     timeout_at(deadline, retry_opening(&mut backoff)).await?;
@@ -612,6 +647,10 @@ impl RunningPeer {
         kind: Place,
     ) -> Result<(ConnectionRef, SendStream, RecvStream)> {
         self.requests.check_on()?;
+        ensure!(
+            !self.fleets.removed(self.fleets.own.peer) || self.is_leaving(),
+            "removed peer ID"
+        );
         let id = peer.id;
         self.requests.hint(peer);
         let mut backoff = Duration::from_millis(5);
@@ -657,6 +696,14 @@ impl RunningPeer {
                     }
                     self.no_answer(id, counter);
                     return Err(anyhow::anyhow!(source).context(NoAnswer));
+                }
+                Err(error @ PoolConnectError::ConnectError { .. }) => {
+                    if let PoolConnectError::ConnectError { source, .. } = &error
+                        && let Some(reason) = closed_removal_reason(source)
+                    {
+                        self.fleets.observe_removal_close(&reason).await;
+                    }
+                    return Err(error.into());
                 }
                 result => result?,
             };
@@ -720,6 +767,10 @@ impl RunningPeer {
         let id = peer.id;
         let counter = self.renewal_number(id);
         let deadline = Instant::now() + HANDSHAKE;
+        ensure!(
+            !self.fleets.removed(self.fleets.own.peer) || self.is_leaving(),
+            "removed peer ID"
+        );
         ensure!(!self.fleets.removed(id), "removed peer ID");
         let conn = timeout_at(deadline, async {
             match self.endpoint.connect(peer, ALPN).await {
@@ -730,9 +781,23 @@ impl RunningPeer {
                     },
                 ) if matches!(request, Session::Feed | Session::Follow(..)) => {
                     let addr = self.holder_address(id).await.ok_or(error)?;
-                    Ok::<_, anyhow::Error>(self.endpoint.connect(addr, ALPN).await?)
+                    match self.endpoint.connect(addr, ALPN).await {
+                        Err(error) => {
+                            if let Some(reason) = closed_removal_reason(&error) {
+                                self.fleets.observe_removal_close(&reason).await;
+                            }
+                            Err(error.into())
+                        }
+                        Ok(conn) => Ok::<_, anyhow::Error>(conn),
+                    }
                 }
-                result => Ok(result?),
+                Err(error) => {
+                    if let Some(reason) = closed_removal_reason(&error) {
+                        self.fleets.observe_removal_close(&reason).await;
+                    }
+                    Err(error.into())
+                }
+                Ok(conn) => Ok(conn),
             }
         })
         .await

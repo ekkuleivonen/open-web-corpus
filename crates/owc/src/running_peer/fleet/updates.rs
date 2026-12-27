@@ -46,7 +46,7 @@ impl Fleets {
             return Ok(false);
         };
         Ok(matches!(timeout(TELL, conn.closed()).await,
-            Ok(ConnectionError::ApplicationClosed(close)) if close.reason == b"removed peer ID"[..]))
+            Ok(ConnectionError::ApplicationClosed(close)) if super::is_removed_close_reason(&close.reason)))
     }
 
     pub(super) fn next_batch(

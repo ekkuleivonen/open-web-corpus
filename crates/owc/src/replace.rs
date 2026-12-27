@@ -37,6 +37,7 @@ pub enum Existing {
         name: String,
         peer: String,
         solo: bool,
+        removed: bool,
     },
 }
 
@@ -107,10 +108,28 @@ pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
         })?;
         let _ = owc::moving::remove_manifest(&staged);
         fs::rename(&staged, &peer).map_err(|e| format!("{}: {e}", staged.display()))?;
+        let previous = peer.join(owc::moving::PREVIOUS_DIR);
+        if previous.try_exists().map_err(|e| e.to_string())? {
+            fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
+            let _ = File::open(&peer).and_then(|dir| dir.sync_all());
+        }
         File::open(data)
             .and_then(|dir| dir.sync_all())
             .map_err(|e| e.to_string())?;
         return Ok(true);
+    }
+    if peer_exists && !peer.is_symlink() {
+        let previous = peer.join(owc::moving::PREVIOUS_DIR);
+        if !staged_exists && previous.try_exists().map_err(|e| e.to_string())? {
+            let _ = owc::moving::remove_manifest(&peer);
+            fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
+            let _ = File::open(&peer).and_then(|dir| dir.sync_all());
+            File::open(data)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        let _ = owc::moving::remove_manifest(&peer);
     }
     Ok(false)
 }
@@ -138,7 +157,7 @@ fn inspect(data: &Path, peer_only: bool) -> Result<Option<Found>, String> {
     let staged = owc::moving::staged_dir(data);
     let existing = if exists(&peer)? {
         match Membership::load(&peer) {
-            Ok((saved, _)) => Existing::Peer {
+            Ok((saved, key)) => Existing::Peer {
                 network_id: saved.network.id(),
                 peer: saved.peer.to_string(),
                 name: if saved.solo {
@@ -147,6 +166,9 @@ fn inspect(data: &Path, peer_only: bool) -> Result<Option<Found>, String> {
                     network_label(saved.network.name.as_deref()).to_owned()
                 },
                 solo: saved.solo,
+                removed: !saved.solo
+                    && !exists(&peer.join(DELETING))?
+                    && owc::is_removed_on_disk(&peer, saved.network.network_id(), &key),
             },
             Err(_) => Existing::Unreadable,
         }
@@ -215,6 +237,17 @@ impl Found {
         matches!(self.existing, Existing::Peer { solo: true, .. })
     }
 
+    pub fn is_removed(&self) -> bool {
+        matches!(self.existing, Existing::Peer { removed: true, .. })
+    }
+
+    pub fn network_id(&self) -> Option<&str> {
+        match &self.existing {
+            Existing::Peer { network_id, .. } => Some(network_id.as_str()),
+            _ => None,
+        }
+    }
+
     pub fn archive_files(&self) -> u64 {
         self.files
     }
@@ -229,6 +262,7 @@ impl Found {
                 network_id: id,
                 name,
                 solo: false,
+                removed: false,
                 ..
             } if id == network_id => Some(name),
             _ => None,
@@ -240,8 +274,16 @@ impl Found {
         match &self.existing {
             Existing::Older => format!("older {}", archive()),
             Existing::Unreadable => format!("unreadable {}", archive()),
-            Existing::Peer { peer, solo, .. } => {
-                format!("peer {peer} solo={solo} older={}", self.older.is_some())
+            Existing::Peer {
+                peer,
+                solo,
+                removed,
+                ..
+            } => {
+                format!(
+                    "peer {peer} solo={solo} removed={removed} older={}",
+                    self.older.is_some()
+                )
             }
         }
     }
@@ -293,7 +335,7 @@ impl Found {
                 files.display()
             )
         };
-        let Existing::Peer { peer, .. } = &self.existing else {
+        let Existing::Peer { peer, removed, .. } = &self.existing else {
             if discard {
                 return Ok(None);
             }
@@ -301,6 +343,32 @@ impl Found {
                 "OWC cannot read this peer to hand over its pages.".into(),
             ));
         };
+        if *removed {
+            if discard || self.files == 0 {
+                return Ok(None);
+            }
+            let message = format!(
+                "This peer was removed from its network and cannot hand over its pages. {} standard WARC {} ({}) are stored in {}. Run `owc join` or `owc network create --solo` to keep the pages your fleet fetched.",
+                self.files,
+                if self.files == 1 { "file" } else { "files" },
+                format_bytes(self.bytes),
+                files.display()
+            );
+            if !steps && io::stdin().is_terminal() && io::stderr().is_terminal() {
+                write_stderr(&message);
+                return match super::setup::ask_select(
+                    "What would you like to do?",
+                    vec!["Cancel", "Delete anyway"],
+                    &Theme::for_stderr(),
+                )? {
+                    1 => Ok(None),
+                    _ => Err("Nothing was deleted.".into()),
+                };
+            }
+            return Err(format!(
+                "{message} Nothing was deleted. Add --discard only if you want to delete them anyway."
+            ));
+        }
         if folder.is_symlink() {
             return Err(format!(
                 "{} is a symbolic link. Nothing was deleted.",
@@ -341,6 +409,7 @@ impl Found {
             "archiveFiles": self.files,
             "archiveBytes": self.bytes,
             "archiveFolder": self.folder,
+            "removed": self.is_removed(),
         })
     }
 }
@@ -475,7 +544,7 @@ pub async fn install(
         }
         Some(found) => (
             stop_and_lock(data, found).await?,
-            set_aside || found.is_solo(),
+            set_aside || found.is_solo() || found.is_removed(),
         ),
         None if contents(data)?.is_some() => return Err(CHANGED.into()),
         None => (None, true),
@@ -829,5 +898,46 @@ mod tests {
         assert_eq!(refused, CHANGED);
         assert_eq!(fs::read(peer.join("private")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(data.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn recover_staged_solo_restores_previous_import_from_both_crash_windows() {
+        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let peer = peer_dir(data.path());
+        let staged = owc::moving::staged_dir(data.path());
+        fs::create_dir_all(&peer).unwrap();
+        let network = owc::network::Network::new(Some("CrashNet".into())).unwrap();
+        let saved = network.initialise(&peer).unwrap();
+        let prev_dir = peer.join(owc::moving::PREVIOUS_DIR);
+        fs::create_dir_all(&prev_dir).unwrap();
+        fs::write(prev_dir.join("marker"), b"prev-data").unwrap();
+        let manifest = owc::moving::MoveManifest {
+            source_peer: saved.peer,
+            source_network_id: saved.network.network_id(),
+            source_fleet_id: Some(saved.fleet_id),
+            target_peer: saved.peer,
+            target_network_id: saved.network.network_id(),
+            target_fleet_id: saved.fleet_id,
+            total_captures: 0,
+            imported_captures: 0,
+        };
+        owc::moving::write_manifest(&peer, &manifest).unwrap();
+
+        assert!(recover_staged_solo_locked(data.path()).unwrap());
+        assert!(peer.exists());
+        assert!(!peer.join(owc::moving::PREVIOUS_DIR).exists());
+        assert!(!peer.join("solo-import.json").exists());
+        assert_eq!(fs::read(staged.join("marker")).unwrap(), b"prev-data");
+
+        fs::rename(&staged, peer.join(owc::moving::PREVIOUS_DIR)).unwrap();
+        owc::moving::write_manifest(&peer, &manifest).unwrap();
+        fs::rename(&peer, &staged).unwrap();
+        assert!(!peer.exists());
+
+        assert!(recover_staged_solo_locked(data.path()).unwrap());
+        assert!(peer.exists());
+        assert!(!peer.join(owc::moving::PREVIOUS_DIR).exists());
+        assert!(!peer.join("solo-import.json").exists());
+        assert_eq!(fs::read(staged.join("marker")).unwrap(), b"prev-data");
     }
 }

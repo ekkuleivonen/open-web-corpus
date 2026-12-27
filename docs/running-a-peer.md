@@ -346,7 +346,7 @@ The same handover runs when you delete this computer’s peer with `owc peer del
 - If the whole computer is off, it leaves your computers now. The app shows **Resets when it’s back**. When it answers again, it rejoins just long enough to hand its pages over, and is then reset. Keep the app open on a computer that can reach it.
 - Without `--over`, `owc fleet remove` removes only the peer ID. The files on that computer stay.
 
-Peers store signed removals and pass them on to neighbours, including on reconnect. Each peer rejects the removed ID once it learns of the removal, including after restarting. You can’t remove a peer of another fleet. **Anyone still holding your fleet secret can create a new peer and act as your fleet**, so a stolen computer keeps its pages and that secret.
+Peers store signed removals and pass them on to neighbours, including on reconnect. When another peer refuses a removed peer ID, it returns the fleet’s signed removal. The removed computer checks that signature against its own fleet ID, network ID and peer ID, saves the removal, stops reconnecting and locks with **Removed from the network** (ignoring any unsigned or mismatched claim). From there, `owc join` (or **Join again** in the app) with a fleet or network invitation to the same network creates a new peer ID and delivers all valid local captures from that network back through the ranking with their original capture IDs and fleet attribution; joining a different network or running `owc network create --solo` (or **Start afresh** in the app) moves the pages your fleet fetched and your saved views with a new peer ID instead. `owc peer delete` warns before deleting captures stored on a removed computer. You can’t remove a peer of another fleet. **Anyone still holding your fleet secret can create a new peer and act as your fleet**, so a stolen computer keeps its pages and that secret.
 
 If both computers are unavailable, ask Alice for a fresh **network invitation**. Use `owc join --fleet-secret my-fleet.key` and paste the invitation at the hidden prompt. The saved secret must belong to that network. Check for your original fleet ID and a new peer ID. Recovery neither removes other peers nor reverses removals. It doesn’t restore lost data.
 
@@ -474,7 +474,7 @@ Whenever a peer cannot be used, the desktop app shows one locked page over your 
 | **No internet** | Connect. It unlocks by itself. |
 | **Browser sandbox blocked** | Allow running without sandbox (`owc browser allow-without-sandbox`). |
 | **Wrong clock** | Set the right time or time zone. |
-| **Removed from the network** | Join again or start afresh (`owc join` or `owc peer delete`). |
+| **Removed from the network** | Join again or start afresh (`owc join` or `owc network create --solo`). |
 | **Browser missing or broken** | Install it again (`owc browser install`). |
 
 While locked, the peer keeps holding captures and answering other peers. It cannot dispatch, fetch, start a crawl or run your SQL or searches (including on pages saved on the same computer). Before the first check finishes at startup, the desktop app shows a quiet starting screen; if the peer is already running and ready, it opens straight into the workspace. A crawl, SQL query or search requested at startup waits up to 30 seconds for the first check. `owc board` answers straight away.

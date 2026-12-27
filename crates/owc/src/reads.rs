@@ -630,9 +630,19 @@ fn describe_status(
         }
         None => theme.muted("memory unknown"),
     };
+    let removed_self = info
+        .effective_lock()
+        .is_some_and(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork);
     let mut peer_lines = vec![
         theme.heading("Peer"),
-        format!("  Status:        {}", theme.ok("running")),
+        format!(
+            "  Status:        {}",
+            if removed_self {
+                theme.warn("removed from the network")
+            } else {
+                theme.ok("running")
+            }
+        ),
         format!(
             "  Version:       {}",
             version_line(info.software_version.as_deref())
@@ -778,7 +788,11 @@ fn describe_status(
     if info.neighbours.is_empty() {
         peers_lines.push(format!(
             "  Neighbours: {}",
-            theme.muted("no neighbours yet (looking for other peers)")
+            theme.muted(if removed_self {
+                "none (removed from the network)"
+            } else {
+                "no neighbours yet (looking for other peers)"
+            })
         ));
         if let Some(waiting) = info.waiting() {
             peers_lines.push(format!("  {waiting} Paste it with `owc join`."));

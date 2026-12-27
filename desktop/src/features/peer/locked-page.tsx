@@ -4,13 +4,13 @@ import { OwcLogo } from "@/components/brand/owc-logo";
 import { LoadingTiles } from "@/components/loading-progress";
 import { Button } from "@/components/ui/button";
 import { LogsScreen } from "@/features/logs/logs-screen";
-import { DeletePeer, Heading, JoinNetwork, SetupColumn } from "@/features/network/setup";
+import { DeletePeer, Heading, JoinNetwork, SetupColumn, StartAfresh } from "@/features/network/setup";
 import { useBrowserSandbox, useReinstallBrowser } from "@/features/peer/peer-lock";
 import { RunPeerAction } from "@/features/peer/peer-action";
 import { useAppUpdate } from "@/features/update/use-app-update";
 import type { BrowserCheck, PeerLock, PeerStatus } from "@/lib/control";
 
-type SubView = "lock" | "logs" | "settings" | "join" | "delete";
+type SubView = "lock" | "logs" | "settings" | "join" | "afresh" | "delete";
 
 export function LockedPage({
   lock,
@@ -40,22 +40,45 @@ export function LockedPage({
   }
 
   if (view === "join") {
+    const removed = lock.reason === "removedFromNetwork";
     return (
       <OverlayShell onBack={() => setView("lock")}>
         <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
           <SetupColumn>
             <JoinNetwork
               generation={generation}
+              removed={removed}
               leave={() => setView("lock")}
               joined={() => setView("lock")}
             >
-              <Heading>{peer.solo ? "Join a network" : "Join another network"}</Heading>
-              {!peer.solo && (
+              <Heading>{removed ? "Join again" : peer.solo ? "Join a network" : "Join another network"}</Heading>
+              {removed ? (
+                <p className="text-muted-foreground">
+                  This computer gets a new peer ID and brings the pages your fleet fetched.
+                </p>
+              ) : !peer.solo ? (
                 <p className="text-muted-foreground">
                   Your computers leave {network} and bring the pages they fetched.
                 </p>
-              )}
+              ) : null}
             </JoinNetwork>
+          </SetupColumn>
+        </div>
+      </OverlayShell>
+    );
+  }
+
+  if (view === "afresh") {
+    return (
+      <OverlayShell onBack={() => setView("lock")}>
+        <div className="min-h-0 flex-1 overflow-y-auto pt-[clamp(1rem,12vh,7rem)]">
+          <SetupColumn>
+            <StartAfresh
+              generation={generation}
+              network={network}
+              close={() => setView("lock")}
+              started={() => setView("lock")}
+            />
           </SetupColumn>
         </div>
       </OverlayShell>
@@ -156,7 +179,7 @@ export function LockedPage({
               <Button type="button" variant="outline" onClick={() => setView("join")}>
                 Join again
               </Button>
-              <Button type="button" variant="ghost" onClick={() => setView("delete")}>
+              <Button type="button" variant="ghost" onClick={() => setView("afresh")}>
                 Start afresh
               </Button>
             </div>

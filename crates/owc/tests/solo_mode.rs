@@ -1334,3 +1334,1988 @@ async fn moving_away_never_deletes_the_only_copy_of_a_page_someone_else_fetched_
         stop_peer(data).await;
     }
 }
+
+#[tokio::test]
+async fn removed_peer_reports_lock_rejoins_same_network_keeping_captures_and_moves_to_solo_afresh()
+{
+    let host_dir = short_dir();
+    let host_data = host_dir.path().to_str().unwrap();
+    let created = run_cli(&[
+        "--data",
+        host_data,
+        "network",
+        "create",
+        "--name",
+        "Removal Lab",
+        "--yes",
+    ])
+    .await;
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let host_peer = peer_dir(host_dir.path());
+    wait_complete(&host_peer).await;
+    let host_status = Client::connect(&host_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+
+    let fleet_invite_file = host_dir.path().join("fleet.invite");
+    let invite_out = run_cli(&[
+        "--data",
+        host_data,
+        "fleet",
+        "invite",
+        fleet_invite_file.to_str().unwrap(),
+    ])
+    .await;
+    assert!(
+        invite_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&invite_out.stderr)
+    );
+    let fleet_ticket = fs::read_to_string(&fleet_invite_file).unwrap();
+
+    let net_invite_out = run_cli(&["--data", host_data, "network", "invite"]).await;
+    assert!(net_invite_out.status.success());
+    let network_ticket = String::from_utf8(net_invite_out.stdout).unwrap();
+
+    let member_dir = short_dir();
+    let member_data = member_dir.path().to_str().unwrap();
+    let joined = run_cli_stdin(
+        &["--data", member_data, "join", "--stdin", "--yes"],
+        fleet_ticket.as_bytes(),
+    )
+    .await;
+    assert!(
+        joined.status.success(),
+        "{}",
+        String::from_utf8_lossy(&joined.stderr)
+    );
+    let member_peer = peer_dir(member_dir.path());
+    wait_complete(&member_peer).await;
+    let original = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(original.network_id, host_status.network_id);
+    assert_eq!(original.fleet_id, host_status.fleet_id);
+    assert_ne!(original.peer_id, host_status.peer_id);
+
+    let wait_connected = async |peer: &Path, other: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(client) = Client::connect(peer).await
+                && let Ok(status) = client.status().await
+                && status.neighbours.contains_key(other)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("peers did not connect in time");
+    };
+    wait_connected(&host_peer, &original.peer_id).await;
+    wait_connected(&member_peer, &host_status.peer_id).await;
+
+    let removed = run_cli(&["--data", host_data, "fleet", "remove", &original.peer_id]).await;
+    assert!(
+        removed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&removed.stderr)
+    );
+
+    let wait_removed = async |peer: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(client) = Client::connect(peer).await
+                && let Ok(status) = client.status().await
+                && status
+                    .effective_lock()
+                    .is_some_and(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork)
+            {
+                return status;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("removed peer did not lock in time");
+    };
+    let locked_status = wait_removed(&member_peer).await;
+    assert_eq!(locked_status.waiting(), None);
+    assert!(locked_status.neighbours.is_empty());
+
+    let status_text = run_cli(&["--data", member_data, "status"]).await;
+    assert!(status_text.status.success());
+    let printed = String::from_utf8_lossy(&status_text.stdout);
+    assert!(printed.contains("removed from the network"), "{printed}");
+    assert!(printed.contains("Removed from the network"), "{printed}");
+    assert!(printed.contains("Join again or start afresh"), "{printed}");
+    assert!(
+        !printed.contains("None of the contacts in your invitation"),
+        "{printed}"
+    );
+    assert!(!printed.contains("looking for other peers"), "{printed}");
+
+    let status_json = run_cli(&["--data", member_data, "status", "--json"]).await;
+    assert!(status_json.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&status_json.stdout).unwrap();
+    assert_eq!(parsed["peer"]["lock"]["reason"], "removedFromNetwork");
+    assert_eq!(parsed["peer"]["complete"], false);
+
+    for cmd in [
+        vec!["--data", member_data, "sql", "SELECT 1"],
+        vec!["--data", member_data, "query", "example"],
+        vec!["--data", member_data, "crawl", "https://example.test/*"],
+    ] {
+        let out = run_cli(&cmd).await;
+        assert!(!out.status.success(), "expected failure for {cmd:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("Removed from the network"), "{err}");
+    }
+
+    stop_peer(member_dir.path()).await;
+    {
+        let (_, _, mut store) = Membership::open_store(&member_peer).unwrap();
+        let seg =
+            Segment::of(&url::Url::parse("https://unique-rejoin.test/page").unwrap()).unwrap();
+        let html = b"<html><head><title>Unique Rejoin Page</title></head><body>Only on removed computer</body></html>";
+        let mut rec = CaptureRecord::new(
+            "https://unique-rejoin.test/page",
+            1_700_000_010_000_000_000,
+            "r1",
+        );
+        rec.http_status = Some(200);
+        rec.media_type = Some("text/html".into());
+        rec.format = Some("html".into());
+        rec.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, rec, Some(html), Some(html))
+            .unwrap();
+    }
+
+    let refused_delete = run_cli(&["--data", member_data, "peer", "delete", "--yes"]).await;
+    assert!(!refused_delete.status.success());
+    let delete_err = String::from_utf8_lossy(&refused_delete.stderr);
+    assert!(
+        delete_err.contains("removed from its network"),
+        "{delete_err}"
+    );
+    assert!(delete_err.contains("WARC"), "{delete_err}");
+    assert!(delete_err.contains("owc join"), "{delete_err}");
+    assert!(
+        delete_err.contains("owc network create --solo"),
+        "{delete_err}"
+    );
+
+    let restarted = run_cli(&["--data", member_data, "peer", "start"]).await;
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
+    wait_removed(&member_peer).await;
+
+    let rejoin_out = run_cli_stdin(
+        &["--data", member_data, "join", "--stdin", "--yes"],
+        fleet_ticket.as_bytes(),
+    )
+    .await;
+    assert!(
+        rejoin_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin_out.stderr)
+    );
+    let rejoin_stdout = String::from_utf8_lossy(&rejoin_out.stdout);
+    assert!(!rejoin_stdout.contains("Contacts added"), "{rejoin_stdout}");
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+
+    let rejoined = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_ne!(rejoined.peer_id, original.peer_id);
+    assert_eq!(rejoined.network_id, host_status.network_id);
+    assert_eq!(rejoined.fleet_id, host_status.fleet_id);
+    assert_eq!(rejoined.effective_lock(), None);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &host_peer,
+            "SELECT url FROM pages WHERE url = 'https://unique-rejoin.test/page'",
+        )
+        .await;
+        if !rows.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "rejoined capture never reached the network"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    let removed_again = run_cli(&["--data", host_data, "fleet", "remove", &rejoined.peer_id]).await;
+    assert!(removed_again.status.success());
+    wait_removed(&member_peer).await;
+
+    let net_rejoin = run_cli_stdin(
+        &["--data", member_data, "join", "--stdin", "--yes"],
+        network_ticket.as_bytes(),
+    )
+    .await;
+    assert!(
+        net_rejoin.status.success(),
+        "{}",
+        String::from_utf8_lossy(&net_rejoin.stderr)
+    );
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+    let fresh_fleet = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_ne!(fresh_fleet.peer_id, rejoined.peer_id);
+    assert_eq!(fresh_fleet.network_id, host_status.network_id);
+    assert_ne!(fresh_fleet.fleet_id, host_status.fleet_id);
+    assert_eq!(fresh_fleet.effective_lock(), None);
+
+    let solo_member_dir = short_dir();
+    let solo_member_data = solo_member_dir.path().to_str().unwrap();
+    let joined_solo_candidate = run_cli_stdin(
+        &["--data", solo_member_data, "join", "--stdin", "--yes"],
+        fleet_ticket.as_bytes(),
+    )
+    .await;
+    assert!(joined_solo_candidate.status.success());
+    let solo_member_peer = peer_dir(solo_member_dir.path());
+    wait_complete(&solo_member_peer).await;
+    let solo_orig = Client::connect(&solo_member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    wait_connected(&host_peer, &solo_orig.peer_id).await;
+
+    let removed_for_solo =
+        run_cli(&["--data", host_data, "fleet", "remove", &solo_orig.peer_id]).await;
+    assert!(removed_for_solo.status.success());
+    wait_removed(&solo_member_peer).await;
+
+    stop_peer(solo_member_dir.path()).await;
+    {
+        let (_, _, mut store) = Membership::open_store(&solo_member_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse("https://kept-solo.test/page").unwrap()).unwrap();
+        let html =
+            b"<html><head><title>Kept Solo</title></head><body>Kept in solo mode</body></html>";
+        let mut rec = CaptureRecord::new(
+            "https://kept-solo.test/page",
+            1_700_000_020_000_000_000,
+            "s1",
+        );
+        rec.http_status = Some(200);
+        rec.media_type = Some("text/html".into());
+        rec.format = Some("html".into());
+        rec.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, rec, Some(html), Some(html))
+            .unwrap();
+    }
+
+    let afresh = run_cli(&[
+        "--data",
+        solo_member_data,
+        "network",
+        "create",
+        "--solo",
+        "--yes",
+    ])
+    .await;
+    assert!(
+        afresh.status.success(),
+        "{}",
+        String::from_utf8_lossy(&afresh.stderr)
+    );
+    wait_complete(&solo_member_peer).await;
+    wait_moved(solo_member_dir.path()).await;
+
+    let solo_after = Client::connect(&solo_member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert!(solo_after.is_solo());
+    assert_ne!(solo_after.peer_id, solo_orig.peer_id);
+    assert_eq!(solo_after.effective_lock(), None);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &solo_member_peer,
+            "SELECT url FROM pages WHERE url = 'https://kept-solo.test/page'",
+        )
+        .await;
+        if !rows.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "capture was not preserved in solo mode"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    stop_peer(host_dir.path()).await;
+    stop_peer(member_dir.path()).await;
+    stop_peer(solo_member_dir.path()).await;
+}
+
+#[tokio::test]
+async fn same_network_rejoin_preserves_other_fleets_sole_copy_and_original_capture_ids() {
+    let hex = |bytes: &[u8; 32]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let wait_connected = async |peer: &Path, other: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(client) = Client::connect(peer).await
+                && let Ok(status) = client.status().await
+                && status.neighbours.contains_key(other)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("peers did not connect in time");
+    };
+    let wait_removed = async |peer: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(client) = Client::connect(peer).await
+                && let Ok(status) = client.status().await
+                && status
+                    .effective_lock()
+                    .is_some_and(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("removed peer did not lock in time");
+    };
+
+    let host_dir = short_dir();
+    let host_data = host_dir.path().to_str().unwrap();
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "network",
+            "create",
+            "--name",
+            "Preserve Lab",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    let host_peer = peer_dir(host_dir.path());
+    wait_complete(&host_peer).await;
+    let host_status = Client::connect(&host_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+
+    let fleet_invite_file = host_dir.path().join("fleet.invite");
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "fleet",
+            "invite",
+            fleet_invite_file.to_str().unwrap(),
+        ])
+        .await
+        .status
+        .success()
+    );
+    let fleet_ticket = fs::read_to_string(&fleet_invite_file).unwrap();
+    let net_invite_out = run_cli(&["--data", host_data, "network", "invite"]).await;
+    assert!(net_invite_out.status.success());
+    let network_ticket = String::from_utf8(net_invite_out.stdout).unwrap();
+
+    let other_dir = short_dir();
+    let other_data = other_dir.path().to_str().unwrap();
+    assert!(
+        run_cli_stdin(
+            &[
+                "--data",
+                other_data,
+                "join",
+                "--stdin",
+                "--yes",
+                "--no-start"
+            ],
+            network_ticket.as_bytes(),
+        )
+        .await
+        .status
+        .success()
+    );
+    let other_peer = peer_dir(other_dir.path());
+    let (other_saved, _) = Membership::load(&other_peer).unwrap();
+    let other_fleet_id = other_saved.fleet_id.to_string();
+    assert_ne!(other_fleet_id, host_status.fleet_id);
+    {
+        let (_, _, mut store) = Membership::open_store(&other_peer).unwrap();
+        for (url, ts, title) in [
+            (
+                "https://other-fleet-sole.test/page",
+                1_700_000_030_000_000_000i64,
+                "Sole Other Fleet",
+            ),
+            (
+                "https://other-fleet-net-rejoin.test/page",
+                1_700_000_031_000_000_000i64,
+                "Other Fleet Net Rejoin",
+            ),
+        ] {
+            let seg = Segment::of(&url::Url::parse(url).unwrap()).unwrap();
+            let html =
+                format!("<html><head><title>{title}</title></head><body>{title}</body></html>");
+            let mut rec = CaptureRecord::new(url, ts, "o1");
+            rec.http_status = Some(200);
+            rec.media_type = Some("text/html".into());
+            rec.format = Some("html".into());
+            rec.response_headers = vec![header(b"content-type", b"text/html")];
+            store
+                .record_response(&seg, rec, Some(html.as_bytes()), Some(html.as_bytes()))
+                .unwrap();
+        }
+    }
+    owc::moving::seal_store(&other_peer).unwrap();
+
+    stop_peer(host_dir.path()).await;
+    let shared_url = "https://fleet-a-shared.test/page";
+    let shared_id = {
+        let (_, _, mut store) = Membership::open_store(&host_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse(shared_url).unwrap()).unwrap();
+        let html = b"<html><head><title>Shared Fleet A</title></head><body>Shared</body></html>";
+        let mut rec = CaptureRecord::new(shared_url, 1_700_000_032_000_000_000, "a1");
+        rec.http_status = Some(200);
+        rec.media_type = Some("text/html".into());
+        rec.format = Some("html".into());
+        rec.response_headers = vec![header(b"content-type", b"text/html")];
+        let kept = store
+            .record_response(&seg, rec, Some(html), Some(html))
+            .unwrap();
+        hex(&kept.capture_id)
+    };
+    owc::moving::seal_store(&host_peer).unwrap();
+    let shared_warc = {
+        let mut files = Vec::new();
+        collect_warc_files(&host_peer.join("archive"), &mut files);
+        assert_eq!(files.len(), 1);
+        files.remove(0)
+    };
+    let shared_rel = shared_warc
+        .strip_prefix(host_peer.join("archive"))
+        .unwrap()
+        .to_path_buf();
+    let shared_bytes = fs::read(&shared_warc).unwrap();
+    assert!(
+        run_cli(&["--data", host_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_complete(&host_peer).await;
+
+    let member_dir = short_dir();
+    let member_data = member_dir.path().to_str().unwrap();
+    assert!(
+        run_cli_stdin(
+            &["--data", member_data, "join", "--stdin", "--yes"],
+            fleet_ticket.as_bytes(),
+        )
+        .await
+        .status
+        .success()
+    );
+    let member_peer = peer_dir(member_dir.path());
+    wait_complete(&member_peer).await;
+    let member_orig = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    wait_connected(&host_peer, &member_orig.peer_id).await;
+
+    assert!(
+        run_cli(&["--data", host_data, "fleet", "remove", &member_orig.peer_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_peer).await;
+    stop_peer(member_dir.path()).await;
+
+    let mut other_warcs = Vec::new();
+    collect_warc_files(&other_peer.join("archive"), &mut other_warcs);
+    assert_eq!(other_warcs.len(), 2);
+    let mut sole_warc = None;
+    let mut net_rejoin_warc = None;
+    for path in other_warcs {
+        let raw = fs::read(&path).unwrap();
+        let entries = scan_capture_ranges(&raw).unwrap();
+        assert_eq!(entries.len(), 1);
+        let rel = path
+            .strip_prefix(other_peer.join("archive"))
+            .unwrap()
+            .to_path_buf();
+        let cid = hex(&entries[0].capture_id);
+        if entries[0].record.url == "https://other-fleet-sole.test/page" {
+            sole_warc = Some((rel, raw, cid));
+        } else {
+            net_rejoin_warc = Some((rel, raw, cid));
+        }
+    }
+    let (sole_rel, sole_bytes, sole_id) = sole_warc.unwrap();
+    let (net_rel, net_bytes, net_rejoin_other_id) = net_rejoin_warc.unwrap();
+    drop(other_dir);
+
+    let sole_dest = member_peer.join("archive").join(&sole_rel);
+    fs::create_dir_all(sole_dest.parent().unwrap()).unwrap();
+    fs::write(&sole_dest, &sole_bytes).unwrap();
+
+    let rejoin_fleet = run_cli_stdin(
+        &["--data", member_data, "join", "--stdin", "--yes"],
+        fleet_ticket.as_bytes(),
+    )
+    .await;
+    assert!(
+        rejoin_fleet.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin_fleet.stderr)
+    );
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &host_peer,
+            "SELECT capture_id, fleet_id FROM captures WHERE url = 'https://other-fleet-sole.test/page'",
+        )
+        .await;
+        if !rows.is_empty() {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0][0], owc_control::Value::Text(sole_id.clone()));
+            assert_eq!(rows[0][1], owc_control::Value::Text(other_fleet_id.clone()));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "sole other-fleet capture did not survive same-network rejoin"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    let rejoined = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    wait_connected(&host_peer, &rejoined.peer_id).await;
+    assert!(
+        run_cli(&["--data", host_data, "fleet", "remove", &rejoined.peer_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_peer).await;
+    stop_peer(member_dir.path()).await;
+
+    for (rel, raw) in [(&net_rel, &net_bytes), (&shared_rel, &shared_bytes)] {
+        let dest = member_peer.join("archive").join(rel);
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, raw).unwrap();
+    }
+
+    let rejoin_network = run_cli_stdin(
+        &["--data", member_data, "join", "--stdin", "--yes"],
+        network_ticket.as_bytes(),
+    )
+    .await;
+    assert!(
+        rejoin_network.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin_network.stderr)
+    );
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+    let new_fleet = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap();
+    assert_ne!(new_fleet.fleet_id, host_status.fleet_id);
+    assert_eq!(new_fleet.network_id, host_status.network_id);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let other_rows = query_sql(
+            &host_peer,
+            "SELECT capture_id, fleet_id FROM captures WHERE url = 'https://other-fleet-net-rejoin.test/page'",
+        )
+        .await;
+        let shared_rows = query_sql(
+            &host_peer,
+            "SELECT capture_id, fleet_id FROM captures WHERE url = 'https://fleet-a-shared.test/page'",
+        )
+        .await;
+        if !other_rows.is_empty() && !shared_rows.is_empty() {
+            assert_eq!(other_rows.len(), 1);
+            assert_eq!(
+                other_rows[0][0],
+                owc_control::Value::Text(net_rejoin_other_id.clone())
+            );
+            assert_eq!(
+                other_rows[0][1],
+                owc_control::Value::Text(other_fleet_id.clone())
+            );
+            assert_eq!(shared_rows.len(), 1, "shared capture was duplicated");
+            assert_eq!(
+                shared_rows[0][0],
+                owc_control::Value::Text(shared_id.clone())
+            );
+            assert_eq!(
+                shared_rows[0][1],
+                owc_control::Value::Text(host_status.fleet_id.clone())
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "captures missing after network rejoin"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    stop_peer(host_dir.path()).await;
+    stop_peer(member_dir.path()).await;
+}
+
+#[tokio::test]
+async fn removed_peer_during_unfinished_move_recovers_via_join_and_solo_keeping_all_captures() {
+    let wait_connected = async |peer: &Path, other: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(client) = Client::connect(peer).await
+                && let Ok(status) = client.status().await
+                && status.neighbours.contains_key(other)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("peers did not connect in time");
+    };
+    let wait_removed = async |peer: &Path| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            if let Ok(client) = Client::connect(peer).await
+                && let Ok(status) = client.status().await
+                && status
+                    .effective_lock()
+                    .is_some_and(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork)
+            {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("removed peer did not lock in time");
+    };
+
+    let host_dir = short_dir();
+    let host_data = host_dir.path().to_str().unwrap();
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "network",
+            "create",
+            "--name",
+            "Staged Recovery Lab",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    let host_peer = peer_dir(host_dir.path());
+    wait_complete(&host_peer).await;
+    let fleet_invite_file = host_dir.path().join("fleet.invite");
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "fleet",
+            "invite",
+            fleet_invite_file.to_str().unwrap(),
+        ])
+        .await
+        .status
+        .success()
+    );
+    let fleet_ticket = fs::read_to_string(&fleet_invite_file).unwrap();
+
+    for recover_to_solo in [false, true] {
+        let solo_src_dir = short_dir();
+        let solo_src_data = solo_src_dir.path().to_str().unwrap();
+        assert!(
+            run_cli(&[
+                "--data",
+                solo_src_data,
+                "network",
+                "create",
+                "--solo",
+                "--yes",
+                "--no-start",
+            ])
+            .await
+            .status
+            .success()
+        );
+        let solo_src_peer = peer_dir(solo_src_dir.path());
+        let (solo_saved, _) = Membership::load(&solo_src_peer).unwrap();
+        let staged_url = if recover_to_solo {
+            "https://staged-solo-recovery.test/page"
+        } else {
+            "https://staged-join-recovery.test/page"
+        };
+        {
+            let (_, _, mut store) = Membership::open_store(&solo_src_peer).unwrap();
+            let seg = Segment::of(&url::Url::parse(staged_url).unwrap()).unwrap();
+            let html = b"<html><head><title>Staged</title></head><body>Staged page</body></html>";
+            let mut rec = CaptureRecord::new(staged_url, 1_700_000_040_000_000_000, "st1");
+            rec.http_status = Some(200);
+            rec.media_type = Some("text/html".into());
+            rec.format = Some("html".into());
+            rec.response_headers = vec![header(b"content-type", b"text/html")];
+            store
+                .record_response(&seg, rec, Some(html), Some(html))
+                .unwrap();
+        }
+        owc::moving::seal_store(&solo_src_peer).unwrap();
+
+        let member_dir = short_dir();
+        let member_data = member_dir.path().to_str().unwrap();
+        assert!(
+            run_cli_stdin(
+                &["--data", member_data, "join", "--stdin", "--yes"],
+                fleet_ticket.as_bytes(),
+            )
+            .await
+            .status
+            .success()
+        );
+        let member_peer = peer_dir(member_dir.path());
+        wait_complete(&member_peer).await;
+        let orig = Client::connect(&member_peer)
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
+        wait_connected(&host_peer, &orig.peer_id).await;
+
+        assert!(
+            run_cli(&["--data", host_data, "fleet", "remove", &orig.peer_id])
+                .await
+                .status
+                .success()
+        );
+        wait_removed(&member_peer).await;
+        stop_peer(member_dir.path()).await;
+
+        let local_url = if recover_to_solo {
+            "https://local-solo-recovery.test/page"
+        } else {
+            "https://local-join-recovery.test/page"
+        };
+        let (member_saved, _) = Membership::load(&member_peer).unwrap();
+        {
+            let (_, _, mut store) = Membership::open_store(&member_peer).unwrap();
+            let seg = Segment::of(&url::Url::parse(local_url).unwrap()).unwrap();
+            let html = b"<html><head><title>Local</title></head><body>Local page</body></html>";
+            let mut rec = CaptureRecord::new(local_url, 1_700_000_041_000_000_000, "lc1");
+            rec.http_status = Some(200);
+            rec.media_type = Some("text/html".into());
+            rec.format = Some("html".into());
+            rec.response_headers = vec![header(b"content-type", b"text/html")];
+            store
+                .record_response(&seg, rec, Some(html), Some(html))
+                .unwrap();
+        }
+
+        let staged_path = owc::moving::staged_dir(member_dir.path());
+        fs::rename(&solo_src_peer, &staged_path).unwrap();
+        owc::moving::write_manifest(
+            &staged_path,
+            &owc::moving::MoveManifest {
+                source_peer: solo_saved.peer,
+                source_network_id: solo_saved.network.network_id(),
+                source_fleet_id: Some(solo_saved.fleet_id),
+                target_peer: member_saved.peer,
+                target_network_id: member_saved.network.network_id(),
+                target_fleet_id: member_saved.fleet_id,
+                total_captures: 1,
+                imported_captures: 0,
+            },
+        )
+        .unwrap();
+
+        assert!(
+            run_cli(&["--data", member_data, "peer", "start"])
+                .await
+                .status
+                .success()
+        );
+        wait_removed(&member_peer).await;
+        assert!(staged_path.exists());
+
+        let recovered = if recover_to_solo {
+            run_cli(&[
+                "--data",
+                member_data,
+                "network",
+                "create",
+                "--solo",
+                "--yes",
+            ])
+            .await
+        } else {
+            run_cli_stdin(
+                &["--data", member_data, "join", "--stdin", "--yes"],
+                fleet_ticket.as_bytes(),
+            )
+            .await
+        };
+        assert!(
+            recovered.status.success(),
+            "{}",
+            String::from_utf8_lossy(&recovered.stderr)
+        );
+        wait_complete(&member_peer).await;
+        wait_moved(member_dir.path()).await;
+
+        let check_peer = if recover_to_solo {
+            &member_peer
+        } else {
+            &host_peer
+        };
+        for expected_url in [staged_url, local_url] {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let rows = query_sql(
+                    check_peer,
+                    &format!("SELECT url FROM pages WHERE url = '{expected_url}'"),
+                )
+                .await;
+                if !rows.is_empty() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing {expected_url} after recovery (solo={recover_to_solo})"
+                );
+                sleep(Duration::from_millis(200)).await;
+            }
+        }
+        stop_peer(member_dir.path()).await;
+    }
+
+    stop_peer(host_dir.path()).await;
+}
+
+async fn wait_removed(peer: &Path) -> owc_control::StatusInfo {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if let Ok(client) = Client::connect(peer).await
+            && let Ok(status) = client.status().await
+            && status
+                .lock
+                .as_ref()
+                .is_some_and(|lock| lock.reason == owc_control::LockReason::RemovedFromNetwork)
+        {
+            return status;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("removed peer did not lock in time");
+}
+
+async fn wait_connected(peer: &Path, other: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if let Ok(client) = Client::connect(peer).await
+            && let Ok(status) = client.status().await
+            && status.neighbours.contains_key(other)
+        {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    panic!("peers did not connect in time");
+}
+
+#[tokio::test]
+async fn failed_same_network_rejoin_preserves_original_chunks_and_reports_damage() {
+    let host_dir = short_dir();
+    let host_data = host_dir.path().to_str().unwrap();
+    let host_peer = peer_dir(host_dir.path());
+
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "network",
+            "create",
+            "--name",
+            "SafeRejoinNet",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&host_peer).await;
+
+    let fleet_ticket = fleet_invitation(host_dir.path()).await;
+
+    let member_dir = short_dir();
+    let member_data = member_dir.path().to_str().unwrap();
+    let member_peer = peer_dir(member_dir.path());
+    assert!(
+        run_cli_stdin(
+            &["--data", member_data, "join", "--stdin", "--yes"],
+            &fleet_ticket,
+        )
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&member_peer).await;
+    let member_id = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    wait_connected(&host_peer, &member_id).await;
+
+    assert!(
+        run_cli(&["--data", host_data, "fleet", "remove", &member_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_peer).await;
+    stop_peer(member_dir.path()).await;
+
+    {
+        let (_, _, mut store) = Membership::open_store(&member_peer).unwrap();
+        let seg1 = Segment::of(&url::Url::parse("https://keep-one.test/a").unwrap()).unwrap();
+        let html1 = b"<html><head><title>Keep One</title></head><body>First chunk</body></html>";
+        let mut rec1 =
+            CaptureRecord::new("https://keep-one.test/a", 1_700_000_050_000_000_000, "s1");
+        rec1.http_status = Some(200);
+        rec1.media_type = Some("text/html".into());
+        rec1.format = Some("html".into());
+        rec1.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg1, rec1, Some(html1), Some(html1))
+            .unwrap();
+        store.seal_site(&seg1.site).unwrap();
+
+        let seg2 = Segment::of(&url::Url::parse("https://keep-two.test/b").unwrap()).unwrap();
+        let html2 = b"<html><head><title>Keep Two</title></head><body>Second chunk</body></html>";
+        let mut rec2 =
+            CaptureRecord::new("https://keep-two.test/b", 1_700_000_051_000_000_000, "s2");
+        rec2.http_status = Some(200);
+        rec2.media_type = Some("text/html".into());
+        rec2.format = Some("html".into());
+        rec2.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg2, rec2, Some(html2), Some(html2))
+            .unwrap();
+        store.seal_site(&seg2.site).unwrap();
+    }
+
+    let mut before_warcs = Vec::new();
+    collect_warc_files(&member_peer.join("archive"), &mut before_warcs);
+    before_warcs.sort();
+    assert_eq!(before_warcs.len(), 2);
+    let before_bytes: Vec<(std::path::PathBuf, Vec<u8>)> = before_warcs
+        .iter()
+        .map(|p| (p.clone(), fs::read(p).unwrap()))
+        .collect();
+
+    let blocker = member_peer.join("solo-import.json");
+    fs::create_dir(&blocker).unwrap();
+    let failed_join = run_cli_stdin(
+        &["--data", member_data, "join", "--stdin", "--yes"],
+        &fleet_ticket,
+    )
+    .await;
+    assert!(
+        !failed_join.status.success(),
+        "expected rejoin to fail when manifest path is blocked"
+    );
+    fs::remove_dir(&blocker).unwrap();
+
+    let (still_saved, _) = Membership::load(&member_peer).unwrap();
+    assert_eq!(still_saved.peer.to_string(), member_id);
+    for (path, bytes) in &before_bytes {
+        assert!(path.exists(), "missing original chunk {}", path.display());
+        assert_eq!(fs::read(path).unwrap(), *bytes);
+    }
+
+    let mut chunk2_path = None;
+    for (path, bytes) in &before_bytes {
+        let scanned = scan_capture_ranges(bytes).unwrap();
+        if scanned
+            .iter()
+            .any(|entry| entry.record.url == "https://keep-two.test/b")
+        {
+            chunk2_path = Some(path.clone());
+        }
+    }
+    let chunk2_path = chunk2_path.unwrap();
+    let chunk2_rel = chunk2_path
+        .strip_prefix(&member_peer)
+        .unwrap()
+        .to_path_buf();
+    fs::write(&chunk2_path, b"corrupt-chunk-2").unwrap();
+
+    let rejoin = run_cli_stdin(
+        &["--data", member_data, "join", "--stdin", "--yes"],
+        &fleet_ticket,
+    )
+    .await;
+    assert!(
+        rejoin.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin.stderr)
+    );
+    wait_complete(&member_peer).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = Client::connect(&member_peer)
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
+        if status
+            .moving
+            .as_ref()
+            .and_then(|m| m.error.as_deref())
+            .is_some_and(|e| e.contains("damaged old archive chunk"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected damaged chunk error after partial adoption: {status:?}"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    let staged_chunk2 = owc::moving::staged_dir(member_dir.path()).join(&chunk2_rel);
+    assert!(staged_chunk2.exists());
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &host_peer,
+            "SELECT url FROM pages WHERE url = 'https://keep-one.test/a'",
+        )
+        .await;
+        if !rows.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected healthy chunk 1 to be adopted and queryable on network"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    stop_peer(member_dir.path()).await;
+    stop_peer(host_dir.path()).await;
+}
+
+#[tokio::test]
+async fn interrupted_move_preserves_segment_one_and_redirect_follows_across_removal() {
+    let host_a_dir = short_dir();
+    let host_a_data = host_a_dir.path().to_str().unwrap();
+    let host_a_peer = peer_dir(host_a_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            host_a_data,
+            "network",
+            "create",
+            "--name",
+            "NetSegA",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&host_a_peer).await;
+    let ticket_a = fleet_invitation(host_a_dir.path()).await;
+
+    let host_b_dir = short_dir();
+    let host_b_data = host_b_dir.path().to_str().unwrap();
+    let host_b_peer = peer_dir(host_b_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            host_b_data,
+            "network",
+            "create",
+            "--name",
+            "NetSegB",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&host_b_peer).await;
+    let ticket_b = fleet_invitation(host_b_dir.path()).await;
+
+    let src_a_dir = short_dir();
+    let src_a_data = src_a_dir.path().to_str().unwrap();
+    let src_a_peer = peer_dir(src_a_dir.path());
+    assert!(
+        run_cli_stdin(
+            &[
+                "--data",
+                src_a_data,
+                "join",
+                "--stdin",
+                "--yes",
+                "--no-start",
+            ],
+            &ticket_a,
+        )
+        .await
+        .status
+        .success()
+    );
+    let (src_a_saved, _) = Membership::load(&src_a_peer).unwrap();
+    {
+        let (_, _, mut store) = Membership::open_store(&src_a_peer).unwrap();
+        let seg1 = Segment::from_key("segone.test/1");
+        let html = b"<html><head><title>Seg One</title></head><body>Segment one page</body></html>";
+        let mut rec = CaptureRecord::new(
+            "https://segone.test/in-segment-one",
+            1_700_000_060_000_000_000,
+            "seg1",
+        );
+        rec.http_status = Some(200);
+        rec.media_type = Some("text/html".into());
+        rec.format = Some("html".into());
+        rec.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg1, rec, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg1.site).unwrap();
+    }
+
+    let member_b_dir = short_dir();
+    let member_b_data = member_b_dir.path().to_str().unwrap();
+    let member_b_peer = peer_dir(member_b_dir.path());
+    assert!(
+        run_cli_stdin(
+            &["--data", member_b_data, "join", "--stdin", "--yes"],
+            &ticket_b,
+        )
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&member_b_peer).await;
+    let member_b_id = Client::connect(&member_b_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    wait_connected(&host_b_peer, &member_b_id).await;
+    assert!(
+        run_cli(&["--data", host_b_data, "fleet", "remove", &member_b_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_b_peer).await;
+    stop_peer(member_b_dir.path()).await;
+
+    let (member_b_saved, _) = Membership::load(&member_b_peer).unwrap();
+    let staged_b = owc::moving::staged_dir(member_b_dir.path());
+    fs::rename(&src_a_peer, &staged_b).unwrap();
+    owc::moving::write_manifest(
+        &staged_b,
+        &owc::moving::MoveManifest {
+            source_peer: src_a_saved.peer,
+            source_network_id: src_a_saved.network.network_id(),
+            source_fleet_id: Some(src_a_saved.fleet_id),
+            target_peer: member_b_saved.peer,
+            target_network_id: member_b_saved.network.network_id(),
+            target_fleet_id: member_b_saved.fleet_id,
+            total_captures: 1,
+            imported_captures: 0,
+        },
+    )
+    .unwrap();
+
+    assert!(
+        run_cli(&["--data", member_b_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_b_peer).await;
+    assert!(staged_b.exists());
+
+    let rejoin_a = run_cli_stdin(
+        &["--data", member_b_data, "join", "--stdin", "--yes"],
+        &ticket_a,
+    )
+    .await;
+    assert!(
+        rejoin_a.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin_a.stderr)
+    );
+    wait_complete(&member_b_peer).await;
+    wait_moved(member_b_dir.path()).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &host_a_peer,
+            "SELECT url FROM pages WHERE url = 'https://segone.test/in-segment-one'",
+        )
+        .await;
+        if !rows.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected segment 1 capture to be queryable on Network A after rejoin"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    stop_peer(member_b_dir.path()).await;
+    stop_peer(host_a_dir.path()).await;
+
+    let has_seg1_segment = [&member_b_peer, &host_a_peer].iter().any(|dir| {
+        Membership::open_store(dir)
+            .map(|(_, _, store)| store.segments().iter().any(|s| s.site == "segone.test/1"))
+            .unwrap_or(false)
+    });
+    assert!(
+        has_seg1_segment,
+        "expected segone.test/1 segment to be preserved on Network A"
+    );
+
+    let solo_src_dir = short_dir();
+    let solo_src_data = solo_src_dir.path().to_str().unwrap();
+    let solo_src_peer = peer_dir(solo_src_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            solo_src_data,
+            "network",
+            "create",
+            "--solo",
+            "--yes",
+            "--no-start",
+        ])
+        .await
+        .status
+        .success()
+    );
+    let (solo_src_saved, _) = Membership::load(&solo_src_peer).unwrap();
+    let old_redir_id = {
+        let (_, _, mut store) = Membership::open_store(&solo_src_peer).unwrap();
+        let seg =
+            Segment::of(&url::Url::parse("https://redir-interrupted.test/old").unwrap()).unwrap();
+        let mut redir = CaptureRecord::new(
+            "https://redir-interrupted.test/old",
+            1_700_000_070_000_000_000,
+            "r1",
+        );
+        redir.http_status = Some(301);
+        redir.redirect_url = Some("https://redir-interrupted.test/new".into());
+        redir.response_headers = vec![header(b"location", b"https://redir-interrupted.test/new")];
+        let redir_kept = store.record_response(&seg, redir, None, None).unwrap();
+        store.seal_site(&seg.site).unwrap();
+
+        let html = b"<html><head><title>Dest</title></head><body>Redirect target</body></html>";
+        let mut dest = CaptureRecord::new(
+            "https://redir-interrupted.test/new",
+            1_700_000_071_000_000_000,
+            "r1",
+        );
+        dest.http_status = Some(200);
+        dest.follows = Some(redir_kept.capture_id.into());
+        dest.media_type = Some("text/html".into());
+        dest.format = Some("html".into());
+        dest.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, dest, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg.site).unwrap();
+        redir_kept.capture_id
+    };
+
+    let mut solo_warcs = Vec::new();
+    collect_warc_files(&solo_src_peer.join("archive"), &mut solo_warcs);
+    assert_eq!(solo_warcs.len(), 2);
+    for path in &solo_warcs {
+        let bytes = fs::read(path).unwrap();
+        let scanned = scan_capture_ranges(&bytes).unwrap();
+        if scanned
+            .iter()
+            .any(|entry| entry.record.url == "https://redir-interrupted.test/old")
+        {
+            fs::remove_file(path).unwrap();
+        }
+    }
+
+    let member_b2_dir = short_dir();
+    let member_b2_data = member_b2_dir.path().to_str().unwrap();
+    let member_b2_peer = peer_dir(member_b2_dir.path());
+    assert!(
+        run_cli_stdin(
+            &["--data", member_b2_data, "join", "--stdin", "--yes"],
+            &ticket_b,
+        )
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&member_b2_peer).await;
+    let member_b2_id = Client::connect(&member_b2_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    wait_connected(&host_b_peer, &member_b2_id).await;
+    assert!(
+        run_cli(&["--data", host_b_data, "fleet", "remove", &member_b2_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_b2_peer).await;
+    stop_peer(member_b2_dir.path()).await;
+
+    let (member_b2_saved, _) = Membership::load(&member_b2_peer).unwrap();
+    let moved_redir_id = {
+        let (_, _, mut store) = Membership::open_store(&member_b2_peer).unwrap();
+        let seg =
+            Segment::of(&url::Url::parse("https://redir-interrupted.test/old").unwrap()).unwrap();
+        let mut redir = CaptureRecord::new(
+            "https://redir-interrupted.test/old",
+            1_700_000_070_000_000_000,
+            "r1",
+        );
+        redir.http_status = Some(301);
+        redir.redirect_url = Some("https://redir-interrupted.test/new".into());
+        redir.response_headers = vec![header(b"location", b"https://redir-interrupted.test/new")];
+        let kept = store.record_response(&seg, redir, None, None).unwrap();
+        store.seal_site(&seg.site).unwrap();
+        kept.capture_id
+    };
+
+    let staged_b2 = owc::moving::staged_dir(member_b2_dir.path());
+    fs::rename(&solo_src_peer, &staged_b2).unwrap();
+    let old_hex: String = old_redir_id.iter().map(|b| format!("{b:02x}")).collect();
+    let moved_hex: String = moved_redir_id.iter().map(|b| format!("{b:02x}")).collect();
+    let follows_json = serde_json::to_vec(&BTreeMap::from([(old_hex, moved_hex)])).unwrap();
+    fs::write(staged_b2.join("solo-follows.json"), follows_json).unwrap();
+    owc::moving::write_manifest(
+        &staged_b2,
+        &owc::moving::MoveManifest {
+            source_peer: solo_src_saved.peer,
+            source_network_id: solo_src_saved.network.network_id(),
+            source_fleet_id: Some(solo_src_saved.fleet_id),
+            target_peer: member_b2_saved.peer,
+            target_network_id: member_b2_saved.network.network_id(),
+            target_fleet_id: member_b2_saved.fleet_id,
+            total_captures: 2,
+            imported_captures: 1,
+        },
+    )
+    .unwrap();
+
+    assert!(
+        run_cli(&["--data", member_b2_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_b2_peer).await;
+    assert!(staged_b2.exists());
+
+    let rejoin_b = run_cli_stdin(
+        &["--data", member_b2_data, "join", "--stdin", "--yes"],
+        &ticket_b,
+    )
+    .await;
+    assert!(
+        rejoin_b.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin_b.stderr)
+    );
+    wait_complete(&member_b2_peer).await;
+    wait_moved(member_b2_dir.path()).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &host_b_peer,
+            "SELECT url FROM pages WHERE url = 'https://redir-interrupted.test/new'",
+        )
+        .await;
+        if !rows.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected redirect target to reach Network B"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    stop_peer(member_b2_dir.path()).await;
+    stop_peer(host_b_dir.path()).await;
+
+    let mut warcs = Vec::new();
+    collect_warc_files(&host_b_peer.join("archive"), &mut warcs);
+    collect_warc_files(&member_b2_peer.join("archive"), &mut warcs);
+    let mut found_redir = false;
+    let mut dest_follows = None;
+    for path in warcs {
+        let bytes = fs::read(&path).unwrap();
+        let Ok(scanned) = scan_capture_ranges(&bytes) else {
+            continue;
+        };
+        for entry in scanned {
+            if entry.record.url == "https://redir-interrupted.test/old"
+                && entry.capture_id == moved_redir_id
+            {
+                found_redir = true;
+            }
+            if entry.record.url == "https://redir-interrupted.test/new" {
+                let slice = &bytes[entry.range.start as usize..entry.range.end as usize];
+                let verified = signed_capture(slice, entry.capture_id).unwrap();
+                dest_follows = verified.record().follows.map(|f| *f);
+            }
+        }
+    }
+    assert!(
+        found_redir,
+        "expected original moved redirect capture to survive in Network B"
+    );
+    assert_eq!(
+        dest_follows,
+        Some(moved_redir_id),
+        "expected redirect target to keep follows link to moved redirect capture ID"
+    );
+}
+
+#[tokio::test]
+async fn same_network_adoption_repairs_corrupted_destination_chunk_instead_of_deleting_source() {
+    let host_dir = short_dir();
+    let host_data = host_dir.path().to_str().unwrap();
+    let host_peer = peer_dir(host_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "network",
+            "create",
+            "--name",
+            "RepairAdoptNet",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&host_peer).await;
+    let fleet_ticket = fleet_invitation(host_dir.path()).await;
+
+    let member_dir = short_dir();
+    let member_data = member_dir.path().to_str().unwrap();
+    let member_peer = peer_dir(member_dir.path());
+    assert!(
+        run_cli_stdin(
+            &["--data", member_data, "join", "--stdin", "--yes"],
+            &fleet_ticket,
+        )
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&member_peer).await;
+    let member_id = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    wait_connected(&host_peer, &member_id).await;
+
+    assert!(
+        run_cli(&["--data", host_data, "fleet", "remove", &member_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_peer).await;
+    stop_peer(member_dir.path()).await;
+
+    let (chunk_site, chunk_meta, good_bytes) = {
+        let (_, _, mut store) = Membership::open_store(&member_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse("https://repair-dest.test/page").unwrap()).unwrap();
+        let html = b"<html><head><title>Repair Dest</title></head><body>Intact body</body></html>";
+        let mut rec = CaptureRecord::new(
+            "https://repair-dest.test/page",
+            1_700_000_080_000_000_000,
+            "rd1",
+        );
+        rec.http_status = Some(200);
+        rec.media_type = Some("text/html".into());
+        rec.format = Some("html".into());
+        rec.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, rec, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg.site).unwrap();
+        let chunks = store.sealed_chunks(&seg.site).unwrap();
+        assert_eq!(chunks.len(), 1);
+        let mut warcs = Vec::new();
+        collect_warc_files(&member_peer.join("archive"), &mut warcs);
+        assert_eq!(warcs.len(), 1);
+        (seg.site, chunks[0], fs::read(&warcs[0]).unwrap())
+    };
+
+    let rejoin = run_cli_stdin(
+        &[
+            "--data",
+            member_data,
+            "join",
+            "--stdin",
+            "--yes",
+            "--no-start",
+        ],
+        &fleet_ticket,
+    )
+    .await;
+    assert!(
+        rejoin.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin.stderr)
+    );
+
+    {
+        let (_, _, mut dest_store) = Membership::open_store(&member_peer).unwrap();
+        dest_store
+            .receive_sealed(&chunk_site, chunk_meta, &good_bytes)
+            .unwrap();
+    }
+    let mut dest_warcs = Vec::new();
+    collect_warc_files(&member_peer.join("archive"), &mut dest_warcs);
+    assert_eq!(dest_warcs.len(), 1);
+    let dest_warc = dest_warcs[0].clone();
+    let mut corrupted = good_bytes.clone();
+    corrupted[0] ^= 0xff;
+    fs::write(&dest_warc, &corrupted).unwrap();
+    assert_ne!(fs::read(&dest_warc).unwrap(), good_bytes);
+
+    assert!(
+        run_cli(&["--data", member_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &host_peer,
+            "SELECT url FROM pages WHERE url = 'https://repair-dest.test/page'",
+        )
+        .await;
+        if !rows.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected repaired page to be queryable across network"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    stop_peer(member_dir.path()).await;
+    stop_peer(host_dir.path()).await;
+
+    let mut final_warcs = Vec::new();
+    collect_warc_files(&member_peer.join("archive"), &mut final_warcs);
+    collect_warc_files(&host_peer.join("archive"), &mut final_warcs);
+    assert!(
+        final_warcs
+            .iter()
+            .any(|p| fs::read(p).ok().as_deref() == Some(good_bytes.as_slice())),
+        "expected intact bytes to survive after repairing corrupted destination chunk"
+    );
+    if dest_warc.exists() {
+        assert_eq!(fs::read(&dest_warc).unwrap(), good_bytes);
+    }
+}
+
+#[tokio::test]
+async fn restarting_interrupted_three_hop_move_preserves_redirect_follows_link() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let solo_src_dir = short_dir();
+    let solo_src_data = solo_src_dir.path().to_str().unwrap();
+    let solo_src_peer = peer_dir(solo_src_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            solo_src_data,
+            "network",
+            "create",
+            "--solo",
+            "--yes",
+            "--no-start",
+        ])
+        .await
+        .status
+        .success()
+    );
+    let (src_a_saved, _) = Membership::load(&solo_src_peer).unwrap();
+    let old_redir_id_a = {
+        let (_, _, mut store) = Membership::open_store(&solo_src_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse("https://three-hop.test/old").unwrap()).unwrap();
+        let mut redir = CaptureRecord::new(
+            "https://three-hop.test/old",
+            1_700_000_090_000_000_000,
+            "h1",
+        );
+        redir.http_status = Some(301);
+        redir.redirect_url = Some("https://three-hop.test/new".into());
+        redir.response_headers = vec![header(b"location", b"https://three-hop.test/new")];
+        let redir_kept = store.record_response(&seg, redir, None, None).unwrap();
+        store.seal_site(&seg.site).unwrap();
+
+        let html = b"<html><head><title>Hop One</title></head><body>Before restart</body></html>";
+        let mut dest1 = CaptureRecord::new(
+            "https://three-hop.test/new",
+            1_700_000_091_000_000_000,
+            "h1",
+        );
+        dest1.http_status = Some(200);
+        dest1.follows = Some(redir_kept.capture_id.into());
+        dest1.media_type = Some("text/html".into());
+        dest1.format = Some("html".into());
+        dest1.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, dest1, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg.site).unwrap();
+        redir_kept.capture_id
+    };
+
+    let after_restart_warc = {
+        let (_, _, mut store) = Membership::open_store(&solo_src_peer).unwrap();
+        let seg =
+            Segment::of(&url::Url::parse("https://three-hop.test/after-restart").unwrap()).unwrap();
+        let html = b"<html><head><title>Hop Two</title></head><body>After restart</body></html>";
+        let mut dest2 = CaptureRecord::new(
+            "https://three-hop.test/after-restart",
+            1_700_000_092_000_000_000,
+            "h1",
+        );
+        dest2.http_status = Some(200);
+        dest2.follows = Some(old_redir_id_a.into());
+        dest2.media_type = Some("text/html".into());
+        dest2.format = Some("html".into());
+        dest2.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, dest2, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg.site).unwrap();
+        let mut warcs = Vec::new();
+        collect_warc_files(&solo_src_peer.join("archive"), &mut warcs);
+        let mut found = None;
+        for path in warcs {
+            let bytes = fs::read(&path).unwrap();
+            let scanned = scan_capture_ranges(&bytes).unwrap();
+            if scanned
+                .iter()
+                .any(|entry| entry.record.url == "https://three-hop.test/old")
+            {
+                fs::remove_file(&path).unwrap();
+            } else if scanned
+                .iter()
+                .any(|entry| entry.record.url == "https://three-hop.test/after-restart")
+            {
+                let rel = path
+                    .strip_prefix(solo_src_peer.join("archive"))
+                    .unwrap()
+                    .to_path_buf();
+                fs::remove_file(&path).unwrap();
+                found = Some((rel, bytes));
+            }
+        }
+        found.unwrap()
+    };
+
+    let host_b_dir = short_dir();
+    let host_b_data = host_b_dir.path().to_str().unwrap();
+    let host_b_peer = peer_dir(host_b_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            host_b_data,
+            "network",
+            "create",
+            "--name",
+            "ThreeHopB",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&host_b_peer).await;
+    let ticket_b = fleet_invitation(host_b_dir.path()).await;
+
+    let member_dir = short_dir();
+    let member_data = member_dir.path().to_str().unwrap();
+    let member_peer = peer_dir(member_dir.path());
+    assert!(
+        run_cli_stdin(
+            &["--data", member_data, "join", "--stdin", "--yes"],
+            &ticket_b,
+        )
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&member_peer).await;
+    let member_b_id = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    wait_connected(&host_b_peer, &member_b_id).await;
+    assert!(
+        run_cli(&["--data", host_b_data, "fleet", "remove", &member_b_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_peer).await;
+    stop_peer(member_dir.path()).await;
+    stop_peer(host_b_dir.path()).await;
+
+    let (member_b_saved, _) = Membership::load(&member_peer).unwrap();
+    let moved_redir_id_b = {
+        let (_, _, mut store) = Membership::open_store(&member_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse("https://three-hop.test/old").unwrap()).unwrap();
+        let mut redir = CaptureRecord::new(
+            "https://three-hop.test/old",
+            1_700_000_090_000_000_000,
+            "h1",
+        );
+        redir.http_status = Some(301);
+        redir.redirect_url = Some("https://three-hop.test/new".into());
+        redir.response_headers = vec![header(b"location", b"https://three-hop.test/new")];
+        let kept = store.record_response(&seg, redir, None, None).unwrap();
+        store.seal_site(&seg.site).unwrap();
+        kept.capture_id
+    };
+
+    let staged_b = owc::moving::staged_dir(member_dir.path());
+    fs::rename(&solo_src_peer, &staged_b).unwrap();
+    let old_hex: String = old_redir_id_a.iter().map(|b| format!("{b:02x}")).collect();
+    let moved_hex: String = moved_redir_id_b
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let expected_a_to_b = serde_json::to_vec(&BTreeMap::from([(old_hex, moved_hex)])).unwrap();
+    fs::write(staged_b.join("solo-follows.json"), &expected_a_to_b).unwrap();
+    owc::moving::write_manifest(
+        &staged_b,
+        &owc::moving::MoveManifest {
+            source_peer: src_a_saved.peer,
+            source_network_id: src_a_saved.network.network_id(),
+            source_fleet_id: Some(src_a_saved.fleet_id),
+            target_peer: member_b_saved.peer,
+            target_network_id: member_b_saved.network.network_id(),
+            target_fleet_id: member_b_saved.fleet_id,
+            total_captures: 2,
+            imported_captures: 1,
+        },
+    )
+    .unwrap();
+
+    let to_solo = run_cli(&[
+        "--data",
+        member_data,
+        "network",
+        "create",
+        "--solo",
+        "--yes",
+        "--no-start",
+    ])
+    .await;
+    assert!(
+        to_solo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&to_solo.stderr)
+    );
+
+    let prev_dir = staged_b.join(owc::moving::PREVIOUS_DIR);
+    let mut prev_warcs = Vec::new();
+    collect_warc_files(&prev_dir.join("archive"), &mut prev_warcs);
+    assert_eq!(prev_warcs.len(), 1);
+    let prev_day_dir = prev_warcs[0].parent().unwrap().to_path_buf();
+    fs::set_permissions(&prev_day_dir, fs::Permissions::from_mode(0o500)).unwrap();
+
+    assert!(
+        run_cli(&["--data", member_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_complete(&member_peer).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = Client::connect(&member_peer)
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
+        if status
+            .moving
+            .as_ref()
+            .and_then(|m| m.error.as_deref())
+            .is_some_and(|e| e.contains("removing moved chunk"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected run 1 to pause on read-only previous-import dir: {status:?}"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    stop_peer(member_dir.path()).await;
+    fs::set_permissions(&prev_day_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let on_disk_a_to_b = fs::read(prev_dir.join("solo-follows.json")).unwrap();
+    assert_eq!(
+        on_disk_a_to_b, expected_a_to_b,
+        "expected previous-import solo-follows.json to stay untouched as A->B"
+    );
+
+    let after_restart_path = prev_dir.join("archive").join(&after_restart_warc.0);
+    fs::create_dir_all(after_restart_path.parent().unwrap()).unwrap();
+    fs::write(&after_restart_path, &after_restart_warc.1).unwrap();
+
+    assert!(
+        run_cli(&["--data", member_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+    stop_peer(member_dir.path()).await;
+
+    let mut final_warcs = Vec::new();
+    collect_warc_files(&member_peer.join("archive"), &mut final_warcs);
+    let mut redir_id_c = None;
+    let mut after_restart_follows = None;
+    for path in final_warcs {
+        let bytes = fs::read(&path).unwrap();
+        let Ok(scanned) = scan_capture_ranges(&bytes) else {
+            continue;
+        };
+        for entry in scanned {
+            if entry.record.url == "https://three-hop.test/old" {
+                redir_id_c = Some(entry.capture_id);
+            }
+            if entry.record.url == "https://three-hop.test/after-restart" {
+                let slice = &bytes[entry.range.start as usize..entry.range.end as usize];
+                let verified = signed_capture(slice, entry.capture_id).unwrap();
+                after_restart_follows = verified.record().follows.map(|f| *f);
+            }
+        }
+    }
+    assert!(
+        redir_id_c.is_some(),
+        "expected moved redirect capture to exist in target network C"
+    );
+    assert_ne!(redir_id_c, Some(moved_redir_id_b));
+    assert_eq!(
+        after_restart_follows, redir_id_c,
+        "expected capture imported after restart to keep exact composed follows link to C"
+    );
+}
