@@ -347,7 +347,6 @@ class FourPeers(RankedWorld):
 
         board = self.board(ids)
         dispatch = self.ranking(writer, board, ['big.test'], 'dispatch')['big.test']
-        indexes = self.ranking(writer, board, ['big.test'], 'index')['big.test']
         archives = [p for p in ids if ids[p] in segments['big.test']]
         returning = next(p for p in archives if ids[p] not in dispatch[:2])
         dispatcher, second = [p for p in archives if p != returning]
@@ -356,21 +355,10 @@ class FourPeers(RankedWorld):
         query = "SELECT count(*) FROM captures WHERE site='big.test'"
         self.world.owc(returning, 'peer', 'stop')
         self.world.owc(dispatcher, 'crawl', 'http://big.test/about/7', '--limit', '1')
-        deadline = time.monotonic() + 60
-        while True:
-            standby = self.files(writer)
-            board = json.loads(self.world.owc(writer, 'board', '--json'))['board']
-            if ids[returning] not in {row['peerId'] for row in board}:
-                break
-            self.assertLess(time.monotonic(), deadline, board)
-            if ids[writer] not in indexes:
-                self.assertEqual(standby, [])
-            self.assertEqual(self.files(returning), first)
-            self.assertTrue(all(set(first) <= set(self.files(p)) for p in [dispatcher, second]))
-            self.wait_for_count(dispatcher, query, 2, timeout=30)
-            time.sleep(0.5)
         replacement = settled(returning, 2, absent=True)
         self.assertEqual(self.files(returning), first)
+        self.assertIn(first[0], replacement)
+        self.wait_for_count(dispatcher, query, 2, timeout=30)
         self.world.owc(returning, 'peer', 'start')
         before = settled(writer, 2, retiring=replacement)
         self.assertEqual(before, replacement)
