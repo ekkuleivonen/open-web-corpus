@@ -89,7 +89,7 @@ Good to know:
 
 - **Commands print what they ran underneath,** each line starting with `$`. Invitations are omitted from the logs. `world-owc` and `world-requests` also print the line a test would use for the same thing.
 - **Test names work as written,** such as `http://big.test/`. They need `http://` in front, because a pattern without a scheme means `https` and the test server speaks only `http`.
-- **The dispatcher sets the pace.** This release allows up to 100 requests a second for each site.
+- **The dispatcher sets the pace.** Each site starts at up to 10 requests a second and adapts live up to 1,000 requests a second.
 - **`world-kill`, `world-start`, `world-cut` and `world-mend` print the line a test would use** for the same thing.
 - **The first `make world-up` is slow.** It builds an image for the containers, which takes a minute or two, and on a Mac it builds `owc`, which takes a few minutes. After that a world is up in a few seconds.
 

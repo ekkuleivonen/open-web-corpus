@@ -20,82 +20,119 @@ async fn arrivals(server: &TestServer, host: &str) -> Vec<i64> {
 }
 
 #[tokio::test]
-async fn frontier_limits_bunched_arrivals_in_every_sliding_second() -> Result<()> {
+async fn frontier_paces_starts_at_initial_rate_and_ceiling() -> Result<()> {
     let server = TestServer::start().await;
     let fetcher = server.fetcher();
-    for n in [1u32, 10, 100] {
+    for n in [1u32, 5, 10] {
         let keep = keep::Keep::new();
         let host = format!("{n}.test");
         let url = format!("http://{host}:{}/", server.main).parse()?;
         let sent = n + 2;
-        let delayed = n / 4;
-        let release_at = (n / 2).max(1) as usize;
-        let acquired = std::sync::atomic::AtomicUsize::new(0);
-        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+        let starts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         stream::iter(0..sent)
-            .for_each_concurrent(None, |i| {
+            .for_each_concurrent(None, |_| {
                 let pace = keep.pace(&host, n.try_into().unwrap());
                 let fetcher = &fetcher;
                 let url = &url;
-                let acquired = &acquired;
-                let release_tx = &release_tx;
-                let mut release_rx = release_rx.clone();
+                let starts = Arc::clone(&starts);
                 async move {
-                    let mut place = pace.start().await;
+                    let mut place = pace.start(false).await;
+                    starts.lock().unwrap().push(Instant::now());
                     place.lent(Instant::now() + fetcher.fetch_timeout());
-                    if acquired.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 >= release_at
-                    {
-                        let _ = release_tx.send(true);
-                    }
-                    if i < delayed {
-                        let _ = release_rx.wait_for(|&go| go).await;
-                    }
                     let (capture, outcome) = fetcher
                         .lent(url, owc_fetcher::fetch::CaptureClock::Local)
                         .await;
                     assert!(capture.http_status.is_some());
-                    place.finish(outcome);
+                    place.finish([1; 32], outcome);
                 }
             })
             .await;
+        let mut admitted = starts.lock().unwrap().clone();
+        admitted.sort();
+        assert_eq!(admitted.len(), sent as usize);
+        let min_gap = Duration::from_micros((1_000_000 / u64::from(n)) * 8 / 10);
+        for pair in admitted.windows(2) {
+            let gap = pair[1].saturating_duration_since(pair[0]);
+            assert!(gap >= min_gap, "{n} req/s gap {gap:?} < {min_gap:?}");
+        }
         let times = arrivals(&server, &host).await;
         assert_eq!(times.len(), sent as usize);
-        for (a, b) in times.iter().zip(times.iter().skip(n as usize)) {
-            assert!(b - a >= 1_000_000, "{n} requests/s: {times:?}");
-        }
     }
     Ok(())
 }
 
 #[tokio::test]
-async fn frontier_retry_after_delays_one_site_but_not_another() -> Result<()> {
-    let keep = keep::Keep::new();
-    let server = TestServer::start().await;
-    let fetcher = server.fetcher();
-    let request = |host: &'static str, path: &'static str| {
-        let pace = keep.pace(host, 100.try_into().unwrap());
-        let url = format!("http://{host}:{}{path}", server.main)
-            .parse()
-            .unwrap();
-        let fetcher = &fetcher;
-        async move {
-            let place = pace.start().await;
-            let (capture, outcome) = fetcher
-                .lent(&url, owc_fetcher::fetch::CaptureClock::Local)
-                .await;
-            place.finish(outcome);
-            capture.http_status
+async fn frontier_overloaded_delays_one_site_but_not_another() -> Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = listener.local_addr()?;
+    let responder = tokio::spawn(async move {
+        let mut count = 0usize;
+        while let Ok((mut stream, _)) = listener.accept().await {
+            count += 1;
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let body = if count == 1 {
+                "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            };
+            let _ = stream.write_all(body.as_bytes()).await;
+            if count >= 2 {
+                break;
+            }
         }
-    };
-    assert_eq!(request("status.test", "/code/429").await, Some(429));
-    let (a, b) = tokio::join!(
-        request("status.test", "/"),
-        request("other.test", "/landing")
+    });
+    let server = TestServer::start().await;
+    let keep = keep::Keep::new();
+    let busy_fetcher = owc_fetcher::Fetcher::with(
+        test_server::TestLookup::new(),
+        test_server::OnlyThis(addr),
+        owc_fetcher::Limits::default(),
+        test_server::fast_pace(),
     );
-    assert!(a.is_some() && b.is_some());
-    let times = arrivals(&server, "status.test").await;
-    assert!(times[1] - times[0] >= 2_000_000);
-    assert!(arrivals(&server, "other.test").await[0] < times[1]);
+    let other_fetcher = server.fetcher();
+    let busy_url: url::Url = format!("http://busy.test:{}/", addr.port()).parse()?;
+    let other_url: url::Url = format!("http://other.test:{}/landing", server.main).parse()?;
+
+    let busy_pace = keep.pace("busy.test", 1000.try_into().unwrap());
+    let first = busy_pace.start(false).await;
+    let (capture, outcome) = busy_fetcher
+        .lent(&busy_url, owc_fetcher::fetch::CaptureClock::Local)
+        .await;
+    assert_eq!(capture.http_status, Some(503));
+    assert_eq!(
+        outcome,
+        owc_fetcher::rate::Outcome::Overloaded(Some(Duration::from_secs(2)))
+    );
+    first.finish([1; 32], outcome);
+
+    let started = Instant::now();
+    let second_busy = async {
+        let place = busy_pace.start(false).await;
+        let elapsed = started.elapsed();
+        let (capture, outcome) = busy_fetcher
+            .lent(&busy_url, owc_fetcher::fetch::CaptureClock::Local)
+            .await;
+        place.finish([1; 32], outcome);
+        (capture.http_status, elapsed)
+    };
+    let other = async {
+        let pace = keep.pace("other.test", 1000.try_into().unwrap());
+        let place = pace.start(false).await;
+        let elapsed = started.elapsed();
+        let (capture, outcome) = other_fetcher
+            .lent(&other_url, owc_fetcher::fetch::CaptureClock::Local)
+            .await;
+        place.finish([1; 32], outcome);
+        (capture.http_status, elapsed)
+    };
+    let ((busy_status, busy_wait), (other_status, other_wait)) = tokio::join!(second_busy, other);
+    responder.await?;
+    assert_eq!(busy_status, Some(200));
+    assert!(other_status.is_some());
+    assert!(busy_wait >= Duration::from_millis(1800), "{busy_wait:?}");
+    assert!(other_wait < Duration::from_millis(500), "{other_wait:?}");
     Ok(())
 }
 
@@ -512,8 +549,7 @@ async fn a_page_reaches_a_working_fetcher_after_many_that_fail() -> Result<()> {
     let loans = &working.service.keep.loans;
     assert_eq!(loans.load(std::sync::atomic::Ordering::Relaxed), 1);
     let rate = own.service.policy.site_requests_per_second;
-    let (.., charged) = keep.pace(&site, rate).snapshot();
-    assert_eq!(charged.len(), 9);
+    assert_eq!(keep.pace(&site, rate).charged_total(), 9);
     Ok(())
 }
 
@@ -716,5 +752,144 @@ async fn a_lost_loan_goes_to_the_next_fetcher_but_a_slow_page_is_waited_for() ->
         _ = own.service.run() => unreachable!(),
         _ = fetcher.service.run() => unreachable!(),
         result = timeout(Duration::from_secs(50), work) => result?,
+    }
+}
+
+#[tokio::test]
+async fn rate_limit_on_one_fetcher_cools_down_only_that_fetcher_while_another_continues()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+
+    let dispatcher = Peer::new(&net, &lookup).await;
+    let first = Peer::new(&net, &lookup).await;
+    let second = Peer::new(&net, &lookup).await;
+    let ids = [dispatcher.id(), first.id(), second.id()];
+
+    let dispatcher = with_board(dispatcher, &ids, &net, &lookup).await?;
+    let first = with_board(first, &ids, &net, &lookup).await?;
+    let second = with_board(second, &ids, &net, &lookup).await?;
+
+    let mut board = offers(&ids);
+    board[0].storage = 1 << 55;
+    for peer in [&dispatcher, &first, &second] {
+        peer.service.keep.refresh(board.clone());
+    }
+
+    let (store, _rows) = writer(&dispatcher.service, None)?;
+    let _first_store = first.attach()?;
+    let _second_store = second.attach()?;
+
+    for (peer, cores) in [(&dispatcher, 0), (&first, 4000), (&second, 4000)] {
+        assert!(
+            peer.service
+                .capacity
+                .set(Capacity::controlled(cores, 6 << 30))
+                .is_ok()
+        );
+        peer.service.enable_crawling(Arc::new(server.fetcher()));
+    }
+
+    let check = async {
+        let rate_limit_url = (0..)
+            .map(|i| server.url(&format!("status.test/code/429?k={i}")))
+            .find(|u| dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes())[0] == first.id())
+            .unwrap();
+        let (page, outcome) = dispatcher
+            .service
+            .visit(page_job(rate_limit_url), true, &Default::default())
+            .await?;
+        assert_eq!(page.capture.status, Some(429));
+        assert!(matches!(
+            outcome,
+            owc_fetcher::rate::Outcome::RateLimited(Some(_))
+        ));
+
+        let next_url = (0..)
+            .map(|i| server.url(&format!("status.test/after-429-{i}")))
+            .find(|u| {
+                let rank = dispatcher.service.keep.fetch_ranking(u.as_str().as_bytes());
+                rank.len() >= 2 && rank[0] == first.id() && rank[1] == second.id()
+            })
+            .unwrap();
+        let started = Instant::now();
+        let (page, _) = dispatcher
+            .service
+            .visit(page_job(next_url), true, &Default::default())
+            .await?;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "second fetcher waited for first fetcher's cooldown: {:?}",
+            started.elapsed()
+        );
+        let captures = store.with_store(|s| s.captures(&Segment::from_key("status.test")))?;
+        let saved = captures
+            .iter()
+            .find(|c| c.capture_id == page.capture.id.unwrap())
+            .unwrap();
+        assert_eq!(*saved.record.peer, *second.id().as_bytes());
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = dispatcher.service.run() => unreachable!(),
+        _ = first.service.run() => unreachable!(),
+        _ = second.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), check) => result?,
+    }
+}
+
+#[tokio::test]
+async fn solo_peer_waits_out_429_cooldown_instead_of_failing_with_waiting_fetcher() -> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let own = Peer::new(&net, &lookup).await;
+    let board = [own.id()];
+    let own = with_board(own, &board, &net, &lookup).await?;
+    let _store = writer(&own.service, None)?;
+    assert!(
+        own.service
+            .capacity
+            .set(Capacity::controlled(4000, 6 << 30))
+            .is_ok()
+    );
+    own.service.enable_crawling(Arc::new(server.fetcher()));
+
+    let check = async {
+        let (first, outcome) = own
+            .service
+            .visit(
+                page_job(server.url("status.test/code/429")),
+                true,
+                &Default::default(),
+            )
+            .await?;
+        assert_eq!(first.capture.status, Some(429));
+        assert!(matches!(
+            outcome,
+            owc_fetcher::rate::Outcome::RateLimited(Some(_))
+        ));
+
+        let (second, _) = own
+            .service
+            .visit(
+                page_job(server.url("status.test/")),
+                true,
+                &Default::default(),
+            )
+            .await?;
+        assert_eq!(second.capture.status, Some(200));
+        let times = arrivals(&server, "status.test").await;
+        assert_eq!(times.len(), 2);
+        assert!(
+            times[1] - times[0] >= 1_900_000,
+            "solo peer did not honour Retry-After cooldown: {times:?}"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _ = own.service.run() => unreachable!(),
+        result = timeout(Duration::from_secs(20), check) => result?,
     }
 }
