@@ -1,6 +1,6 @@
 # Board and ranking
 
-OWC ranks peers separately for five jobs: Archive, Index, Dispatch, Fetch and Contact. The archive and index share a site’s segments. Dispatch covers the whole site. Fetch ranks peers for each address, and Contact for each invitation. Section 12 is open and sections 17 and 18 are proposals. See [Running a peer](../running-a-peer.md) for instructions and the [glossary](../glossary.md) for terms.
+OWC ranks peers separately for five jobs: Archive, Index, Dispatch, Fetch and Contact. The archive and index share a site’s segments. Dispatch covers the whole site. Fetch ranks peers for each address, and Contact for each invitation. This page describes what the program does today. [Ideas](ideas.md) holds what is proposed or undecided. See [Running a peer](../running-a-peer.md) for instructions and the [glossary](../glossary.md) for terms.
 
 The aim is for every peer to compute the same ranking from the same board. A peer then knows which peers should fetch, keep or answer something without asking around, and without a record of who was chosen.
 
@@ -10,7 +10,7 @@ These were settled with the maintainer. Nothing that goes against one of them is
 
 - **The three [principles](../principles.md) come first.** Nothing circumvents the ranking. A failure falls back onto the next in the ranking. Data is durable when the next rank has saved it.
 - **One peer is a whole network.** Nothing is special for small networks.
-- **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. Owners do not select jobs. Section 17 would add the sites the peer contributes to.
+- **The algorithm decides what a peer does.** An owner sets what the peer offers: storage, CPU and memory. Owners do not select jobs.
 - **Joining is the consent.**
 - **Every peer computes the same answer from the same board.** Wherever it can be, a decision is worked out from the board and nothing else.
 - **Nothing records who was chosen, and the network depends on nothing outside its peers.**
@@ -34,63 +34,20 @@ These were settled with the maintainer. Nothing that goes against one of them is
 4. Every fix, borrowed or our own, is run and checked for elegance and for performance before it is taken.
 5. It is checked against what we hold to and against the direction in this document.
 
-## Where the program does not follow the ranking yet
-
-**Found on 19 December 2026 by reading the code.** All seven places now follow the [principles](../principles.md).
-
-| Where | What the program does | What the maintainer has said |
-|---|---|---|
-| Peers on another version | **Fixed.** They keep their places. Crawls, links, deliveries and questions try the next holder when a version differs. The returning holder catches up without a stand-in | Such a peer stays in the ranking as a holder that does not answer. That is a failure, so the next in line takes its place for each delivery and each question, and it catches up once it has upgraded. A version difference alone moves no data. Decided 19 December 2026. Leaving such peers out of the ranking was considered first and not taken: every site with a holder that had not upgraded yet would have been copied to a stand-in and deleted again |
-| A question about everything | **Fixed.** The asker asks the ranking which peers to contact. The asker sends one view of the indexers to everyone answering | The ranking expects replies from peers that report index data, including those that are off. Section 8 covers older reports and an empty network. The ranking uses [no-answer notes](#no-answer-notes) to decide which peers to try now. For each segment, a ready indexer answers first if one can. Revised 25 December 2026 |
-| A writer that stops in an open chunk | **Fixed.** The next archiver seals its own copy. Dispatchers resume unfinished crawls separately | Any holder with extra captures, the writer included, sets them aside in a chunk of its own and passes them on. Decided 19 December 2026, and for the writer 25 December 2026 |
-| Which holder answers a question | **Fixed.** The asker tries holders in ranking order, including itself only in turn | If a holder is busy, unreachable or cannot answer, try the next. Decided 19 December 2026 |
-| Whether a holder may answer for a site | **Fixed.** A holder answers with what it holds and says what that covers, even just after restarting | If it has none of the site’s files, try the next holder. Decided 19 December 2026 |
-| Which holder a holder catches up from | **Fixed.** A holder starts at the top of the ranking, not at a different place each round | The first holder the ranking names other than itself. If the transfer fails, the next. Decided 19 December 2026 |
-| A board that names no holder | **Fixed.** A collection question fails rather than reading outside the ranking | A peer whose contribution cannot be read, or has any of storage, CPU or memory set to 0, refuses to start and says what is wrong. Every running peer then offers storage, CPU and memory, the ranking names at least that peer, and nothing is read outside the ranking. Decided 19 December 2026 |
-
-Five rows follow from the second [principle](../principles.md), a failure falls back onto the next in the ranking: peers on another version, a writer that stops, which holder answers, whether a holder may answer, and which holder a holder catches up from. The rows on a question about everything and on a board that names no holder follow from the first: the ranking is asked, and what it needs is on the board. The second principle also settles four more things that were open:
+## What follows from the principles
 
 - **Try the next holder in the ranking.** If none confirms a second copy of a capture or crawl, collection carries on with the first copy.
 - **A holder whose disk is full.** Refusing a file is a failure, and the next peer the ranking names takes it.
 - **A link to another site whose dispatcher does not answer.** The next dispatcher in that site’s ranking takes the link.
 - **A question that loses a peer part-way.** That part goes to the next holder the ranking names. Whether the query library can do this without starting the question again has not been measured.
 
-**Section 6 is settled.** The ranking names the site’s root archivers from the board. They keep the number of segments, not a list of who holds them. The ranking names the holders of each segment.
-
-**Section 12 is still open.** It proposes that indexers count refusals for each site and raise the copies wanted from that count. The board does not carry it, so the first [principle](../principles.md) puts that proposal in question.
-
 The dispatcher tries fetchers in Fetch ranking order for each address. Fetchers keep nothing. A displaced holder keeps its segment until the current holders confirm they have the data. That is a move in progress, not an exception to the ranking.
 
-## 1. Facts a peer could announce
+## 1. Facts a peer works out about itself
 
-These are candidates for the peer report, not a proposal to collect everything.
+[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known, software version, connection and disk level. Section 2 explains when reports are posted and renewed, and section 3 lists every field. A fact every peer must agree on has to move slowly.
 
-- **Changes** is how often the fact moves. A fact every peer must agree on has to move slowly.
-- **Others can check** says whether another peer can observe the fact for itself, or has to take the peer’s word.
-
-[Peer reports](../running-a-peer.md#read-the-board) include storage, CPU and memory offered, OWC usage, fleet ID, IP country when known, software version, connection and disk level. Section 2 explains when reports are posted and renewed. The tables below also include ideas that are not in the report.
-
-### Capacity
-
-| ID | Fact | What it could tell an algorithm | Changes | Others can check |
-|---|---|---|---|---|
-| C1 | Storage offered | How much storage counts towards Archive and Index | Rarely | Partly: a full peer refuses |
-| C2 | Bytes stored | How much it already carries | Hourly | No |
-| C15 | A **sketch** of the archive segments it holds | How much data the network holds, however many copies there are | Hourly | No |
-| C3 | Bytes stored by kind: originals, copies of sealed chunks, parsed parts, crawl records | What is filling it | Hourly | No |
-| C4 | CPU contributed | How much fetching, parsing and SQL it can run | Rarely | No |
-| C5 | Memory contributed | The largest capture or query it can take | Rarely | No |
-| C6 | Capacity: total cores, memory and filesystem space | The size of the computer behind the contribution | Rarely | No |
-| C7 | Measured parsing speed | Cores differ, so who builds tables fastest | Rarely | Yes, by timing its work |
-| C8 | Measured read speed of the disk. On the board only as a [disk level](#the-disk-level), fast or slow | Who answers SQL fastest | Rarely | Partly, by timing replies |
-| C9 | Measured upload speed | How long a copy or a repair takes | Daily | Yes, by timing a transfer |
-| C10 | Measured download speed | How fast it can fill up or catch up | Daily | Yes, by timing a transfer |
-| C11 | How it reaches its neighbours: directly, through a relay or a mix. On the board as a [steady connection](#the-steady-connection) | Relayed transfers are usually slower and use someone else’s relay | Daily at most | Partly, by connecting |
-| C12 | Metered connection, and allowance left this month | Whether to send it repair traffic | Daily | No |
-| C13 | Jobs a peer would accept | Which kinds of work to offer it | Rarely | Partly: it refuses other work |
-| C14 | Free work slots and queue length | Whom to ask this second | Seconds | Yes: it answers that it is busy |
-
-#### The disk level
+### The disk level
 
 **Decided 25 December 2026.** On a hard disk, questions took 6 to 40 times as long as on a fast disk. SD cards and network drives were at most 4 times slower, too little for a level of their own. So there are two levels, fast and slow.
 
@@ -104,40 +61,11 @@ These are candidates for the peer report, not a proposal to collect everything.
 
 `disk-level.json` holds the level, the day of the last test, how many tests in a row gave the other level, and the number the system gives the file system.
 
-Two other ways were tried on a virtual machine. Each figure is the lowest of five rounds:
+The mean is used because a virtual machine’s limited disk answers a few reads at once and then waits. The median misses those waits. No real hard disk has been tried, and neither has macOS.
 
-| What is measured | At rest | While 3 GB files are copied | Limited to 120 reads a second |
-|---|---:|---:|---:|
-| Median, from a file of 32 MiB just written | 0.03 ms | 0.03 ms | 0.04 to 0.05 ms |
-| Median, from older files | 0.22 to 0.40 ms | 0.23 to 0.25 ms | 0.26 to 0.27 ms |
-| Mean, from older files | 0.24 to 0.27 ms | 0.25 to 0.28 ms | 7.6 to 8.2 ms |
+### The uptime record
 
-A limited disk answers about 12 reads at once and then waits a tenth of a second. The median misses those waits. No real hard disk has been tried, and neither has macOS.
-
-### Reliability
-
-| ID | Fact | What it could tell an algorithm | Changes | Others can check |
-|---|---|---|---|---|
-| R1 | Running since | Peers that have run for long tend to keep running | On start | Partly: others can note when they first reached it |
-| R2 | First seen in this network | Don’t lean on a newcomer yet | Never | Yes: others saw its fleet binding arrive |
-| R3 | Share of time on over 7 days and 30 days. On the board only as a **reliability step** from 0 to 3 | Who keeps the data first | Daily at most | Partly, by contacting it now and then |
-| R4 | Hours of the day it usually runs | Choose holders whose hours cover each other | Weekly | Partly, as for R3 |
-| R5 | Restarts and crashes in the last week | A flaky computer | Daily | No |
-| R6 | Laptop or always-on; battery or mains | How likely it is to stop soon | On change | No |
-| R7 | Planned absence: back at a given time, taking no new work, or leaving for good | Wait instead of repairing, or hand its files on first | On event | Leaving for good: yes, by offering no storage. The rest: no |
-| R8 | CPU busy over the last 24 hours | A smaller share of work for a busy peer | Daily | No |
-| R9 | CPU busy over the last 30 minutes | Which copy to query now | Minutes | Partly, by timing replies |
-| R10 | Memory in use | Whether a large capture or query fits now | Minutes | No |
-| R11 | Last full check of its own files, and damage found | Whether a stored file is still readable | Weekly | Yes, by asking for a file and checking its hash |
-| R12 | Disk warnings and recent write errors | Move files away before the disk fails | On event | No |
-| R13 | Transfers finished and failed, requests refused as busy, usual reply time | Whether it does the work it accepts | Daily | Yes: the peers it worked with saw the same events |
-| R14 | Clock offset | How far to trust its timestamps | Daily | Yes, by comparing clocks |
-| R15 | Software version | Which behaviour to expect | On upgrade | No |
-| R16 | Parser version | Who can build or answer for which parsed index | On upgrade | Yes: it refuses a capture for another version |
-
-#### The uptime record
-
-Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner sees it. The board shows a single number worked out from it, the [reliability step](#the-reliability-step).
+Each peer keeps its own [uptime record](../glossary.md) of the time it was on. Only its owner sees it. The board shows a single number worked out from it, the [reliability step](#the-reliability-step).
 
 - **It starts when the peer creates or joins the network**, even if it is first run later. Earlier time counts as neither on nor off. An existing peer starts its record when it upgrades. A peer that joins another network gets a new folder and so a new record. A peer in solo mode keeps none.
 - **Once a minute the peer checks whether it is on.** It is on if its home relay is connected or a neighbour has an active connection. Iroh drops a connection that has been silent for about 30 seconds. The check sends no traffic of its own.
@@ -152,7 +80,7 @@ Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner s
 
 `uptime.json` holds the last 30 days as a list of stretches in order, in seconds. A positive number is time on and a negative one is time off. Beside it are when the record began, up to when it is confirmed, the computer’s clock at the last check, the starts still waiting for a confirmed time, the version that wrote it and the present step. A hash is saved with them to show damage. Two neighbouring stretches of under a minute are joined to the ones beside them, which keeps the totals and moves time by less than a minute. A computer that sleeps twice a day has about 120 stretches, under 1 KiB. If the internet came and went every minute for 30 days, the file would be about 150 KiB. What waits for a confirmed time is limited to 5,000 entries. Beyond that the oldest are joined: their totals stay right, but not the order within them, and an update among them counts as off. The file then always stays small enough to read back.
 
-#### The reliability step
+### The reliability step
 
 **Decided 25 December 2026**, after simulating a family, a university, a company and a public network. Each peer works out its own step once for every 24 hours in its record.
 
@@ -169,7 +97,7 @@ Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner s
 - **It goes out with the next renewal and causes no report of its own,** with one exception. A peer that starts again posts its last step first, because it can’t check the time off before its clock is confirmed. If the step turns out to be lower, it renews its report once, at once.
 - **An old step doesn’t outlive what it was based on.** If the clock has not been confirmed for a day of running, or the record has not been readable for a day, the peer leaves the step out. That counts as step 1.
 
-#### The steady connection
+### The steady connection
 
 **Decided 25 December 2026.** The rankings give a peer with direct connections a little more weight, so the fact must not come and go.
 
@@ -180,44 +108,6 @@ Each peer keeps its own [uptime record](../glossary.md) for R3. Only its owner s
 - **It goes out with a renewal and causes no report of its own.** A restart keeps it, because it is saved in `uptime.json`. If that record is lost or can’t be read, the connection is not known. The peer never takes the value from an older report.
 
 There is one field, not two. The word on the board used to sum up the last hours. A second, steady field would have shown people two answers that can differ. What people see stays true, but it now describes a week. `owc status` shows each neighbour as it is now.
-
-### What it holds now
-Use `owc status` to check the local peer. Not everything it shows is posted on the board.
-
-| ID | Fact | What it could tell an algorithm | Changes | Others can check |
-|---|---|---|---|---|
-| H1 | Counts of sealed chunks, parsed parts, captures and sites | The rough size of what it holds | Hourly | No |
-| H2 | One fingerprint over everything it holds | Two peers that should hold the same files compare in one message | On each change | Yes, by spot checks |
-| H3 | A capture fingerprint per site | Find the site that differs without listing files | On each change | Yes, by spot checks |
-| H4 | Share of the files it should hold that it has | Don’t count a peer that is still filling up as a copy | Hourly | Yes, by asking for files |
-| H5 | Compact summary of the sites it holds | Find copies nobody expected | Daily | Yes, by asking |
-| H6 | Newest and oldest capture per site | Who has the latest, and where a site’s history sits | On each change | Yes, by asking |
-| H7 | Captures saved but not yet in its tables | Whether its SQL answers are behind | Minutes | Yes, by asking for a capture |
-| H8 | Parser versions it has tables for | Who can answer under which parser | On upgrade | Yes, by asking |
-| H9 | Parsed parts warm in memory | Which copy answers fastest now | Seconds | Partly, by timing replies |
-| H10 | Its most-queried sites | Which sites to copy more widely | Daily | No |
-| H11 | Latest agreed deletion of pages it has applied | Whether it might still serve deleted pages | On event | Partly, by asking for a deleted page |
-| H12 | Sites it is fetching, waiting on or refused by | Whose turn it is to fetch, and who can’t | Minutes | Partly: it declines the work |
-
-### Who it is and what it will do
-
-| ID | Fact | What it could tell an algorithm | Changes | Others can check |
-|---|---|---|---|---|
-| W1 | Peer ID and fleet ID | Copies within one fleet fail together | Never | Yes: the fleet binding is signed |
-| W2 | IP country | Spread copies; fetch from where a page is served | When its network changes | Partly, from its addresses |
-| W3 | Network operator | Sites block some operators, and one operator’s outage takes its peers together | When its network changes | Partly, from its addresses |
-| W4 | Home or data-centre address | Sites treat them differently, and home peers sleep | Rarely | Partly, from its addresses |
-| W5 | Shares a public address with another peer | Same building, same power cut | When its network changes | Partly, from its addresses |
-| W6 | Windows, macOS or Linux | One fault can stop one platform, so mix holders | Never | No |
-| W7 | Can render pages in a browser; has IPv6 | Which fetching it can do. Rendering is on the board: a [complete peer](../glossary.md) says so in its report, and only such peers dispatch or fetch | At start-up | Yes, by the result |
-| W8 | Content it won’t hold | Leave it out for those files | Rarely | Yes: it refuses |
-| W9 | Sites its owner asks about | Put files near the people who query them | Weekly | No |
-
-### Three ways to sort the list
-
-- **How fast it changes.** If every peer must reach the same answer, the facts behind that answer have to be the same everywhere, so they must move slowly. Anything that moves in minutes can only help a peer choose for itself, from the replies it gets.
-- **Whether others can check it.** Speed, reply time, reachability and whether a file is stored can be observed by the peers that deal with it. Running time, disk health and battery can only be claimed.
-- **What it reveals about the owner.** Hours of running, address type and most-queried sites describe a person, not just a computer. Anything added belongs in [what others learn](../running-a-peer.md#what-others-learn).
 
 ## 2. How a peer report is posted and the board is kept
 
@@ -318,21 +208,6 @@ This follows [SWIM](https://www.cs.cornell.edu/projects/Quicksilver/public_pdfs/
 
 `owc board` says when this peer’s board last matched a neighbour’s. It cannot say that every peer has the same board. In a test, 49 peers agreed exactly while a fiftieth, cut off from them, held a newer report.
 
-### What running it showed
-
-In the test world, with real admission and five runs at each size, measured on an earlier build that compared every two seconds. Seconds, median and worst.
-
-| Peers | A change reaches the last peer | A newcomer has the whole board | Back in step after a cut |
-|---:|---:|---:|---:|
-| 4 | 0.8 and 2.0 | 1.5 and 1.7 | 0.1 and 0.4 |
-| 10 | 0.6 and 2.1 | 0.6 and 1.2 | 0.2 and 0.3 |
-| 50 | 2.3 and 4.2 | 2.3 and 2.4 | 0.7 and 1.3 |
-
-- A broadcast dropped on purpose was repaired by the next comparison.
-- A report from an author nobody knew reached all nine other peers, four of them by relay. None kept it.
-- A peer that was not admitted received nothing.
-- A peer that had lost its fleet bindings and its counter was whole again in under a second.
-
 ### What this costs
 
 - **A made-up report is passed on, though never kept.** iroh-gossip relays a message before OWC has checked it, so an admitted peer can make others carry junk. This is left open while hostile peers are not yet a concern.
@@ -345,17 +220,9 @@ In the test world, with real admission and five runs at each size, measured on a
 - **The broadcasts disturb other messages to neighbours, and a repair of ours covers for it.** iroh-gossip stops sending neighbour-only messages to a neighbour that has sent it a repeated broadcast. So the comparison between neighbours also carries a short summary of those messages and repairs what was missed. That costs up to 3 MB an hour more for a peer at rest in a network of 50. An open change upstream fixes the cause, and the repair goes when that is released. Giving the board its own topic was tried: newcomers then took over 35 seconds, because admission timed out before a first neighbour appeared.
 - **One signed report is about 1.8 KB without notes,** 350 bytes of it for the sketch. The largest possible one takes 2,156 bytes. A report holds as many no-answer notes as fit within 2,560 bytes, at least 16. One signed field holds the first eight bytes of each peer ID and its eight-byte renewal number, encoded together in Base64. An older peer can still read the report.
 
-### Tried and set aside
+### Why not a library for the whole board
 
-| What | What running or reading it showed |
-|---|---|
-| Comparing with one neighbour every five minutes | Built and run. It was correct, but a change took 14 minutes to reach four peers and 29 minutes to reach ten. |
-| Comparing every 30 seconds without raising the pool idle timeout | Built and run. The comparison messages fell from 0.8 MB an hour to 0.06. But all that a peer sent at rest rose, from 13 MB an hour to 29 with 50 peers, because the connection pool closed idle links after five seconds (and the server after ten), forcing a fresh QUIC handshake and MTU probe burst on every check. Raising those idle timeouts to 45 and 60 seconds solved this. |
-| Raising QUIC keep-alive to 15 seconds in iroh 1.7 | Built and run on four peers. Traffic was unchanged (3.04 vs 3.03 MB an hour) because iroh 1.7 ignores per-path keep-alive values above five seconds. |
-| Checking a report before passing it on, without iroh-gossip’s broadcast | Run in a study with 50 peers. It was the fastest, at 0.1 seconds, and passed no made-up report on. It needs more code of OWC’s own and used about four times the traffic for a change. |
-| [iroh-docs](https://github.com/n0-computer/iroh-docs) 0.101.0 | Built and run. It sends a report’s content separately from its signed entry, and the content did not always follow. In a ten-peer run, six peers had an entry and never got its content. It also never expires anything, and needed an unreleased upstream commit to work with the libraries OWC used then. |
-| [iroh-smol-kv](https://github.com/n0-computer/iroh-smol-kv) 0.5.0 | Run. It stamps each write with the system clock and stopped working when the clock was stepped back five minutes. It also re-sends everything it holds on a timer. |
-| [iroh-willow](https://github.com/n0-computer/iroh-willow) | The [published crate](https://crates.io/crates/iroh-willow) is an empty placeholder. |
+iroh-docs sends a report’s content separately from its signed entry, and the content did not always follow. iroh-smol-kv stamps each write with the system clock and stopped working when the clock was stepped back.
 
 ## 3. Peer report
 
@@ -384,8 +251,6 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | No-answer notes | Peers that gave this one no answer, each with its renewal number. Added 25 December 2026 | The rankings try those peers last within each group. Fetch names them separately. See [section 2](#no-answer-notes) |
 | Handed over | Only a peer offering no storage can sign `handed_over`. It does so when it holds no more sites, using the same count as `owc fleet remove` | Until then a question can miss pages that only this peer has |
 
-The original design also considered a lower storage weight above 90% full, usual running hours, CPU use and work done over 24 hours. These are not report fields. The plan leaves a fifth of every disk free instead, and the reliability step replaces running hours.
-
 ## 4. One version
 
 **Decided 17 December 2026.** There is one version for the whole program, and the peer report carries it. Any change to something peers must agree on raises it: the report, a ranking, the parser or anything else.
@@ -393,7 +258,7 @@ The original design also considered a lower storage weight above 90% full, usual
 - Same version means same behaviour.
 - A newer peer knows what older versions did. An older peer knows only that a higher version is newer than itself.
 - A peer works only with peers on its own version. It treats the rest as asleep.
-- Peers can follow an upgrade within their fleet. Section 14 sets this out.
+- Peers can follow an upgrade within their fleet. Section 13 sets this out.
 
 An older peer cannot tell a harmless release from a breaking one, so it treats every newer version as breaking. That is deliberate. It keeps versioning to one number, and it encourages people to upgrade.
 
@@ -402,7 +267,7 @@ An older peer must still be able to read a newer report. So the report only gain
 
 ## 5. One ranking
 
-**Decided 17 December 2026.** There is one way to compute a ranking. A purpose changes what the ranking is computed for and what peers are weighed by. Since 24 December 2026, the Archive and Dispatch rankings also give second place to a peer from another fleet, as section 15 sets out. The Contact ranking does the same.
+**Decided 17 December 2026.** There is one way to compute a ranking. A purpose changes what the ranking is computed for and what peers are weighed by. Since 24 December 2026, the Archive and Dispatch rankings also give second place to a peer from another fleet, as section 14 sets out. The Contact ranking does the same.
 
 ```
 ranking(board, key, weight, second from another fleet) -> [peer ID]
@@ -467,7 +332,7 @@ What a peer does is decided by the algorithm, not by its owner. An owner sets wh
  order   1. peers given a full copy    archive: drawn by storage offered
                                        tables: drawn by table speed x connection *
          2. peers given less           drawn by their share
-         3. peers given nothing        drawn by the weights in section 15
+         3. peers given nothing        drawn by the weights in section 14
 
  if three copies are not sure enough, share out again for more, as below
 ```
@@ -523,7 +388,7 @@ Simulated with laptops alone, each on for 5 to 11 hours on most days. Full means
 
 At night one of the six laptops is on for 24% of the time and one of the forty for 44%. No number of copies can reach more than that.
 
-**What a missing or zero value means.** A peer without a step counts as a newcomer. One without a total has no say in the middle value. If nobody has posted a total, there is no plan and the weights in section 15 decide alone. A network with less than 1 MiB is planned as if it had 1 MiB. A leaving peer has no room and no say, but the data it still holds counts.
+**What a missing or zero value means.** A peer without a step counts as a newcomer. One without a total has no say in the middle value. If nobody has posted a total, there is no plan and the weights in section 14 decide alone. A network with less than 1 MiB is planned as if it had 1 MiB. A leaving peer has no room and no say, but the data it still holds counts.
 
 **How a peer estimates the total.** The count must not depend on who holds what, or it can chase its own tail: data moves, so the count changes, so the plan changes, so data moves again. Each peer therefore reports a **sketch** of the archive segments it holds. For each segment, 256 numbers are drawn from its key and its size, and in each of the 256 places the highest number wins. Merging two sketches keeps the higher number in each place. A segment then counts once, whoever holds it and however many copies there are.
 
@@ -556,18 +421,13 @@ The peer moves its total step only when the size is a quarter of a step past the
 
 **What it costs.** With 1,000 peers a plan takes 0.13 ms, or 0.17 ms when it shares out a second time for more copies, and one ranking 0.29 ms, measured on a twelve-core computer. About half of the peers would have to be wrong before the middle value moves the plan.
 
-Section 15 gives the weights for the first and last group.
+Section 14 gives the weights for the first and last group.
 
 ### Storage offered
 
 Setup saves the agreed storage contribution in `contribution.json` (by default half of the available space on the data filesystem, rounded to whole GiB when at least 1 GiB), and the peer reports and weighs that exact total everywhere. It includes OWC usage already stored and does not fall as the peer fills or as other files use the disk, so filling up lowers no peer’s weight. Systems that place data by weight, such as Ceph and Swift, use a stable storage weight for the same reason. If `contribution.json` omits `disk_bytes`, the peer measures `(available + stored_bytes) / 2` once at startup as a stable in-memory baseline instead of half the filesystem size. Whether a peer has room for a capture is still checked against both the remaining storage contribution and half of the live free space.
 
 In a simulation of 10 peers and 15,000 copies, weighing by the space a peer has left moved 2,423 copies as peers filled. Weighing by capacity moved none. A peer halving its offer moved 717, and a peer joining moved 2,685, which is about its share. The plan divides that capacity between the archive and the tables. Dispatchers and fetchers are weighed by CPU and memory offered, not by disk. Beyond the key and the weight, a second way of ranking is added only when a measurement shows a purpose needs it.
-
-### Still to decide
-
-- What happens to a peer whose disk is later taken by other things. Its offer says it has room that it does not have, so it refuses files and those copies wait.
-- How slow relayed peers really are and how many there are. The weights for connections are a first guess.
 
 ## 6. A site’s captures are kept together
 
@@ -623,8 +483,6 @@ Most sites have one segment. In a simulation of 6,000 sites with a few very larg
 
 Archivers keep captures, indexers answer questions and the site’s dispatcher runs its crawls. Fetching is shared as section 7 sets out. Holders can be in any country.
 
-Section 12 considers adding indexers for a busy site.
-
 ### How crawl status counts captures
 
 **Revised 25 December 2026.** Only the peer that started a crawl lists it. That peer counts the captures the dispatcher reports over the existing stream, including redirects and failed attempts on every site reached. The dispatcher also reports why collection is waiting. It keeps collecting if the reader falls behind or disconnects.
@@ -637,7 +495,7 @@ Only a request for status or the list starts a check. Concurrent readers share i
 
 ## 7. Collecting a site
 
-**Decided 17 December 2026. Revised 20 December 2026.** One dispatcher runs the site’s crawls. Many peers can fetch for it. The fetchers send captures directly to archivers (section 15).
+**Decided 17 December 2026. Revised 20 December 2026.** One dispatcher runs the site’s crawls. Many peers can fetch for it. The fetchers send captures directly to archivers (section 14).
 
 ```
  (Maya’s peer) ── "collect example.com, up to 10,000 pages" ──▶ Dispatch 1
@@ -654,11 +512,9 @@ A fetcher learns only the addresses it was given.
 - **Repeated work is fine.** Fetching a page twice wastes a little and harms nothing. Each fetch is a real capture with its own capture ID, and no capture is counted twice in an answer.
 - **A fetcher keeps nothing.** It signs the capture, sends it straight to the first available archiver in the order to ask and waits for `Saved`. It then returns the address, status, links and confirmed copy count to the dispatcher. One copy is enough to continue collecting. A lost reply need not mean a lost capture.
 - **One place sets the pace: the site’s dispatcher.** It lends addresses in fetch ranking order and slows down when the site slows down or refuses. Fetchers are weighed by CPU and memory offered. Being a holder gives no head start. Peers known to be in a data centre come after the others that can fetch, because some sites block data centres. They take a page when the others are full, refuse it or do not answer. The page goes through the peers to try now. If one was full and none took it, the page waits and starts again from a new reading of the board, with nobody left out for failing before. Being full is a reason to wait, not a failure. Only if none was full does the page go on to the peers with a no-answer note. The first versions tried those peers whenever the others were full, and 60 pages with one peer switched off took 10 to 65 seconds instead of one or two. The wait ends after twice the longest time one fetch may take. The crawl then pauses with its progress saved and tries again.
-- **Choosing fetchers by IP country is not built.** The proposal would restrict only fetchers, not holders.
 - **The crawl is done when its limit is reached or nothing is left.** The dispatcher writes an end note with the time and outcome, never dated before the start. The starting peer shows **finished** or **limit reached** and keeps checking readiness as described in section 6. After a split, only the captures on the surviving list are counted. Others stay in the archive.
-- **Overlapping crawls share a queue** for each site (section 16).
+- **Overlapping crawls share a queue** for each site (section 15).
 - **Asking again is normal and wanted.** Repeated crawls are how a site’s history is built. Each one makes new captures.
-- **Dropping repeats is not built.** The plan was to drop an incoming capture when the holder already has one of the same address with the same content from the last 60 minutes. Section 16 leaves freshness for later.
 
 ### What this costs
 
@@ -742,7 +598,7 @@ The rows come from wherever the tables are:
 - **For both kinds of question,** the answer says how many archived captures the selected tables cover.
 - **The asker discards the previous rows on a retry.** For a named site it skips failed holders for this question only. For a question about everything the remaining peers rank again.
 
-Indexers follow the archive as section 15 sets out. An answer covers what the holder’s tables include so far, and says so.
+Indexers follow the archive as section 14 sets out. An answer covers what the holder’s tables include so far, and says so.
 
 When a search asks a second question to count captures, the answer keeps warnings from either question, including the larger number of captures awaiting indexing. The same captures can occur in both questions. An unconfirmed segment count makes the answer incomplete, even if every indexer answered. JSON calls this warning `unconfirmedSegments` and MCP calls it `unconfirmed_segments`.
 
@@ -774,14 +630,9 @@ OWC reads the site restrictions from DataFusion’s plan. It groups the work int
 - **Each indexer keeps one version of its text index for the whole answer.** It takes it just before it opens the tables, so the text can be behind the tables but never ahead. The coverage says how far behind.
 - **A damaged text index is rebuilt whole** from the saved inputs. Its segments wait until it catches up, and the coverage says so.
 
-### Still to decide
-
-- How asking all peers with tables holds up in a large network.
-- Whether the library can carry on past a peer that stops, so the question need not start again.
-
 ## 9. Keeping copies the same
 
-**Decided 17 December 2026.** The archivers of a segment keep identical chunks. One archiver writes an open chunk and the others copy it as it grows. Indexers follow the archive to build tables. Dispatchers pass on crawls and checkpoints separately (section 15).
+**Decided 17 December 2026.** The archivers of a segment keep identical chunks. One archiver writes an open chunk and the others copy it as it grows. Indexers follow the archive to build tables. Dispatchers pass on crawls and checkpoints separately (section 14).
 
 ```
  (k310) writes the open chunk for example.com
@@ -884,13 +735,8 @@ Iroh carries the feed on one stream in both directions. OWC takes turns between 
 - A crawl, capture or end note that reached only one holder is not durable. It is lost if that holder’s disk is. A takeover never discards it, so a page fetched again in the meantime is kept twice, as two captures.
 - Frequent changes of archiver can mean more, smaller sealed chunks and sending the same bytes again.
 - Only indexers parse captures. Each builds all the tables for its segments.
-- During a fast crawl, questions cover only captures already indexed. At full speed, indexers had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or a big site can have smaller segments so more indexers parse in parallel, as sections 6 and 15 set out.
+- During a fast crawl, questions cover only captures already indexed. At full speed, indexers had tables for 77 of 4,000 captures when the archive finished, and needed two and a half minutes more. The maintainer accepted this. If it comes to matter, the parser can be made faster, or a big site can have smaller segments so more indexers parse in parallel, as sections 6 and 14 set out.
 - A takeover can leave copies of the same capture in different chunks. Comparing them costs space and time.
-
-### Still to decide
-
-- Whether to adjust the [size and age targets](../running-a-peer.md#how-holders-keep-a-site) for sealing chunks.
-- Whether the pause should shrink with the storage a peer offers.
 
 ## 10. Computers coming and going
 
@@ -934,10 +780,6 @@ This release keeps a report on the board for three days, long enough for a weeke
 
 The slow clock applies only while several holders remain.
 
-### Still to decide
-
-- How long a peer waits after confirmation before letting go, so that a holder flickering on and off causes no copying back and forth.
-
 ## 11. Joining
 
 **Decided 17 December 2026.** A person installs OWC, accepts or changes what it offers, and the peer starts helping by itself.
@@ -959,7 +801,7 @@ The slow clock applies only while several holders remain.
 - **A newer invitation to the same network adds its contacts.** The peer keeps its ID, fleet, pages and saved views. It saves up to 16 contacts, as many as four invitations can name, so that the list and the tries stay bounded. The oldest go first.
 - **A peer checks the list when it reads an invitation.** It refuses one with more than three ranked contacts, a peer named twice or an address besides the inviter’s.
 - **The owner chooses what to offer: storage, CPU and memory.** The program suggests all three from the computer’s hardware. An owner who knows what they want can change them. A contribution that cannot be read, or that has any of storage, CPU or memory set to 0, is an error: the peer refuses to start and says what is wrong. The same error stops a running peer. If the computer cannot measure a positive share of each resource, the peer refuses to start.
-- **CPU and memory limit how many tables a peer gets.** [The plan](#the-plan) sets the limit, and section 15 gives the weights. The tables took 4.2 times the space of the archive on 125 saved pages (section 6), about four parts to one.
+- **CPU and memory limit how many tables a peer gets.** [The plan](#the-plan) sets the limit, and section 14 gives the weights. The tables took 4.2 times the space of the archive on 125 saved pages (section 6), about four parts to one.
 - **Joining is the consent.** A peer that joins fetches, keeps captures, builds tables and answers as the algorithm decides. There is no switch for any of these. The program says so before a person joins, and someone who does not want that does not join.
 - **The peer posts its report on startup.** Each peer includes the newcomer in its rankings when the report reaches its board. Matching a neighbour’s board does not prove that everyone agrees.
 - **It fetches from day one.** Fetching needs no history, so a newcomer is useful straight away.
@@ -975,53 +817,7 @@ A newcomer compares with its first neighbours straight away and fetches what it 
 
 - Copying data to a newcomer costs the existing holders upload even if it leaves the next day.
 
-### Still to decide
-
-- How gently a newcomer is filled.
-
-## 12. A site becoming popular
-
-**Proposed 17 December 2026. Still open.** When many people ask about one site, more indexers could answer for it. Nothing here adds archive copies. The difficulty is that the board does not say which site is busy.
-
-```
- many peers ask about example.com
- (askers) ── questions ──▶ (a120) (j990) (c771)          all three keep answering "busy"
-
- its indexers raise copies wanted from 3 to 4
- the index ranking now names four holders:     a120   j990   c771   b202
- (b202) follows the archive and builds the tables
-
- the next asker tries a120, then j990 if a120 cannot answer, and so on
-```
-
-- **The first defence is already there.** When a holder is busy, the asker tries the next holder in the ranking.
-- **A holder counts, for each site, how often it has to say "busy".** The board cannot do this. It shows how busy a peer is, not which site is the cause.
-- **When a site has been too busy for long enough, its holders raise its copies wanted.** The proposal is for the root archivers to keep that number beside the segment count.
-- **The holders are then that many peers from the ranking,** by the same rule as always. Askers find the extra holders the way they find any holder, and a restart forgets nothing.
-- **When the site has been quiet for long enough, its holders lower the number.** The peer that is no longer a holder lets go as section 10 sets out.
-- **The number of copies wanted needs a limit.** None is set.
-- **It is built once a measurement shows that the holders a segment already has are not enough,** not before.
-
-This does not help a short burst. Copying a site takes longer than ten busy minutes, so during a burst askers are told "busy, try again shortly". Each extra holder costs one more copy of the tables and the work of fetching and parsing the archive.
-
-### Proposed values
-
-These are starting figures for a future release.
-
-| Measure | Proposed value |
-|---|---|
-| A site is too busy when its holders turn away more than this share of askers | 10% |
-| Holders are added after a site has been too busy for | 1 hour |
-| Holders added at a time | 1 |
-| An extra holder lets go after the site has been quiet for | 3 days |
-
-The share of askers turned away measures demand for one site. How hard the computer is working covers all its sites together.
-
-### Still to decide
-
-- How a site’s holders agree on copies wanted, given that it can go down as well as up.
-
-## 13. Values set by each release
+## 12. Values set by each release
 
 **Decided 25 December 2026.** Every peer on the same release uses the same values. A change reaches each computer when it upgrades. During an upgrade, two versions can briefly disagree, including about when a report leaves the board.
 
@@ -1036,7 +832,7 @@ The segment count only goes up. A new target applies to the newest segment of ea
 
 Peers keep the admission key used by networks created with the defaults in 0.1.29. Old invitations with those defaults still work. A network created with other values uses the release values after upgrade. Until all its peers upgrade, the old and new groups have different admission keys.
 
-## 14. Upgrading
+## 13. Upgrading
 
 **Decided 17 December 2026. Revised the same day.** An owner starts an [upgrade](../running-a-peer.md) on one computer. When it posts its new version on the board, other peers in the same fleet can follow. Peers in other fleets and removed peers cannot trigger an upgrade. A peer works only with peers on its own version and treats the rest as asleep.
 
@@ -1071,12 +867,7 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 - For a few hours the network is in two halves that do not work together.
 - If the parser changed, every indexer rebuilds its tables after it upgrades. It reads the signed inputs it kept, so nothing is fetched again.
 
-### Still to decide
-
-- From which moment the stay-up time runs for a peer on an older version. It keeps posting its report, so the report’s own date does not say. One candidate is the release date carried inside the newer version, which is the same on every upgraded peer.
-- Who holds the key that signs releases.
-
-## 15. Separate rankings
+## 14. Separate rankings
 
 **Decided 19 and 20 December 2026.** Contact was added on 26 December 2026 and is [set out below](#contacts). The other four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. In all four a direct [connection](#the-steady-connection) weighs 20, a mixed or unknown one 18 and a relayed one 16. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. Contact uses the invitation. [How the offers are weighed](../running-a-peer.md#read-the-board).
 
@@ -1112,18 +903,6 @@ Measured on 17 December 2026, on one twelve-core computer:
 - Parsing alone ran at about 60 pages a second on one core, on saved pages with a median of 32 KB and a few very large ones.
 
 The last two used pages of different sizes, so they do not give an exact ratio. They do show that parsing costs many times more CPU than archiving. A computer with a huge disk and a small CPU can keep far more than it can parse, and the one place every capture passes through should do only cheap work.
-
-### What a first try showed
-
-The archive side of the split was then tried as a throwaway: a coordinator that only checks and passes captures on, and three archivers that confirm to disk in groups. No tables were built.
-
-- With the 2 KB test page, all three holders kept about 5,300 captures a second. At 1,000 a second, a capture counted as kept within 58 ms.
-- With the saved pages, they kept 530 to 720 a second on long runs. Those pages average 316 KB because of a few very large ones, so that is 167 to 228 MB of HTML a second. All three holders shared one busy disk.
-- Confirming in groups took 35 lines. A holder made 170 to 650 confirmations for every 1,000 captures, against 4,000 in the earlier build.
-
-The maintainer accepted this as meeting the aim for the direction. The real build is checked at 1,000 ordinary pages a second, kept by all the archivers.
-
-The first real build of following was then checked that way: a writer and three holders as separate peers, with pages of 57 KB on average. All three holders kept 1,586 and 1,605 captures a second on a quiet machine, and 965 and 822 when the disk was busier. The maintainer accepted that as passing.
 
 ### The dispatcher
 
@@ -1197,12 +976,7 @@ The starting peer shows how many captures the crawl collected and how many are r
 - While tables move, both the old and the new indexers store them. With six peers and all three indexers replaced at once, the tables took twice their usual space for about half a minute.
 - Every indexer needs room for all the tables. Rebuilding them costs another read of the archive and another parse.
 
-### Still to decide
-
-- Where to compress each capture so that it is compressed only once. In the first try every holder compressed every capture itself.
-- What a holder does after it stops in the middle of a group.
-
-## 16. The frontier
+## 15. The frontier
 
 **Decided 17 December 2026.** The frontier is the set of addresses still to fetch. Each site has one temporary queue shared by its crawls.
 
@@ -1221,9 +995,8 @@ A fetcher learns only the addresses it was given. A dispatcher sees the crawls f
 - **The frontier covers the whole network and is kept site by site.** One dispatcher at a time runs each site’s queue. Any peer can work out who that is from the ranking.
 - **Any complete peer can register a crawl** with the starting site’s dispatcher. It gives a name, starting address, pattern, limit and start time.
 - **A link to another site is handed to that site’s dispatcher.** So a crawl can follow links across sites, and no peer fetches a site that is not its own to pace.
-- **The queue is working memory only.** It holds addresses still to fetch and those out on loan. When a crawl is done, its entries go. The dispatchers keep the named crawls, checkpoints and end notes as section 15 sets out.
+- **The queue is working memory only.** It holds addresses still to fetch and those out on loan. When a crawl is done, its entries go. The dispatchers keep the named crawls, checkpoints and end notes as section 14 sets out.
 - **One place sets a site’s pace.** Every fetch of a site goes through its dispatcher, and a fetcher takes addresses for a site only from the peer its own board names as the dispatcher. The limit covers the whole network while there is one dispatcher for the site.
-- **Choosing depth and freshness is not built.** A future crawl could skip a fetch if a recent enough capture already exists.
 - **A capture does not belong to a crawl.** It says that this address was fetched on this date. The dispatcher records the capture IDs for each crawl in its checkpoint. The desktop activity chart matches the pattern and time on the starting site.
 
 ### How the queue works
@@ -1242,167 +1015,11 @@ Settled on 17 December 2026 from a study of how established crawlers split and p
 - **A dispatcher need not wait for earlier loans to expire.** Earlier loans can still reach the site. After a split, status counts each capture ID once and reports how far the total exceeds the limit.
 - **A peer has at most four connection attempts outstanding, and at most one to any one peer.** The rest wait in turn, and waiting does not use up a deadline. Without this, asking for 1,000 sites at once swamped the asking peer’s own connections. A crawl that cannot be registered is reported when that happens.
 
-Left for later: freshness, a pace for each host inside a site and robots rules. OWC does not read `robots.txt`. Use test sites only.
-
-### What running the pace showed
-
-One site of 1,000 pages and ten peers, in the test world. Five rounds each, medians, measured by an evaluator that built none of it.
-
-| | Earlier build | Pace of 10 | Pace of 100 |
-|---|---:|---:|---:|
-| Seconds from the first request until every page is on three peers | 108 | 102 | 12 |
-| The same, counted from a fresh start | 108 | 216 | 126 |
-| MB sent by all peers | 2,186 | 77 | 67 |
-| Most requests the site got in any one second | 10 | 10 | 91 |
-
-- **No second went over the pace** in any round.
-- **The first request took about 114 seconds after a fresh start in these rounds.** The dispatcher then waited two minutes from startup, part of which passed before the crawl arrived. We removed that wait on 19 December 2026.
-- **At a pace of 100, tables trail the copies.** The slowest holder had about 420 captures still to index when the last copy landed, and caught up in about 8 seconds.
-- **With 1,000 small sites, every round kept all 1,000 captures.** The earlier build kept a median of 615 and completed no round.
-- **With 50 peers and 200 pages, all eight rounds that started completed.** The earlier build completed none and left pages unvisited. The machine was heavily loaded in these rounds, so the rates are less sure than on the big site.
-
-### What the wait did
-
-On 18 and 19 December 2026 we compared the two-minute wait (plus one second when the dispatcher changed) with no wait. Ten peers, one site of 1,000 pages, 100 requests a second. Three rounds of each case with each rule, no trials replaced.
-
-| | With the wait | Without the wait |
-|---|---:|---:|
-| Fresh start: seconds from a crawl to the first request, median | 118.4 | 0.04 |
-| Network cut with two dispatchers: most requests in any one second | 180 | 91 |
-| Same cut: seconds above 100 requests a second, median | 4.5 | 0 |
-| Same cut: seconds above 100 requests a second, worst | 6.8 | 0 |
-
-Both dispatchers waited the same two minutes and then fetched together. Without the wait, the two bursts happened to fall about 109 seconds apart. That does not show the pace holds when both dispatchers fetch at once. In every cut, with or without the wait, the site served every page twice.
-
-### What this replaces
-
-- One crawl per site at a time. A site has one queue that serves many crawls.
-- The question of whether a crawl’s name carries its site.
-- The peer that was asked doing the collecting itself.
+OWC does not read `robots.txt`. Use test sites only.
 
 ### What this costs
 
 - **A limit across sites is approximate.** Each site’s part is given a share of a crawl’s budget.
 - **Dispatchers of popular sites get the most work.**
-- **Following links more than one step into other sites could queue a lot of addresses.** That is not built.
 - **Once a crawl is done, nothing says who asked for a fetch.**
 - **A site can see duplicate requests and more than its set pace.** Each dispatcher keeps the pace by itself. The site can get the full pace once for each group of peers that names its own dispatcher, for as long as the groups stay apart. There is no fixed bound on the total. Even after a change, requests the previous dispatcher lent out can still arrive.
-
-### Still to decide
-
-- Whether robots rules are read, and with which library.
-- How a crawl’s budget is shared between sites.
-- Whether a site’s pace also follows what the site itself says, such as its robots rules.
-- Whether the pace is for a site or for each host inside it.
-- When the link between a capture and a crawl is removed from the tables.
-
-## 17. Contributing to a site
-
-**Agreed as the direction on 19 December 2026. Not built.** A peer contributes to the sites its owner picks. The ranking for a site then runs over the peers that contribute to it, not over the whole board.
-
-```
- one network, one board
- (Maya’s fleet) contributes to wikipedia.org and example.com
-
- keeping wikipedia.org    the ranking over the peers that contribute to it ──▶ (a120) (j990) (c771)
- Maya asks a question     it goes to holders of the sites she contributes to, and to her own fleet
- (b202) contributes to neither. It holds none of it and cannot ask about it.
-                          It can see that both sites exist and how many peers contribute to each
-```
-
-Every peer learns that a site exists and how many peers contribute to it. Nobody outside a fleet learns about the crawls it keeps to itself. Whether others can see which sites a fleet contributes to depends on how a peer report names them, which is not decided.
-
-- **An owner sets what the peer offers and which sites it contributes to.** The algorithm decides what the peer does for those sites: fetching, dispatching, keeping and answering. Owners still do not select jobs.
-- **The site is the only unit.** A peer contributes to one site or to many. There is no named group of sites above a site. One can be added if it is ever needed.
-- **A site has one set of contributors,** however each of them came to it. Its holders, its dispatcher and its fetchers are named by the ranking from among them.
-- **A peer is in one network.** Nothing here crosses networks.
-- **A new contributor is useful at once.** It fetches straight away and counts as a holder later, as section 11 sets out.
-- **A peer can ask about the sites it contributes to and about its own fleet’s crawls.** A question that names no site covers those, not everything the network holds.
-- **Anyone in the network can see which sites exist,** and for each how much has been collected and how many peers contribute to it.
-- **A crawl started by hand stays on the fleet that started it.**
-- **A site with few contributors is less safe.** With fewer contributors than the fewest holders, the ranking takes the contributors there are, as section 6 does for a small network. That is accepted.
-- **A public network is an ordinary network whose invitation has been published.** It needs no code of its own.
-
-### Why
-
-- **It gives a reason to contribute.** A peer gets a site’s data by helping to carry it.
-- **A question that names no site reaches fewer peers.** It goes to the holders of the sites the asker contributes to, where section 8 asks the Index ranking for the whole network.
-
-### What this changes elsewhere
-
-- **"What we hold to".** An owner also picks sites, where today an owner sets only what the peer offers. The third [principle](../principles.md), on when data is durable, is then only as strong as a site’s contributors: a site that one fleet contributes to can be lost with that fleet.
-- **Sections 5 and 6.** The ranking for a site runs over its contributors, not over every peer on the board.
-- **Section 8.** A question that names no site goes to the holders of the sites the asker contributes to and to its own fleet.
-- **Section 11.** A newcomer is in the rankings of the sites it contributes to, not in every ranking. The second peer to join copies the sites it contributes to, not everything.
-- **Section 12.** Extra holders for a busy site come from its contributors.
-- **Sections 7, 9 and 16.** A crawl started by hand is dispatched, kept and answered inside the fleet that started it, not by the site’s dispatcher and holders. How that works is not decided.
-
-### What this costs
-
-- If a peer report names a peer’s sites in the clear, everyone in the network can see which sites a fleet contributes to.
-- A site that only one fleet cares about has copies on that fleet alone.
-- Someone who wants 5,000 sites contributes to 5,000 sites.
-
-### Still to decide
-
-- How a peer report names the sites a peer contributes to, when there are thousands of them.
-- Where the list of every site comes from. Today nobody holds one, as section 8 says.
-- What else a site shows to everyone: countries, usual hours, disk and compute used, and how fresh it is.
-- What happens to a site’s copies when its contributors leave.
-- Who may register a crawl for a site, how a crawl started by hand is kept inside one fleet, and how it fits beside section 18.
-
-## 18. How often a page is fetched
-
-**Agreed as the direction on 19 December 2026. Not built.** A network collects the sites its peers contribute to without being asked. The proposed page freshness target says how old the newest capture of an address may get before the network fetches it again.
-
-```
- small site, 100 pages   ▮ all fetched ........ 7 days ........ ▮ all fetched ........
- wikipedia.org           ▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮▮  always on its oldest page
-```
-
-The second line is a site with more pages than its pace can fetch in seven days.
-
-- **An address is due again when the newest capture in which the site answered is as old as the page freshness target.** An answer is the page itself, a redirect or "not found". The network’s own collecting does not fetch the address again before then.
-- **The target applies to every address the network has captured or found a link to,** whether or not it is a page in the glossary’s sense.
-- **The dispatcher fetches what is due, oldest first, at the site’s pace.** There are no runs, so nothing has to finish and nothing waits in between.
-- **It is a target and not a promise.** How fresh a site really is depends on how many pages it has and on its pace.
-- **The proposed target is seven days for every site.** A target for each site would need someone to decide it for each site.
-- **What is due is a question over the captures a site’s holders keep.** No list of it is kept.
-
-### An address that is not found
-
-An address is visited for one of two reasons. A page of the site links to it now, or the network remembers it from before.
-
-- **Linked now** means the address appears in the newest capture of some page. It is visited at the target, whatever it answered last time.
-- **Remembered only** means no page’s newest capture links to it any more. It is visited at the target while it answers. Each time in a row that it answers "not found", the wait doubles.
-- **An address moves between the two by itself.** When the last page that linked to it drops the link or disappears, it is remembered only. When a page links to it again, it is back at the target.
-- **Only "not found" counts:** the answers 404 and 410. A timeout or a server error is the site’s trouble and not the page’s. Such an attempt is not an answer, so the address stays due, and the dispatcher slows down for the site as section 16 sets out.
-- **Nothing is dropped and nothing is counted.** Every attempt is a capture, so how often an address was not found is read from its own history.
-
-With a target of 7 days, a remembered address waits like this:
-
-| Not found, in a row | Next try after |
-|---:|---|
-| 1 | 14 days |
-| 2 | 28 days |
-| 3 | 56 days |
-| 5 | 224 days |
-| 8 | about 5 years |
-
-### What this changes elsewhere
-
-- **Section 7.** A site’s history is built by the schedule, not by people asking again.
-- **Section 16.** The frontier holds what is due for the sites a network collects, not only the addresses of unfinished crawls. How a crawl, and the freshness it may ask for, fits beside the target is not decided.
-
-### What this costs
-
-- Every visit adds a capture, so a site’s history grows even when its pages do not change.
-- A site with more pages than its pace can fetch within the target is never as fresh as the target says.
-- A broken link that stays on a site is tried every time the target comes round.
-
-### Still to decide
-
-- How soon an address is tried again after an attempt that got no answer.
-- How a page that has not changed is kept, so that the same bytes are not stored again.
-- What stops a site that never ends, such as a calendar, from crowding out its older pages.
-- Whether the target later varies by page: sooner for a page that changed last time, later for one that did not.
