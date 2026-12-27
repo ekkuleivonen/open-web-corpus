@@ -425,7 +425,7 @@ The peer won’t start if it can’t measure enough CPU, memory or storage to of
 
 OWC includes [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) in the peer, both on its own and with the desktop app. There’s nothing to install separately. The release build refreshes the database; running peers don’t download updates. [IP Geolocation by DB-IP](https://db-ip.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. When the hint is available, the fetching peer signs it with the capture and names `dbip-country-lite` as its source.
+OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. When the hint is available, the fetching peer signs it with the capture and names `dbip-country-lite` as its source. SQL shows the code as [`captures.fetch_country`](schema.md#captures).
 
 ### Data-centre addresses
 

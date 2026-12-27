@@ -1,4 +1,4 @@
-pub const PARSER_VERSION: u32 = 6;
+pub const PARSER_VERSION: u32 = 7;
 
 pub mod characters;
 pub mod csv;

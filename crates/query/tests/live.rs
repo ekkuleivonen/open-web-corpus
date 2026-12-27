@@ -444,12 +444,13 @@ async fn terms_heading(local: bool) {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     let check = async || {
-        let query = "SELECT c.capture_id, d.text, docs.text FROM captures c JOIN dom d USING (capture_id) JOIN documents docs USING (capture_id) WHERE c.url = 'https://example.com/terms' AND d.name = 'h2'";
+        let query = "SELECT c.capture_id, c.fetch_country, d.text, docs.text FROM captures c JOIN dom d USING (capture_id) JOIN documents docs USING (capture_id) WHERE c.url = 'https://example.com/terms' AND d.name = 'h2'";
         let answer = ask(dir.path(), query, limits(), &readers).await.unwrap();
         assert_eq!(
             rows_of(answer).await,
             [vec![
                 Value::Text(id.clone()),
+                Value::Text("FI".into()),
                 Value::Text("Cancellation".into()),
                 Value::Text("<h2>Cancellation</h2>".into())
             ]]

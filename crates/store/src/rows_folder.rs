@@ -242,6 +242,7 @@ static CAPTURES: LazyLock<SchemaRef> = LazyLock::new(|| {
         Field::new("content_sha256", DataType::Utf8, true),
         Field::new("fetch_method", DataType::Utf8, true),
         Field::new("fetch_browser", DataType::Utf8, true),
+        Field::new("fetch_country", DataType::Utf8, true),
         Field::new("crawl", DataType::Utf8, true),
         Field::new("fleet_id", DataType::Utf8, true),
         Field::new("peer", DataType::Utf8, true),
@@ -617,6 +618,10 @@ pub(crate) fn captures_batch(segment: &Segment, rows: &[&Stored]) -> io::Result<
             ),
             texts(rows.iter().map(|s| Some(s.record.fetch_method.as_str()))),
             texts(rows.iter().map(|s| s.record.fetch_browser.as_deref())),
+            texts(rows.iter().map(|s| {
+                let (country, _) = s.record.fetch_country.as_ref()?;
+                Some(country.as_str())
+            })),
             texts(rows.iter().map(|s| Some(s.record.crawl.as_str()))),
             Arc::new(
                 rows.iter()
