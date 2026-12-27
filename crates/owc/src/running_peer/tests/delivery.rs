@@ -6,6 +6,7 @@ mod archive;
 mod damage;
 mod dispatch;
 pub(super) mod ends;
+mod fallback;
 mod index;
 mod pace;
 mod resume;

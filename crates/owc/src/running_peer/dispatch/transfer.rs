@@ -86,7 +86,11 @@ impl RunningPeer {
         self.settings.read()?;
         match request {
             Transfer::Copy(site) => {
-                ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
+                ensure!(
+                    self.keep
+                        .all_dispatchers(&site)
+                        .contains(&self.endpoint.id())
+                );
                 let size = timeout(HANDSHAKE, rx.read_u64_le()).await??;
                 let (state, staged) = timeout(TRANSFER, self.receive_file(rx, size)).await??;
                 ensure!(state.crawl.site()? == site);
@@ -99,7 +103,11 @@ impl RunningPeer {
                 send(tx, &reply).await?;
             }
             Transfer::Read(site, name) => {
-                ensure!(self.keep.dispatchers(&site).contains(&self.endpoint.id()));
+                ensure!(
+                    self.keep
+                        .all_dispatchers(&site)
+                        .contains(&self.endpoint.id())
+                );
                 ensure!(timeout(HANDSHAKE, rx.read_to_end(0)).await??.is_empty());
                 let path = store::path(&self.dir, &site, &name);
                 if self.dispatch.damaged(&path) {

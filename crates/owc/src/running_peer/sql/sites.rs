@@ -164,7 +164,7 @@ impl RunningPeer {
         let own = self.endpoint.id();
         let mut damaged = Vec::new();
         sites.retain(|site| {
-            self.keep.indexers(site).contains(&own)
+            (self.keep.indexers(site).contains(&own) || self.keeps_tables(site))
                 && writer.with_store(|s| {
                     if !s.indexed(site) {
                         return false;
@@ -437,6 +437,7 @@ impl RunningPeer {
                 let belongs = |site: &String| {
                     let kept = (site.clone(), true);
                     self.keep.indexers(site).contains(&own)
+                        || self.keeps_tables(site)
                         || self
                             .for_others(vec![site.clone()])
                             .is_ok_and(|has| has == [kept])
@@ -764,6 +765,9 @@ impl RunningPeer {
                     true
                 } else {
                     if let Some(id) = partial.filter(|id| !report.unavailable.contains(id)) {
+                        if !board.indexes(site).contains(&id) {
+                            report.moving = true;
+                        }
                         assigned.entry(id).or_default().insert(site.clone());
                     } else {
                         missing.push(site.clone());
@@ -796,6 +800,9 @@ impl RunningPeer {
                         "unassigned site in availability reply"
                     );
                     remaining.remove(&site);
+                    if !board.indexes(&site).contains(&id) {
+                        report.moving = true;
+                    }
                     assigned.entry(id).or_default().insert(site);
                 }
                 for site in names {

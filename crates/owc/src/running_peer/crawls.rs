@@ -252,7 +252,7 @@ impl Crawls {
         };
         if let Some(board) = board {
             if let Some((since, previous)) = &entry.missing
-                && previous.dispatchers(site) == board.dispatchers(site)
+                && previous.all_dispatchers(site) == board.all_dispatchers(site)
             {
                 return since.elapsed() >= Duration::from_secs(60);
             }

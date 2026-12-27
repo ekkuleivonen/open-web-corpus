@@ -513,7 +513,7 @@ impl RunningPeer {
 
         blocking(move || {
             let board = view.borrow();
-            ensure!(holders(&board, &name).contains(&own));
+            ensure!(board.all_archivers(&name).contains(&own));
             writer.with_store(|s| {
                 if !s.following(&name) && s.open_chunk(&name).map(|f| f.id) == current {
                     s.seal_site(&name)?;
@@ -542,7 +542,7 @@ impl RunningPeer {
             sealed,
         } = transfer;
         let mut prefix = previous;
-        if attached && self.keep.archivers(site).get(1) != Some(&id) {
+        if attached && self.keep.active_archivers(site, self.endpoint.id()).get(1) != Some(&id) {
             match exchange(turns, Frame::Position(site.into(), file.id), Vec::new()).await? {
                 Reply::Ready(open) => prefix = open,
                 Reply::Saved(saved, kept) if saved == file && sealed => {
@@ -604,7 +604,7 @@ impl RunningPeer {
         kept: bool,
     ) -> Result<()> {
         self.saved(site, id, file, kept).await?;
-        if sealed && !self.keep.archivers(site).contains(&self.endpoint.id()) {
+        if sealed && !self.keep.archives_for(site, self.endpoint.id()) {
             let writer = self.archive_writer()?;
             self.keep.forwarded(&writer, site, id, &[file]);
         }
@@ -644,13 +644,13 @@ impl RunningPeer {
     }
 
     fn keeps(&self, site: &str) -> Result<bool> {
-        let archives = self.keep.archivers(site).contains(&self.endpoint.id());
+        let archives = self.keep.archives_for(site, self.endpoint.id());
         Ok(archives && !self.archive_writer()?.with_store(|s| s.transient(site)))
     }
 
     async fn position(&self, id: EndpointId, site: String, file: u64) -> Result<Reply> {
         ensure!(self.receives_from(id, &site));
-        let archives = self.keep.archivers(&site).contains(&self.endpoint.id());
+        let archives = self.keep.archives_for(&site, self.endpoint.id());
         let writer = self.archive_writer()?;
         blocking(move || {
             writer.with_store(|s| {
@@ -713,7 +713,7 @@ impl RunningPeer {
         if previous.is_some_and(|f| Some(f.id) != file) {
             self.follow(&site, id, true).await?;
         }
-        if self.keep.archivers(&site).contains(&self.endpoint.id())
+        if self.keep.archives_for(&site, self.endpoint.id())
             && let Some(old) = recovered.or(previous)
             && Some(old.id) != file
             && (recovered.is_some()
@@ -757,7 +757,7 @@ impl RunningPeer {
         if hash.is_some_and(|h| h != known)
             && previous.is_none_or(|f| Some(f.id) != file)
             && !self.follow(&site, id, false).await?
-            && self.keep.archivers(&site).contains(&self.endpoint.id())
+            && self.keep.archives_for(&site, self.endpoint.id())
         {
             let _ = self.keep.offer_sealed(self, id, &site).await;
         }
@@ -817,7 +817,7 @@ impl RunningPeer {
             (part.start, part.space, Some(part.temp))
         } else {
             let length = file.end - offset;
-            let indexing = !self.keep.archivers(site).contains(&self.endpoint.id());
+            let indexing = !self.keep.archives_for(site, self.endpoint.id());
             let needed = length * (1 + u64::from(end < file.end) + u64::from(indexing))
                 + owc_store::fingerprint::INPUT_BYTES;
             ensure!(self.admits(needed));
@@ -859,12 +859,12 @@ impl RunningPeer {
         let own = self.endpoint.id();
         let name = site.to_owned();
         let announcements = self.keep.announcements.clone();
-        blocking(move || {
+        let displaced = blocking(move || {
             let _permit = permit;
             let board = view.borrow();
             ensure!(board.sends(&name, id, own));
             let kept = writer.with_store(|s| {
-                let archive = holders(&board, &name).contains(&own);
+                let archive = board.archives_for(&name, own);
                 if sealed
                     && offset == 0
                     && !bytes.is_empty()
@@ -892,9 +892,13 @@ impl RunningPeer {
                 space.commit(length);
                 announcements.committed(&name, !sealed);
             }
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, anyhow::Error>(kept && !holders(&board, &name).contains(&own))
         })
         .await??;
+        if displaced {
+            self.keep.mark_displaced();
+            self.report_changed.notify_one();
+        }
         Ok(Reply::Saved(file, self.keeps(site)?))
     }
 }

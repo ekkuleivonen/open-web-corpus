@@ -80,7 +80,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Plan** — How the ranking shares the archive and the tables out over the peers on the board, worked out from their offers, **reliability steps**, **connections**, **disk levels** and **total steps**. It gives each peer a **share**, which is at most one full copy, and sets the **number of copies**. The plan is the same on every peer with the same board and names no segment.
 
-**Number of copies** — How many archivers and how many indexers each segment has. The **plan** works out one number for the archive and one for the tables, from 3 to 6. It is 3 when there are reliable peers with room, and higher when the peers are on less often and have room for more. With 3.5 copies, half of the segments have three holders and half have four. A network with fewer peers has one copy on each. Dispatch always has up to three holders.
+**Number of copies** — How many archivers and how many indexers keep each segment. The **plan** works out one number for the archive and one for the tables, from 3 to 6. It is 3 when there are reliable peers with room, and higher when the peers are on less often and have room for more. With 3.5 copies, half of the segments have three holders and half have four. A network with fewer peers has one copy on each. Dispatch keeps up to three copies. When higher-ranked holders do not answer, any peer next in the ranking can step in without raising the planned copy limit.
 
 **Not ready** — A peer can say in its report which jobs it needs time to take on. For each of those jobs the ranking tries ready peers first. The peer keeps its place as a holder. A brief delay on one request needs no report.
 
@@ -110,7 +110,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Index / Indexer** — The index is the set of tables built from a segment’s archive chunks. An indexer builds the tables and answers SQL. It can rebuild the tables from the archive.
 
-**Displaced** — A peer is displaced for a segment when it still has data for it but the ranking no longer names it. It then has a **segment for others**. A displaced indexer keeps its tables and goes on answering until every current indexer can. A displaced archiver keeps its chunks until every current archiver has confirmed them. The peer report says whether a peer has any segments for others.
+**Displaced** — A peer is displaced for a segment when it still has data for it — including when it stepped in for unreachable holders — and is not one of the holders the ranking names to keep it. It then has a **segment for others**. A displaced indexer keeps its tables and goes on answering until every current indexer can. A displaced archiver keeps its chunks until every current archiver has confirmed them. The peer report says whether a peer has any segments for others.
 
 **Moving data** — A peer is moving data when it isn’t ready for Index or still has segments for others. While a peer that matters to a question is moving data, the answer isn’t complete and says so.
 

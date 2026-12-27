@@ -9,19 +9,33 @@ impl View {
     }
 
     pub(super) fn index_source(&self, site: &str, from: EndpointId, to: EndpointId) -> bool {
-        let indexes = self.indexes(site);
-        indexes.contains(&to)
-            && (holders(self, site).contains(&from) || downstream(&indexes, from, to))
+        let planned_i = self.indexes(site);
+        let planned_a = holders(self, site);
+        if planned_i.contains(&to)
+            && (planned_a.contains(&from) || downstream(&planned_i, from, to))
+        {
+            return true;
+        }
+        let all_i = self.all_indexers(site);
+        all_i.contains(&to)
+            && (self.all_archivers(site).contains(&from) || downstream(&all_i, from, to))
     }
 
     pub(super) fn index_input(&self, site: &str, from: EndpointId, to: EndpointId) -> bool {
-        let indexes = self.indexes(site);
-        indexes.contains(&to) && (holders(self, site).contains(&from) || indexes.contains(&from))
+        let planned_i = self.indexes(site);
+        let planned_a = holders(self, site);
+        if planned_i.contains(&to) && (planned_a.contains(&from) || planned_i.contains(&from)) {
+            return true;
+        }
+        let all_i = self.all_indexers(site);
+        all_i.contains(&to) && (self.all_archivers(site).contains(&from) || all_i.contains(&from))
     }
 
     pub(super) fn sends(&self, site: &str, from: EndpointId, to: EndpointId) -> bool {
-        let ranks = holders(self, site);
-        downstream(&ranks, from, to) || (!ranks.contains(&to) && self.index_source(site, from, to))
+        let planned = holders(self, site);
+        downstream(&planned, from, to)
+            || (!planned.contains(&to) && downstream(&self.active_archivers(site, to), from, to))
+            || (!self.archives_for(site, to) && self.index_source(site, from, to))
     }
 }
 
@@ -88,11 +102,25 @@ impl RunningPeer {
         let peer = self.clone();
         let own = self.endpoint.id();
         let announcements = self.keep.announcements.clone();
+        let notify = self.clone();
         owc_store::RowsPolicy {
             index_site: Box::new(move |site| {
-                peer.keep.indexers(site).contains(&own) || peer.keeps_tables(site)
+                let view = peer.keep.board();
+                view.indexes(site).contains(&own)
+                    || peer.keeps_tables(site)
+                    || (view.no_planned_reachable(Job::Index, site)
+                        && view.active_indexers(site, own).contains(&own))
+                    || peer
+                        .archive_writer()
+                        .is_ok_and(|w| w.with_store(|s| s.transient(site)))
             }),
-            published: Box::new(move |site| announcements.cleanup.push(site)),
+            published: Box::new(move |site| {
+                if !notify.keep.indexers(site).contains(&own) {
+                    notify.keep.mark_displaced();
+                    notify.report_changed.notify_one();
+                }
+                announcements.cleanup.push(site);
+            }),
             ..Default::default()
         }
     }
@@ -139,13 +167,16 @@ impl Keep {
         peer: &RunningPeer,
         site: &str,
         forwarded: bool,
-        keeps_tables: bool,
     ) -> Result<BTreeSet<Hash>> {
         let own = peer.endpoint.id();
         let archivers = self.archivers(site);
-        if archivers.contains(&own)
-            || after(&self.indexers(site), own)
-                .map_or(!keeps_tables, |rest| !rest.is_empty() && !forwarded)
+        let active_indexes = if self.no_planned_reachable(Job::Index, site) {
+            self.active_indexers(site, own)
+        } else {
+            self.indexers(site)
+        };
+        if self.archives_for(site, own)
+            || after(&active_indexes, own).is_some_and(|rest| !rest.is_empty() && !forwarded)
         {
             return Ok(BTreeSet::new());
         }
@@ -188,6 +219,7 @@ impl Keep {
                 .forwarded
                 .retain(|hash, id| confirmed.get(hash) != Some(id));
         }
+        peer.report_changed.notify_one();
         Ok(())
     }
 
@@ -208,7 +240,7 @@ impl Keep {
             .map(|p| p.forwarded.clone())
             .unwrap_or_default();
         let archived = self
-            .confirmed_inputs(peer, site, !forwarded.is_empty(), keeps_tables)
+            .confirmed_inputs(peer, site, !forwarded.is_empty())
             .await?;
         let announcements = self.announcements.clone();
         let site = site.to_owned();
@@ -217,8 +249,12 @@ impl Keep {
             if archives.is_empty() {
                 return Ok((0, None));
             }
-            let indexes = board.indexes(&site);
-            let archive = archives.contains(&own);
+            let indexes = if board.no_planned_reachable(Job::Index, &site) {
+                board.active_indexers(&site, own)
+            } else {
+                board.indexes(&site)
+            };
+            let archive = board.archives_for(&site, own);
             let freed = writer.with_store(|s| {
                 announcements.unforwarded.lock().unwrap().remove(&site);
                 if archive {
@@ -257,11 +293,8 @@ impl Keep {
                 }
                 if s.transient(&site) {
                     s.seal_open(&site)?;
-                    let mut freed = 0;
-                    if keeps_tables {
-                        freed =
-                            s.drop_inputs(&site, |file| archived.contains(&chunk(*file).hash))?;
-                    }
+                    let freed =
+                        s.drop_inputs(&site, |file| archived.contains(&chunk(*file).hash))?;
                     if !s.sealed_chunks(&site)?.is_empty() {
                         s.select_storage(&site, true)?;
                         announcements.archive.push(&site, Change::Sealed, None);
@@ -272,7 +305,8 @@ impl Keep {
                 }
                 if !keeps_tables && s.has_tables(&site) {
                     s.discard_tables(&site)?;
-                } else if keeps_tables && !archive {
+                }
+                if !archive && s.has_site(&site) {
                     announcements.archive.push(&site, Change::Sealed, None);
                 }
                 Ok(0)
@@ -281,13 +315,25 @@ impl Keep {
         }))
     }
 
-    fn feeds_index(&self, peer: &RunningPeer, site: &str, archives: &[EndpointId]) -> bool {
+    fn feeds_index(&self, peer: &RunningPeer, site: &str) -> bool {
         let own = peer.endpoint.id();
-        let (reachable, _) = self.try_now(Job::Archive, site, Purpose::Handover);
-        reachable.first() == Some(&own)
-            || archives.contains(&own)
+        let planned = self.archivers(site);
+        let active = self.active_archivers(site, own);
+        let first_reachable = if planned.contains(&own) {
+            self.try_now(Job::Archive, site, Purpose::Handover)
+                .0
+                .first()
+                == Some(&own)
+        } else {
+            self.no_planned_reachable(Job::Archive, site) && active.first() == Some(&own)
+        };
+        first_reachable
+            || self.all_archivers(site).contains(&own)
                 && peer.archive_writer().is_ok_and(|w| {
                     w.with_store(|s| {
+                        if s.transient(site) {
+                            return false;
+                        }
                         if s.open_chunk(site).is_some() {
                             return !s.following(site);
                         }
@@ -308,17 +354,26 @@ impl Keep {
         failed: Option<EndpointId>,
     ) {
         let own = peer.endpoint.id();
-        let archives = self.archivers(site);
-        let indexes = self.indexers(site);
+        let archives = if self.no_planned_reachable(Job::Archive, site) {
+            self.active_archivers(site, own)
+        } else {
+            self.archivers(site)
+        };
+        let active_i = if self.no_planned_reachable(Job::Index, site) {
+            self.active_indexers(site, own)
+        } else {
+            self.indexers(site)
+        };
+        let all_i = self.ask_first(Job::Index, site.as_bytes());
         if change == Change::Sealed {
             self.announcements.cleanup.push(site);
         }
-        let primary = self.feeds_index(peer, site, &archives);
-        let onward = after(&indexes, own).unwrap_or_default();
+        let primary = self.feeds_index(peer, site);
+        let onward = after(&active_i, own).unwrap_or_default();
         let overlap_failed =
-            failed.is_some_and(|id| downstream(&archives, own, id) && indexes.contains(&id));
-        let start = if (primary || overlap_failed) && indexes.first() != Some(&own) {
-            indexes.as_slice()
+            failed.is_some_and(|id| downstream(&archives, own, id) && active_i.contains(&id));
+        let start = if (primary || overlap_failed) && all_i.first() != Some(&own) {
+            all_i.as_slice()
         } else {
             &[]
         };
@@ -328,12 +383,21 @@ impl Keep {
                 None => chain,
             };
             for &id in rest {
+                if id == own {
+                    if let Ok(writer) = peer.archive_writer() {
+                        writer.with_store(|s| s.wake_rows());
+                    }
+                    break;
+                }
                 if archives.contains(&id) {
                     if primary && downstream(&archives, id, own) {
                         continue;
                     }
-                    if archives.contains(&own) || change != Change::Sealed {
+                    if archives.contains(&own) {
                         break;
+                    }
+                    if change != Change::Sealed {
+                        continue;
                     }
                 } else if self.queue_site(id, site, change).await {
                     break;
@@ -363,14 +427,26 @@ impl Keep {
         live: bool,
     ) {
         let own = peer.endpoint.id();
-        let archives = self.archivers(site);
-        let indexes = self.indexers(site);
+        let archives = if self.no_planned_reachable(Job::Archive, site) {
+            self.active_archivers(site, own)
+        } else {
+            self.archivers(site)
+        };
+        let active_i = if self.no_planned_reachable(Job::Index, site) {
+            self.active_indexers(site, own)
+        } else {
+            self.indexers(site)
+        };
+        let all_i = self.ask_first(Job::Index, site.as_bytes());
         self.announcements.cleanup.push(site);
         self.announcements
             .index
             .push(site, Change::existing(live), None);
-        if self.feeds_index(peer, site, &archives) {
-            for id in indexes {
+        if self.feeds_index(peer, site) {
+            for id in all_i {
+                if id == own {
+                    break;
+                }
                 if archives.contains(&id) {
                     continue;
                 }
@@ -380,7 +456,7 @@ impl Keep {
                 }
             }
         } else if !archives.contains(&own)
-            && indexes.contains(&own)
+            && active_i.contains(&own)
             && only.is_none_or(|id| archives.contains(&id))
         {
             self.catch_up(peer, site, None).await;
@@ -393,15 +469,20 @@ impl Keep {
         site: &str,
         failed: Option<EndpointId>,
     ) {
+        let own = peer.endpoint.id();
         let sources = {
             let view = self.view.borrow();
             ids(owc_ranking::index_sources(
                 &view.board,
                 site.as_bytes(),
-                &peer.endpoint.id().to_string(),
+                &own.to_string(),
             ))
         };
-        let archivers = self.archivers(site);
+        let archivers = if self.no_planned_reachable(Job::Archive, site) {
+            self.active_archivers(site, own)
+        } else {
+            self.archivers(site)
+        };
         let (_, silent) = self.try_now(Job::Archive, site, Purpose::Handover);
         let mut reached = false;
         let mut unheld = Vec::new();
