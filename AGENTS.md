@@ -42,6 +42,15 @@ Wait for the maintainer to agree on the four answers. If there’s work to do, o
 
 After a merge, update `main` and remove the merged local branch and any worktree you created when safe. Never discard unrelated work.
 
+## Reviewing
+
+- A finding blocks only if this change causes it or makes it worse, and it affects ordinary use or can lose the last copy of a page. Say how it happens and how likely it is.
+- Nobody uses OWC yet. Hostile peers are not a concern, and a question may miss about 1 in 100 captures.
+- Group findings by cause. End with one verdict: merge, fix or change the approach.
+- Suggest at most one simplification that doesn’t block. Prefer deleting something. Leave out wording and style unless they mislead someone.
+- A second review checks only the fixes and what they broke.
+- If the same promise breaks again, or a fix causes a new fault, stop patching. Tell the maintainer what assumption causes it and offer a simpler approach.
+
 ## The board and the ranking
 
 For anything built on the [ranking design](docs/design/ranking.md):
