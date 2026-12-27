@@ -451,11 +451,11 @@ impl Index {
         Ok(())
     }
 
-    fn ready(&self, segment: &Segment, stop: &AtomicBool) -> io::Result<fingerprint::Builder> {
+    fn ready(&self, segment: &Segment, stop: &AtomicBool) -> io::Result<fingerprint::Fingerprint> {
         if let Some(evidence) = &self.inputs {
             return evidence.resume();
         }
-        let mut inputs = fingerprint::Builder::default();
+        let mut inputs = fingerprint::Fingerprint::default();
         if !self.through.is_empty() {
             let mut visits = fingerprint::Fingerprint::default();
             self.each_id(|id, _| {
@@ -898,7 +898,7 @@ impl Index {
                 Some((all.clone(), parsed.clone()))
             }
             (Some(all), None) if ready == 0 && all.count == committed => {
-                Some((all.clone(), fingerprint::Builder::default().finish()))
+                Some((all.clone(), fingerprint::Fingerprint::default().finish()))
             }
             _ => None,
         };

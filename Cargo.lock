@@ -5289,7 +5289,6 @@ dependencies = [
  "owc-ranking",
  "parquet",
  "serde",
- "set-reconciliation",
  "sha2",
  "tantivy",
  "tempfile",
@@ -5999,15 +5998,6 @@ dependencies = [
  "ref-cast",
  "serde",
  "smallvec",
-]
-
-[[package]]
-name = "rapidhash"
-version = "4.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
-dependencies = [
- "rustversion",
 ]
 
 [[package]]
@@ -6756,15 +6746,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "826e62d583cf9fb7bdd724d1ec07db694839b807a20cf343fe3a7fb9b1fdfe82"
 dependencies = [
  "stable_deref_trait",
-]
-
-[[package]]
-name = "set-reconciliation"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a249612ca9db338bd5b5c9b89aa9d136631bc8d6ec613cbe2084d9748af3ac"
-dependencies = [
- "rapidhash",
 ]
 
 [[package]]
