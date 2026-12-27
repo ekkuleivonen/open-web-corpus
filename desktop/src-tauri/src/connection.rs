@@ -662,6 +662,14 @@ impl Connections {
                 PeerAction::Update => session.until_closed(session.stop_older(), UNKNOWN).await?,
                 PeerAction::Stop | PeerAction::Restart => {
                     session.call(true, None, Client::stop).await?;
+                    if session.target().ssh.is_none() {
+                        let data = session.local_data_dir();
+                        if matches!(action, PeerAction::Stop) {
+                            let _ = owc_control::service::disable_and_stop(&data);
+                        } else {
+                            owc_control::service::stop_for_update(&data);
+                        }
+                    }
                 }
             }
             if !matches!(action, PeerAction::Stop) {

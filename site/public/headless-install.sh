@@ -301,6 +301,43 @@ install_browser() {
   fi
 }
 
+remove_service() {
+  os="$1"
+  case "$os" in
+    Linux)
+      unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+      unit_file="${unit_dir}/owc.service"
+      wants_link="${unit_dir}/default.target.wants/owc.service"
+      if [ -e "$unit_file" ] || [ -L "$unit_file" ] || [ -e "$wants_link" ] || [ -L "$wants_link" ]; then
+        if command -v systemctl >/dev/null 2>&1; then
+          systemctl --user disable --now owc.service >/dev/null 2>&1 || true
+        fi
+        rm -f "$unit_file" "$wants_link"
+        if command -v systemctl >/dev/null 2>&1; then
+          systemctl --user daemon-reload >/dev/null 2>&1 || true
+          systemctl --user reset-failed owc.service >/dev/null 2>&1 || true
+        fi
+        return 0
+      fi
+      ;;
+    Darwin)
+      plist="$HOME/Library/LaunchAgents/org.openwebcorpus.owc.plist"
+      if [ -e "$plist" ] || [ -L "$plist" ]; then
+        if command -v launchctl >/dev/null 2>&1; then
+          uid="$(id -u 2>/dev/null || true)"
+          if [ -n "$uid" ]; then
+            launchctl disable "gui/${uid}/org.openwebcorpus.owc" >/dev/null 2>&1 || true
+            launchctl bootout "gui/${uid}/org.openwebcorpus.owc" >/dev/null 2>&1 || true
+          fi
+        fi
+        rm -f "$plist"
+        return 0
+      fi
+      ;;
+  esac
+  return 1
+}
+
 uninstall_headless() {
   os="$(detect_os)"
   owc_path="${INSTALL_DIR}/owc"
@@ -321,6 +358,7 @@ uninstall_headless() {
   if [ -f "$owc_path" ] && [ -x "$owc_path" ]; then
     stop_peer_for_uninstall "$owc_path"
   fi
+  remove_service "$os" || true
   rm -f "$owc_path"
   printf 'Removed %s\n' "$owc_path"
 }

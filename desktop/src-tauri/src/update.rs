@@ -359,6 +359,7 @@ pub async fn apply_app_update(
                 });
                 return Err(message);
             }
+            owc_control::service::stop_for_update(&state.data_dir);
             restart_peer = true;
         }
         Err(ClientError::NotRunning(_)) => {}

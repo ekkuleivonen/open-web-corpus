@@ -707,6 +707,7 @@ impl Start {
         drop(lock);
         drop(setup_lock);
         let result = if self.no_start {
+            let _ = owc_control::service::disable_and_stop(data);
             let stdout_theme = Theme::for_stdout();
             Some(format!(
                 "{} Network started ({} · peer {} · stopped)\nStart it with `{}`.",
@@ -879,6 +880,7 @@ impl Start {
         drop(lock);
         drop(setup_lock);
         let started = if self.no_start {
+            let _ = owc_control::service::disable_and_stop(data);
             Some(format!(
                 "Start it with `{}`.",
                 start_command_hint(data_flag)
@@ -1200,6 +1202,7 @@ impl Start {
             saved
         };
         let result = if self.no_start {
+            let _ = owc_control::service::disable_and_stop(data);
             let stdout_theme = Theme::for_stdout();
             let heading = if solo {
                 format!(
