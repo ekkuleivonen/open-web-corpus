@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use owc_control::{Client, MAX_INVITATION, check_network_name};
+use owc_control::{Client, MAX_INVITATION_INPUT, check_network_name};
 use serde::Deserialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -66,17 +66,20 @@ pub async fn choose_setup_file(app: AppHandle) -> Result<Option<PathBuf>, String
 async fn invitation(path: &Path) -> Result<Vec<u8>, String> {
     let invalid = "Choose a regular file containing one invitation.";
     let meta = tokio::fs::metadata(path).await.map_err(|_| invalid)?;
-    if !meta.is_file() || meta.len() > MAX_INVITATION as u64 + 2 {
+    if !meta.is_file() || meta.len() > MAX_INVITATION_INPUT as u64 {
         return Err(invalid.into());
     }
     let mut bytes = Vec::new();
     tokio::fs::File::open(path)
         .await
         .map_err(|_| invalid)?
-        .take(MAX_INVITATION as u64 + 3)
+        .take(MAX_INVITATION_INPUT as u64 + 1)
         .read_to_end(&mut bytes)
         .await
         .map_err(|_| invalid)?;
+    if bytes.len() > MAX_INVITATION_INPUT {
+        return Err(invalid.into());
+    }
     Ok(bytes)
 }
 
@@ -119,7 +122,7 @@ impl Connections {
                     .arg(format!("--name={name}"));
                 None
             }
-            Source::Paste(text) if text.len() <= MAX_INVITATION + 2 => Some(text.into_bytes()),
+            Source::Paste(text) if text.len() <= MAX_INVITATION_INPUT => Some(text.into_bytes()),
             Source::Paste(_) => return Err("The invitation is too long.".into()),
             Source::File(path) => Some(invitation(&path).await?),
         };
@@ -774,5 +777,84 @@ mod tests {
         let ssh_loaded = Connections::load(ssh_only_path, dir.path().into()).unwrap();
         assert_eq!(ssh_loaded.snapshot().saved.len(), 1);
         assert_eq!(ssh_loaded.snapshot().selected, None);
+    }
+
+    #[tokio::test]
+    async fn wrapped_invitations_work_when_pasted_or_opened_and_damaged_ones_fail() {
+        let laptop = Computer::new();
+        let create = || Source::Create("Nordic news".into());
+        let reviewed = laptop.review(create(), "create").await;
+        let first = laptop.finish(create(), reviewed).await;
+        let session = laptop.1.active().unwrap();
+        let ticket = session.call(false, None, Client::invite).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("invitation");
+        let invite = ["fleet", "invite", path.to_str().unwrap()];
+        crate::run_owc(&bundled_owc().unwrap(), laptop.0.path(), &invite)
+            .await
+            .unwrap();
+        let private = std::fs::read_to_string(&path).unwrap();
+        let wrap = |text: &str| {
+            text.trim()
+                .as_bytes()
+                .chunks(39)
+                .enumerate()
+                .map(|(i, chunk)| {
+                    let s = std::str::from_utf8(chunk).unwrap();
+                    match i % 3 {
+                        0 => format!("{s}\n"),
+                        1 => format!("  {s}\r\n"),
+                        _ => format!("\t{s} \n"),
+                    }
+                })
+                .collect::<String>()
+        };
+
+        let wrapped_network = wrap(&ticket);
+        let pasted = Computer::new();
+        let review = pasted
+            .review(Source::Paste(wrapped_network.clone()), "network")
+            .await;
+        let joined = pasted.finish(Source::Paste(wrapped_network), review).await;
+        assert_eq!(joined.network_id, first.network_id);
+        assert_ne!(joined.fleet_id, first.fleet_id);
+
+        let wrapped_fleet = wrap(&private);
+        std::fs::write(&path, &wrapped_fleet).unwrap();
+        let opened = Computer::new();
+        let review = opened.review(Source::File(path.clone()), "fleet").await;
+        let joined_fleet = opened.finish(Source::File(path.clone()), review).await;
+        assert_eq!(joined_fleet.network_id, first.network_id);
+        assert_eq!(joined_fleet.fleet_id, first.fleet_id);
+
+        let mut tampered = ticket.as_bytes().to_owned();
+        let mid = tampered.len() / 2;
+        tampered[mid] = if tampered[mid] == b'a' { b'b' } else { b'a' };
+        let tampered = wrap(std::str::from_utf8(&tampered).unwrap());
+        let truncated = wrap(&ticket[..ticket.len() - 5]);
+        let checker = Computer::new();
+        for bad in [Source::Paste(tampered), Source::Paste(truncated.clone())] {
+            assert!(
+                checker
+                    .1
+                    .setup(checker.1.snapshot().generation, Input { source: bad }, None)
+                    .await
+                    .is_err()
+            );
+        }
+        std::fs::write(&path, truncated).unwrap();
+        assert!(
+            checker
+                .1
+                .setup(
+                    checker.1.snapshot().generation,
+                    Input {
+                        source: Source::File(path),
+                    },
+                    None,
+                )
+                .await
+                .is_err()
+        );
     }
 }

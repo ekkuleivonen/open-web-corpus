@@ -1,5 +1,6 @@
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -12,10 +13,14 @@ use owc::display::{
 };
 use owc::format::start_command_hint;
 use owc::network::{Joined, Membership, Network};
-use owc_control::{Contribution, MAX_INVITATION, check_network_name, check_socket_path, peer_dir};
+use owc_control::{
+    Contribution, MAX_INVITATION_INPUT, check_network_name, check_socket_path, peer_dir,
+};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::termios::{self, OptionalActions, SpecialCodeIndex, Termios};
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use owc::moving::{MoveManifest, seal_store, staged_dir, write_manifest};
 
@@ -78,6 +83,234 @@ fn ask_text(message: &str, theme: &Theme) -> Result<String, String> {
         .prompt()
         .map(|s| s.trim().to_owned())
         .map_err(map_inquire_error)
+}
+
+fn write_all_fd(fd: BorrowedFd<'_>, mut data: &[u8]) -> io::Result<()> {
+    while !data.is_empty() {
+        match rustix::io::write(fd, data) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(n) => data = &data[n..],
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+fn push_byte(buffer: &mut Vec<u8>, too_long: &mut bool, byte: u8) {
+    if buffer.len() < MAX_INVITATION_INPUT {
+        buffer.push(byte);
+    } else {
+        *too_long = true;
+    }
+}
+
+fn pop_utf8_char(buffer: &mut Vec<u8>) {
+    while let Some(byte) = buffer.pop() {
+        if (byte & 0b1100_0000) != 0b1000_0000 {
+            break;
+        }
+    }
+}
+
+fn prompt_invitation() -> Result<Zeroizing<String>, String> {
+    const BRACKETED_START: &[u8] = b"\x1b[200~";
+    const BRACKETED_END: &[u8] = b"\x1b[201~";
+
+    struct TerminalGuard<'a> {
+        input: BorrowedFd<'a>,
+        output: BorrowedFd<'a>,
+        original: Termios,
+        bracketed: bool,
+    }
+
+    impl Drop for TerminalGuard<'_> {
+        fn drop(&mut self) {
+            if self.bracketed {
+                let _ = write_all_fd(self.output, b"\x1b[?2004l");
+            }
+            let _ = termios::tcsetattr(self.input, OptionalActions::Now, &self.original);
+            let _ = write_all_fd(self.output, b"\n");
+        }
+    }
+
+    enum Escape {
+        None,
+        Prefix(Vec<u8>),
+        Csi,
+    }
+
+    let tty = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok();
+    let stdin = io::stdin();
+    let stderr = io::stderr();
+    let (input_fd, output_fd) = match &tty {
+        Some(file) => (file.as_fd(), file.as_fd()),
+        None => (stdin.as_fd(), stderr.as_fd()),
+    };
+
+    write_all_fd(output_fd, b"Paste invitation (hidden): ")
+        .map_err(|_| "could not read the invitation")?;
+
+    let original = termios::tcgetattr(input_fd).map_err(|_| "could not read the invitation")?;
+    let mut raw = original.clone();
+    raw.make_raw();
+    raw.special_codes[SpecialCodeIndex::VMIN] = 1;
+    raw.special_codes[SpecialCodeIndex::VTIME] = 0;
+    termios::tcsetattr(input_fd, OptionalActions::Now, &raw)
+        .map_err(|_| "could not read the invitation")?;
+
+    let bracketed = write_all_fd(output_fd, b"\x1b[?2004h").is_ok();
+    let _guard = TerminalGuard {
+        input: input_fd,
+        output: output_fd,
+        original,
+        bracketed,
+    };
+
+    let mut timed = false;
+    let mut in_paste = false;
+    let mut ended_with_newline = false;
+    let mut too_long = false;
+    let mut escape = Escape::None;
+    let mut buf = Zeroizing::new(Vec::new());
+    let mut chunk = Zeroizing::new([0u8; 4096]);
+
+    loop {
+        let want_timed = !in_paste && ended_with_newline;
+        if want_timed != timed {
+            raw.special_codes[SpecialCodeIndex::VMIN] = u8::from(!want_timed);
+            raw.special_codes[SpecialCodeIndex::VTIME] = u8::from(want_timed);
+            termios::tcsetattr(input_fd, OptionalActions::Now, &raw)
+                .map_err(|_| "could not read the invitation")?;
+            timed = want_timed;
+        }
+        let n = match rustix::io::read(input_fd, &mut chunk[..]) {
+            Ok(0) => {
+                if timed {
+                    break;
+                }
+                if buf.is_empty() && !too_long {
+                    return Err("setup cancelled".into());
+                }
+                break;
+            }
+            Ok(n) => n,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return Err("could not read the invitation".into()),
+        };
+
+        let mut done = false;
+        for &byte in &chunk[..n] {
+            if byte == 0x03 {
+                return Err("setup cancelled".into());
+            }
+            if in_paste {
+                match &mut escape {
+                    Escape::None => {
+                        if byte == 0x1b {
+                            escape = Escape::Prefix(vec![0x1b]);
+                        } else {
+                            push_byte(&mut buf, &mut too_long, byte);
+                        }
+                    }
+                    Escape::Prefix(seq) => {
+                        seq.push(byte);
+                        if seq.as_slice() == BRACKETED_END {
+                            escape = Escape::None;
+                            in_paste = false;
+                        } else if !BRACKETED_END.starts_with(seq) {
+                            let mut flushed = std::mem::take(seq);
+                            if flushed.last() == Some(&0x1b) {
+                                flushed.pop();
+                                for b in flushed {
+                                    push_byte(&mut buf, &mut too_long, b);
+                                }
+                                *seq = vec![0x1b];
+                            } else {
+                                for b in flushed {
+                                    push_byte(&mut buf, &mut too_long, b);
+                                }
+                                escape = Escape::None;
+                            }
+                        }
+                    }
+                    Escape::Csi => escape = Escape::None,
+                }
+                continue;
+            }
+
+            match &mut escape {
+                Escape::Csi => {
+                    if (0x40..=0x7e).contains(&byte) {
+                        escape = Escape::None;
+                    }
+                }
+                Escape::Prefix(seq) => {
+                    seq.push(byte);
+                    if seq.as_slice() == BRACKETED_START {
+                        escape = Escape::None;
+                        in_paste = true;
+                        ended_with_newline = false;
+                    } else if BRACKETED_START.starts_with(seq) {
+                    } else if seq.starts_with(b"\x1b[") {
+                        escape = if (0x40..=0x7e).contains(&byte) {
+                            Escape::None
+                        } else {
+                            Escape::Csi
+                        };
+                    } else if byte == 0x1b {
+                        *seq = vec![0x1b];
+                    } else {
+                        escape = Escape::None;
+                    }
+                }
+                Escape::None => match byte {
+                    0x04 => {
+                        if buf.is_empty() && !too_long {
+                            return Err("setup cancelled".into());
+                        }
+                        done = true;
+                        break;
+                    }
+                    0x1b => escape = Escape::Prefix(vec![0x1b]),
+                    b'\r' | b'\n' => {
+                        push_byte(&mut buf, &mut too_long, byte);
+                        ended_with_newline = true;
+                    }
+                    0x08 | 0x7f => {
+                        if !too_long {
+                            pop_utf8_char(&mut buf);
+                        }
+                        ended_with_newline = false;
+                    }
+                    b'\t' | 0x20..=0x7e | 0x80..=0xff => {
+                        push_byte(&mut buf, &mut too_long, byte);
+                        ended_with_newline = false;
+                    }
+                    _ => {}
+                },
+            }
+        }
+        if done {
+            break;
+        }
+    }
+
+    if too_long {
+        return Err("invitation too long".into());
+    }
+    let bytes = std::mem::take(&mut *buf);
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(err) => {
+            drop(Zeroizing::new(err.into_bytes()));
+            Err("invalid invitation".into())
+        }
+    }
 }
 
 pub(super) fn ask_network_name() -> Result<String, String> {
@@ -523,12 +756,12 @@ impl Start {
                         .into(),
                 );
             }
-            let mut text = String::new();
+            let mut text = Zeroizing::new(String::new());
             io::stdin()
-                .take(MAX_INVITATION as u64 + 3)
+                .take(MAX_INVITATION_INPUT as u64 + 1)
                 .read_to_string(&mut text)
                 .map_err(|_| "invalid invitation")?;
-            if text.len() > MAX_INVITATION + 2 {
+            if text.len() > MAX_INVITATION_INPUT {
                 return Err("invitation too long".into());
             }
             text
@@ -536,10 +769,9 @@ impl Start {
             if !io::stdin().is_terminal() || (!self.yes && !io::stderr().is_terminal()) {
                 return Err(TERMINAL.into());
             }
-            rpassword::prompt_password("Paste invitation (hidden): ")
-                .map_err(|_| "could not read the invitation")?
+            prompt_invitation()?
         };
-        self.join_with(data, data_flag, ticket.trim(), backup, existing)
+        self.join_with(data, data_flag, &ticket, backup, existing)
             .await
     }
 
@@ -551,7 +783,8 @@ impl Start {
         backup: Option<PathBuf>,
         existing: Option<Found>,
     ) -> Result<Option<String>, String> {
-        let mut joined = Network::join(ticket)?;
+        let ticket = Network::clean_invitation(ticket)?;
+        let mut joined = Network::join(&ticket)?;
         if !self.review && !self.quiet && self.reviewed.is_none() {
             let theme = Theme::for_stderr();
             write_stderr(&format!("{} Invitation read", theme.ok("✓")));

@@ -199,3 +199,12 @@ test("the invitation box leaves pastes into other fields alone", async (t) => {
   await ui.paste(document.body, "invitation");
   assert.equal(ui.reviewed.length, 1);
 });
+
+test("pasting a wrapped multi-line invitation sends all lines to review", async (t) => {
+  const ui = mount(t, { review: joining });
+  await ui.show("@/features/network/network-screen", "NetworkScreen");
+  const wrapped = "owc3lineone\r\n  linetwo \n\tlinethree\n";
+  await ui.paste(document.querySelector("input"), wrapped);
+  assert.deepEqual(ui.reviewed, [{ source: { paste: wrapped } }]);
+  assert.match(ui.text(), /Join Nordic news\?/);
+});
