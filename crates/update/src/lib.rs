@@ -824,6 +824,12 @@ pub fn install_staged_desktop(staged: &StagedDesktop, target: &DesktopInstall) -
         return Err(error)
             .with_context(|| format!("could not stage update in {}", parent.display()));
     }
+    if matches!(target, DesktopInstall::LinuxDir { .. }) {
+        let _ = fs::write(
+            sibling_stage.join(".owc-desktop-install"),
+            b"open-web-corpus-desktop\n",
+        );
+    }
 
     let had_existing = dest.exists();
     if had_existing && let Err(error) = fs::rename(dest, &sibling_backup) {
@@ -874,9 +880,32 @@ fn is_known_owc_desktop_target(target: &Path, expected: &Path) -> bool {
     if target == expected {
         return true;
     }
+    if target
+        .parent()
+        .is_some_and(|dir| dir.join(".owc-desktop-install").is_file())
+    {
+        return true;
+    }
+    if let Some(record_path) = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        .map(|data| data.join("open-web-corpus/desktop-install-path"))
+        && let Ok(recorded) = fs::read_to_string(record_path)
+        && let Some(root) = recorded.lines().next()
+        && !root.is_empty()
+    {
+        let root_path = Path::new(root);
+        let recorded_owc = if root.ends_with("/Open Web Corpus.app") {
+            root_path.join("Contents/MacOS/owc")
+        } else {
+            root_path.join("owc")
+        };
+        if target == recorded_owc {
+            return true;
+        }
+    }
     let text = target.to_string_lossy();
     text.ends_with("/Open Web Corpus.app/Contents/MacOS/owc")
-        || text.ends_with("/open-web-corpus/owc")
 }
 
 #[cfg(unix)]
@@ -1376,15 +1405,34 @@ mod tests {
         );
 
         fs::remove_file(bin_dir.join("owc")).unwrap();
-        std::os::unix::fs::symlink(
-            root.path().join("old/open-web-corpus/owc"),
-            bin_dir.join("owc"),
+        let old_desktop = root.path().join("old/custom-desktop");
+        fs::create_dir_all(&old_desktop).unwrap();
+        fs::write(
+            old_desktop.join(".owc-desktop-install"),
+            b"open-web-corpus-desktop\n",
         )
         .unwrap();
+        std::os::unix::fs::symlink(old_desktop.join("owc"), bin_dir.join("owc")).unwrap();
         assert!(sync_desktop_links(&bin_dir, &install).unwrap());
         assert_eq!(
             fs::read_link(bin_dir.join("owc")).unwrap(),
             desktop_dir.join("owc")
+        );
+
+        let unrelated_dir = root.path().join("src/open-web-corpus");
+        fs::create_dir_all(&unrelated_dir).unwrap();
+        fs::write(
+            unrelated_dir.join("owc"),
+            b"#!/bin/sh\ncase \"$1\" in --version) echo 'owc 1.2.3';; --help) echo 'Usage: owc';; esac\n",
+        )
+        .unwrap();
+        set_executable(&unrelated_dir.join("owc")).unwrap();
+        fs::remove_file(bin_dir.join("owc")).unwrap();
+        std::os::unix::fs::symlink(unrelated_dir.join("owc"), bin_dir.join("owc")).unwrap();
+        assert!(!sync_desktop_links(&bin_dir, &install).unwrap());
+        assert_eq!(
+            fs::read_link(bin_dir.join("owc")).unwrap(),
+            unrelated_dir.join("owc")
         );
 
         for fake_unrelated in [

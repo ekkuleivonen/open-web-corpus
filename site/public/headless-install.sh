@@ -5,6 +5,8 @@ REPO_RELEASES="${OWC_BASE_URL:-https://github.com/ekkuleivonen/open-web-corpus/r
 INSTALL_DIR="${OWC_INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${OWC_VERSION:-latest}"
 SYSTEM_APP_DIR="${OWC_SYSTEM_APP_DIR:-/Applications}"
+INSTALL_RECORD="${XDG_DATA_HOME:-$HOME/.local/share}/open-web-corpus/desktop-install-path"
+MARKER_NAME=".owc-desktop-install"
 
 fail() {
   printf 'error: %s\n' "$1" >&2
@@ -68,6 +70,22 @@ release_prefix() {
   fi
 }
 
+read_install_record() {
+  if [ -f "$INSTALL_RECORD" ] && [ ! -L "$INSTALL_RECORD" ]; then
+    rec="$(head -n 1 "$INSTALL_RECORD" 2>/dev/null || true)"
+    case "$rec" in
+      /*) printf '%s' "$rec" ;;
+    esac
+  fi
+}
+
+desktop_owc_path() {
+  case "$1" in
+    *"/Open Web Corpus.app") printf '%s/Contents/MacOS/owc' "$1" ;;
+    *) printf '%s/owc' "$1" ;;
+  esac
+}
+
 resolve_link_target() {
   link_path="$1"
   raw_target="$(readlink "$link_path" 2>/dev/null || true)"
@@ -110,31 +128,19 @@ is_owc_binary() {
   is_owc_help_output "$help_out"
 }
 
-is_known_owc_desktop_target() {
-  case "$1" in
-    *"/Open Web Corpus.app/Contents/MacOS/owc" | *"/open-web-corpus/owc") return 0 ;;
-  esac
-  return 1
-}
-
-desktop_root_from_owc() {
-  case "$1" in
-    *"/Open Web Corpus.app/Contents/MacOS/owc")
-      printf '%s' "${1%/Contents/MacOS/owc}"
+is_recorded_or_marked_desktop_owc() {
+  target="$1"
+  recorded="$(read_install_record)"
+  if [ -n "$recorded" ] && [ "$target" = "$(desktop_owc_path "$recorded")" ]; then
+    return 0
+  fi
+  case "$target" in
+    "$HOME/Applications/Open Web Corpus.app/Contents/MacOS/owc" | "${SYSTEM_APP_DIR}/Open Web Corpus.app/Contents/MacOS/owc")
       return 0
       ;;
     */owc)
-      dir="${1%/owc}"
-      case "$dir" in
-        */open-web-corpus)
-          printf '%s' "$dir"
-          return 0
-          ;;
-      esac
-      if [ -f "${dir}/owc-desktop" ] && is_owc_binary "$1"; then
-        printf '%s' "$dir"
-        return 0
-      fi
+      dir="${target%/owc}"
+      [ -f "${dir}/${MARKER_NAME}" ] && return 0
       ;;
   esac
   return 1
@@ -147,7 +153,7 @@ is_owc_path() {
   fi
   if [ -L "$path" ]; then
     target="$(resolve_link_target "$path" || true)"
-    if [ -n "$target" ] && is_known_owc_desktop_target "$target"; then
+    if [ -n "$target" ] && is_recorded_or_marked_desktop_owc "$target"; then
       return 0
     fi
     if [ ! -e "$path" ]; then
@@ -157,44 +163,57 @@ is_owc_path() {
   is_owc_binary "$path"
 }
 
-desktop_app_running() {
-  command -v pgrep >/dev/null 2>&1 && pgrep -x owc-desktop >/dev/null 2>&1
-}
-
 find_existing_desktop() {
   os="$1"
+  [ -z "${OWC_NO_PATH:-}" ] || return 1
+
+  recorded="$(read_install_record)"
+  if [ -n "$recorded" ]; then
+    case "$recorded" in
+      *"/Open Web Corpus.app")
+        if [ -f "${recorded}/Contents/MacOS/owc-desktop" ]; then
+          printf '%s' "$recorded"
+          return 0
+        fi
+        ;;
+      *)
+        if [ -f "${recorded}/owc-desktop" ]; then
+          printf '%s' "$recorded"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+
   owc_path="${INSTALL_DIR}/owc"
   if [ -L "$owc_path" ]; then
     target="$(resolve_link_target "$owc_path" || true)"
-    if [ -n "$target" ]; then
-      found="$(desktop_root_from_owc "$target" || true)"
-      if [ -n "$found" ]; then
-        printf '%s' "$found"
-        return 0
-      fi
-    fi
+    case "$target" in
+      *"/Open Web Corpus.app/Contents/MacOS/owc")
+        app_root="${target%/Contents/MacOS/owc}"
+        if [ -f "${app_root}/Contents/MacOS/owc-desktop" ]; then
+          printf '%s' "$app_root"
+          return 0
+        fi
+        ;;
+      */owc)
+        dir="${target%/owc}"
+        if [ -f "${dir}/owc-desktop" ] && { [ -f "${dir}/${MARKER_NAME}" ] || is_owc_binary "$target"; }; then
+          printf '%s' "$dir"
+          return 0
+        fi
+        ;;
+    esac
   fi
-  [ -z "${OWC_NO_PATH:-}" ] || return 1
+
   case "$os" in
     Linux)
-      launcher="${INSTALL_DIR}/open-web-corpus"
-      if [ -L "$launcher" ]; then
-        launcher_target="$(resolve_link_target "$launcher" || true)"
-        case "$launcher_target" in
-          */owc-desktop)
-            cand="${launcher_target%/owc-desktop}"
-            if [ -f "${cand}/owc" ] && is_owc_binary "${cand}/owc"; then
-              printf '%s' "$cand"
-              return 0
-            fi
-            ;;
-        esac
-      fi
-      default_desktop="${OWC_DESKTOP_DIR:-$HOME/.local/lib/open-web-corpus}"
-      if [ -f "${default_desktop}/owc-desktop" ]; then
-        printf '%s' "$default_desktop"
-        return 0
-      fi
+      for cand in "${OWC_DESKTOP_DIR:-$HOME/.local/lib/open-web-corpus}" "${XDG_DATA_HOME:-$HOME/.local/share}/open-web-corpus"; do
+        if [ -f "${cand}/owc-desktop" ]; then
+          printf '%s' "$cand"
+          return 0
+        fi
+      done
       ;;
     Darwin)
       if [ -n "${OWC_APP_DIR:-}" ]; then
@@ -213,83 +232,6 @@ find_existing_desktop() {
       ;;
   esac
   return 1
-}
-
-desktop_owc_path() {
-  case "$1" in
-    *"/Open Web Corpus.app") printf '%s/Contents/MacOS/owc' "$1" ;;
-    *) printf '%s/owc' "$1" ;;
-  esac
-}
-
-remove_macos_bundle() {
-  app_path="$1"
-  [ -n "$app_path" ] && [ ! -L "$app_path" ] && [ -d "$app_path" ] || return 0
-  case "$app_path" in
-    *"/Open Web Corpus.app") ;;
-    *) return 1 ;;
-  esac
-  if [ ! -f "${app_path}/Contents/MacOS/owc-desktop" ] && [ ! -f "${app_path}/Contents/Info.plist" ]; then
-    return 1
-  fi
-  rm -rf "$app_path" 2>/dev/null
-}
-
-remove_linux_desktop_dir() {
-  dir="$1"
-  [ -n "$dir" ] && [ ! -L "$dir" ] && [ -d "$dir" ] || return 0
-  case "$dir" in
-    */open-web-corpus)
-      rm -f "${dir}/owc-desktop" "${dir}/owc" "${dir}/LICENSE" 2>/dev/null || return 1
-      ;;
-    *)
-      if [ -e "${dir}/owc" ] && ! is_owc_binary "${dir}/owc"; then
-        return 1
-      fi
-      rm -f "${dir}/owc-desktop" "${dir}/owc" 2>/dev/null || return 1
-      ;;
-  esac
-  rmdir "$dir" 2>/dev/null || true
-  return 0
-}
-
-remove_previous_desktop() {
-  old_desktop="$1"
-  case "$old_desktop" in
-    *"/Open Web Corpus.app")
-      if [ -e "$old_desktop" ]; then
-        if ! remove_macos_bundle "$old_desktop"; then
-          printf '\nwarning: could not remove the previous Open Web Corpus desktop installation at %s. Remove it so only one version remains.\n' "$old_desktop" >&2
-          return 1
-        fi
-      fi
-      ;;
-    *)
-      if [ -d "$old_desktop" ]; then
-        if ! remove_linux_desktop_dir "$old_desktop"; then
-          printf '\nwarning: could not remove the previous Open Web Corpus desktop installation at %s. Remove it so only one version remains.\n' "$old_desktop" >&2
-          return 1
-        fi
-      fi
-      launcher="${INSTALL_DIR}/open-web-corpus"
-      if [ -L "$launcher" ]; then
-        launcher_target="$(resolve_link_target "$launcher" || true)"
-        case "$launcher_target" in
-          "${old_desktop}/owc-desktop" | *"/open-web-corpus/owc-desktop")
-            rm -f "$launcher"
-            ;;
-        esac
-      fi
-      data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
-      apps_dir="${data_home}/applications"
-      icons_dir="${data_home}/icons/hicolor/128x128/apps"
-      rm -f "${apps_dir}/open-web-corpus.desktop" "${icons_dir}/open-web-corpus.png"
-      if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$apps_dir" ]; then
-        update-desktop-database "$apps_dir" >/dev/null 2>&1 || true
-      fi
-      ;;
-  esac
-  return 0
 }
 
 stop_peer() {
@@ -338,6 +280,7 @@ install_browser() {
 }
 
 uninstall_headless() {
+  os="$(detect_os)"
   owc_path="${INSTALL_DIR}/owc"
   if [ ! -e "$owc_path" ] && [ ! -L "$owc_path" ]; then
     printf 'owc is not installed in %s\n' "$INSTALL_DIR"
@@ -347,23 +290,14 @@ uninstall_headless() {
     printf 'warning: %s is not Open Web Corpus, so it was not removed.\n' "$owc_path" >&2
     exit 1
   fi
-  old_desktop=""
   if [ -L "$owc_path" ]; then
-    target="$(resolve_link_target "$owc_path" || true)"
-    if [ -n "$target" ]; then
-      old_desktop="$(desktop_root_from_owc "$target" || true)"
+    existing_desktop="$(find_existing_desktop "$os" || true)"
+    if [ -n "$existing_desktop" ]; then
+      fail "Open Web Corpus desktop app is installed at ${existing_desktop}. Uninstall it with desktop-install.sh --uninstall."
     fi
-  fi
-  if [ -n "$old_desktop" ] && [ -e "$old_desktop" ] && desktop_app_running; then
-    fail "Open Web Corpus is open. Quit it before uninstalling."
   fi
   if [ -f "$owc_path" ] && [ -x "$owc_path" ]; then
     stop_peer_for_uninstall "$owc_path"
-  fi
-  if [ -n "$old_desktop" ]; then
-    if ! remove_previous_desktop "$old_desktop"; then
-      fail "could not remove ${old_desktop}"
-    fi
   fi
   rm -f "$owc_path"
   printf 'Removed %s\n' "$owc_path"
@@ -385,6 +319,12 @@ main() {
 
   os="$(detect_os)"
   target="$(detect_target)"
+
+  existing_desktop="$(find_existing_desktop "$os" || true)"
+  if [ -n "$existing_desktop" ]; then
+    fail "Open Web Corpus desktop app is already installed at ${existing_desktop} and already includes owc. Uninstall it first (desktop-install.sh --uninstall) if you want headless only."
+  fi
+
   archive="owc-${target}.tar.gz"
   prefix="$(release_prefix)"
 
@@ -422,11 +362,6 @@ main() {
     fi
   fi
 
-  prev_desktop="$(find_existing_desktop "$os" || true)"
-  if [ -n "$prev_desktop" ] && [ -e "$prev_desktop" ] && desktop_app_running; then
-    fail "Open Web Corpus is open. Quit it before switching to the headless owc command."
-  fi
-
   install_browser "${tmp}/owc"
 
   mkdir -p "$INSTALL_DIR"
@@ -437,24 +372,11 @@ main() {
     stop_peer "$owc_path"
   elif [ -L "$owc_path" ]; then
     stop_peer "${tmp}/owc"
-  elif [ -n "$prev_desktop" ]; then
-    prev_owc="$(desktop_owc_path "$prev_desktop")"
-    if [ -f "$prev_owc" ]; then
-      stop_peer "$prev_owc"
-    fi
   fi
   if ! mv -f "${INSTALL_DIR}/owc.tmp.$$" "$owc_path"; then
     rm -f "${INSTALL_DIR}/owc.tmp.$$"
     start_peer "$owc_path"
     fail "could not install owc into ${INSTALL_DIR}"
-  fi
-
-  if [ -n "$prev_desktop" ]; then
-    had_desktop=0
-    [ -e "$prev_desktop" ] && had_desktop=1
-    if remove_previous_desktop "$prev_desktop" && [ "$had_desktop" = 1 ]; then
-      printf 'Removed previous desktop installation at %s.\n' "$prev_desktop"
-    fi
   fi
 
   printf 'Installed owc to %s/owc\n' "$INSTALL_DIR"
