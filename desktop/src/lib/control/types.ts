@@ -12,6 +12,8 @@ export type PeerReport = {
   fleet_id: string;
   published: number;
   software_version?: string | null;
+  renders_pages?: boolean;
+  lock_reason?: LockReason | null;
   connection: "direct" | "mixed" | "relayed" | null;
   contribution: Contribution;
   usage: {

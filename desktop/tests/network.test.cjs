@@ -147,6 +147,116 @@ test("Network opens and refreshes locally; native keyboard choices filter one ne
   assert.match(text(), /A newer invitation to other only adds contacts/);
 });
 
+test("Network board shows wrong clock and no internet without mislabelling them as cannot render pages", async (t) => {
+  const { window } = new JSDOM("<main></main>");
+  global.window = window;
+  global.document = window.document;
+  global.IS_REACT_ACT_ENVIRONMENT = true;
+  const { createRoot } = require("react-dom/client");
+  const { notifyManager, QueryClient, QueryClientProvider } = require("@tanstack/react-query");
+  notifyManager.setScheduler(queueMicrotask);
+  const client = new QueryClient();
+  const root = createRoot(document.querySelector("main"));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    client.clear();
+    window.close();
+    delete global.window;
+    delete global.document;
+    delete global.IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  const peerReport = (id, renders_pages, lock_reason) => ({
+    ...report(id, "fleet-1", "FI", 2, 0, "direct"),
+    renders_pages,
+    lock_reason,
+  });
+
+  assert.equal(results.unavailableReason(peerReport("p1", true, null)), null);
+  assert.equal(results.unavailableReason(peerReport("p2", false, "wrongClock")), "Wrong clock");
+  assert.equal(results.unavailableReason(peerReport("p3", false, "noInternet")), "No internet");
+  assert.equal(results.unavailableReason(peerReport("p4", false, "browserBroken")), "Cannot render pages");
+  assert.equal(results.unavailableReason(peerReport("p5", false, "sandboxBlocked")), "Cannot render pages");
+  assert.equal(results.unavailableReason(peerReport("p6", false, null)), "Cannot render pages");
+
+  let answer = {
+    connected_peer: "p1",
+    neighbours: true,
+    catching_up: false,
+    reports: [
+      peerReport("p1", true, null),
+      peerReport("p2", false, "wrongClock"),
+    ],
+  };
+  const control = { reports: async () => answer };
+  const { NetworkScreen } = loader({
+    "./reports": results,
+    "@/lib/control": { control },
+    "@/features/computers/list": { useComputers: () => ({ computers: [] }) },
+    "@tauri-apps/api/window": { getCurrentWindow: () => ({ onDragDropEvent: async () => () => {} }) },
+    "@/features/peer/queries": {
+      useStatus: () => ({
+        isSuccess: true,
+        data: {
+          generation: 1,
+          network: "atlas",
+          peer: { generation: 1, networkId: "atlas", fleetId: "fleet-1", removed: [], waiting: null },
+        },
+      }),
+    },
+    "@/components/layout/screen": {
+      Screen: ({ actions, children }) => createElement("section", {}, actions, children),
+      EmptyState: ({ children }) => children,
+    },
+  })("@/features/network/network-screen");
+
+  const render = () =>
+    act(async () => root.render(createElement(QueryClientProvider, { client }, createElement(NetworkScreen))));
+  const click = (label) =>
+    act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === label).click());
+
+  await render();
+  const wrongClockBoard = document.body.textContent;
+  assert.match(wrongClockBoard, /p2.*Wrong clock/);
+  assert.doesNotMatch(wrongClockBoard, /Cannot render pages/);
+
+  answer = {
+    connected_peer: "p1",
+    neighbours: true,
+    catching_up: false,
+    reports: [
+      peerReport("p1", true, null),
+      peerReport("p2", false, "wrongClock"),
+      peerReport("p3", false, "noInternet"),
+      peerReport("p4", false, "browserBroken"),
+      peerReport("p5", false, "sandboxBlocked"),
+      peerReport("p6", false, null),
+    ],
+  };
+  await click("Refresh");
+  const allRows = [...document.querySelectorAll("details tbody tr")].map((row) => row.children[0].textContent);
+  assert.equal(allRows.length, 6);
+  assert.doesNotMatch(allRows[0], /Wrong clock|Cannot render pages|No internet/);
+  assert.match(allRows[1], /Wrong clock/);
+  assert.doesNotMatch(allRows[1], /Cannot render pages/);
+  assert.match(allRows[2], /No internet/);
+  assert.doesNotMatch(allRows[2], /Cannot render pages/);
+  assert.match(allRows[3], /Cannot render pages/);
+  assert.match(allRows[4], /Cannot render pages/);
+  assert.match(allRows[5], /Cannot render pages/);
+
+  const filterInput = document.querySelector("input[type='search']");
+  await act(async () => {
+    const set = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    set.call(filterInput, "wrong clock");
+    filterInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    filterInput.dispatchEvent(new window.Event("change", { bubbles: true }));
+  });
+  const filteredRows = [...document.querySelectorAll("details tbody tr")].map((row) => row.children[0].textContent);
+  assert.equal(filteredRows.length, 1);
+  assert.match(filteredRows[0], /p2.*Wrong clock/);
+});
+
 test("only the default route redirects to Browse; explicit destinations keep their shortcuts", () => {
   const routes = loader({
     "@tanstack/react-router": {

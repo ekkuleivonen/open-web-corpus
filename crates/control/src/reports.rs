@@ -90,6 +90,9 @@ pub struct PeerReport {
     pub slow_disk: Option<bool>,
     #[n(15)]
     pub displaced: Option<bool>,
+    #[n(16)]
+    #[cbor(default)]
+    pub lock_reason: Option<crate::LockReason>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, Serialize)]
