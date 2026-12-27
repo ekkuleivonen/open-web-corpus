@@ -15,12 +15,10 @@ use tokio::sync::{Semaphore, mpsc, watch};
 use url::Url;
 
 use crate::archival::Archival;
-use crate::pattern::Pattern;
 use owc_parse::{
     LinkKind, LinkRow, ParseLimits, normal_form, parse_links, refresh_address, resolve,
 };
-
-pub const CEILING: u64 = 1_000_000;
+use owc_pattern::Pattern;
 
 #[derive(Clone, Debug)]
 pub struct CrawlRequest {

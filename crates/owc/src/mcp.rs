@@ -795,7 +795,7 @@ impl OwcMcp {
         let mut total_rows = 0usize;
         let mut truncated = false;
 
-        let (sql, query_capped) = owc_query::limit_sql(&params.query, row_cap + 1);
+        let (sql, query_capped) = owc_sql::limit_sql(&params.query, row_cap + 1);
         let status = match client
             .sql(sql, |part| {
                 columns = part.columns;

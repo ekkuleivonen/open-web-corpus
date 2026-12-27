@@ -18,8 +18,8 @@ use url::Url;
 
 use crate::discovery::Discovery;
 use crate::network::Membership;
-use crate::replication::fleet::Fleets;
-use crate::replication::fleet_views::{StoredView, ViewError};
+use crate::running_peer::fleet::Fleets;
+use crate::running_peer::fleet_views::{StoredView, ViewError};
 
 pub const STAGED_DIR: &str = "solo-import";
 const MANIFEST_FILE: &str = "solo-import.json";
@@ -446,7 +446,7 @@ async fn migrate_views(
             return None;
         }
         let outcome = tokio::select! {
-            result = discovery.replication.import_views(views.clone()) => result,
+            result = discovery.running_peer.import_views(views.clone()) => result,
             _ = shutdown.changed() => return None,
         };
         match outcome {
@@ -602,7 +602,7 @@ async fn import_chunk(
                 return ChunkOutcome::Shutdown;
             }
             let outcome = tokio::select! {
-                result = ctx.discovery.replication.deliver_capture(&capture) => result,
+                result = ctx.discovery.running_peer.deliver_capture(&capture) => result,
                 _ = shutdown.changed() => return ChunkOutcome::Shutdown,
             };
             match outcome {
@@ -662,9 +662,9 @@ pub(crate) async fn run(
             return;
         }
     };
-    let own_peer = discovery.replication.fleets.own.peer;
-    let own_network = discovery.replication.fleets.own.binding.network_id;
-    let own_fleet = discovery.replication.fleets.own.binding.fleet_id;
+    let own_peer = discovery.running_peer.fleets.own.peer;
+    let own_network = discovery.running_peer.fleets.own.binding.network_id;
+    let own_fleet = discovery.running_peer.fleets.own.binding.fleet_id;
     if manifest.target_peer != own_peer
         || manifest.target_network_id != own_network
         || manifest.target_fleet_id != own_fleet
@@ -677,7 +677,7 @@ pub(crate) async fn run(
 
     let former = Arc::new(FormerPeers {
         same_fleet: manifest.source_fleet_id == Some(manifest.target_fleet_id),
-        fleets: discovery.replication.fleets.clone(),
+        fleets: discovery.running_peer.fleets.clone(),
         known: Mutex::default(),
     });
     let plan_former = Arc::clone(&former);
@@ -719,8 +719,8 @@ pub(crate) async fn run(
     }
     update_status(&discovery, &manifest, bytes_remaining, None);
 
-    if has_bootstrap && discovery.replication.board_peers() <= 1 && !is_shutdown(&shutdown) {
-        let notified = discovery.replication.board_matched.notified();
+    if has_bootstrap && discovery.running_peer.board_peers() <= 1 && !is_shutdown(&shutdown) {
+        let notified = discovery.running_peer.board_matched.notified();
         tokio::select! {
             _ = timeout(BOARD_WAIT, notified) => {}
             _ = shutdown.changed() => return,

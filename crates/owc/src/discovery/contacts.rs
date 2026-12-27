@@ -9,7 +9,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 
 use crate::network::Network;
-use crate::replication::fleet::Fleets;
+use crate::running_peer::fleet::Fleets;
 
 const FILE: &str = "iroh-contacts.json";
 const LIMIT: usize = 4;

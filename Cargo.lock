@@ -3832,16 +3832,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
-name = "isocountry"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ea1dc4bf0fb4904ba83ffdb98af3d9c325274e92e6e295e4151e86c96363e04"
-dependencies = [
- "serde",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "itertools"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5042,7 +5032,6 @@ dependencies = [
  "iroh-gossip",
  "iroh-tickets",
  "iroh-util",
- "isocountry",
  "maxminddb",
  "minicbor",
  "owc-address",
@@ -5053,8 +5042,8 @@ dependencies = [
  "owc-keys",
  "owc-logs",
  "owc-parse",
- "owc-query",
  "owc-ranking",
+ "owc-sql",
  "owc-store",
  "owc-update",
  "prost",
@@ -5149,6 +5138,7 @@ dependencies = [
  "owc-body",
  "owc-fetcher",
  "owc-parse",
+ "owc-pattern",
  "owc-store",
  "rusqlite",
  "serde",
@@ -5223,7 +5213,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "owc-query"
+name = "owc-pattern"
+version = "0.1.32"
+dependencies = [
+ "owc-address",
+ "owc-parse",
+ "serde",
+ "url",
+]
+
+[[package]]
+name = "owc-ranking"
+version = "0.1.32"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
+name = "owc-sql"
 version = "0.1.32"
 dependencies = [
  "async-trait",
@@ -5257,13 +5264,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "owc-ranking"
-version = "0.1.32"
-dependencies = [
- "blake3",
-]
-
-[[package]]
 name = "owc-store"
 version = "0.1.32"
 dependencies = [
@@ -5289,7 +5289,6 @@ dependencies = [
  "owc-ranking",
  "parquet",
  "serde",
- "set-reconciliation",
  "sha2",
  "tantivy",
  "tempfile",
@@ -5999,15 +5998,6 @@ dependencies = [
  "ref-cast",
  "serde",
  "smallvec",
-]
-
-[[package]]
-name = "rapidhash"
-version = "4.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5da7e78a036ce858e8d55b7e7dc8ba3a88b78350fd2155d3591bbd966b58589e"
-dependencies = [
- "rustversion",
 ]
 
 [[package]]
@@ -6756,15 +6746,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "826e62d583cf9fb7bdd724d1ec07db694839b807a20cf343fe3a7fb9b1fdfe82"
 dependencies = [
  "stable_deref_trait",
-]
-
-[[package]]
-name = "set-reconciliation"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c2a249612ca9db338bd5b5c9b89aa9d136631bc8d6ec613cbe2084d9748af3ac"
-dependencies = [
- "rapidhash",
 ]
 
 [[package]]

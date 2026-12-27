@@ -114,7 +114,7 @@ impl Change {
         let head =
             Checkpoint::read(&dir)?.ok_or_else(|| corrupt("missing site checkpoint".into()))?;
         let end = self.prefix.map_or(0, |f| f.end);
-        let mut inputs = Builder::default();
+        let mut inputs = Fingerprint::default();
         let mut next = 1;
         let mut last = None;
         for archive in index_chunks_in(&dir)? {

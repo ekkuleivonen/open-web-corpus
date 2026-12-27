@@ -50,7 +50,7 @@ To run some of the tests, give `make test-one` a [nextest filter](https://nexte.
 
 ```sh
 make test-one T='test(part_of_a_name)'
-make test-one T='package(=owc-query)'
+make test-one T='package(=owc-sql)'
 make desktop-test T=browse-sql
 ```
 
@@ -66,7 +66,7 @@ Avoid `cargo test -p`. It misses these settings, and selecting one package can m
 | Ranking | `make simulate` before and after. Compare where the data sits, how many peers a question asks and how many copies move when a reliable peer joins, leaves or drops a step and when the data grows. It also shows how much of the data six and forty laptops reach by day and at night. `make simulate PEERS="10 1000" SITES=2000` sets the sizes. A change to any ranking moves captures on every peer, so raise the version. |
 | Time, recovery or scale | Supply times and events where possible. Wait for an observable result under a deadline, not a fixed sleep. `make slow-test` for slow cases. |
 | Shipped program behind a home router | `make world-test` in the [test world](testworld/README.md). `make test` does not run Docker. |
-| Desktop | `make desktop-dev` to run, `make desktop-lint` to check, `make desktop-build` for an installer. For intentional Browse SQL changes, run `OWC_WRITE_ANSWERS=1 node --test desktop/tests/browse-sql.test.cjs`, review the [split-holder queries](crates/owc/src/replication/tests/sealed/distributed/browse.sql) and run `make test`. |
+| Desktop | `make desktop-dev` to run, `make desktop-lint` to check, `make desktop-build` for an installer. For intentional Browse SQL changes, run `OWC_WRITE_ANSWERS=1 node --test desktop/tests/browse-sql.test.cjs`, review the [split-holder queries](crates/owc/src/running_peer/tests/sealed/distributed/browse.sql) and run `make test`. |
 | Website or installer | `python3 scripts/check_site.py` and `python3 -m unittest scripts.tests.test_install` |
 
 The [homepage](site/public/index.html) runs directly from `site/public`. Edit the example in `site/public/preview/preview.js` and `preview.css`. `make desktop-lint` checks the example’s tiles against the desktop’s and runs its SQL on a temporary peer.

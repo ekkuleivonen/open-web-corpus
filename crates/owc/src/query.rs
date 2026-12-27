@@ -2,7 +2,7 @@ use std::net::Ipv4Addr;
 
 use owc_control::{QueryHit, QueryMode, QueryReply, QueryStatus};
 use owc_crawl::{Pattern, split_scheme};
-use owc_query::Value;
+use owc_sql::Value;
 use owc_store::Search;
 use url::{Host, Url};
 
@@ -810,7 +810,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
-    use owc_query::{QueryLimits, ask, distributed};
+    use owc_sql::{QueryLimits, ask, distributed};
     use owc_store::{
         CaptureRecord, Readers, Segment, Store, build_missing_rows, build_missing_text,
     };

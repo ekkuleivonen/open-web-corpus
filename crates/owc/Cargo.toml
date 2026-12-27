@@ -38,7 +38,6 @@ chrono = { version = "0.4", default-features = false, features = ["serde", "std"
 iroh-gossip = { version = "0.103.0", default-features = false, features = ["net"] }
 iroh-util = "0.7.0"
 iroh-tickets = "1.0.0"
-isocountry = "0.3.2"
 maxminddb = "0.33.0"
 rand = "0.10"
 rmcp = { version = "3.16.0", default-features = false, features = ["macros", "server", "transport-io"] }
@@ -56,7 +55,7 @@ owc-logs = { path = "../logs" }
 owc-fetcher = { path = "../fetcher" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
-owc-query = { path = "../query" }
+owc-sql = { path = "../sql" }
 owc-ranking = { path = "../ranking" }
 owc-store = { path = "../store" }
 owc-update = { path = "../update" }

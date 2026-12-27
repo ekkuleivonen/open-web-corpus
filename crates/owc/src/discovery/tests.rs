@@ -85,7 +85,7 @@ async fn status_lists_only_neighbours_even_when_the_board_has_all_three_reports(
             .unwrap();
         let check = async {
             loop {
-                let board = observer.replication.network_view();
+                let board = observer.running_peer.network_view();
                 if board.reports.len() == 3 {
                     let status = observer.status(0);
                     let id = middle.to_string();
@@ -415,7 +415,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
     let gossip = endpoint.connect(addr.clone(), GOSSIP_ALPN).await?;
     assert_eq!(gossip.stats().frame_tx.stream, 0);
     assert_eq!(gossip.stats().frame_rx.stream, 0);
-    let archive = endpoint.connect(addr, replication::ALPN).await?;
+    let archive = endpoint.connect(addr, running_peer::ALPN).await?;
     let rejected = async |conn: Connection| {
         let reason = timeout(Duration::from_secs(3), conn.closed())
             .await
@@ -426,7 +426,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
         );
     };
     timeout(Duration::from_secs(3), async {
-        while first.replication.fleets.fleet_id(id).is_none() {
+        while first.running_peer.fleets.fleet_id(id).is_none() {
             tokio::task::yield_now().await;
         }
     })
@@ -436,13 +436,13 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
         .await;
     let path = laptop.path().join("iroh-contacts.json");
     assert!(fs::read_to_string(&path)?.contains(&id.to_string()));
-    first.replication.fleets.remove(id)?;
+    first.running_peer.fleets.remove(id)?;
     let mut bootstrap = Vec::new();
     first.contacts.lock().await.seed(
         &Network::join(&second.invite()).unwrap().network,
         &MemoryLookup::new(),
         &mut bootstrap,
-        &first.replication.fleets,
+        &first.running_peer.fleets,
     );
     assert!(bootstrap.is_empty());
     assert!(matches!(
@@ -463,7 +463,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
         .secret_key(owc_keys::load(vps.path())?)
         .bind()
         .await?;
-    for alpn in [GOSSIP_ALPN, replication::ALPN] {
+    for alpn in [GOSSIP_ALPN, running_peer::ALPN] {
         let conn = removed
             .connect(restarted.router.endpoint().addr(), alpn)
             .await?;
@@ -489,17 +489,17 @@ async fn the_network_secret_alone_does_not_admit_a_gossip_connection() -> anyhow
     .unwrap();
     let unbound = Endpoint::bind(presets::Minimal).await?;
     let conn = unbound
-        .connect(peer.router.endpoint().addr(), replication::ALPN)
+        .connect(peer.router.endpoint().addr(), running_peer::ALPN)
         .await?;
     let (mut out, mut input) = conn.open_bi().await?;
     let mut session = [0; 32];
-    conn.export_keying_material(&mut session, replication::ALPN, b"network membership")
+    conn.export_keying_material(&mut session, running_peer::ALPN, b"network membership")
         .unwrap();
     let mut mac = blake3::Hasher::new_keyed(&key);
     out.write_all(mac.update(&session).update(&[1]).finalize().as_bytes())
         .await?;
     timeout(Duration::from_secs(3), input.read_exact(&mut [0; 32])).await??;
-    let stolen = serde_json::to_vec(&peer.replication.fleets.own)?;
+    let stolen = serde_json::to_vec(&peer.running_peer.fleets.own)?;
     out.write_all(&(stolen.len() as u16).to_be_bytes()).await?;
     out.write_all(&stolen).await?;
     out.finish()?;
@@ -535,10 +535,10 @@ async fn a_new_neighbour_passes_on_the_address_of_a_peer_gossip_never_mentions()
     let _open = middle
         .router
         .endpoint()
-        .connect(addr, replication::ALPN)
+        .connect(addr, running_peer::ALPN)
         .await?;
     middle.neighbours().connected(id);
-    let dial = || newcomer.router.endpoint().connect(id, replication::ALPN);
+    let dial = || newcomer.router.endpoint().connect(id, running_peer::ALPN);
     assert!(dial().await.is_err());
     let reached = timeout(Duration::from_secs(10), async {
         while dial().await.is_err() {
@@ -592,10 +592,10 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
         )
     };
     let run = |peer: &Arc<Discovery>| {
-        peer.replication.clock.lock().unwrap().checked(0);
+        peer.running_peer.clock.lock().unwrap().checked(0);
         let peer = peer.clone();
         tokio::spawn(async move {
-            tokio::join!(peer.exchange(peer.replication.dir()), peer.reporting()).0
+            tokio::join!(peer.exchange(peer.running_peer.dir()), peer.reporting()).0
         })
     };
     let middle = start(0, network).await;
@@ -611,7 +611,7 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
         timeout(Duration::from_secs(20), async {
             while peers
                 .iter()
-                .any(|peer| peer.replication.network_view().reports.len() != count)
+                .any(|peer| peer.running_peer.network_view().reports.len() != count)
             {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -622,7 +622,7 @@ async fn two_pairs_meet_again_after_the_only_peer_between_them_stops() {
                 "expected {count} reports on every board, found {:?}",
                 peers
                     .iter()
-                    .map(|peer| peer.replication.network_view().reports.len())
+                    .map(|peer| peer.running_peer.network_view().reports.len())
                     .collect::<Vec<_>>()
             )
         })

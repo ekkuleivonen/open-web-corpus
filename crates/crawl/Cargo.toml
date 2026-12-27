@@ -22,6 +22,7 @@ iroh-base = { version = "1.7.0", features = ["key"] }
 minicbor = { version = "2", features = ["alloc"] }
 owc-fetcher = { path = "../fetcher" }
 owc-parse = { path = "../parse" }
+owc-pattern = { path = "../pattern" }
 owc-store = { path = "../store" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 url = { version = "2.5.9", features = ["serde"] }

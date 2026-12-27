@@ -235,6 +235,7 @@ One row per fetch. Dispatchers store crawls, checkpoints and end notes separatel
 | `content_sha256` | text | SHA-256 of the kept document bytes after decompression, before character decoding. Different gzip streams can have the same document fingerprint. |
 | `fetch_method` | text | How the page was fetched: `http` or `browser` |
 | `fetch_browser` | text | The browser and version that rendered the page, such as `HeadlessChrome/159.0.8154.112`. `NULL` for `http` captures. |
+| `fetch_country` | text | [IP country](running-a-peer.md#optional-ip-country) of the fetcher when it made the capture, such as `FI`. It is a hint and says nothing about where the site is. `NULL` when not known, as in solo mode |
 | `crawl` | text | Empty for captures made by the dispatcher |
 | `fleet_id` | text | Fleet ID of the fetcher, not necessarily the holder |
 | `peer` | text | Peer ID of the fetcher that signed the capture |

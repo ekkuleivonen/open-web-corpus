@@ -323,7 +323,7 @@ If no known route works, wait for a former neighbour or a contact to come back, 
 
 **Remove a computer.** Choose it in the menu at the bottom right, then **Remove…**. In a terminal, run `owc fleet remove <peer-id> --over user@computer` on another of your computers.
 
-On builds of `main`, the same handover runs when you delete this computer’s peer with `owc peer delete` or replace it with `--replace`. The program and browser stay installed.
+The same handover runs when you delete this computer’s peer with `owc peer delete` or replace it with `--replace`. The program and browser stay installed.
 
 - OWC starts a stopped peer first. While handing over pages, it offers no storage. The [ranking](glossary.md) chooses the computers to keep each site. They can belong to someone else’s fleet.
 - OWC waits for at least one confirmed copy elsewhere of every part of each site. Just before deleting the peer, OWC checks again. A computer that is itself leaving cannot count as a copy. When deletion finishes, OWC tells you which sites have only one confirmed copy left. The holders make the missing copies as they normally do.
@@ -425,7 +425,7 @@ The peer won’t start if it can’t measure enough CPU, memory or storage to of
 
 OWC includes [DB-IP Country Lite](https://db-ip.com/db/download/ip-to-country-lite) in the peer, both on its own and with the desktop app. There’s nothing to install separately. The release build refreshes the database; running peers don’t download updates. [IP Geolocation by DB-IP](https://db-ip.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. When the hint is available, the fetching peer signs it with the capture and names `dbip-country-lite` as its source.
+OWC checks Iroh’s public direct addresses when they change, not the relay’s address. It sends no lookup request to a geolocation service. Without a usable database or agreeing results, `ip_country` is `null`. A code such as `FI` is a hint, not a person’s location or proof of where a particular page was fetched. When the hint is available, the fetching peer signs it with the capture and names `dbip-country-lite` as its source. SQL shows the code as [`captures.fetch_country`](schema.md#captures).
 
 ### Data-centre addresses
 
@@ -492,8 +492,6 @@ Each moved capture is signed again for the new network, under an ID that stands 
 The old peer waits in `solo-import/` until every page has been saved in the new network, and is then deleted. The status bar shows the progress. A computer that is still moving can’t move again until it finishes. Until a computer has moved, it stays in the old network. In a terminal, `owc join` moves only the computer you run it on; add the others again with `owc fleet add`.
 
 ### Reinstall, change network or uninstall
-
-This describes builds of `main`. v0.1.26 and earlier can’t update an older running peer or delete one from the app.
 
 **Removing the app doesn’t stop the peer or delete its data.** After you reinstall, the older peer may still be running.
 
