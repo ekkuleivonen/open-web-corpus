@@ -109,7 +109,8 @@ pub async fn add_computer(
     let mut review = review;
     if review["preparation"] == "update" {
         tell(&serde_json::json!({ "step": "updating" }));
-        update::bring_up_to_date(&ssh).await?;
+        let notice = update::bring_up_to_date(&ssh).await?;
+        crate::show_service_notice(Some(&app), notice);
         review = run(&data, &["fleet", "add", &ssh, "--review"], |_| {}).await?;
     }
     let reviewed = serde_json::json!({

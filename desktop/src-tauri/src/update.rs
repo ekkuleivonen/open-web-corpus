@@ -407,7 +407,7 @@ pub async fn apply_app_update(
     if restart_peer {
         let new_owc = install_target.bundled_owc_path();
         match crate::start_peer_with_notice(&new_owc, &state.data_dir).await {
-            Ok((_, notice)) => crate::show_service_notice(Some(&app), notice),
+            Ok((_, notice)) => crate::show_service_notice_and_wait(&app, notice).await,
             Err(error) => {
                 let message = format!(
                     "Updated to {target_version}, but could not restart the peer: {error}. Start it after reopening the app."

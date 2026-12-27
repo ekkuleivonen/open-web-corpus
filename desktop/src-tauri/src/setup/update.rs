@@ -171,10 +171,9 @@ async fn inspect_at(command: Command, ssh: &str, data: Option<&str>) -> Result<R
     Ok(installed.review())
 }
 
+#[cfg(test)]
 async fn apply(command: Command, confirmed: &Installation) -> Result<(), String> {
-    let notice = apply_with_notice(command, confirmed).await?;
-    crate::show_service_notice(None, notice);
-    Ok(())
+    apply_with_notice(command, confirmed).await.map(|_| ())
 }
 
 async fn apply_with_notice(
@@ -244,13 +243,13 @@ async fn apply_with_notice(
         .map(|notice| format!("On {}: {notice}", confirmed.ssh)))
 }
 
-pub async fn bring_up_to_date(ssh: &str) -> Result<(), String> {
+pub async fn bring_up_to_date(ssh: &str) -> Result<Option<String>, String> {
     timeout(Duration::from_secs(300), async {
         let review = inspect(remote_command(ssh)?, ssh).await?;
         if let Some(blocked) = review.blocked {
             return Err(blocked);
         }
-        apply(remote_command(ssh)?, &review.installed).await
+        apply_with_notice(remote_command(ssh)?, &review.installed).await
     })
     .await
     .map_err(|_| LOST)?

@@ -707,7 +707,9 @@ impl Start {
         drop(lock);
         drop(setup_lock);
         let result = if self.no_start {
-            let _ = owc_control::service::disable_and_stop(data);
+            owc_control::service::disable_and_stop(data).map_err(|e| {
+                format!("network started, but could not disable automatic startup: {e}")
+            })?;
             let stdout_theme = Theme::for_stdout();
             Some(format!(
                 "{} Network started ({} · peer {} · stopped)\nStart it with `{}`.",
@@ -880,7 +882,9 @@ impl Start {
         drop(lock);
         drop(setup_lock);
         let started = if self.no_start {
-            let _ = owc_control::service::disable_and_stop(data);
+            owc_control::service::disable_and_stop(data).map_err(|e| {
+                format!("contacts added, but could not disable automatic startup: {e}")
+            })?;
             Some(format!(
                 "Start it with `{}`.",
                 start_command_hint(data_flag)
@@ -1202,7 +1206,9 @@ impl Start {
             saved
         };
         let result = if self.no_start {
-            let _ = owc_control::service::disable_and_stop(data);
+            owc_control::service::disable_and_stop(data).map_err(|e| {
+                format!("peer created, but could not disable automatic startup: {e}")
+            })?;
             let stdout_theme = Theme::for_stdout();
             let heading = if solo {
                 format!(

@@ -369,6 +369,22 @@ pub(crate) fn show_service_notice(app: Option<&AppHandle>, notice: Option<String
     }
 }
 
+pub(crate) async fn show_service_notice_and_wait(app: &AppHandle, notice: Option<String>) {
+    let Some(notice) = notice else {
+        return;
+    };
+    eprintln!("{notice}");
+    let app = app.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .message(notice)
+            .title("Startup after reboot")
+            .kind(MessageDialogKind::Warning)
+            .blocking_show();
+    })
+    .await;
+}
+
 async fn start_peer(owc: &Path, data: &Path) -> Result<String, String> {
     let (stdout, notice) = start_peer_with_notice(owc, data).await?;
     show_service_notice(None, notice);

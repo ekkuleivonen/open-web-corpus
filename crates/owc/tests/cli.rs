@@ -3366,3 +3366,92 @@ async fn boot_service_preserves_env_vars_with_clean_env_and_reports_startup_fail
         }
     }
 }
+
+#[tokio::test]
+async fn setup_no_start_propagates_failed_disable_and_stop() {
+    let root = short_dir();
+    let home = root.path().join("h");
+    let unit_dir = root.path().join("u");
+    let bin_dir = root.path().join("b");
+    let state_dir = root.path().join("s");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&unit_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&state_dir).unwrap();
+
+    make_fake_systemctl(&bin_dir, &unit_dir, &state_dir);
+    write_test_script(&bin_dir, "loginctl", "echo yes\nexit 0");
+
+    let created = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_DIRECT_ONLY", "1")
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args(["network", "create", "--solo", "--yes"])
+        .output()
+        .await
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    assert!(unit_dir.join("owc.service").is_file());
+
+    let fail_disable_bin = root.path().join("fail-disable");
+    fs::create_dir_all(&fail_disable_bin).unwrap();
+    write_test_script(
+        &fail_disable_bin,
+        "systemctl",
+        r#"[ "$1" = "--user" ] && shift
+case "$1" in
+  show-environment|stop|reset-failed) exit 0 ;;
+  is-active) echo inactive; exit 3 ;;
+  disable) echo "Permission denied disabling owc.service" >&2; exit 1 ;;
+esac
+exit 0"#,
+    );
+
+    let promoted = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_DIRECT_ONLY", "1")
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &fail_disable_bin)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args(["network", "create", "--name=Team", "--yes", "--no-start"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!promoted.status.success(), "{promoted:?}");
+    let promote_err = String::from_utf8_lossy(&promoted.stderr);
+    assert!(
+        promote_err.contains("could not disable automatic startup")
+            && promote_err.contains("Permission denied disabling owc.service"),
+        "{promote_err}"
+    );
+
+    let replaced = Command::new(owc_bin())
+        .env("HOME", &home)
+        .env("OWC_DIRECT_ONLY", "1")
+        .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+        .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+        .env("OWC_TEST_SERVICE_BIN", &fail_disable_bin)
+        .env("OWC_TEST_SERVICE_OS", "linux")
+        .args([
+            "network",
+            "create",
+            "--yes",
+            "--replace",
+            "--discard",
+            "--no-start",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!replaced.status.success(), "{replaced:?}");
+    let replace_err = String::from_utf8_lossy(&replaced.stderr);
+    assert!(
+        replace_err.contains("could not disable automatic startup")
+            && replace_err.contains("Permission denied disabling owc.service"),
+        "{replace_err}"
+    );
+}

@@ -594,4 +594,34 @@ exit "$rc""#,
             && notice.contains("sudo loginctl enable-linger alice"),
         "{notice}"
     );
+
+    let upgrade_linux = installation();
+    let upgrade_root = upgrade_linux.0.path();
+    fs::rename(
+        upgrade_root.join("release"),
+        upgrade_root.join("release-real"),
+    )
+    .unwrap();
+    upgrade_linux.tool(
+        "release",
+        r#""$HOME/release-real" "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ "${4:-}" = start ]; then
+  printf 'Systemd user services are not available here, so this peer will not start by itself after a reboot.\n' >&2
+fi
+exit "$rc""#,
+    );
+    let installed = inspect(upgrade_linux.command(), "vps")
+        .await
+        .unwrap()
+        .installed;
+    let upgrade_notice = apply_with_notice(download(&upgrade_linux), &installed)
+        .await
+        .unwrap()
+        .expect("expected remote upgrade startup notice");
+    assert!(
+        upgrade_notice.contains("On vps:")
+            && upgrade_notice.contains("will not start by itself after a reboot."),
+        "{upgrade_notice}"
+    );
 }
