@@ -97,6 +97,11 @@ pub async fn add_computer(
     state.check_generation(generation)?;
     let data = state.local_data_dir();
     let tell = |step: &Value| {
+        if step["step"] == "notice"
+            && let Some(message) = step["message"].as_str()
+        {
+            crate::show_service_notice(Some(&app), Some(message.to_owned()));
+        }
         let _ = app.emit(STEP, Step { ssh: &ssh, step });
     };
     let network_name = review["networkName"].clone();

@@ -386,7 +386,7 @@ pub async fn stop_and_lock(data: &Path, reviewed: &Found) -> Result<Option<File>
     let running = LocalPeer::find(&peer).await.map_err(kept)?;
     if let Some(running) = running {
         running.stop().await.map_err(kept)?;
-        owc_control::service::stop_for_update(data);
+        owc_control::service::stop_for_update(data).map_err(kept)?;
     }
     let lock = if exists(&peer)? {
         Some(lock_stopped(&peer).await.map_err(kept)?)

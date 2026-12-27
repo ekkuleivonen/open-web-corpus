@@ -575,9 +575,17 @@ async fn run_peer_start(data: &Path, peers: Peers) -> Result<Option<String>, Str
             let deadline = Instant::now() + START_TIMEOUT;
             loop {
                 let now = Instant::now();
-                if now >= deadline {
+                let failed = owc_control::service::is_failed(data);
+                if failed || now >= deadline {
+                    let detail = {
+                        let logged = recent_log(&log_path, log_offset);
+                        if logged.is_empty() {
+                            owc_control::service::failure_detail(data)
+                        } else {
+                            logged
+                        }
+                    };
                     let _ = owc_control::service::disable_and_stop(data);
-                    let detail = recent_log(&log_path, log_offset);
                     if detail.is_empty() {
                         return Err(format!("peer for {network} did not become ready in time"));
                     }
@@ -1364,7 +1372,9 @@ async fn run_update(
                     "could not confirm the running peer stopped, so nothing was replaced: {error}"
                 )
             })?;
-            owc_control::service::stop_for_update(data);
+            owc_control::service::stop_for_update(data).map_err(|error| {
+                format!("could not stop the peer service, so nothing was replaced: {error}")
+            })?;
             restart_peer = true;
         }
         Err(ClientError::NotRunning(_)) => {}

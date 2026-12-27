@@ -534,3 +534,64 @@ async fn desktop_symlink_can_be_inspected_and_managed_but_blocks_headless_update
     std::os::unix::fs::symlink(&external, root.join(".local/bin/owc")).unwrap();
     assert_eq!(inspect(linux.command(), "box").await.unwrap_err(), MANUAL);
 }
+
+#[tokio::test]
+async fn remote_add_and_manage_surface_service_startup_notices() {
+    let pair = Pair::new();
+    let laptop = &pair.laptop;
+    pair.ok(laptop, &["network", "create", "--name=Home", "--yes"])
+        .await;
+    pair.linux.tool(
+        ".local/bin/owc",
+        r#"printf '%s\n' "$@" >> "$HOME/commands"
+"$RELEASE" "$@"
+rc=$?
+if [ "$rc" -eq 0 ]; then
+  case "$*" in
+    *" join "*|*" peer start"*)
+      printf 'This peer will start when you log in. To start it after a reboot before anyone logs in, run:\n  sudo loginctl enable-linger alice\n' >&2
+      ;;
+  esac
+fi
+exit "$rc""#,
+    );
+
+    let review = pair.review().await;
+    let added = pair.add(&review, &[]).await;
+    assert!(added.status.success(), "{added:?}");
+    let stdout = String::from_utf8_lossy(&added.stdout);
+    assert!(
+        stdout.contains("\"step\":\"notice\"")
+            && stdout.contains("On linux: This peer will start when you log in.")
+            && stdout.contains("sudo loginctl enable-linger alice"),
+        "{stdout}"
+    );
+
+    let linux = installation();
+    let root = linux.0.path();
+    fs::write(root.join("stopped"), "").unwrap();
+    fs::rename(
+        root.join(".local/bin/owc"),
+        root.join(".local/bin/owc-real"),
+    )
+    .unwrap();
+    linux.tool(
+        ".local/bin/owc",
+        r#""$HOME/.local/bin/owc-real" "$@"
+rc=$?
+if [ "$rc" -eq 0 ] && [ "${4:-}" = start ]; then
+  printf 'This peer will start when you log in. To start it after a reboot before anyone logs in, run:\n  sudo loginctl enable-linger alice\n' >&2
+fi
+exit "$rc""#,
+    );
+    let stopped = inspect(linux.command(), "box").await.unwrap().installed;
+    let notice = lifecycle_checked(linux.command(), &stopped, Action::Start, async { Ok(()) })
+        .await
+        .unwrap();
+    let notice = notice.expect("expected remote service startup notice");
+    assert!(
+        notice.contains("On box: This peer will start when you log in.")
+            && notice.contains("sudo loginctl enable-linger alice"),
+        "{notice}"
+    );
+}

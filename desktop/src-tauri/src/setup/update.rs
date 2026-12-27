@@ -172,6 +172,15 @@ async fn inspect_at(command: Command, ssh: &str, data: Option<&str>) -> Result<R
 }
 
 async fn apply(command: Command, confirmed: &Installation) -> Result<(), String> {
+    let notice = apply_with_notice(command, confirmed).await?;
+    crate::show_service_notice(None, notice);
+    Ok(())
+}
+
+async fn apply_with_notice(
+    command: Command,
+    confirmed: &Installation,
+) -> Result<Option<String>, String> {
     let mut remote = open(command, "apply", None)?;
     verify(&mut remote, confirmed).await?;
     confirmed.eligible()?;
@@ -229,7 +238,10 @@ async fn apply(command: Command, confirmed: &Installation) -> Result<(), String>
         }
     }
     send(&mut remote, "done").await?;
-    remote.finish().await
+    remote.finish().await?;
+    Ok(remote
+        .notice()
+        .map(|notice| format!("On {}: {notice}", confirmed.ssh)))
 }
 
 pub async fn bring_up_to_date(ssh: &str) -> Result<(), String> {
@@ -278,7 +290,9 @@ async fn lifecycle(
     installation: &Installation,
     action: Action,
 ) -> Result<(), String> {
-    lifecycle_checked(command, installation, action, async { Ok(()) }).await
+    lifecycle_checked(command, installation, action, async { Ok(()) })
+        .await
+        .map(|_| ())
 }
 
 async fn lifecycle_checked(
@@ -286,7 +300,7 @@ async fn lifecycle_checked(
     installation: &Installation,
     action: Action,
     before_change: impl Future<Output = Result<(), String>>,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let mut expected = installation.clone();
     let state = &expected.peer.as_ref().ok_or(CHANGED)?.state;
     let steps: &[&str] = match (action, state) {
@@ -312,7 +326,10 @@ async fn lifecycle_checked(
         verify(&mut remote, &expected).await?;
     }
     send(&mut remote, "done").await?;
-    remote.finish().await
+    remote.finish().await?;
+    Ok(remote
+        .notice()
+        .map(|notice| format!("On {}: {notice}", installation.ssh)))
 }
 
 #[tauri::command]
@@ -344,6 +361,7 @@ pub async fn check_member(
 
 #[tauri::command]
 pub async fn change_member(
+    app: tauri::AppHandle,
     state: tauri::State<'_, crate::Connections>,
     generation: u64,
     member: Member,
@@ -353,7 +371,7 @@ pub async fn change_member(
 ) -> Result<(), String> {
     target(&installed, &member)?;
     let session = state.session(generation)?;
-    session
+    let notice = session
         .until_closed(
             async {
                 session.member(&member).await?;
@@ -365,7 +383,7 @@ pub async fn change_member(
                         }) {
                             return Err(MANUAL.into());
                         }
-                        apply(command, &installed).await
+                        apply_with_notice(command, &installed).await
                     } else {
                         lifecycle_checked(command, &installed, action, async {
                             if recovery {
@@ -382,7 +400,9 @@ pub async fn change_member(
             },
             INTERRUPTED,
         )
-        .await
+        .await?;
+    crate::show_service_notice(Some(&app), notice);
+    Ok(())
 }
 
 #[cfg(test)]

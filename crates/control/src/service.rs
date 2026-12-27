@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -12,6 +13,18 @@ use crate::data::is_default_data_dir;
 pub const SYSTEMD_SERVICE_NAME: &str = "owc.service";
 pub const LAUNCHD_LABEL: &str = "org.openwebcorpus.owc";
 pub const LAUNCHD_PLIST_NAME: &str = "org.openwebcorpus.owc.plist";
+
+pub const FORWARDED_ENV_VARS: &[&str] = &[
+    "OWC_BROWSER_HOME",
+    "OWC_DIRECT_ONLY",
+    "OWC_NO_BROWSER",
+    "OWC_NO_UPDATE_CHECK",
+    "OWC_RELEASES_URL",
+    "OWC_TEST_CHECK_PAGES",
+    "OWC_TEST_NO_SANDBOX",
+    "OWC_TEST_SETTINGS",
+    "RUST_LOG",
+];
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -49,6 +62,7 @@ pub struct ServiceEnv {
     pub username: Option<String>,
     pub uid: u32,
     pub allow_real_manager: bool,
+    pub forwarded_env: BTreeMap<String, String>,
 }
 
 fn same_dir(left: &Path, right: &Path) -> bool {
@@ -59,6 +73,19 @@ fn same_dir(left: &Path, right: &Path) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
+}
+
+fn collect_forwarded_env() -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for &name in FORWARDED_ENV_VARS {
+        if let Ok(value) = std::env::var(name)
+            && !value.is_empty()
+            && !value.contains(['\0', '\n', '\r'])
+        {
+            map.insert(name.to_owned(), value);
+        }
+    }
+    map
 }
 
 impl ServiceEnv {
@@ -122,6 +149,7 @@ impl ServiceEnv {
             username,
             uid,
             allow_real_manager,
+            forwarded_env: collect_forwarded_env(),
         }
     }
 
@@ -183,6 +211,18 @@ impl ServiceEnv {
             .is_ok_and(|output| output.status.success())
     }
 
+    fn systemd_enabled(&self) -> bool {
+        self.run_tool("systemctl", &["--user", "is-enabled", SYSTEMD_SERVICE_NAME])
+            .ok()
+            .is_some_and(|output| {
+                output.status.success()
+                    && matches!(
+                        String::from_utf8_lossy(&output.stdout).trim(),
+                        "enabled" | "enabled-runtime"
+                    )
+            })
+    }
+
     fn launchd_domain(&self) -> String {
         format!("gui/{}", self.uid)
     }
@@ -234,7 +274,7 @@ impl ServiceEnv {
             return Ok(StartOutcome::NotDefaultDataDir);
         }
         match self.platform {
-            Platform::Linux => self.start_systemd(exe),
+            Platform::Linux => self.start_systemd(exe, log_path),
             Platform::Macos => self.start_launchd(exe, log_path),
             Platform::Unsupported => Ok(StartOutcome::Fallback {
                 notice: "Automatic startup after a reboot is not supported on this system, so this peer will not start by itself after a reboot.".to_owned(),
@@ -242,7 +282,7 @@ impl ServiceEnv {
         }
     }
 
-    fn start_systemd(&self, exe: &Path) -> Result<StartOutcome, String> {
+    fn start_systemd(&self, exe: &Path, log_path: &Path) -> Result<StartOutcome, String> {
         if !self.systemd_available() {
             return Ok(StartOutcome::Fallback {
                 notice: "Systemd user services are not available here, so this peer will not start by itself after a reboot.".to_owned(),
@@ -251,7 +291,7 @@ impl ServiceEnv {
         let path = self
             .service_file_path()
             .ok_or_else(|| "cannot determine systemd user unit folder".to_owned())?;
-        let contents = render_systemd_unit(exe);
+        let contents = render_systemd_unit(exe, log_path, &self.forwarded_env);
         atomic_write(&path, contents.as_bytes())?;
         run_checked(
             self.run_tool("systemctl", &["--user", "daemon-reload"]),
@@ -282,12 +322,15 @@ impl ServiceEnv {
         let path = self
             .service_file_path()
             .ok_or_else(|| "cannot determine LaunchAgents folder".to_owned())?;
-        let contents = render_launchd_plist(exe, log_path);
+        let contents = render_launchd_plist(exe, log_path, &self.forwarded_env);
         atomic_write(&path, contents.as_bytes())?;
         let domain = self.launchd_domain();
         let target = self.launchd_target();
         let _ = self.run_tool("launchctl", &["bootout", &target]);
-        let _ = self.run_tool("launchctl", &["enable", &target]);
+        run_checked(
+            self.run_tool("launchctl", &["enable", &target]),
+            "enabling the LaunchAgent",
+        )?;
         let plist_arg = path.to_string_lossy();
         run_checked(
             self.run_tool("launchctl", &["bootstrap", &domain, &plist_arg]),
@@ -326,6 +369,53 @@ impl ServiceEnv {
         }
     }
 
+    pub fn is_failed(&self, data: &Path) -> bool {
+        if !self.applies_to(data) {
+            return false;
+        }
+        match self.platform {
+            Platform::Linux => {
+                if !self.systemd_available() {
+                    return false;
+                }
+                self.run_tool("systemctl", &["--user", "is-failed", SYSTEMD_SERVICE_NAME])
+                    .is_ok_and(|output| output.status.success())
+            }
+            Platform::Macos | Platform::Unsupported => false,
+        }
+    }
+
+    pub fn failure_detail(&self, data: &Path) -> String {
+        if !self.applies_to(data) {
+            return String::new();
+        }
+        if self.platform == Platform::Linux
+            && self.systemd_available()
+            && let Ok(output) = self.run_tool(
+                "systemctl",
+                &[
+                    "--user",
+                    "status",
+                    SYSTEMD_SERVICE_NAME,
+                    "--no-pager",
+                    "--lines=10",
+                ],
+            )
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+            let err = String::from_utf8_lossy(&output.stderr);
+            let trimmed = err.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        String::new()
+    }
+
     pub fn disable_and_stop(&self, data: &Path) -> Result<(), String> {
         if !self.applies_to(data) {
             return Ok(());
@@ -340,15 +430,29 @@ impl ServiceEnv {
                     .map(|dir| dir.join("default.target.wants").join(SYSTEMD_SERVICE_NAME));
                 if !self.systemd_available() {
                     if let Some(link) = wants_link {
-                        let _ = fs::remove_file(link);
+                        remove_if_exists(&link)?;
                     }
                     return Ok(());
                 }
                 if !unit_exists && !self.is_active(data) {
                     return Ok(());
                 }
-                let _ = self.run_tool("systemctl", &["--user", "disable", SYSTEMD_SERVICE_NAME]);
-                let _ = self.run_tool("systemctl", &["--user", "stop", SYSTEMD_SERVICE_NAME]);
+                run_checked_allowing(
+                    self.run_tool("systemctl", &["--user", "disable", SYSTEMD_SERVICE_NAME]),
+                    "disabling the systemd user service",
+                    is_systemd_unit_absent,
+                )?;
+                if self.systemd_enabled() {
+                    return Err("the systemd user service is still enabled".to_owned());
+                }
+                run_checked_allowing(
+                    self.run_tool("systemctl", &["--user", "stop", SYSTEMD_SERVICE_NAME]),
+                    "stopping the systemd user service",
+                    is_systemd_unit_absent,
+                )?;
+                if self.is_active(data) {
+                    return Err("the systemd user service is still active".to_owned());
+                }
                 let _ = self.run_tool(
                     "systemctl",
                     &["--user", "reset-failed", SYSTEMD_SERVICE_NAME],
@@ -364,15 +468,20 @@ impl ServiceEnv {
                 }
                 let target = self.launchd_target();
                 if self.launchd_available() {
-                    let disabled = self
-                        .run_tool("launchctl", &["disable", &target])
-                        .is_ok_and(|output| output.status.success());
-                    let _ = self.run_tool("launchctl", &["bootout", &target]);
-                    if !disabled {
-                        let _ = fs::remove_file(&path);
+                    run_checked(
+                        self.run_tool("launchctl", &["disable", &target]),
+                        "disabling the LaunchAgent",
+                    )?;
+                    run_checked_allowing(
+                        self.run_tool("launchctl", &["bootout", &target]),
+                        "stopping the LaunchAgent",
+                        is_launchd_service_absent,
+                    )?;
+                    if self.is_active(data) {
+                        return Err("the LaunchAgent is still loaded".to_owned());
                     }
                 } else {
-                    let _ = fs::remove_file(&path);
+                    remove_if_exists(&path)?;
                 }
                 Ok(())
             }
@@ -380,9 +489,9 @@ impl ServiceEnv {
         }
     }
 
-    pub fn stop_for_update(&self, data: &Path) {
+    pub fn stop_for_update(&self, data: &Path) -> Result<(), String> {
         if !self.applies_to(data) {
-            return;
+            return Ok(());
         }
         match self.platform {
             Platform::Linux => {
@@ -390,8 +499,16 @@ impl ServiceEnv {
                     .service_file_path()
                     .is_some_and(|path| path.exists() || path.is_symlink());
                 if unit_exists && self.systemd_available() {
-                    let _ = self.run_tool("systemctl", &["--user", "stop", SYSTEMD_SERVICE_NAME]);
+                    run_checked_allowing(
+                        self.run_tool("systemctl", &["--user", "stop", SYSTEMD_SERVICE_NAME]),
+                        "stopping the systemd user service",
+                        is_systemd_unit_absent,
+                    )?;
+                    if self.is_active(data) {
+                        return Err("the systemd user service is still active".to_owned());
+                    }
                 }
+                Ok(())
             }
             Platform::Macos => {
                 let plist_exists = self
@@ -399,10 +516,18 @@ impl ServiceEnv {
                     .is_some_and(|path| path.exists() || path.is_symlink());
                 if plist_exists && self.launchd_available() {
                     let target = self.launchd_target();
-                    let _ = self.run_tool("launchctl", &["bootout", &target]);
+                    run_checked_allowing(
+                        self.run_tool("launchctl", &["bootout", &target]),
+                        "stopping the LaunchAgent",
+                        is_launchd_service_absent,
+                    )?;
+                    if self.is_active(data) {
+                        return Err("the LaunchAgent is still loaded".to_owned());
+                    }
                 }
+                Ok(())
             }
-            Platform::Unsupported => {}
+            Platform::Unsupported => Ok(()),
         }
     }
 
@@ -422,10 +547,17 @@ impl ServiceEnv {
                         .is_some_and(|p| p.exists() || p.is_symlink());
                 let systemd = self.systemd_available();
                 if systemd && (has_files || self.is_active(data)) {
-                    let _ = self.run_tool(
-                        "systemctl",
-                        &["--user", "disable", "--now", SYSTEMD_SERVICE_NAME],
-                    );
+                    run_checked_allowing(
+                        self.run_tool(
+                            "systemctl",
+                            &["--user", "disable", "--now", SYSTEMD_SERVICE_NAME],
+                        ),
+                        "disabling the systemd user service",
+                        is_systemd_unit_absent,
+                    )?;
+                    if self.is_active(data) {
+                        return Err("the systemd user service is still active".to_owned());
+                    }
                 }
                 if let Some(path) = &path {
                     remove_if_exists(path)?;
@@ -434,7 +566,10 @@ impl ServiceEnv {
                     remove_if_exists(link)?;
                 }
                 if systemd && has_files {
-                    let _ = self.run_tool("systemctl", &["--user", "daemon-reload"]);
+                    run_checked(
+                        self.run_tool("systemctl", &["--user", "daemon-reload"]),
+                        "reloading systemd user units",
+                    )?;
                     let _ = self.run_tool(
                         "systemctl",
                         &["--user", "reset-failed", SYSTEMD_SERVICE_NAME],
@@ -447,8 +582,18 @@ impl ServiceEnv {
                 let has_file = path.as_ref().is_some_and(|p| p.exists() || p.is_symlink());
                 if self.launchd_available() && (has_file || self.is_active(data)) {
                     let target = self.launchd_target();
-                    let _ = self.run_tool("launchctl", &["disable", &target]);
-                    let _ = self.run_tool("launchctl", &["bootout", &target]);
+                    run_checked(
+                        self.run_tool("launchctl", &["disable", &target]),
+                        "disabling the LaunchAgent",
+                    )?;
+                    run_checked_allowing(
+                        self.run_tool("launchctl", &["bootout", &target]),
+                        "stopping the LaunchAgent",
+                        is_launchd_service_absent,
+                    )?;
+                    if self.is_active(data) {
+                        return Err("the LaunchAgent is still loaded".to_owned());
+                    }
                 }
                 if let Some(path) = &path {
                     remove_if_exists(path)?;
@@ -470,8 +615,8 @@ impl ServiceEnv {
             return;
         }
         let expected = match self.platform {
-            Platform::Linux => render_systemd_unit(exe),
-            Platform::Macos => render_launchd_plist(exe, log_path),
+            Platform::Linux => render_systemd_unit(exe, log_path, &self.forwarded_env),
+            Platform::Macos => render_launchd_plist(exe, log_path, &self.forwarded_env),
             Platform::Unsupported => return,
         };
         if fs::read_to_string(&path).ok().as_deref() == Some(expected.as_str()) {
@@ -494,11 +639,19 @@ pub fn is_active(data: &Path) -> bool {
     ServiceEnv::from_env().is_active(data)
 }
 
+pub fn is_failed(data: &Path) -> bool {
+    ServiceEnv::from_env().is_failed(data)
+}
+
+pub fn failure_detail(data: &Path) -> String {
+    ServiceEnv::from_env().failure_detail(data)
+}
+
 pub fn disable_and_stop(data: &Path) -> Result<(), String> {
     ServiceEnv::from_env().disable_and_stop(data)
 }
 
-pub fn stop_for_update(data: &Path) {
+pub fn stop_for_update(data: &Path) -> Result<(), String> {
     ServiceEnv::from_env().stop_for_update(data)
 }
 
@@ -510,6 +663,46 @@ pub fn refresh_executable_if_installed(data: &Path, exe: &Path, log_path: &Path)
     ServiceEnv::from_env().refresh_executable_if_installed(data, exe, log_path)
 }
 
+pub fn extract_service_notice(stderr: &str) -> Option<String> {
+    let lines: Vec<&str> = stderr.lines().collect();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index].trim_end();
+        if line.starts_with("This peer will start when you log in.") {
+            let mut block = line.to_owned();
+            if let Some(next) = lines.get(index + 1)
+                && next.contains("loginctl enable-linger")
+            {
+                block.push('\n');
+                block.push_str(next.trim_end());
+                index += 1;
+            }
+            found.push(block);
+        } else if line.contains("will not start by itself after a reboot.") {
+            found.push(line.to_owned());
+        }
+        index += 1;
+    }
+    (!found.is_empty()).then(|| found.join("\n"))
+}
+
+fn is_systemd_unit_absent(output: &Output) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    stderr.contains("not loaded")
+        || stderr.contains("not found")
+        || stderr.contains("does not exist")
+        || stderr.contains("no such file")
+}
+
+fn is_launchd_service_absent(output: &Output) -> bool {
+    if matches!(output.status.code(), Some(3) | Some(113)) {
+        return true;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    stderr.contains("could not find") || stderr.contains("no such process")
+}
+
 fn remove_if_exists(path: &Path) -> Result<(), String> {
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -519,8 +712,16 @@ fn remove_if_exists(path: &Path) -> Result<(), String> {
 }
 
 fn run_checked(result: io::Result<Output>, action: &str) -> Result<(), String> {
+    run_checked_allowing(result, action, |_| false)
+}
+
+fn run_checked_allowing(
+    result: io::Result<Output>,
+    action: &str,
+    allow: impl FnOnce(&Output) -> bool,
+) -> Result<(), String> {
     let output = result.map_err(|error| format!("{action}: {error}"))?;
-    if output.status.success() {
+    if output.status.success() || allow(&output) {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -586,25 +787,59 @@ pub fn quote_systemd_arg(arg: &str) -> String {
     out
 }
 
-pub fn render_systemd_unit(exe: &Path) -> String {
+fn quote_systemd_env_assignment(key: &str, value: &str) -> String {
+    let mut out = String::with_capacity(key.len() + value.len() + 3);
+    out.push('"');
+    out.push_str(key);
+    out.push('=');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '%' => out.push_str("%%"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn escape_systemd_path(path: &Path) -> String {
+    path.to_string_lossy().replace('%', "%%")
+}
+
+pub fn render_systemd_unit(exe: &Path, log_path: &Path, env: &BTreeMap<String, String>) -> String {
     let exe_arg = quote_systemd_arg(&exe.to_string_lossy());
-    format!(
-        "[Unit]\n\
-         Description=Open Web Corpus peer\n\
-         After=network-online.target\n\
-         StartLimitIntervalSec=60\n\
-         StartLimitBurst=5\n\
-         \n\
-         [Service]\n\
-         Type=simple\n\
-         ExecStart={exe_arg} peer run\n\
-         Restart=on-failure\n\
-         RestartSec=5\n\
-         TimeoutStopSec=30\n\
-         \n\
-         [Install]\n\
-         WantedBy=default.target\n"
-    )
+    let log_arg = escape_systemd_path(log_path);
+    let mut lines = vec![
+        "[Unit]".to_owned(),
+        "Description=Open Web Corpus peer".to_owned(),
+        "After=network-online.target".to_owned(),
+        "StartLimitIntervalSec=60".to_owned(),
+        "StartLimitBurst=5".to_owned(),
+        String::new(),
+        "[Service]".to_owned(),
+        "Type=simple".to_owned(),
+    ];
+    for (key, value) in env {
+        lines.push(format!(
+            "Environment={}",
+            quote_systemd_env_assignment(key, value)
+        ));
+    }
+    lines.extend([
+        format!("ExecStart=/usr/bin/env -- {exe_arg} peer run"),
+        format!("StandardOutput=append:{log_arg}"),
+        format!("StandardError=append:{log_arg}"),
+        "Restart=on-failure".to_owned(),
+        "RestartSec=5".to_owned(),
+        "TimeoutStopSec=30".to_owned(),
+        String::new(),
+        "[Install]".to_owned(),
+        "WantedBy=default.target".to_owned(),
+        String::new(),
+    ]);
+    lines.join("\n")
 }
 
 pub fn xml_escape(text: &str) -> String {
@@ -620,40 +855,51 @@ pub fn xml_escape(text: &str) -> String {
     out
 }
 
-pub fn render_launchd_plist(exe: &Path, log_path: &Path) -> String {
+pub fn render_launchd_plist(exe: &Path, log_path: &Path, env: &BTreeMap<String, String>) -> String {
     let exe_xml = xml_escape(&exe.to_string_lossy());
     let log_xml = xml_escape(&log_path.to_string_lossy());
-    [
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
-        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
-        "<plist version=\"1.0\">",
-        "<dict>",
-        "  <key>Label</key>",
-        &format!("  <string>{LAUNCHD_LABEL}</string>"),
-        "  <key>ProgramArguments</key>",
-        "  <array>",
-        &format!("    <string>{exe_xml}</string>"),
-        "    <string>peer</string>",
-        "    <string>run</string>",
-        "  </array>",
-        "  <key>RunAtLoad</key>",
-        "  <true/>",
-        "  <key>KeepAlive</key>",
-        "  <dict>",
-        "    <key>SuccessfulExit</key>",
-        "    <false/>",
-        "  </dict>",
-        "  <key>ThrottleInterval</key>",
-        "  <integer>5</integer>",
-        "  <key>StandardOutPath</key>",
-        &format!("  <string>{log_xml}</string>"),
-        "  <key>StandardErrorPath</key>",
-        &format!("  <string>{log_xml}</string>"),
-        "</dict>",
-        "</plist>",
-        "",
-    ]
-    .join("\n")
+    let mut lines = vec![
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>".to_owned(),
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">".to_owned(),
+        "<plist version=\"1.0\">".to_owned(),
+        "<dict>".to_owned(),
+        "  <key>Label</key>".to_owned(),
+        format!("  <string>{LAUNCHD_LABEL}</string>"),
+        "  <key>ProgramArguments</key>".to_owned(),
+        "  <array>".to_owned(),
+        format!("    <string>{exe_xml}</string>"),
+        "    <string>peer</string>".to_owned(),
+        "    <string>run</string>".to_owned(),
+        "  </array>".to_owned(),
+    ];
+    if !env.is_empty() {
+        lines.push("  <key>EnvironmentVariables</key>".to_owned());
+        lines.push("  <dict>".to_owned());
+        for (key, value) in env {
+            lines.push(format!("    <key>{}</key>", xml_escape(key)));
+            lines.push(format!("    <string>{}</string>", xml_escape(value)));
+        }
+        lines.push("  </dict>".to_owned());
+    }
+    lines.extend([
+        "  <key>RunAtLoad</key>".to_owned(),
+        "  <true/>".to_owned(),
+        "  <key>KeepAlive</key>".to_owned(),
+        "  <dict>".to_owned(),
+        "    <key>SuccessfulExit</key>".to_owned(),
+        "    <false/>".to_owned(),
+        "  </dict>".to_owned(),
+        "  <key>ThrottleInterval</key>".to_owned(),
+        "  <integer>5</integer>".to_owned(),
+        "  <key>StandardOutPath</key>".to_owned(),
+        format!("  <string>{log_xml}</string>"),
+        "  <key>StandardErrorPath</key>".to_owned(),
+        format!("  <string>{log_xml}</string>"),
+        "</dict>".to_owned(),
+        "</plist>".to_owned(),
+        String::new(),
+    ]);
+    lines.join("\n")
 }
 
 #[cfg(test)]
@@ -683,36 +929,105 @@ mod tests {
             username: Some("alice".to_owned()),
             uid: 501,
             allow_real_manager: true,
+            forwarded_env: BTreeMap::new(),
         };
         (env, data, unit_dir, bin_dir)
     }
 
     #[test]
-    fn systemd_unit_renders_restart_on_failure_and_escapes_special_paths() {
-        let simple = render_systemd_unit(Path::new("/home/alice/.local/bin/owc"));
-        assert!(simple.contains("ExecStart=/home/alice/.local/bin/owc peer run\n"));
+    fn systemd_unit_renders_restart_on_failure_env_logs_and_verifies_tricky_paths() {
+        let env = BTreeMap::from([
+            ("OWC_DIRECT_ONLY".to_owned(), "1".to_owned()),
+            ("OWC_NO_UPDATE_CHECK".to_owned(), "1".to_owned()),
+            (
+                "OWC_TEST_SETTINGS".to_owned(),
+                r#"{"a":"100% $x"}"#.to_owned(),
+            ),
+            ("RUST_LOG".to_owned(), "warn,owc=debug".to_owned()),
+        ]);
+        let simple = render_systemd_unit(
+            Path::new("/home/alice/.local/bin/owc"),
+            Path::new("/home/alice/.local/share/owc/peer/run/peer.log"),
+            &env,
+        );
+        assert!(simple.contains("ExecStart=/usr/bin/env -- /home/alice/.local/bin/owc peer run\n"));
+        assert!(simple.contains("Environment=\"OWC_DIRECT_ONLY=1\"\n"));
+        assert!(simple.contains("Environment=\"OWC_NO_UPDATE_CHECK=1\"\n"));
+        assert!(simple.contains("Environment=\"RUST_LOG=warn,owc=debug\"\n"));
+        assert!(
+            simple
+                .contains("StandardOutput=append:/home/alice/.local/share/owc/peer/run/peer.log\n")
+        );
+        assert!(
+            simple
+                .contains("StandardError=append:/home/alice/.local/share/owc/peer/run/peer.log\n")
+        );
         assert!(simple.contains("Restart=on-failure\n"));
         assert!(simple.contains("RestartSec=5\n"));
         assert!(simple.contains("StartLimitIntervalSec=60\n"));
         assert!(simple.contains("StartLimitBurst=5\n"));
         assert!(simple.contains("WantedBy=default.target\n"));
 
-        let spaced = render_systemd_unit(Path::new(r#"/home/alice/my apps/100% $owc "bin"/owc"#));
-        assert!(
-            spaced.contains(r#"ExecStart="/home/alice/my apps/100%% $$owc \"bin\"/owc" peer run"#),
-            "{spaced}"
+        let tricky = render_systemd_unit(
+            Path::new(r#"/home/O'Brien/my apps/100% $owc "bin"/owc"#),
+            Path::new("/home/O'Brien/100%/peer.log"),
+            &env,
         );
+        assert!(
+            tricky.contains(
+                r#"ExecStart=/usr/bin/env -- "/home/O'Brien/my apps/100%% $$owc \"bin\"/owc" peer run"#
+            ),
+            "{tricky}"
+        );
+        assert!(
+            tricky.contains("StandardError=append:/home/O'Brien/100%%/peer.log\n"),
+            "{tricky}"
+        );
+
+        if cfg!(target_os = "linux")
+            && Command::new("systemd-analyze")
+                .arg("--version")
+                .stdin(Stdio::null())
+                .output()
+                .is_ok_and(|out| out.status.success())
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let unit = dir.path().join(SYSTEMD_SERVICE_NAME);
+            fs::write(&unit, &tricky).unwrap();
+            let verify = Command::new("systemd-analyze")
+                .args(["--user", "verify"])
+                .arg(&unit)
+                .stdin(Stdio::null())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&verify.stderr);
+            assert!(verify.status.success(), "{stderr}");
+            assert!(
+                !stderr.contains("Executable path")
+                    && !stderr.contains("Invalid environment")
+                    && !stderr.contains("owc.service:"),
+                "{stderr}"
+            );
+        }
     }
 
     #[test]
-    fn launchd_plist_renders_unsuccessful_exit_keepalive_and_escapes_xml() {
+    fn launchd_plist_renders_unsuccessful_exit_keepalive_env_and_escapes_xml() {
+        let env = BTreeMap::from([
+            ("OWC_DIRECT_ONLY".to_owned(), "1".to_owned()),
+            ("RUST_LOG".to_owned(), "owc=debug&trace".to_owned()),
+        ]);
         let plist = render_launchd_plist(
             Path::new("/Applications/Open Web Corpus & Friends.app/Contents/MacOS/owc"),
             Path::new("/Users/alice/.local/share/owc/peer/run/peer.log"),
+            &env,
         );
         assert!(plist.contains("<string>org.openwebcorpus.owc</string>"));
         assert!(plist.contains(
             "<string>/Applications/Open Web Corpus &amp; Friends.app/Contents/MacOS/owc</string>"
+        ));
+        assert!(plist.contains(
+            "  <key>EnvironmentVariables</key>\n  <dict>\n    <key>OWC_DIRECT_ONLY</key>\n    <string>1</string>\n    <key>RUST_LOG</key>\n    <string>owc=debug&amp;trace</string>\n  </dict>"
         ));
         assert!(plist.contains("<key>RunAtLoad</key>\n  <true/>"));
         assert!(plist.contains(
@@ -744,7 +1059,7 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, StartOutcome::NotDefaultDataDir);
         env.disable_and_stop(&custom).unwrap();
-        env.stop_for_update(&custom);
+        env.stop_for_update(&custom).unwrap();
         env.remove(&custom).unwrap();
         assert!(!log.exists());
         assert!(!unit_dir.exists());
@@ -758,7 +1073,15 @@ mod tests {
         write_tool(
             &bin_dir,
             "systemctl",
-            &format!("echo \"systemctl $*\" >> \"{}\"\nexit 0", log.display()),
+            &format!(
+                r#"echo "systemctl $*" >> "{}"
+case "$2" in
+  is-active) echo inactive; exit 3 ;;
+  is-enabled) echo disabled; exit 1 ;;
+esac
+exit 0"#,
+                log.display()
+            ),
         );
         write_tool(
             &bin_dir,
@@ -780,6 +1103,10 @@ mod tests {
                     notice.contains("sudo loginctl enable-linger alice"),
                     "{notice}"
                 );
+                assert_eq!(
+                    extract_service_notice(&format!("Looking for other peers…\n{notice}\n")),
+                    Some(notice)
+                );
             }
             other => panic!("expected Managed, got {other:?}"),
         }
@@ -788,7 +1115,7 @@ mod tests {
         assert!(
             fs::read_to_string(&unit)
                 .unwrap()
-                .contains("ExecStart=/home/alice/.local/bin/owc peer run")
+                .contains("ExecStart=/usr/bin/env -- /home/alice/.local/bin/owc peer run")
         );
 
         let calls = fs::read_to_string(&log).unwrap();
@@ -834,11 +1161,9 @@ mod tests {
 
         let new_exe = Path::new("/home/alice/.local/lib/open-web-corpus/owc");
         env.refresh_executable_if_installed(&data, new_exe, &data.join("peer/run/peer.log"));
-        assert!(
-            fs::read_to_string(&unit)
-                .unwrap()
-                .contains("ExecStart=/home/alice/.local/lib/open-web-corpus/owc peer run")
-        );
+        assert!(fs::read_to_string(&unit).unwrap().contains(
+            "ExecStart=/usr/bin/env -- /home/alice/.local/lib/open-web-corpus/owc peer run"
+        ));
 
         env.remove(&data).unwrap();
         assert!(!unit.exists());
@@ -872,6 +1197,7 @@ mod tests {
                     notice.contains("will not start by itself after a reboot"),
                     "{notice}"
                 );
+                assert_eq!(extract_service_notice(&notice), Some(notice));
             }
             other => panic!("expected Fallback, got {other:?}"),
         }
@@ -883,10 +1209,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (env, data, unit_dir, bin_dir) = test_env(dir.path(), Platform::Macos);
         let log = dir.path().join("calls.log");
+        let loaded = dir.path().join("loaded");
         write_tool(
             &bin_dir,
             "launchctl",
-            &format!("echo \"launchctl $*\" >> \"{}\"\nexit 0", log.display()),
+            &format!(
+                r#"echo "launchctl $*" >> "{log}"
+case "$1" in
+  print)
+    case "$2" in
+      */*/*) [ -f "{loaded}" ] && exit 0 || exit 113 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  bootstrap) touch "{loaded}"; exit 0 ;;
+  bootout) rm -f "{loaded}"; exit 0 ;;
+esac
+exit 0"#,
+                log = log.display(),
+                loaded = loaded.display(),
+            ),
         );
 
         let exe = Path::new("/Applications/Open Web Corpus.app/Contents/MacOS/owc");
@@ -921,6 +1263,89 @@ mod tests {
 
         env.remove(&data).unwrap();
         assert!(!plist.exists());
+    }
+
+    #[test]
+    fn failed_systemctl_and_launchctl_operations_return_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let (linux, linux_data, linux_units, linux_bin) = test_env(dir.path(), Platform::Linux);
+        fs::create_dir_all(&linux_units).unwrap();
+        fs::write(linux_units.join(SYSTEMD_SERVICE_NAME), "[Unit]\n").unwrap();
+
+        write_tool(
+            &linux_bin,
+            "systemctl",
+            r#"case "$2" in
+  show-environment) exit 0 ;;
+  disable) echo "Access denied" >&2; exit 1 ;;
+  stop) echo "Failed to stop owc.service: Connection timed out" >&2; exit 1 ;;
+esac
+exit 0"#,
+        );
+        let disable_err = linux.disable_and_stop(&linux_data).unwrap_err();
+        assert!(disable_err.contains("Access denied"), "{disable_err}");
+        let stop_err = linux.stop_for_update(&linux_data).unwrap_err();
+        assert!(stop_err.contains("Connection timed out"), "{stop_err}");
+        let remove_err = linux.remove(&linux_data).unwrap_err();
+        assert!(remove_err.contains("Access denied"), "{remove_err}");
+        assert!(linux_units.join(SYSTEMD_SERVICE_NAME).exists());
+
+        let mac_dir = tempfile::tempdir().unwrap();
+        let (macos, mac_data, mac_units, mac_bin) = test_env(mac_dir.path(), Platform::Macos);
+        fs::create_dir_all(&mac_units).unwrap();
+        fs::write(mac_units.join(LAUNCHD_PLIST_NAME), "<plist/>").unwrap();
+
+        write_tool(
+            &mac_bin,
+            "launchctl",
+            r#"case "$1" in
+  print)
+    case "$2" in
+      */*/*) exit 113 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  disable) echo "Permission denied" >&2; exit 1 ;;
+  bootout) echo "Boot-out failed: 1: Operation not permitted" >&2; exit 1 ;;
+esac
+exit 0"#,
+        );
+        let mac_disable_err = macos.disable_and_stop(&mac_data).unwrap_err();
+        assert!(
+            mac_disable_err.contains("Permission denied"),
+            "{mac_disable_err}"
+        );
+        let mac_stop_err = macos.stop_for_update(&mac_data).unwrap_err();
+        assert!(
+            mac_stop_err.contains("Operation not permitted"),
+            "{mac_stop_err}"
+        );
+        let mac_remove_err = macos.remove(&mac_data).unwrap_err();
+        assert!(
+            mac_remove_err.contains("Permission denied"),
+            "{mac_remove_err}"
+        );
+        assert!(mac_units.join(LAUNCHD_PLIST_NAME).exists());
+
+        write_tool(
+            &mac_bin,
+            "launchctl",
+            r#"case "$1" in
+  print)
+    case "$2" in
+      */*/*) exit 113 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  disable) exit 0 ;;
+  bootout) echo "Boot-out failed: 3: No such process" >&2; exit 3 ;;
+esac
+exit 0"#,
+        );
+        macos.disable_and_stop(&mac_data).unwrap();
+        macos.stop_for_update(&mac_data).unwrap();
+        macos.remove(&mac_data).unwrap();
+        assert!(!mac_units.join(LAUNCHD_PLIST_NAME).exists());
     }
 
     #[test]

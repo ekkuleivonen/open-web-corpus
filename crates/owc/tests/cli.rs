@@ -2649,6 +2649,7 @@ fn make_fake_systemctl(bin_dir: &Path, unit_dir: &Path, state_dir: &Path) -> std
     let log = state_dir.join("systemctl.log");
     let pid_file = state_dir.join("service.pid");
     let enabled_file = state_dir.join("service.enabled");
+    let failed_file = state_dir.join("service.failed");
     let script = format!(
         r#"echo "systemctl $*" >> "{log}"
 [ "$1" = "--user" ] && shift
@@ -2656,12 +2657,32 @@ case "$1" in
   show-environment)
     exit 0
     ;;
-  daemon-reload|reset-failed)
+  daemon-reload)
+    exit 0
+    ;;
+  reset-failed)
+    rm -f "{failed}"
     exit 0
     ;;
   enable)
     touch "{enabled}"
     exit 0
+    ;;
+  is-enabled)
+    if [ -f "{enabled}" ]; then
+      echo enabled
+      exit 0
+    fi
+    echo disabled
+    exit 1
+    ;;
+  is-failed)
+    if [ -f "{failed}" ]; then
+      echo failed
+      exit 0
+    fi
+    echo inactive
+    exit 1
     ;;
   disable)
     rm -f "{enabled}"
@@ -2687,22 +2708,80 @@ case "$1" in
     exit 0
     ;;
   start|restart)
+    rm -f "{failed}"
     if [ -f "{pid}" ]; then
       kill -TERM "$(cat "{pid}")" 2>/dev/null || true
       rm -f "{pid}"
     fi
     unit="{unit}"
     [ -f "$unit" ] || exit 1
-    exec_line=$(sed -n 's/^ExecStart=//p' "$unit")
-    exe=$(printf '%s' "$exec_line" | sed 's/ peer run$//; s/^"//; s/"$//')
-    "$exe" peer run </dev/null >/dev/null 2>&1 &
-    echo $! > "{pid}"
+    python3 - "$unit" "{pid}" "{failed}" <<'PY'
+import os, re, shlex, subprocess, sys
+
+unit_path, pid_path, failed_path = sys.argv[1:4]
+text = open(unit_path, encoding="utf-8").read()
+env = {{"HOME": os.environ["HOME"], "PATH": os.environ.get("PATH", "/usr/bin:/bin")}}
+log_path = None
+exec_args = None
+for line in text.splitlines():
+    if line.startswith("Environment="):
+        raw = line[len("Environment="):]
+        item = shlex.split(raw)[0].replace("%%", "%")
+        key, val = item.split("=", 1)
+        env[key] = val
+    elif line.startswith("StandardError=append:"):
+        log_path = line[len("StandardError=append:"):].replace("%%", "%")
+    elif line.startswith("ExecStart="):
+        parts = shlex.split(line[len("ExecStart="):])
+        exec_args = [p.replace("%%", "%").replace("$$", "$") for p in parts]
+
+if not exec_args:
+    sys.exit(1)
+
+if log_path:
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    out = open(log_path, "ab")
+else:
+    out = subprocess.DEVNULL
+
+runner = subprocess.Popen(
+    [
+        sys.executable,
+        "-c",
+        (
+            "import os, subprocess, sys\n"
+            "pid_path, failed_path = sys.argv[1], sys.argv[2]\n"
+            "args = sys.argv[3:]\n"
+            "p = subprocess.Popen(args, stdin=subprocess.DEVNULL)\n"
+            "with open(pid_path, 'w') as f:\n"
+            "    f.write(str(p.pid))\n"
+            "rc = p.wait()\n"
+            "if rc != 0:\n"
+            "    open(failed_path, 'w').close()\n"
+        ),
+        pid_path,
+        failed_path,
+        *exec_args,
+    ],
+    env=env,
+    stdin=subprocess.DEVNULL,
+    stdout=out,
+    stderr=out,
+    start_new_session=True,
+)
+for _ in range(100):
+    if os.path.exists(pid_path):
+        break
+    import time
+    time.sleep(0.01)
+PY
     exit 0
     ;;
 esac
 exit 0"#,
         log = log.display(),
         enabled = enabled_file.display(),
+        failed = failed_file.display(),
         pid = pid_file.display(),
         unit = unit_dir.join("owc.service").display(),
     );
@@ -2748,9 +2827,31 @@ case "$1" in
   bootstrap)
     plist="$3"
     [ -f "$plist" ] || exit 1
-    exe=$(awk '/<array>/{{in_arr=1; next}} in_arr && /<string>/{{gsub(/^.*<string>|<\/string>.*$/, ""); print; exit}}' "$plist")
-    "$exe" peer run </dev/null >/dev/null 2>&1 &
-    echo $! > "{pid}"
+    python3 - "$plist" "{pid}" <<'PY'
+import os, plistlib, subprocess, sys
+
+plist_path, pid_path = sys.argv[1:3]
+with open(plist_path, "rb") as f:
+    data = plistlib.load(f)
+env = {{"HOME": os.environ["HOME"], "PATH": os.environ.get("PATH", "/usr/bin:/bin")}}
+env.update(data.get("EnvironmentVariables", {{}}))
+log_path = data.get("StandardErrorPath")
+if log_path:
+    os.makedirs(os.path.dirname(log_path), exist_ok=True)
+    out = open(log_path, "ab")
+else:
+    out = subprocess.DEVNULL
+proc = subprocess.Popen(
+    data["ProgramArguments"],
+    env=env,
+    stdin=subprocess.DEVNULL,
+    stdout=out,
+    stderr=out,
+    start_new_session=True,
+)
+with open(pid_path, "w") as f:
+    f.write(str(proc.pid))
+PY
     exit 0
     ;;
 esac
@@ -3161,4 +3262,107 @@ with open(sums_path, "w", encoding="utf-8") as f:
     let cleanup = run_installed(&["peer", "delete", "--yes", "--discard"], None).await;
     assert!(cleanup.status.success(), "{cleanup:?}");
     assert!(!unit_dir.join("owc.service").exists());
+}
+
+#[tokio::test]
+async fn boot_service_preserves_env_vars_with_clean_env_and_reports_startup_failure() {
+    for (os, pid_name) in [("linux", "service.pid"), ("macos", "launchd.pid")] {
+        let root = short_dir();
+        let home = root.path().join("h");
+        let unit_dir = root.path().join("u");
+        let bin_dir = root.path().join("b");
+        let state_dir = root.path().join("s");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&unit_dir).unwrap();
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&state_dir).unwrap();
+
+        if os == "linux" {
+            make_fake_systemctl(&bin_dir, &unit_dir, &state_dir);
+            write_test_script(&bin_dir, "loginctl", "echo yes\nexit 0");
+        } else {
+            make_fake_launchctl(&bin_dir, &state_dir);
+        }
+
+        let created = Command::new(owc_bin())
+            .env("HOME", &home)
+            .env("OWC_DIRECT_ONLY", "1")
+            .env("OWC_NO_UPDATE_CHECK", "1")
+            .env("RUST_LOG", "info,owc=debug")
+            .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+            .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+            .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+            .env("OWC_TEST_SERVICE_OS", os)
+            .env("OWC_TEST_SERVICE_USER", "alice")
+            .env("OWC_TEST_SERVICE_UID", "501")
+            .args(["network", "create", "--yes"])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            created.status.success(),
+            "os={os}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&created.stdout),
+            String::from_utf8_lossy(&created.stderr)
+        );
+
+        let pid: u32 = fs::read_to_string(state_dir.join(pid_name))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        if cfg!(target_os = "linux") {
+            let environ = fs::read(format!("/proc/{pid}/environ")).unwrap();
+            let vars: Vec<String> = environ
+                .split(|b| *b == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect();
+            assert!(
+                vars.iter().any(|v| v == "OWC_DIRECT_ONLY=1"),
+                "os={os}: {vars:?}"
+            );
+            assert!(
+                vars.iter().any(|v| v == "OWC_NO_UPDATE_CHECK=1"),
+                "os={os}: {vars:?}"
+            );
+            assert!(
+                vars.iter().any(|v| v == "RUST_LOG=info,owc=debug"),
+                "os={os}: {vars:?}"
+            );
+        }
+
+        let stopped = Command::new(owc_bin())
+            .env("HOME", &home)
+            .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+            .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+            .env("OWC_TEST_SERVICE_OS", os)
+            .env("OWC_TEST_SERVICE_UID", "501")
+            .args(["peer", "stop"])
+            .output()
+            .await
+            .unwrap();
+        assert!(stopped.status.success(), "{stopped:?}");
+
+        if os == "linux" {
+            let contrib = home.join(".local/share/owc/peer/contribution.json");
+            fs::write(&contrib, "{not valid json").unwrap();
+            let failed_start = Command::new(owc_bin())
+                .env("HOME", &home)
+                .env("OWC_DIRECT_ONLY", "1")
+                .env("OWC_TEST_CHECK_PAGES", check_page::check_page())
+                .env("OWC_TEST_SERVICE_DIR", &unit_dir)
+                .env("OWC_TEST_SERVICE_BIN", &bin_dir)
+                .env("OWC_TEST_SERVICE_OS", "linux")
+                .env("OWC_TEST_SERVICE_USER", "alice")
+                .args(["peer", "start"])
+                .output()
+                .await
+                .unwrap();
+            assert!(!failed_start.status.success());
+            let err = String::from_utf8_lossy(&failed_start.stderr);
+            assert!(err.contains("contribution.json"), "{err}");
+            assert!(!state_dir.join("service.enabled").exists());
+        }
+    }
 }
