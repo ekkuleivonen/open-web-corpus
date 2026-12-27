@@ -1535,6 +1535,54 @@ class DesktopInstallScriptTest(unittest.TestCase):
         self.assertFalse((bin_dir / "owc").is_symlink())
         self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
 
+    def test_linux_uninstall_with_trailing_slash_and_symlinked_parent_removes_all_links(self):
+        log, running = self.home / "calls", self.home / "running"
+        bin_dir = self.home / "bin"
+        custom_dir = self.home / "trailing-app"
+        res, _ = self.install_linux(
+            fake_owc("0.1.20", log, running),
+            env_extra={"OWC_DESKTOP_DIR": str(custom_dir), "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        removed = self.run_installer(
+            {
+                "OWC_DESKTOP_DIR": f"{custom_dir}/",
+                "OWC_INSTALL_DIR": str(bin_dir),
+                "XDG_DATA_HOME": str(self.home / "share"),
+                "OWC_OS": "Linux",
+            },
+            ["--uninstall"],
+        )
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(custom_dir.exists())
+        self.assertFalse((bin_dir / "owc").is_symlink())
+        self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
+
+        real_parent = self.home / "real-parent"
+        real_parent.mkdir()
+        link_parent = self.home / "link-parent"
+        os.symlink(real_parent, link_parent)
+        real_dir = real_parent / "app"
+        link_dir = link_parent / "app"
+        res, _ = self.install_linux(
+            fake_owc("0.1.20", log, running),
+            env_extra={"OWC_DESKTOP_DIR": str(real_dir), "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        removed = self.run_installer(
+            {
+                "OWC_DESKTOP_DIR": f"{link_dir}/",
+                "OWC_INSTALL_DIR": str(bin_dir),
+                "XDG_DATA_HOME": str(self.home / "share"),
+                "OWC_OS": "Linux",
+            },
+            ["--uninstall"],
+        )
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse(real_dir.exists())
+        self.assertFalse((bin_dir / "owc").is_symlink())
+        self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()
