@@ -326,6 +326,7 @@ export function ViewTray({
   );
 
   const accept = useEffectEvent(async (tab: AgentTab, signal: AbortSignal) => {
+    if (signal.aborted) return;
     const answer = readProposal(tab);
     if (typeof answer === "string") return setAi({ status: "declined", reason: answer });
     setAi({ status: "running", stage: "opening" });
@@ -380,11 +381,33 @@ export function ViewTray({
     };
   }
 
+  function close() {
+    stop.current?.();
+    onClose();
+  }
+
   function retry() {
     if (source.error) {
-      void source.refetch().then((result) => {
-        if (!result.error && !(result.data && parseDocumentContent(result.data.rows)?.parseError)) askAi();
-      });
+      stop.current?.();
+      let cancelled = false;
+      setStartedAt(Date.now());
+      setAi({ status: "running", stage: "reading" });
+      stop.current = () => {
+        cancelled = true;
+      };
+      void source
+        .refetch()
+        .then((result) => {
+          if (cancelled) return;
+          if (result.error || (result.data && parseDocumentContent(result.data.rows)?.parseError)) {
+            setAi({ status: "stopped" });
+            return;
+          }
+          askAi();
+        })
+        .catch(() => {
+          if (!cancelled) setAi({ status: "stopped" });
+        });
       return;
     }
     askAi();
@@ -397,8 +420,8 @@ export function ViewTray({
   useEffect(() => {
     if (source.isPending) return;
     start();
-    return () => stop.current?.();
   }, [source.isPending]);
+  useEffect(() => () => stop.current?.(), []);
 
   function continueInChat() {
     const highlight = buildSelectionsContextChip({ ...page, selections: pick.selections });
@@ -500,7 +523,7 @@ export function ViewTray({
           title="Close"
           className="my-0.5 disabled:opacity-100"
           disabled={save.isPending}
-          onClick={onClose}
+          onClick={close}
         >
           <X />
         </Button>
@@ -516,16 +539,13 @@ export function ViewTray({
         <AiProgress
           stage={ai.stage}
           startedAt={startedAt}
-          onCancel={() => {
-            stop.current?.();
-            onClose();
-          }}
+          onCancel={close}
         />
       ) : loading ? (
         <LoadingProgress
           startedAt={startedAt}
           label={`Looking through every saved page of ${page.site}…`}
-          onCancel={onClose}
+          onCancel={close}
         />
       ) : parseError ? (
         <p className="min-h-0 overflow-auto p-4 text-muted-foreground wrap-anywhere select-text">

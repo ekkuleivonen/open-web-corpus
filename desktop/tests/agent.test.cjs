@@ -95,6 +95,7 @@ function createMockAgentBridge(initialHarnesses) {
     harnesses: async (refresh) => {
       calls.harnesses += 1;
       calls.harnessRefresh.push(Boolean(refresh));
+      if (harnesses instanceof Error) throw harnesses;
       return harnesses;
     },
     models: async (harness) => {
@@ -935,7 +936,7 @@ function pricingPage() {
   return { hit, controlImpl };
 }
 
-async function highlightPrices(t, answer, { parseError = null, views = [], saveView, similar, harnesses } = {}) {
+async function highlightPrices(t, answer, { parseError = null, views = [], saveView, similar, harnesses, onDocument } = {}) {
   const { hit, controlImpl } = pricingPage();
   const base = controlImpl.sql;
   const saved = [];
@@ -955,6 +956,7 @@ async function highlightPrices(t, answer, { parseError = null, views = [], saveV
     if (sql.includes("AS found")) return { ...reply, ...(await answer(sql)) };
     if (sql.includes("JOIN documents")) {
       const text = `<ul>${items}</ul><p>A closing remark.</p>`;
+      if (onDocument) return { ...reply, columns: ["text", "parse_error"], ...(await onDocument(text)) };
       return { ...reply, columns: ["text", "parse_error"], rows: [[text, parseError]] };
     }
     return base(sql, ...rest);
@@ -1097,6 +1099,62 @@ test("without an available AI harness, a highlight offers only Ask, which opens 
       assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
     });
   }
+});
+
+test("stale harness availability refreshes on a new highlight and a failed rescan clears prior availability", async (t) => {
+  const ready = [{ id: "claude", displayName: "Claude Code", available: true, isClaude: true, detail: "Ready" }];
+  const missing = [{ id: "claude", displayName: "Claude Code", available: false, isClaude: true, detail: "Install Claude Code" }];
+  const advanceTime = (t, ms) => {
+    const realNow = Date.now;
+    let offset = 0;
+    Date.now = () => realNow() + offset;
+    t.after(() => {
+      Date.now = realNow;
+    });
+    return (delta = ms) => {
+      offset += delta;
+    };
+  };
+
+  await t.test("newly installed harness appears after cache goes stale", async (t) => {
+    const step = advanceTime(t, 90_000);
+    const { ui, highlight } = await highlightPrices(t, () => ({ columns: [], rows: [] }), { harnesses: missing });
+    assert.ok(!ui.findButton("Make into a view"));
+    ui.mockAgent.setHarnesses(ready);
+    step();
+    await highlight(0);
+    await flush();
+    assert.equal(ui.mockAgent.calls.harnessRefresh.at(-1), true);
+    assert.ok(ui.findButton("Make into a view"));
+  });
+
+  await t.test("removed harness stops offering Make into a view after cache goes stale", async (t) => {
+    const step = advanceTime(t, 90_000);
+    const { ui, highlight } = await highlightPrices(t, () => ({ columns: [], rows: [] }), { harnesses: ready });
+    assert.ok(ui.findButton("Make into a view"));
+    ui.mockAgent.setHarnesses(missing);
+    step();
+    await highlight(0);
+    await flush();
+    assert.ok(!ui.findButton("Make into a view"));
+    assert.ok(ui.findButton("Ask"));
+  });
+
+  await t.test("failed rescan does not keep stale positive availability and recovers on next success", async (t) => {
+    const step = advanceTime(t, 90_000);
+    const { ui, highlight } = await highlightPrices(t, () => ({ columns: [], rows: [] }), { harnesses: ready });
+    assert.ok(ui.findButton("Make into a view"));
+    ui.mockAgent.setHarnesses(new Error("could not scan PATH"));
+    step();
+    await highlight(0);
+    await flush();
+    assert.ok(!ui.findButton("Make into a view"));
+    assert.ok(ui.findButton("Ask"));
+    ui.mockAgent.setHarnesses(ready);
+    await highlight(2);
+    await flush();
+    assert.ok(ui.findButton("Make into a view"));
+  });
 });
 
 test("a view that is still loading cannot be saved", async (t) => {
@@ -1275,6 +1333,43 @@ test("Cancel and Escape close the view panel without falling back, and Escape ig
     await flush();
     assert.equal(ui.mockAgent.calls.prompt.length, 0);
     assert.equal(viewTable(), undefined);
+  });
+
+  await t.test("closing the panel during a document retry never starts the AI", async (t) => {
+    let calls = 0;
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const { ui } = await highlightPrices(t, planRows, {
+      onDocument: async (text) => {
+        calls += 1;
+        if (calls === 2) throw new Error("document read timed out");
+        if (calls === 3) await held;
+        return { rows: [[text, null]] };
+      },
+    });
+    await ui.click("Make into a view");
+    await viewReply(ui, "Plans.\n\n```sql\nSELECT BETTER\n```");
+    assert.equal(ui.mockAgent.calls.startViewProposal.length, 1);
+    assert.equal(ui.mockAgent.calls.prompt.length, 1);
+
+    await act(async () => {
+      await ui.queryClient.refetchQueries({ queryKey: ["browse", "document"] });
+    });
+    await flush();
+    const tray = document.querySelector('section[aria-label="New view"]');
+    assert.match(tray.textContent, /document read timed out/);
+    const retryButton = [...tray.querySelectorAll("button")].find((btn) => btn.textContent.trim() === "Try again");
+    assert.ok(retryButton);
+    await act(async () => retryButton.click());
+    await ui.click("Close view");
+    assert.equal(document.querySelector('section[aria-label="New view"]'), null);
+
+    release();
+    await flush();
+    assert.equal(ui.mockAgent.calls.startViewProposal.length, 1);
+    assert.equal(ui.mockAgent.calls.prompt.length, 1);
   });
 });
 
