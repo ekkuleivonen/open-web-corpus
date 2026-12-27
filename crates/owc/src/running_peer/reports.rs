@@ -76,6 +76,7 @@ fn now() -> u64 {
 }
 
 const RENDERS_PAGES: &str = "renders_pages";
+const LOCK_REASON: &str = "lock_reason";
 const HOLDS_ARCHIVE: &str = "holds_archive";
 const NOT_READY: &str = "not_ready";
 const JOBS: [(Job, &str); 4] = [
@@ -127,11 +128,17 @@ fn message(
     .unwrap()
 }
 
-fn fields(renders_pages: bool, connection: Option<Connection>) -> BTreeMap<String, String> {
+fn fields(
+    renders_pages: bool,
+    lock_reason: Option<owc_control::LockReason>,
+    connection: Option<Connection>,
+) -> BTreeMap<String, String> {
     let mut fields =
         BTreeMap::from([("software_version".into(), env!("CARGO_PKG_VERSION").into())]);
     if renders_pages {
         fields.insert(RENDERS_PAGES.into(), "yes".into());
+    } else if let Some(reason) = lock_reason {
+        fields.insert(LOCK_REASON.into(), reason.as_str().into());
     }
     if let Some(connection) = connection {
         fields.insert(CONNECTION.into(), connection.as_str().into());
@@ -239,6 +246,16 @@ impl Signed {
 
     fn renders_pages(&self) -> bool {
         self.fields.get(RENDERS_PAGES).is_some_and(|v| v == "yes")
+    }
+
+    fn lock_reason(&self) -> Option<owc_control::LockReason> {
+        if self.renders_pages() {
+            return None;
+        }
+        let value = self.fields.get(LOCK_REASON)?;
+        owc_control::LockReason::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
     }
 
     fn data_centre(&self) -> bool {
@@ -582,6 +599,7 @@ impl RunningPeer {
                     usage: report.usage.clone(),
                     software_version: report.fields.get("software_version").cloned(),
                     renders_pages: report.renders_pages(),
+                    lock_reason: report.lock_reason(),
                     connection: report.connection(),
                     data_centre: report.data_centre().then_some(true),
                     displaced: report.flag(DISPLACED),
@@ -823,7 +841,8 @@ impl RunningPeer {
                 (policy.connection.or(steady), policy.slow_disk.or(slow))
             }
         };
-        let mut fields = fields(self.renders_pages(), connection);
+        let (renders_pages, lock_reason) = self.board_readiness();
+        let mut fields = fields(renders_pages, lock_reason, connection);
         let [archive, index] = self.keep.copying();
         let mut jobs = Vec::new();
         if archive {
@@ -1449,7 +1468,7 @@ impl Discovery {
                     || copying_changed
                     || reports.revised
                     || own.is_some_and(|r| {
-                        r.renders_pages() != running_peer.renders_pages()
+                        (r.renders_pages(), r.lock_reason()) != running_peer.board_readiness()
                             || r.data_centre() != running_peer.data_centre()
                     })
                     || clear

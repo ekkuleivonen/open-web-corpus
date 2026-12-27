@@ -115,8 +115,8 @@ There is one field, not two. The word on the board used to sum up the last hours
 
 ### When a peer writes
 
-- At startup, without waiting for the browser. The peer posts, renews and compares boards even if no check page is reachable. Its report says it cannot render pages until the check passes.
-- When its contribution or IP country changes, or it becomes complete or stops being complete.
+- At startup, without waiting for the browser. The peer posts, renews and compares boards even if no check page is reachable. Its report leaves out `renders_pages` until the check passes and includes `lock_reason` when locked.
+- When its contribution or IP country changes, or it becomes complete, stops being complete or changes why it is locked.
 - When its public addresses become known to belong to a data centre. It takes that back only after ten minutes without such an answer, so an address that comes and goes causes no reports. Ten minutes is a first guess. At every start the peer works the answer out again from its addresses, so an old answer never outlives the program.
 - When another peer gives it no answer, and when it finds a no-answer note about its own current renewal. [No-answer notes](#no-answer-notes) sets this out.
 - When it first holds archive data or index data, or stops holding either. The peer checks both once a second. More captures or tables alone cause no report.
@@ -248,6 +248,7 @@ The signed report identifies the peer and the time of posting. Section 2 explain
 | Connection | Whether the peer mostly reached its neighbours directly or through a relay over the last seven days, as a [steady connection](#the-steady-connection). Added 24 December 2026, steady since 25 December | It shows how much a network depends on relays. All four rankings give direct connections a little more weight. Missing counts as mixed |
 | Slow disk | The [disk level](#the-disk-level): `yes` for a slow disk, `no` for a fast one. Added 25 December 2026 | The Index ranking gives a slow disk fewer tables. Missing counts as fast |
 | Renders pages | Whether the peer is [complete](../glossary.md). Its browser for this release has rendered a real page since startup and the [clock check](#checking-the-clock) has left it unlocked | The Dispatch and Fetch rankings leave out a peer that does not, so the rule is on the board and nothing outside the rankings drops it |
+| Lock reason | Why an incomplete peer is locked: `no_internet`, `sandbox_blocked`, `wrong_clock`, `removed_from_network` or `browser_broken`. Missing when the peer is complete, has not finished its first check yet or runs an earlier build | Lets the board explain why a peer does not dispatch or fetch without mislabelling a wrong clock or offline peer as a browser problem. The rankings ignore it and still use `Renders pages` |
 | No-answer notes | Peers that gave this one no answer, each with its renewal number. Added 25 December 2026 | The rankings try those peers last within each group. Fetch names them separately. See [section 2](#no-answer-notes) |
 | Handed over | Only a peer offering no storage can sign `handed_over`. It does so when it holds no more sites, using the same count as `owc fleet remove` | Until then a question can miss pages that only this peer has |
 

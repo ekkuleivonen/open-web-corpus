@@ -205,6 +205,26 @@ pub enum LockReason {
     BrowserBroken,
 }
 
+impl LockReason {
+    pub const ALL: [Self; 5] = [
+        Self::NoInternet,
+        Self::SandboxBlocked,
+        Self::WrongClock,
+        Self::RemovedFromNetwork,
+        Self::BrowserBroken,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoInternet => "no_internet",
+            Self::SandboxBlocked => "sandbox_blocked",
+            Self::WrongClock => "wrong_clock",
+            Self::RemovedFromNetwork => "removed_from_network",
+            Self::BrowserBroken => "browser_broken",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
 #[cbor(map)]
 #[serde(rename_all = "camelCase")]

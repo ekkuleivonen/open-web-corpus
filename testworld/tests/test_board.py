@@ -150,13 +150,14 @@ class ClockCheck(WorldTest):
         identity = json.loads(world.owc(a, "status", "--json"))["peer"]["peerId"]
         problem = self.problem
 
-        def locked(peer):
+        def locked(peer, reason="wrongClock"):
             deadline = time.monotonic() + 90
             while True:
                 view = json.loads(world.owc(peer, "board", "--json"))
                 rows = view["board"]
                 if (len(rows) == 3 and (peer != a or view["clockProblem"] == problem)
-                        and [row["peerId"] for row in rows if not row["rendersPages"]] == [identity]):
+                        and [row["peerId"] for row in rows if not row["rendersPages"]] == [identity]
+                        and all(row["lockReason"] == reason for row in rows if row["peerId"] == identity)):
                     self.assertTrue(all(abs(row["postedAtSeconds"] - time.time()) < 300 for row in rows))
                     return
                 self.assertLess(time.monotonic(), deadline, view)
@@ -164,6 +165,9 @@ class ClockCheck(WorldTest):
         world.set_clock(a, 26)
         for peer in world.peers:
             locked(peer)
+        board_text = world.owc(b, "board")
+        self.assertIn("wrong clock", board_text)
+        self.assertNotIn("cannot render pages", board_text)
         for args in (["sql", "SELECT 1"], ["query", "terms"], ["crawl", "http://size.test/terms", "--limit", "1"]):
             code, message = world.run_owc(a, args)
             self.assertNotEqual(code, 0)
@@ -214,7 +218,10 @@ class ClockCheck(WorldTest):
         world.set_rules(a, offline)
         world.owc(a, "peer", "start")
         for peer in (b, c):
-            locked(peer)
+            locked(peer, reason="noInternet")
+        offline_board = world.owc(b, "board")
+        self.assertIn("no internet", offline_board)
+        self.assertNotIn("cannot render pages", offline_board)
         self.assertIn("3 of 3 peers answered", world.owc(b, "sql", "SELECT count(*) FROM captures"))
 
     def check_dates(self, peer, minimum):

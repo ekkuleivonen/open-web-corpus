@@ -13,8 +13,8 @@ use owc::format::start_command_hint;
 use owc::network::Membership;
 use owc_control::reports::{NetworkView, PeerReport};
 use owc_control::{
-    BrowserCheck, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, TimeOn, Uptime,
-    ViewInfo,
+    BrowserCheck, LockReason, QueryMode, QueryReply, QueryStatus, RecentLogs, StatusInfo, TimeOn,
+    Uptime, ViewInfo,
 };
 use serde_json::{Map, Value, json};
 
@@ -147,6 +147,7 @@ pub fn board(
                     "bytesStored": report.usage.stored_bytes,
                     "softwareVersion": report.software_version,
                     "rendersPages": report.renders_pages,
+                    "lockReason": report.lock_reason,
                     "holdsArchive": report.holds_archive,
                     "holdsIndex": report.holds_index,
                     "displaced": report.displaced,
@@ -187,6 +188,19 @@ pub fn board(
         Some(problem) => format!("{board}\n\n{}", theme.warn(problem)),
         None => board,
     }
+}
+
+fn board_unavailable_reason(report: &PeerReport) -> Option<&'static str> {
+    if report.renders_pages {
+        return None;
+    }
+    Some(match report.lock_reason {
+        Some(LockReason::WrongClock) => "wrong clock",
+        Some(LockReason::NoInternet) => "no internet",
+        Some(LockReason::RemovedFromNetwork) => "removed from the network",
+        Some(LockReason::SandboxBlocked | LockReason::BrowserBroken) => "cannot render pages",
+        None => "reason unknown",
+    })
 }
 
 fn render_board(
@@ -356,19 +370,29 @@ fn render_board(
             *header = theme.heading(header.as_str());
         }
         sections.push(table_lines.join("\n"));
+        let mut peer_notes = Vec::new();
         for report in shown {
+            if let Some(reason) = board_unavailable_reason(report) {
+                peer_notes.push(format!("{}  ! {reason}", display_id(&report.peer_id, full)));
+            }
             if !report.not_ready.is_empty() {
-                sections.push(format!(
+                peer_notes.push(format!(
                     "{}  Not ready for {}",
                     display_id(&report.peer_id, full),
                     report.not_ready.join(", ")
                 ));
             }
         }
+        if !peer_notes.is_empty() {
+            sections.push(peer_notes.join("\n"));
+        }
         sections.push(theme.muted(
-            "! cannot render pages · Holds: A archive, I index, – none, ? unknown\n\
-                 On: reliability step from 0 to 3, 3 for a peer that is nearly always on",
+            "Holds: A archive, I index, – none, ? unknown\n\
+             On: reliability step from 0 to 3, 3 for a peer that is nearly always on",
         ));
+        if shown.iter().any(|report| !report.renders_pages) {
+            sections.push(theme.muted("! does not dispatch or fetch (see reason above)"));
+        }
         if shown.iter().any(|report| report.data_centre == Some(true)) {
             sections.push(theme.muted("# known to be in a data centre"));
         }
@@ -1394,6 +1418,7 @@ mod tests {
                 },
                 software_version: Some("0.1.19".into()),
                 renders_pages: renders,
+                lock_reason: None,
                 holds_archive: [Some(true), Some(true), Some(false), None][i % 4],
                 holds_index: [Some(true), Some(false), Some(true), None][i % 4],
                 not_ready: if i == 0 {
@@ -1675,6 +1700,98 @@ mod tests {
 
         let full = render_board(&many_view, true, false, true, 80, now, &plain);
         assert!(full.contains(&hex_id(100 + 119)), "{full}");
+    }
+
+    #[test]
+    fn board_shows_lock_reasons_without_mislabelling_wrong_clock_as_cannot_render_pages() {
+        use owc_control::LockReason;
+
+        let plain = Theme::plain();
+        let now = 1_800_000_000;
+
+        let mut wrong_clock_view = sample_board(2, 0);
+        wrong_clock_view.reports[1].renders_pages = false;
+        wrong_clock_view.reports[1].lock_reason = Some(LockReason::WrongClock);
+        let text = render_board(&wrong_clock_view, false, false, true, 80, now, &plain);
+        assert!(
+            text.contains(&format!("{}  ! wrong clock", &hex_id(101)[..12])),
+            "{text}"
+        );
+        assert!(
+            text.contains("! does not dispatch or fetch (see reason above)"),
+            "{text}"
+        );
+        assert!(!text.contains("cannot render pages"), "{text}");
+        for line in text.lines() {
+            assert!(
+                line.chars().count() <= 80,
+                "board line exceeded 80 columns ({}): {line}",
+                line.chars().count()
+            );
+        }
+        let json_out = super::board(wrong_clock_view, None, true, false, false, false, &plain);
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(parsed["board"][0]["rendersPages"], true);
+        assert!(parsed["board"][0]["lockReason"].is_null());
+        assert_eq!(parsed["board"][1]["rendersPages"], false);
+        assert_eq!(parsed["board"][1]["lockReason"], "wrongClock");
+
+        let mut offline_view = sample_board(2, 0);
+        offline_view.reports[1].renders_pages = false;
+        offline_view.reports[1].lock_reason = Some(LockReason::NoInternet);
+        let offline_text = render_board(&offline_view, false, false, true, 80, now, &plain);
+        assert!(
+            offline_text.contains(&format!("{}  ! no internet", &hex_id(101)[..12])),
+            "{offline_text}"
+        );
+        assert!(
+            !offline_text.contains("cannot render pages"),
+            "{offline_text}"
+        );
+
+        for (lock_reason, expected_reason, expected_json) in [
+            (
+                Some(LockReason::BrowserBroken),
+                "cannot render pages",
+                serde_json::json!("browserBroken"),
+            ),
+            (
+                Some(LockReason::SandboxBlocked),
+                "cannot render pages",
+                serde_json::json!("sandboxBlocked"),
+            ),
+            (None, "reason unknown", serde_json::Value::Null),
+        ] {
+            let mut browser_view = sample_board(2, 0);
+            browser_view.reports[1].renders_pages = false;
+            browser_view.reports[1].lock_reason = lock_reason;
+            let browser_text = render_board(&browser_view, false, false, true, 80, now, &plain);
+            assert!(
+                browser_text.contains(&format!("{}  ! {expected_reason}", &hex_id(101)[..12])),
+                "{browser_text}"
+            );
+            if lock_reason.is_none() {
+                assert!(
+                    !browser_text.contains("cannot render pages"),
+                    "{browser_text}"
+                );
+            }
+            let browser_json = super::board(browser_view, None, true, false, false, false, &plain);
+            let parsed: serde_json::Value = serde_json::from_str(&browser_json).unwrap();
+            assert_eq!(parsed["board"][1]["rendersPages"], false);
+            assert_eq!(parsed["board"][1]["lockReason"], expected_json);
+        }
+
+        let healthy = sample_board(2, 0);
+        let healthy_text = render_board(&healthy, false, false, true, 80, now, &plain);
+        assert!(
+            !healthy_text.contains("! does not dispatch or fetch"),
+            "{healthy_text}"
+        );
+        assert!(
+            !healthy_text.contains("cannot render pages"),
+            "{healthy_text}"
+        );
     }
 
     #[test]

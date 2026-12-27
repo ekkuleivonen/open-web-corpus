@@ -659,3 +659,60 @@ async fn unsupported_crawl_reads_and_handover_ask_for_a_peer_restart() {
         assert!(error.to_string().contains("restart the peer"), "{error}");
     }
 }
+
+#[test]
+fn peer_report_lock_reason_round_trips_and_decodes_older_reports_without_it() {
+    use owc_control::{
+        Contribution, LockReason,
+        reports::{PeerReport, Usage},
+    };
+
+    let report = PeerReport {
+        peer_id: "peer-1".into(),
+        fleet_id: "fleet-1".into(),
+        published: 1_800_000_000,
+        contribution: Contribution::default(),
+        usage: Usage::default(),
+        software_version: Some("0.1.32".into()),
+        renders_pages: false,
+        connection: None,
+        holds_archive: Some(true),
+        holds_index: Some(false),
+        not_ready: vec![],
+        reliability_step: Some(2),
+        total_step: None,
+        data_centre: None,
+        slow_disk: None,
+        displaced: None,
+        lock_reason: Some(LockReason::WrongClock),
+    };
+    let encoded = minicbor::to_vec(&report).unwrap();
+    let decoded: PeerReport = minicbor::decode(&encoded).unwrap();
+    assert_eq!(decoded, report);
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["renders_pages"], false);
+    assert_eq!(json["lock_reason"], "wrongClock");
+
+    let mut legacy = Vec::new();
+    let mut encoder = Encoder::new(&mut legacy);
+    encoder.array(16).unwrap();
+    encoder.str("peer-1").unwrap();
+    encoder.str("fleet-1").unwrap();
+    encoder.u64(1_800_000_000).unwrap();
+    encoder.encode(Contribution::default()).unwrap();
+    encoder.encode(Usage::default()).unwrap();
+    encoder.null().unwrap();
+    encoder.bool(false).unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.array(0).unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    encoder.null().unwrap();
+    let legacy_decoded: PeerReport = minicbor::decode(&legacy).unwrap();
+    assert!(!legacy_decoded.renders_pages);
+    assert_eq!(legacy_decoded.lock_reason, None);
+}

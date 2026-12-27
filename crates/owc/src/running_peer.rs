@@ -170,17 +170,31 @@ impl RunningPeer {
         }
     }
 
-    pub(crate) fn renders_pages(&self) -> bool {
+    pub(crate) fn board_readiness(&self) -> (bool, Option<owc_control::LockReason>) {
         if self.fleets.removed(self.endpoint.id()) {
-            return false;
+            return (false, Some(owc_control::LockReason::RemovedFromNetwork));
         }
         drop(self.read_clock());
-        self.browser.borrow().complete()
+        let check = self.browser.borrow();
+        if check.complete() {
+            (true, None)
+        } else {
+            (false, check.effective_lock().map(|lock| lock.reason))
+        }
+    }
+
+    pub(crate) fn renders_pages(&self) -> bool {
+        self.board_readiness().0
     }
 
     #[cfg(test)]
     pub(crate) fn set_browser_check(&self, check: owc_control::BrowserCheck) {
-        let changed = self.renders_pages() != check.complete();
+        let next = if check.complete() {
+            (true, None)
+        } else {
+            (false, check.effective_lock().map(|lock| lock.reason))
+        };
+        let changed = self.board_readiness() != next;
         self.browser.send_replace(check);
         if changed {
             self.revise_report();
