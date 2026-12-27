@@ -7,8 +7,21 @@ import { control, type CrawlChoice, type NewCrawl } from "@/lib/control";
 
 const PAUSE_MS = 600;
 
+export type CrawlDraft = ReturnType<typeof useCrawlDraft>;
+
+export function useCrawlDraft(initial: NewCrawl) {
+  const [typed, setStart] = useState(initial.from);
+  const [kind, choose] = useState<CrawlChoice["kind"] | null>(null);
+  const [shown, show] = useState<CrawlChoice[]>();
+  const [paused, pause] = useState("");
+  const [edited, edit] = useState<string | null>(null);
+  const [limit, setLimit] = useState(initial.limit?.toString() ?? "");
+  return { typed, setStart, kind, choose, shown, show, paused, pause, edited, edit, limit, setLimit };
+}
+
 type Props = {
   initial: NewCrawl;
+  draft: CrawlDraft;
   submit: (crawl: NewCrawl) => void;
   cancel: () => void;
   pending: boolean;
@@ -39,13 +52,8 @@ function Collect({ choices, selected, choose }: { choices: CrawlChoice[]; select
   );
 }
 
-export function CrawlForm({ initial, submit, cancel, pending, error }: Props) {
-  const [typed, setStart] = useState(initial.from);
-  const [kind, choose] = useState<CrawlChoice["kind"] | null>(null);
-  const [shown, show] = useState<CrawlChoice[]>();
-  const [paused, pause] = useState("");
-  const [edited, edit] = useState<string | null>(null);
-  const [limit, setLimit] = useState(initial.limit?.toString() ?? "");
+export function CrawlForm({ initial, draft, submit, cancel, pending, error }: Props) {
+  const { typed, setStart, kind, choose, shown, show, paused, pause, edited, edit, limit, setLimit } = draft;
   const opening = useQuery({
     queryKey: ["pattern-start", initial.pattern],
     queryFn: () => control.patternStart(initial.pattern),

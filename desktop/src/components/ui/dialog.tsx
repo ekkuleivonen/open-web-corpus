@@ -8,13 +8,24 @@ import { Button } from "@/components/ui/button"
 const DialogSuspension = React.createContext(false)
 
 function Dialog({
+  open,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
+  const suspended = React.useContext(DialogSuspension)
+  if (open === undefined) {
+    return (
+      <DialogPrimitive.Root
+        key={suspended ? "suspended" : "active"}
+        data-slot="dialog"
+        {...props}
+      />
+    )
+  }
   return (
     <DialogPrimitive.Root
       data-slot="dialog"
       {...props}
-      modal={false}
+      open={suspended ? false : open}
     />
   )
 }
@@ -40,16 +51,12 @@ function DialogClose({
 function DialogOverlay({
   className,
   ...props
-}: React.ComponentProps<"div">) {
-  const suspended = React.useContext(DialogSuspension)
+}: React.ComponentProps<typeof DialogPrimitive.Overlay>) {
   return (
-    <div
+    <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
-      hidden={suspended || undefined}
-      aria-hidden="true"
       className={cn(
-        "fixed inset-0 z-50 bg-black/24 backdrop-blur-[2px] dark:bg-black/60",
-        suspended && "pointer-events-none",
+        "fixed inset-0 z-50 bg-black/24 backdrop-blur-[2px] dark:bg-black/60 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
         className
       )}
       {...props}
@@ -61,65 +68,17 @@ function DialogContent({
   className,
   children,
   showCloseButton = true,
-  onEscapeKeyDown,
-  onPointerDownOutside,
-  onInteractOutside,
-  onFocusOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
 }) {
-  const suspended = React.useContext(DialogSuspension)
-  const contentRef = React.useRef<HTMLDivElement | null>(null)
-
-  React.useEffect(() => {
-    if (!suspended) return
-    const active = document.activeElement
-    if (active instanceof HTMLElement && contentRef.current?.contains(active)) {
-      active.blur()
-    }
-  }, [suspended])
-
   return (
     <DialogPortal data-slot="dialog-portal">
       <DialogOverlay />
       <DialogPrimitive.Content
-        ref={contentRef}
         data-slot="dialog-content"
-        hidden={suspended || undefined}
-        inert={suspended || undefined}
-        aria-hidden={suspended || undefined}
-        onEscapeKeyDown={(event) => {
-          if (suspended) {
-            event.preventDefault()
-            return
-          }
-          onEscapeKeyDown?.(event)
-        }}
-        onPointerDownOutside={(event) => {
-          if (suspended) {
-            event.preventDefault()
-            return
-          }
-          onPointerDownOutside?.(event)
-        }}
-        onInteractOutside={(event) => {
-          if (suspended) {
-            event.preventDefault()
-            return
-          }
-          onInteractOutside?.(event)
-        }}
-        onFocusOutside={(event) => {
-          if (suspended) {
-            event.preventDefault()
-            return
-          }
-          onFocusOutside?.(event)
-        }}
         className={cn(
           "fixed top-1/2 left-1/2 -translate-y-1/2 max-h-[calc(100dvh-2rem)] overflow-y-auto z-50 grid grid-cols-1 w-full max-w-[calc(100%-2rem)] -translate-x-1/2 gap-4 rounded-xl border bg-popover p-5 shadow-2xl duration-150 outline-none data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-top-2 sm:max-w-lg",
-          suspended && "pointer-events-none",
           className
         )}
         {...props}

@@ -107,7 +107,7 @@ test("a recovery action needs exhausted retries and a fresh failure after SSH, n
 test("the editor can reduce a saved cap above the recommendation and keeps storage persisted", () => {
   const { Editor, editedLimits, changes } = loader({
     "@/components/ui/dialog": Object.fromEntries(
-      ["Content", "Description", "Footer", "Header", "Title"].map((k) => ["Dialog" + k, "div"]),
+      ["", "Content", "Description", "Footer", "Header", "Title"].map((k) => ["Dialog" + k, "div"]),
     ),
   })("@/features/network/contribution");
   const GiB = 2 ** 30;

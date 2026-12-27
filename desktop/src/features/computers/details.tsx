@@ -3,7 +3,7 @@ import { useContext, useState } from "react";
 import { useOptionalResearch } from "@/app/research";
 import { StateDot } from "@/components/state-dot";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogFooter } from "@/components/ui/dialog";
+import { DialogFooter } from "@/components/ui/dialog";
 import { Problem, Row, Shell, Working } from "@/features/computers/parts";
 import { type Computer, openDialog, refusal, refusals, summary, tone } from "@/features/computers/list";
 import { handoverProblem, handoverProgress, useStep } from "@/features/computers/steps";
@@ -52,19 +52,17 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
     );
   if (page === "edit" && details?.limits)
     return (
-      <Dialog open onOpenChange={(next) => !next && open(null)}>
-        <Editor
-          name={computer.name}
-          limits={details.limits}
-          recommended={details.recommended}
-          storedBytes={details.storedBytes}
-          cancel={() => open(null)}
-          save={(next) => {
-            save.mutate({ Edit: changes(details.limits!, next) });
-            open(null);
-          }}
-        />
-      </Dialog>
+      <Editor
+        name={computer.name}
+        limits={details.limits}
+        recommended={details.recommended}
+        storedBytes={details.storedBytes}
+        cancel={() => open(null)}
+        save={(next) => {
+          save.mutate({ Edit: changes(details.limits!, next) });
+          open(null);
+        }}
+      />
     );
   const note = summary(computer);
   const reason = refusal(computer);

@@ -526,7 +526,16 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
   });
 
   const dialogMod = loader({})("@/components/ui/dialog");
-  const { Dialog, DialogContent, DialogTitle } = dialogMod;
+  const { Editor } = loader({
+    "@/components/ui/dialog": dialogMod,
+  })("@/features/network/contribution");
+  const { SaveViewDialog } = loader({
+    "@/components/ui/dialog": dialogMod,
+    "@/features/views/queries": {
+      useViews: () => ({ data: [], isSuccess: true }),
+      useSaveView: () => ({ isPending: false, mutateAsync: async () => ({ name: "saved" }) }),
+    },
+  })("@/features/views/save-view-dialog");
   const researchState = loader({})("@/app/research-state");
   const researchMod = loader({
     "@/app/research-state": researchState,
@@ -548,17 +557,11 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
 
   let escapeCancels = 0;
   let lockedClicks = 0;
-  let openDialogNow = null;
+  let openDialogKind = null;
 
-  function DraftDialogForm() {
-    const { useState } = require("react");
-    const [cpu, setCpu] = useState("2");
-    return createElement("input", {
-      "data-testid": "dialog-draft-input",
-      value: cpu,
-      onChange: (event) => setCpu(event.target.value),
-    });
-  }
+  const GiB = 2 ** 30;
+  const recommended = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 45 * GiB };
+  const limits = { cpu_millicores: 2000, memory_bytes: 2 * GiB, disk_bytes: 45 * GiB };
 
   const { Workspace } = loader({
     "@tanstack/react-router": {
@@ -629,11 +632,11 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
     "./status-bar": { StatusBar: () => null },
     "./research": researchMod,
     "@/features/query/query-screen": {
-      QueryScreen: ({ researchId, sqlState }) => {
+      QueryScreen: ({ scope, researchId, sqlState }) => {
         const { useState } = require("react");
         const { setSqlText } = researchMod.useResearch();
-        const [dialogOpen, setDialogOpen] = useState(false);
-        openDialogNow = () => setDialogOpen(true);
+        const [activeDialog, setActiveDialog] = useState(null);
+        openDialogKind = setActiveDialog;
         return createElement(
           "div",
           null,
@@ -650,17 +653,21 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
               escapeCancels += 1;
             },
           }),
-          dialogOpen &&
-            createElement(
-              Dialog,
-              { open: dialogOpen, onOpenChange: setDialogOpen },
-              createElement(
-                DialogContent,
-                null,
-                createElement(DialogTitle, null, "Contribution"),
-                createElement(DraftDialogForm),
-              ),
-            ),
+          activeDialog === "contribution" &&
+            createElement(Editor, {
+              name: "lab",
+              recommended,
+              limits,
+              save: () => setActiveDialog(null),
+              cancel: () => setActiveDialog(null),
+            }),
+          activeDialog === "save-view" &&
+            createElement(SaveViewDialog, {
+              scope,
+              sql: sqlState.sql,
+              onClose: () => setActiveDialog(null),
+              onSaved: () => setActiveDialog(null),
+            }),
         );
       },
     },
@@ -690,19 +697,17 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
   });
   assert.equal(document.querySelector('[data-testid="real-sql-editor"]').value, "SELECT url FROM pages LIMIT 5");
 
-  await act(async () => openDialogNow());
-  const openDialog = document.querySelector('[role="dialog"]');
-  assert.ok(openDialog && !openDialog.hidden);
-  const draftInput = document.querySelector('[data-testid="dialog-draft-input"]');
-  assert.equal(draftInput.value, "2");
+  await act(async () => openDialogKind("contribution"));
+  assert.ok(document.querySelector('[role="dialog"]'));
+  assert.equal(document.body.style.pointerEvents, "none");
+  const cpuInput = document.querySelector("#cpu_millicores");
+  assert.equal(cpuInput.value, "2");
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-    setter.call(draftInput, "1");
-    draftInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    setter.call(cpuInput, "1");
+    cpuInput.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
-  draftInput.focus();
-  assert.equal(document.activeElement, draftInput);
-  assert.equal(document.querySelector('[data-testid="dialog-draft-input"]').value, "1");
+  assert.equal(document.querySelector("#cpu_millicores").value, "1");
 
   await renderWorkspace(
     makePeer({
@@ -710,10 +715,7 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
       lock: LOCKS[0],
     }),
   );
-
-  const suspendedDialog = document.querySelector('[role="dialog"]');
-  assert.ok(suspendedDialog && suspendedDialog.hidden);
-  assert.notEqual(document.activeElement, draftInput);
+  assert.equal(document.querySelector('[role="dialog"]'), null);
   assert.notEqual(document.body.style.pointerEvents, "none");
 
   const lockedBtn = document.querySelector('[data-testid="locked-action"]');
@@ -736,9 +738,60 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
   const restoredEditor = document.querySelector('[data-testid="real-sql-editor"]');
   assert.equal(restoredEditor.getAttribute("data-research"), initialId);
   assert.equal(restoredEditor.value, "SELECT url FROM pages LIMIT 5");
-  const restoredDialog = document.querySelector('[role="dialog"]');
-  assert.ok(restoredDialog && !restoredDialog.hidden);
-  assert.equal(document.querySelector('[data-testid="dialog-draft-input"]').value, "1");
+
+  const restoredContribution = document.querySelector('[role="dialog"]');
+  assert.ok(restoredContribution);
+  assert.equal(document.body.style.pointerEvents, "none");
+  assert.equal(document.querySelector("#cpu_millicores").value, "1");
+  await act(async () => {
+    const closeBtn = restoredContribution.querySelector('[data-slot="dialog-close"]');
+    closeBtn.focus();
+    closeBtn.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    document.querySelector('[data-testid="real-sql-editor"]').focus();
+  });
+  assert.ok(document.querySelector('[role="dialog"]'));
+  assert.ok(restoredContribution.contains(document.activeElement));
+  assert.equal(document.querySelector("#cpu_millicores").value, "1");
+
+  await act(async () => openDialogKind("save-view"));
+  const nameInput = document.querySelector("#view-name");
+  const descInput = document.querySelector("#view-description");
+  await act(async () => {
+    const inputSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    inputSetter.call(nameInput, "top_pages");
+    nameInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+    const areaSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+    areaSetter.call(descInput, "Pages to inspect");
+    descInput.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  assert.equal(document.querySelector("#view-name").value, "top_pages");
+  assert.equal(document.querySelector("#view-description").value, "Pages to inspect");
+
+  await renderWorkspace(
+    makePeer({
+      browser: { ...readyBrowser, lock: LOCKS[0] },
+      lock: LOCKS[0],
+    }),
+  );
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.notEqual(document.body.style.pointerEvents, "none");
+
+  await renderWorkspace(makePeer({ browser: readyBrowser, lock: null }));
+  const restoredSaveView = document.querySelector('[role="dialog"]');
+  assert.ok(restoredSaveView);
+  assert.equal(document.body.style.pointerEvents, "none");
+  assert.equal(document.querySelector("#view-name").value, "top_pages");
+  assert.equal(document.querySelector("#view-description").value, "Pages to inspect");
+  await act(async () => {
+    const closeBtn = restoredSaveView.querySelector('[data-slot="dialog-close"]');
+    closeBtn.focus();
+    closeBtn.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    document.querySelector('[data-testid="real-sql-editor"]').focus();
+  });
+  assert.ok(document.querySelector('[role="dialog"]'));
+  assert.ok(restoredSaveView.contains(document.activeElement));
+  assert.equal(document.querySelector("#view-name").value, "top_pages");
+  assert.equal(document.querySelector("#view-description").value, "Pages to inspect");
 });
 
 test("Logs loads from the locked page when the browser reports offline", async (t) => {
