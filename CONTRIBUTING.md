@@ -2,6 +2,80 @@
 
 Tell us [what you want to do](https://github.com/ekkuleivonen/open-web-corpus/discussions/categories/ideas). A page, a question and what got in your way make a good start. If something already working broke, [report a bug](https://github.com/ekkuleivonen/open-web-corpus/issues/new/choose) with a small example. Leave out keys and private data.
 
+## Your first contribution
+
+- **Small bug fixes and documentation improvements:** open a pull request straight against `main` (or pick an open [issue](https://github.com/ekkuleivonen/open-web-corpus/issues)). Run the matching checks in [Choose checks](#choose-checks) first.
+- **New behaviour or design changes:** follow [How we decide what to build](#how-we-decide-what-to-build) before opening an implementation issue.
+
+### Prerequisites and local setup
+
+Install:
+
+- Rust via `rustup` (it picks up the toolchain pinned in `rust-toolchain.toml`)
+- `cargo-nextest` (`cargo install cargo-nextest --locked`), `make`, Python 3, `tar` and a C compiler (`build-essential` on Ubuntu/Debian; Xcode Command Line Tools on macOS)
+- For the desktop app: Node.js (LTS) and Tauri’s system libraries (on Ubuntu/Debian: `sudo apt-get install -y libwebkit2gtk-4.1-dev`)
+- For `make world-test`: Docker
+
+The first Rust build takes several minutes and about 12 GB on disk. On Ubuntu 24.04, AppArmor may block the headless browser’s user namespaces during `make test`; see `.github/workflows/test.yml` for the local AppArmor profile.
+
+Clone the repository and verify your environment:
+
+```sh
+git clone https://github.com/ekkuleivonen/open-web-corpus.git
+cd open-web-corpus
+make test
+make lint
+```
+
+Run a single test quickly with `make test-one T='test(part_of_a_name)'` or a desktop test file with `make desktop-test T=browse-sql`. Run the desktop app in development with `make desktop-dev` and check it with `make desktop-lint`. Always use `make` targets rather than bare `cargo test` so `OWC_DIRECT_ONLY=1` and `OWC_BROWSER_HOME` are set.
+
+To run your locally built CLI without touching an installed peer in `~/.local/share/owc`, pass a temporary `--data` folder:
+
+```sh
+cargo build -p owc
+./target/debug/owc --data /tmp/owc-dev network create --solo
+./target/debug/owc --data /tmp/owc-dev status
+./target/debug/owc --data /tmp/owc-dev peer stop
+```
+
+Note that `make lint` enforces **no comments or docstrings** in code, tests, build files or configuration (see [Code](#code)).
+
+### Essential reading
+
+- [Principles](docs/principles.md): the design rules that come first.
+- [Glossary](docs/glossary.md): canonical terms used across code, tests, SQL, UI and docs.
+- [What people want to do](docs/overview.md): shipped behaviour and open goals.
+- [Ranking design](docs/design/ranking.md) and [design ideas](docs/design/ideas.md): how the board and peer ranking work today, and what is still proposed.
+
+## Repository map
+
+| Path | What it owns |
+|---|---|
+| `crates/owc` | Main `owc` CLI binary, daemon, running peer, networking, MCP server (`owc mcp`) and `owc doctor` |
+| `crates/control` | Private local control socket protocol, client, service and remote fleet management |
+| `crates/crawl` | Crawl frontier, checkpoints, method cache and archival dispatch |
+| `crates/fetcher` | HTTP and browser fetching, adaptive per-site rate limiting, capture assembly and assessment |
+| `crates/browser` | Headless browser management, rendering and proxy |
+| `crates/parse` | HTML DOM, JSON, CSV, link extraction and visible-text parsing |
+| `crates/flagger` | Capture flagging rules (`blocked`, `login_wall`, `paywall`, `empty_shell`) |
+| `crates/store` | WARC archive chunks, segments, Parquet/Arrow tables and full-text search index |
+| `crates/sql` | DataFusion SQL engine, distributed query execution, `css()`, `search()` and saved views |
+| `crates/ranking` | Deterministic peer ranking, reliability steps, storage plans and board sketches |
+| `crates/ai` | Local AI harness integration (Claude Code, Codex, Antigravity, Pi) and SQL fix sessions |
+| `crates/address` | Public IP checks and site/domain suffix normalisation |
+| `crates/body` | Response body size limits and gzip handling |
+| `crates/keys` | Peer and fleet key management and signatures |
+| `crates/logs` | Structured JSONL peer log writing and reading |
+| `crates/pattern` | Crawl URL pattern parsing, validation and fix suggestions |
+| `crates/update` | GitHub Releases update checking and atomic self-updates |
+| `desktop/` | Tauri + React/TypeScript desktop app (**Browse**, **SQL**, **Agent**, **Network**, **Crawls**) |
+| `site/public/` | Homepage (`index.html`), interactive preview (`preview/`) and install scripts |
+| `docs/` | User guides, SQL reference, glossary, principles and design docs |
+| `testserver/` | Local Python HTTP test server and fixtures |
+| `testworld/` | Docker-based multi-peer network integration harness (`make world-test`) |
+| `testdata/` | Saved HTTP responses used for parser and flagger regression checks |
+| `scripts/` | Lint checks (`check_comments.py`, `check_site.py`, `check_version.py`), simulator and dataset refreshes |
+
 ## How we decide what to build
 
 Pick **one** thing from [what people want to do](docs/overview.md) with the maintainer. The list isn’t a queue. A feature that works today can be the next one we rethink.
@@ -40,7 +114,7 @@ Use plain British English. Keep instructions for people using the software separ
 
 ### Choose checks
 
-Install Rust through `rustup` using `rust-toolchain.toml`, plus `cargo-nextest`, `make`, Python 3 and `tar`. The desktop app also needs Node.js and the system libraries for Tauri. On Linux, include WebKitGTK. The test world needs Docker. See [CI](.github/workflows/) for the jobs run on each change.
+See [CI](.github/workflows/) for the jobs run on each change.
 
 `make test`, `make slow-test` and `make desktop-lint` set `OWC_DIRECT_ONLY=1` for peer tests so they don’t contact n0’s relays and address lookup services. Set it yourself when running those tests directly with Cargo. `make` also installs the pinned browser into `target/browser` and sets `OWC_BROWSER_HOME` to it. Set that too for direct Cargo runs, and `OWC_TEST_CHECK_PAGES` to a local address for desktop tests, so no test peer contacts the real check pages. The isolated Docker world tests the default settings.
 
@@ -68,6 +142,8 @@ Avoid `cargo test -p`. It misses these settings, and selecting one package can m
 | Shipped program behind a home router | `make world-test` in the [test world](testworld/README.md). `make test` does not run Docker. |
 | Desktop | `make desktop-dev` to run, `make desktop-lint` to check, `make desktop-build` for an installer. For intentional Browse SQL changes, run `OWC_WRITE_ANSWERS=1 node --test desktop/tests/browse-sql.test.cjs`, review the [split-holder queries](crates/owc/src/running_peer/tests/sealed/distributed/browse.sql) and run `make test`. |
 | Website or installer | `python3 scripts/check_site.py` and `python3 -m unittest scripts.tests.test_install` |
+
+### Embedded datasets and website
 
 The [homepage](site/public/index.html) runs directly from `site/public`. Edit the example in `site/public/preview/preview.js` and `preview.css`. `make desktop-lint` checks the example’s tiles against the desktop’s and runs its SQL on a temporary peer.
 
