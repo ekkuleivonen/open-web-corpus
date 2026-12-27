@@ -1394,6 +1394,7 @@ mod tests {
             connections,
             uptime: None,
             lock: None,
+            can_rename: false,
         }
     }
 

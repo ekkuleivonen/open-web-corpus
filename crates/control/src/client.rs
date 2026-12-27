@@ -257,8 +257,8 @@ impl Client {
         }
     }
 
-    pub async fn invite(mut self) -> Result<String, ClientError> {
-        write_frame(&mut self.stream, &Request::invite()).await?;
+    pub async fn invite(mut self, name: Option<String>) -> Result<String, ClientError> {
+        write_frame(&mut self.stream, &Request::invite(name)).await?;
         let response = Self::read_response(&mut self.stream).await?;
         match response.kind {
             RESPONSE_INVITATION => response

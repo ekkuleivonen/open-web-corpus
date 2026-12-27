@@ -21,7 +21,7 @@ use tokio::time::{Instant, interval, sleep_until};
 use self::contacts::Contacts;
 use crate::contribution::{self, Limits};
 use crate::data_centre;
-use crate::network::Network;
+use crate::network::{Membership, Network};
 use crate::running_peer::{
     self, RunningPeer,
     fleet::{Admission, Fleets, GOSSIP_ALPN},
@@ -75,6 +75,7 @@ impl Neighbours {
 
 pub(crate) struct Discovery {
     network: Network,
+    name: Mutex<Option<String>>,
     solo: bool,
     pub(crate) moving: Arc<Mutex<Option<MoveStatus>>>,
     pub running_peer: Arc<RunningPeer>,
@@ -189,7 +190,7 @@ impl Discovery {
 
     fn run(
         dir: &Path,
-        network: Network,
+        mut network: Network,
         solo: bool,
         endpoint: Endpoint,
         fleets: Arc<Fleets>,
@@ -230,6 +231,7 @@ impl Discovery {
                 .spawn()
         };
         Ok(Self {
+            name: Mutex::new(network.name.take()),
             network,
             solo,
             moving: Arc::new(Mutex::new(None)),
@@ -256,7 +258,33 @@ impl Discovery {
 
     pub fn invite(&self) -> String {
         let contacts = self.running_peer.contacts();
-        self.network.invite(self.router.endpoint(), contacts)
+        let name = self.name.lock().unwrap().clone();
+        self.network.invite(name, self.router.endpoint(), contacts)
+    }
+
+    fn can_rename(&self) -> bool {
+        let fleets = &self.running_peer.fleets;
+        !self.solo
+            && self.network.bootstrap.is_none()
+            && fleets
+                .known_peers()
+                .iter()
+                .all(|(peer, ..)| *peer == fleets.own.peer)
+    }
+
+    pub fn rename(&self, name: String) -> Result<(), String> {
+        let mut current = self.name.lock().unwrap();
+        if current.as_ref() == Some(&name) {
+            return Ok(());
+        }
+        if !self.can_rename() {
+            return Err(
+                "Someone has joined this network, so its name can’t change any more.".into(),
+            );
+        }
+        Membership::rename(self.running_peer.dir(), &name)?;
+        *current = Some(name);
+        Ok(())
     }
 
     pub fn newer_fleet_version(&self, current: &str) -> Option<String> {
@@ -288,7 +316,7 @@ impl Discovery {
             active_crawls,
             pid: Some(std::process::id()),
             network_id: self.network.id(),
-            name: self.network.name.clone(),
+            name: self.name.lock().unwrap().clone(),
             contribution: self.contribution(),
             sql: Some(self.running_peer.sql_status()),
             neighbours: self.running_peer.neighbour_contributions(),
@@ -302,6 +330,7 @@ impl Discovery {
             uptime: self.running_peer.uptime.lock().unwrap().info(),
             chunks: self.running_peer.chunk_health(),
             lock: self.running_peer.peer_lock(),
+            can_rename: self.can_rename(),
         }
     }
 

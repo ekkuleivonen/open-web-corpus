@@ -313,14 +313,18 @@ fn prompt_invitation() -> Result<Zeroizing<String>, String> {
     }
 }
 
-pub(super) fn ask_network_name() -> Result<String, String> {
+pub(super) fn ask_network_name(current: Option<String>) -> Result<String, String> {
     if !io::stderr().is_terminal() {
         return Err(TERMINAL.into());
     }
-    let suggestion = owc_control::suggested_network_name().unwrap_or_default();
+    let suggestion = current
+        .or_else(owc_control::suggested_network_name)
+        .unwrap_or_default();
     let name = Text::new("Network name:")
         .with_initial_value(&suggestion)
-        .with_help_message("People you invite will see this name. You can’t change it later.")
+        .with_help_message(
+            "People you invite will see this name. You can change it until another computer joins.",
+        )
         .with_render_config(render_config(&Theme::for_stderr()))
         .prompt()
         .map_err(map_inquire_error)?;
@@ -569,7 +573,7 @@ impl Start {
         let existing = replace::found(data)?;
         let name = match name {
             _ if solo => None,
-            None if !self.yes && !self.review => Some(ask_network_name()?),
+            None if !self.yes && !self.review => Some(ask_network_name(None)?),
             other => other,
         };
         if !solo

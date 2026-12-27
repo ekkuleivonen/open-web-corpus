@@ -172,7 +172,7 @@ export function StatusBar() {
         <UpdatePill peerVersion={peer?.softwareVersion} />
         <span aria-hidden className="h-2.5 w-px shrink-0 bg-border" />
         <ComputersMenu />
-        {data && peer && <InviteDialog alone={isSolo} generation={data.generation} />}
+        {data && peer && <InviteDialog peer={peer} network={data.network} generation={data.generation} />}
       </span>
     </footer>
   );

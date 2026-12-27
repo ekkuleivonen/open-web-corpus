@@ -186,6 +186,9 @@ pub struct StatusInfo {
     #[n(25)]
     #[cbor(default)]
     pub lock: Option<PeerLock>,
+    #[n(26)]
+    #[cbor(default)]
+    pub can_rename: bool,
 }
 
 #[derive(
@@ -1110,6 +1113,8 @@ pub struct Request {
     pub delete_view: Option<DeleteViewRequest>,
     #[n(15)]
     pub log_level: Option<String>,
+    #[n(16)]
+    pub network_name: Option<String>,
 }
 
 impl Request {
@@ -1129,6 +1134,7 @@ impl Request {
             save_view: None,
             delete_view: None,
             log_level: None,
+            network_name: None,
         }
     }
 
@@ -1173,8 +1179,10 @@ impl Request {
         req
     }
 
-    pub fn invite() -> Request {
-        Request::base(COMMAND_INVITE)
+    pub fn invite(name: Option<String>) -> Request {
+        let mut req = Request::base(COMMAND_INVITE);
+        req.network_name = name;
+        req
     }
 
     pub fn status() -> Request {

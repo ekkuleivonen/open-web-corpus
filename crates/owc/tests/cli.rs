@@ -1066,6 +1066,46 @@ async fn broken_contributions_stop_the_peer_and_prevent_restart() {
 }
 
 #[tokio::test]
+async fn a_network_can_be_renamed_with_an_invitation_until_someone_joins() {
+    let a = Computer(short_dir());
+    let b = Computer(short_dir());
+    a.run(&["network", "create", "--yes", "--name=My corpus"])
+        .await;
+    let before = a.status().await;
+    let invalid = a.command(&["network", "invite", "--name= "]).await;
+    assert!(!invalid.status.success());
+    let ticket = a.run(&["network", "invite", "--name=Nordic news"]).await;
+    a.run(&["peer", "stop"]).await;
+    a.run(&["peer", "start"]).await;
+    let after = a.status().await;
+    assert_eq!(after["name"], "Nordic news");
+    for same in ["networkId", "peerId"] {
+        assert_eq!(after[same], before[same]);
+    }
+    assert!(b.join(ticket.trim(), &["--yes"]).await.status.success());
+    assert_eq!(b.status().await["name"], "Nordic news");
+    wait::until("the inviter to meet the new peer", || async {
+        (a.status().await["neighbourCount"] == 1).then_some(())
+    })
+    .await;
+    b.run(&["peer", "stop"]).await;
+    a.run(&["peer", "stop"]).await;
+    a.run(&["peer", "start"]).await;
+    b.run(&["peer", "start"]).await;
+    for computer in [&a, &b] {
+        let refused = computer
+            .command(&["network", "invite", "--name=Other"])
+            .await;
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("Someone has joined"));
+        assert_eq!(computer.status().await["name"], "Nordic news");
+        computer
+            .run(&["network", "invite", "--name=Nordic news"])
+            .await;
+    }
+}
+
+#[tokio::test]
 async fn invitation_links_distinct_identities_and_exchanges_only_current_contributions() {
     let a = Computer(short_dir());
     let b = Computer(short_dir());

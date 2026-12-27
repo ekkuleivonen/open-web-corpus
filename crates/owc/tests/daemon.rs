@@ -375,6 +375,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             save_view: None,
             delete_view: None,
             log_level: None,
+            network_name: None,
         },
     )
     .await
@@ -403,6 +404,7 @@ async fn protocol_errors_fail_cleanly_without_stopping_daemon() {
             save_view: None,
             delete_view: None,
             log_level: None,
+            network_name: None,
         },
     )
     .await
@@ -2213,7 +2215,7 @@ async fn wrong_clock_peer_reports_wrong_clock_on_another_peers_board() {
     let ticket = Client::connect(&data_a)
         .await
         .unwrap()
-        .invite()
+        .invite(None)
         .await
         .unwrap();
 

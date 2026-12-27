@@ -150,15 +150,34 @@ async function adding(t, overrides, props = {}) {
   return ui;
 }
 
-test("the first invitation uses the chosen name and shows who will see it", async (t) => {
+async function inviting(t, peer, overrides = {}) {
   const ui = await mount(t, { generation: 7, selected: here, saved: [saved(here)] }, {
     suggestedNetworkName: () => "Alice’s network",
     reviewSetup: () => ({ fingerprint: "reviewed" }),
     finishSetup: () => added,
+    networkInvitation: () => "ticket",
+    ...overrides,
+  });
+  const written = [];
+  global.ClipboardItem = class {
+    constructor(data) {
+      this.data = data;
+    }
+  };
+  Object.defineProperty(global, "navigator", {
+    configurable: true,
+    value: {
+      clipboard: { write: async ([item]) => written.push(await (await item.data["text/plain"]).text()) },
+    },
   });
   const { InviteDialog } = ui.load("@/features/network/invitations");
   ui.session.inviting.set(true);
-  await ui.render(createElement(InviteDialog, { alone: true, generation: 7 }));
+  await ui.render(createElement(InviteDialog, { peer: { networkId: "abc", ...peer }, network: "My corpus", generation: 7 }));
+  return { ...ui, written };
+}
+
+test("the first invitation from solo mode creates the network with the chosen name, only once it is copied", async (t) => {
+  const ui = await inviting(t, { solo: true });
   const field = document.querySelector("input");
   assert.equal(field.value, "Alice’s network");
   assert.match(ui.text(), /People you invite will see/);
@@ -166,7 +185,39 @@ test("the first invitation uses the chosen name and shows who will see it", asyn
   await ui.type(field, "Nordic news");
   await ui.submit();
   const input = { source: { create: "Nordic news" } };
-  assert.deepEqual(ui.calls.slice(-2), [["reviewSetup", input], ["finishSetup", input, "reviewed", {}, false, 7]]);
+  assert.deepEqual(ui.calls.slice(1), [
+    ["reviewSetup", input],
+    ["finishSetup", input, "reviewed", {}, false, 7],
+    ["networkInvitation", null],
+  ]);
+  assert.deepEqual(ui.written, ["ticket"]);
+  assert.ok(ui.button("Copied"));
+});
+
+test("the only peer can rename its network while inviting, and changing the name again needs a new copy", async (t) => {
+  const ui = await inviting(t, { canRename: true });
+  const field = document.querySelector("input");
+  assert.equal(field.value, "My corpus");
+  await ui.type(field, " Nordic news ");
+  await ui.submit();
+  assert.deepEqual(ui.calls, [["networkInvitation", "Nordic news"]]);
+  assert.ok(ui.button("Copied"));
+  await ui.type(field, "Nordic");
+  assert.ok(ui.button("Copy invitation"));
+});
+
+test("once someone has joined the name is shown and not sent, and a failed invitation says why", async (t) => {
+  const ui = await inviting(t, { canRename: false }, {
+    networkInvitation: () => {
+      throw "The peer did not answer.";
+    },
+  });
+  assert.equal(document.querySelector("input"), null);
+  assert.match(ui.text(), /My corpus/);
+  await ui.submit();
+  assert.deepEqual(ui.calls, [["networkInvitation", null]]);
+  assert.match(document.querySelector('[role="alert"]').textContent, /did not answer/);
+  assert.ok(ui.button("Copy invitation"));
 });
 
 test("adding a computer from solo mode needs a visible, editable network name", async (t) => {
