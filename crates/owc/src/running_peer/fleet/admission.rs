@@ -54,12 +54,10 @@ impl Fleets {
         f: impl FnOnce(&mut Approvals) -> Result<T>,
     ) -> Result<T> {
         let mut state = self.state.lock().unwrap();
-        ensure!(
-            state
-                .known
-                .get(&peer)
-                .is_some_and(|entry| entry.removal.is_none())
-        );
+        let Some(entry) = state.known.get(&peer) else {
+            anyhow::bail!("unknown peer ID");
+        };
+        ensure!(entry.removal.is_none(), "removed peer ID");
         let now = Instant::now();
         let pending = &mut state.approvals;
         pending
@@ -117,7 +115,10 @@ impl Fleets {
     async fn accept_gossip(&self, peer: EndpointId, binding: [u8; 32]) -> Result<()> {
         let (approval, mut expected) = self.approvals(peer, |pending| {
             let entry = pending.incoming.get(&peer).context("missing approval")?;
-            ensure!(entry.binding.receiver_count() < HANDSHAKES_PER_APPROVAL);
+            ensure!(
+                entry.binding.receiver_count() < HANDSHAKES_PER_APPROVAL,
+                "too many pending gossip handshakes"
+            );
             Ok((entry.approval, entry.binding.subscribe()))
         })?;
         let expected = *timeout_at(approval.expires, expected.wait_for(Option::is_some)).await??;
@@ -127,7 +128,8 @@ impl Fleets {
                 pending
                     .incoming
                     .get(&peer)
-                    .is_some_and(|e| e.approval.code == approval.code)
+                    .is_some_and(|e| e.approval.code == approval.code),
+                "superseded gossip approval"
             );
             pending
                 .incoming
@@ -193,7 +195,7 @@ impl Admission {
         } else {
             fleets.accept_gossip(peer, binding).await?;
         }
-        ensure!(!fleets.removed(peer));
+        ensure!(!fleets.removed(peer), "removed peer ID");
         Ok(())
     }
 }
@@ -221,12 +223,28 @@ impl EndpointHooks for Admission {
                 .get(&conn.remote_id())
                 .is_some_and(|e| e.removal.is_some())
             {
+                if conn.side() == Side::Server {
+                    tracing::warn!(
+                        peer = %conn.remote_id(),
+                        reason = "removed peer ID",
+                        "connection rejected"
+                    );
+                }
                 return reject(b"removed peer ID");
             }
             state.connections.retain(|c| c.upgrade().is_some());
             state.connections.push(conn.weak_handle());
         }
-        if conn.alpn() == GOSSIP_ALPN && Self::admit(&running_peer, conn).await.is_err() {
+        if conn.alpn() == GOSSIP_ALPN
+            && let Err(error) = Self::admit(&running_peer, conn).await
+        {
+            if conn.side() == Side::Server {
+                tracing::warn!(
+                    peer = %conn.remote_id(),
+                    reason = format!("{error:#}"),
+                    "admission rejected"
+                );
+            }
             return reject(b"invalid gossip approval");
         }
         AfterHandshakeOutcome::Accept

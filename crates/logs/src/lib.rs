@@ -1,12 +1,15 @@
+use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read as _, Seek as _, SeekFrom};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
-use tracing::{Level, Subscriber};
+use tracing::{Event, Level, Metadata, Subscriber, callsite, field, metadata::Kind};
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
+use tracing_subscriber::layer::{Context, Filter, Layer as _, SubscriberExt as _};
+use tracing_subscriber::{EnvFilter, Registry};
 
 const FOLDER: &str = "logs";
 const PREFIX: &str = "logs";
@@ -14,8 +17,158 @@ const SUFFIX: &str = "jsonl";
 const DAYS_KEPT: usize = 7;
 const READ_BYTES: usize = 32 << 20;
 const DEFAULT_LEVELS: &str = "warn,owc=info,chromiumoxide::handler=error";
+const PROTOCOL_TARGET: &str = "iroh::protocol";
+const RELAY_TARGET: &str = "iroh::socket::transports::relay::actor";
+
+struct QuietCallsite;
+
+impl tracing::Callsite for QuietCallsite {
+    fn set_interest(&self, _: tracing::subscriber::Interest) {}
+
+    fn metadata(&self) -> &Metadata<'_> {
+        unreachable!()
+    }
+}
+
+static QUIET_CALLSITE: QuietCallsite = QuietCallsite;
+
+fn debug_metadata(target: &'static str) -> Metadata<'static> {
+    Metadata::new(
+        "routine",
+        target,
+        Level::DEBUG,
+        None,
+        None,
+        Some(target),
+        field::FieldSet::new(&[], callsite::Identifier(&QUIET_CALLSITE)),
+        Kind::EVENT,
+    )
+}
+
+fn routine_target(target: &str) -> Option<&'static str> {
+    match target {
+        PROTOCOL_TARGET => Some(PROTOCOL_TARGET),
+        RELAY_TARGET => Some(RELAY_TARGET),
+        _ => None,
+    }
+}
+
+fn is_routine(target: &str, message: &str) -> bool {
+    match target {
+        PROTOCOL_TARGET => {
+            (message.starts_with("Ignoring connection: accepting failed: ")
+                && (message.contains("authentication failed") || message.contains("timed out")))
+                || (message.starts_with("Ignoring connection: invalid handshake: ")
+                    && (message.contains("timed out")
+                        || message.contains("reset by peer")
+                        || message.contains("closed by peer")))
+        }
+        RELAY_TARGET => message.contains("The relay is rate-limiting this endpoint"),
+        _ => false,
+    }
+}
+
+#[derive(Default)]
+struct Message(String);
+
+impl field::Visit for Message {
+    fn record_str(&mut self, field: &field::Field, value: &str) {
+        if field.name() == "message" {
+            self.0.clear();
+            self.0.push_str(value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0.clear();
+            let _ = write!(self.0, "{value:?}");
+        }
+    }
+}
+
+struct LogFilter {
+    levels: EnvFilter,
+}
+
+impl<S: Subscriber> Filter<S> for LogFilter {
+    fn enabled(&self, meta: &Metadata<'_>, cx: &Context<'_, S>) -> bool {
+        Filter::enabled(&self.levels, meta, cx)
+    }
+
+    fn callsite_enabled(&self, meta: &'static Metadata<'static>) -> tracing::subscriber::Interest {
+        let interest = Filter::<S>::callsite_enabled(&self.levels, meta);
+        if interest.is_never() {
+            return interest;
+        }
+        if *meta.level() == Level::WARN && routine_target(meta.target()).is_some() {
+            return tracing::subscriber::Interest::sometimes();
+        }
+        interest
+    }
+
+    fn event_enabled(&self, event: &Event<'_>, cx: &Context<'_, S>) -> bool {
+        if !Filter::event_enabled(&self.levels, event, cx) {
+            return false;
+        }
+        let meta = event.metadata();
+        if *meta.level() == Level::WARN
+            && let Some(target) = routine_target(meta.target())
+        {
+            let mut message = Message::default();
+            event.record(&mut message);
+            if is_routine(target, &message.0) {
+                return self.levels.enabled(&debug_metadata(target), cx.clone());
+            }
+        }
+        true
+    }
+
+    fn max_level_hint(&self) -> Option<LevelFilter> {
+        Filter::<S>::max_level_hint(&self.levels)
+    }
+
+    fn on_new_span(
+        &self,
+        attrs: &tracing::span::Attributes<'_>,
+        id: &tracing::span::Id,
+        ctx: Context<'_, S>,
+    ) {
+        Filter::on_new_span(&self.levels, attrs, id, ctx);
+    }
+
+    fn on_record(
+        &self,
+        id: &tracing::span::Id,
+        values: &tracing::span::Record<'_>,
+        ctx: Context<'_, S>,
+    ) {
+        Filter::on_record(&self.levels, id, values, ctx);
+    }
+
+    fn on_enter(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+        Filter::on_enter(&self.levels, id, ctx);
+    }
+
+    fn on_exit(&self, id: &tracing::span::Id, ctx: Context<'_, S>) {
+        Filter::on_exit(&self.levels, id, ctx);
+    }
+
+    fn on_close(&self, id: tracing::span::Id, ctx: Context<'_, S>) {
+        Filter::on_close(&self.levels, id, ctx);
+    }
+}
 
 pub fn subscriber(data: &Path) -> io::Result<impl Subscriber + Send + Sync + 'static> {
+    let levels =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LEVELS));
+    subscriber_with_levels(data, levels)
+}
+
+fn subscriber_with_levels(
+    data: &Path,
+    levels: EnvFilter,
+) -> io::Result<impl Subscriber + Send + Sync + 'static> {
     let folder = folder(data);
     DirBuilder::new()
         .recursive(true)
@@ -29,17 +182,15 @@ pub fn subscriber(data: &Path) -> io::Result<impl Subscriber + Send + Sync + 'st
         .max_log_files(DAYS_KEPT)
         .build(&folder)
         .map_err(io::Error::other)?;
-    let levels =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LEVELS));
-    Ok(tracing_subscriber::fmt()
+    let layer = tracing_subscriber::fmt::layer()
         .json()
         .flatten_event(true)
         .with_current_span(false)
         .with_span_list(false)
         .with_ansi(false)
-        .with_env_filter(levels)
         .with_writer(files)
-        .finish())
+        .with_filter(LogFilter { levels });
+    Ok(Registry::default().with(layer))
 }
 
 fn folder(data: &Path) -> PathBuf {
@@ -219,5 +370,103 @@ mod tests {
     fn no_folder_means_no_entries() {
         let data = tempfile::tempdir().unwrap();
         assert!(recent(data.path(), 10, Level::TRACE).unwrap().is_empty());
+    }
+
+    fn emit_iroh_events() {
+        let auth_failed = "detected an error with protocol compliance that was not covered by more specific error codes: authentication failed";
+        tracing::warn!(
+            target: "iroh::protocol",
+            "Ignoring connection: accepting failed: {auth_failed}"
+        );
+        tracing::warn!(
+            target: "iroh::protocol",
+            "Ignoring connection: accepting failed: timed out"
+        );
+        tracing::warn!(
+            target: "iroh::protocol",
+            "Ignoring connection: invalid handshake: timed out"
+        );
+        tracing::warn!(
+            target: "iroh::protocol",
+            "Ignoring connection: accepting failed: CIDs exhausted"
+        );
+        tracing::warn!(
+            target: "iroh::protocol",
+            "Accepting incoming connection ended with error: Connection was rejected locally"
+        );
+        tracing::warn!(
+            target: "iroh::protocol",
+            "Handling incoming connection ended with error: not a member of this network"
+        );
+        tracing::warn!(
+            target: "iroh::socket::transports::relay::actor",
+            "The relay is rate-limiting this endpoint; outbound relay traffic is being throttled. Send less data over the relay, or, if you operate this relay, raise Limits::client_rx."
+        );
+        tracing::warn!(
+            target: "iroh::socket::transports::relay::actor",
+            "Relay server reports problem: The relay is rate-limiting this endpoint; outbound relay traffic is being throttled."
+        );
+        tracing::warn!(
+            target: "iroh::socket::transports::relay::actor",
+            "Relay server reports problem: Another endpoint connected with the same endpoint id. No more messages will be received."
+        );
+        tracing::warn!(
+            target: "iroh::socket::transports::relay::actor",
+            "Dropping received relay packet: channel full"
+        );
+        tracing::error!(
+            target: "iroh::protocol",
+            "Ignoring connection: accepting failed: authentication failed"
+        );
+    }
+
+    #[test]
+    fn routine_iroh_connection_and_relay_rate_limit_warnings_are_quiet_by_default() {
+        for levels in [DEFAULT_LEVELS, "warn,owc=debug"] {
+            let data = tempfile::tempdir().unwrap();
+            let sub = subscriber_with_levels(data.path(), EnvFilter::new(levels)).unwrap();
+            tracing::subscriber::with_default(sub, emit_iroh_events);
+            let mut messages: Vec<String> = written(data.path(), Level::WARN)
+                .into_iter()
+                .map(|line| line["message"].as_str().unwrap().to_owned())
+                .collect();
+            messages.reverse();
+            assert_eq!(
+                messages,
+                [
+                    "Ignoring connection: accepting failed: CIDs exhausted",
+                    "Accepting incoming connection ended with error: Connection was rejected locally",
+                    "Handling incoming connection ended with error: not a member of this network",
+                    "Relay server reports problem: Another endpoint connected with the same endpoint id. No more messages will be received.",
+                    "Dropping received relay packet: channel full",
+                    "Ignoring connection: accepting failed: authentication failed",
+                ],
+                "levels={levels}"
+            );
+        }
+    }
+
+    #[test]
+    fn enabling_iroh_debug_restores_routine_connection_and_relay_warnings() {
+        let data = tempfile::tempdir().unwrap();
+        let sub = subscriber_with_levels(data.path(), EnvFilter::new("warn,iroh=debug")).unwrap();
+        tracing::subscriber::with_default(sub, emit_iroh_events);
+        let messages: Vec<String> = written(data.path(), Level::WARN)
+            .into_iter()
+            .map(|line| line["message"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("Ignoring connection: accepting failed:")
+                    && m.contains("authentication failed")),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("The relay is rate-limiting this endpoint")),
+            "{messages:?}"
+        );
     }
 }
