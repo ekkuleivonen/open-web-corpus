@@ -683,3 +683,171 @@ async fn startup_names_unusable_shared_files_and_says_how_to_protect_the_data() 
         assert_eq!(reason.contains(old), name == "compacting", "{reason}");
     }
 }
+
+#[tokio::test]
+async fn routine_quic_initial_noise_is_quiet_while_admission_failures_still_warn()
+-> anyhow::Result<()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tracing::field::{Field, Visit};
+    use tracing::{Event, Metadata, Subscriber, span};
+
+    struct CaptureAuthFailed(Arc<AtomicBool>);
+    struct Matcher<'a>(&'a AtomicBool);
+
+    impl Visit for Matcher<'_> {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                let text = format!("{value:?}");
+                if text.starts_with("Ignoring connection: accepting failed:")
+                    && text.contains("authentication failed")
+                {
+                    self.0.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    impl Subscriber for CaptureAuthFailed {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &Event<'_>) {
+            if event.metadata().target() == "iroh::protocol" {
+                event.record(&mut Matcher(&self.0));
+            }
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    async fn send_corrupt_initials(target: std::net::SocketAddr) -> anyhow::Result<()> {
+        let socket = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        for i in 0u8..64 {
+            let mut packet = vec![0u8; 1200];
+            packet[0] = 0xC0;
+            packet[1..5].copy_from_slice(&1u32.to_be_bytes());
+            packet[5] = 8;
+            packet[6..14].copy_from_slice(&[0x42, 0x42, 0x42, 0x42, 0x42, 0x42, 0x42, i]);
+            packet[14] = 8;
+            packet[15..23].copy_from_slice(&[0x11; 8]);
+            packet[23] = 0;
+            let len = (1200u16 - 26) | 0x4000;
+            packet[24..26].copy_from_slice(&len.to_be_bytes());
+            socket.send_to(&packet, target).await?;
+        }
+        Ok(())
+    }
+
+    let probe_dir = tempfile::tempdir()?;
+    let probe_net = Network::new(None).unwrap().initialise(probe_dir.path())?;
+    let saw_auth_failed = Arc::new(AtomicBool::new(false));
+    {
+        let _guard = tracing::subscriber::set_default(CaptureAuthFailed(saw_auth_failed.clone()));
+        let probe = Discovery::start(
+            probe_dir.path(),
+            probe_net.network,
+            owc_keys::load(probe_dir.path())?,
+            probe_net.solo,
+        )
+        .await
+        .unwrap();
+        let udp = probe
+            .endpoint()
+            .bound_sockets()
+            .into_iter()
+            .find(|a| a.is_ipv4())
+            .unwrap();
+        let target = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, udp.port()));
+        send_corrupt_initials(target).await?;
+        timeout(Duration::from_secs(3), async {
+            while !saw_auth_failed.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("corrupt QUIC Initial packets did not trigger authentication failed");
+        probe.shutdown().await;
+    }
+    assert!(saw_auth_failed.load(Ordering::Relaxed));
+
+    let dir = tempfile::tempdir()?;
+    let saved = Network::new(None).unwrap().initialise(dir.path())?;
+    let _logs = tracing::subscriber::set_default(owc_logs::subscriber(dir.path())?);
+    let peer = Discovery::start(
+        dir.path(),
+        saved.network,
+        owc_keys::load(dir.path())?,
+        saved.solo,
+    )
+    .await
+    .unwrap();
+    let udp = peer
+        .endpoint()
+        .bound_sockets()
+        .into_iter()
+        .find(|a| a.is_ipv4())
+        .unwrap();
+    let target = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, udp.port()));
+    send_corrupt_initials(target).await?;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let warnings = owc_logs::recent(dir.path(), 50, tracing::Level::WARN)?;
+    assert!(
+        warnings.is_empty(),
+        "expected no warnings from routine QUIC initial noise, got: {:?}",
+        warnings.iter().map(|e| &e.line).collect::<Vec<_>>()
+    );
+
+    let intruder = Endpoint::bind(presets::Minimal).await?;
+    let intruder_id = intruder.id().to_string();
+    let gossip = intruder
+        .connect(peer.endpoint().addr(), GOSSIP_ALPN)
+        .await?;
+    let _ = timeout(Duration::from_secs(3), gossip.closed())
+        .await
+        .expect("gossip close");
+    let archive = intruder
+        .connect(peer.endpoint().addr(), running_peer::ALPN)
+        .await?;
+    let (mut tx, mut rx) = archive.open_bi().await?;
+    tx.write_all(&[0u8; 32]).await?;
+    let _ = timeout(Duration::from_secs(3), rx.read_to_end(64)).await;
+    let _ = timeout(Duration::from_secs(3), archive.closed()).await;
+
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let entries = owc_logs::recent(dir.path(), 50, tracing::Level::WARN).unwrap();
+            let saw_gossip = entries.iter().any(|e| {
+                e.line.contains(&intruder_id)
+                    && e.line.contains("admission rejected")
+                    && e.line.contains("unknown peer ID")
+            });
+            let saw_network = entries.iter().any(|e| {
+                e.line.contains(&intruder_id)
+                    && e.line.contains("admission rejected")
+                    && e.line.contains("not a member of this network")
+            });
+            if saw_gossip && saw_network {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "missing admission warnings, got: {:?}",
+            owc_logs::recent(dir.path(), 50, tracing::Level::WARN)
+                .unwrap()
+                .iter()
+                .map(|e| &e.line)
+                .collect::<Vec<_>>()
+        )
+    });
+    peer.shutdown().await;
+    Ok(())
+}

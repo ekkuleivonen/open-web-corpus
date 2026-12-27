@@ -224,8 +224,17 @@ impl Fleets {
         input: &mut RecvStream,
         secret: &[u8; 32],
     ) -> Result<()> {
-        ensure!(!self.removed(conn.remote_id()), "removed peer ID");
+        let peer = conn.remote_id();
         let dialling = conn.side() == Side::Client;
+        let reject = |reason: &str| {
+            if !dialling {
+                tracing::warn!(%peer, reason, "admission rejected");
+            }
+            anyhow::anyhow!("{reason}")
+        };
+        if self.removed(peer) {
+            return Err(reject("removed peer ID"));
+        }
         let mut binding = [0; 32];
         conn.export_keying_material(&mut binding, conn.alpn(), b"network membership")
             .map_err(|_| anyhow::anyhow!("missing session binding"))?;
@@ -236,28 +245,38 @@ impl Fleets {
         out.write_all(proof(dialling).as_bytes()).await?;
         let mut bytes = [0; 32];
         input.read_exact(&mut bytes).await?;
-        ensure!(
-            proof(!dialling) == blake3::Hash::from(bytes),
-            "not a member of this network"
-        );
+        if proof(!dialling) != blake3::Hash::from(bytes) {
+            return Err(reject("not a member of this network"));
+        }
         let own = serde_json::to_vec(&self.own)?;
         out.write_all(&(own.len() as u16).to_be_bytes()).await?;
         out.write_all(&own).await?;
         let mut len = [0; 2];
         input.read_exact(&mut len).await?;
         let len = usize::from(u16::from_be_bytes(len));
-        ensure!(len <= 1024, "oversized fleet binding");
+        if len > 1024 {
+            return Err(reject("oversized fleet binding"));
+        }
         let mut bytes = vec![0; len];
         input.read_exact(&mut bytes).await?;
-        let peer = conn.remote_id();
         let signed = serde_json::from_slice(&bytes)?;
         if let Some(known) = self.state.lock().unwrap().known.get(&peer) {
-            ensure!(known.signed == signed, "conflicting fleet binding");
-            ensure!(known.removal.is_none(), "removed peer ID");
+            if known.signed != signed {
+                return Err(reject("conflicting fleet binding"));
+            }
+            if known.removal.is_some() {
+                return Err(reject("removed peer ID"));
+            }
             return Ok(());
         }
         let fleets = self.clone();
-        tokio::task::spawn_blocking(move || fleets.admit(peer, signed)).await?
+        tokio::task::spawn_blocking(move || fleets.admit(peer, signed))
+            .await?
+            .inspect_err(|error| {
+                if !dialling {
+                    tracing::warn!(%peer, reason = format!("{error:#}"), "admission rejected");
+                }
+            })
     }
 
     pub(super) fn accepts_report(&self, signed: &SignedFleetBinding) -> bool {
