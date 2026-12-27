@@ -6,6 +6,7 @@ import { ResizeHandle } from "./layout/resizable";
 export type Column<T> = {
   key: string;
   header: string;
+  title?: string;
   sort?: { direction?: "ascending" | "descending"; toggle: () => void };
   cell: (row: T) => ReactNode;
   align?: "right";
@@ -117,6 +118,7 @@ export function DataTable<T>({
             {columns.map((column) => (
               <th
                 key={column.key}
+                title={column.title}
                 aria-sort={column.sort?.direction}
                 ref={(cell) => {
                   headers.current[column.key] = cell;

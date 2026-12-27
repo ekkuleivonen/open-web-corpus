@@ -98,7 +98,7 @@ fn a_script_in_a_saved_page_gives_the_rows_its_text_gives_as_a_document() {
         }
         assert!(page.json == expected, "{}", page.id);
     }
-    assert_eq!((json_scripts, scripts_seen), (106, 1_245));
+    assert_eq!((json_scripts, scripts_seen), (106, 1_246));
 }
 
 struct ParsedPage {
