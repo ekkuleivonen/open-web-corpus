@@ -1474,6 +1474,67 @@ class DesktopInstallScriptTest(unittest.TestCase):
         self.assertFalse((bin_dir / "open-web-corpus").exists())
         self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
 
+    def test_headless_with_no_path_still_refuses_when_desktop_is_installed(self):
+        log, running = self.home / "calls", self.home / "running"
+        bin_dir = self.home / "bin"
+        res, desktop_dir = self.install_linux(
+            fake_owc("0.1.19", log, running),
+            env_extra={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        owc_link = bin_dir / "owc"
+        self.assertTrue(owc_link.is_symlink())
+
+        files = release("owc-x86_64-unknown-linux-gnu.tar.gz", make_archive(fake_owc("0.1.20", log, running)))
+        with StaticServer(files) as server:
+            res = self.run_headless(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(bin_dir),
+                    "XDG_DATA_HOME": str(self.home / "share"),
+                    "OWC_NO_PATH": "1",
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                }
+            )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("desktop app is already installed", res.stderr)
+        self.assertTrue(owc_link.is_symlink())
+        self.assertEqual(owc_link.resolve(), (desktop_dir / "owc").resolve())
+
+    def test_linux_uninstall_marked_custom_dir_without_record_stops_peer_and_removes_binaries_and_links(self):
+        log, running = self.home / "calls", self.home / "running"
+        bin_dir = self.home / "bin"
+        custom_dir = self.home / "marked-custom-app"
+        res, _ = self.install_linux(
+            fake_owc("0.1.20", log, running),
+            env_extra={"OWC_DESKTOP_DIR": str(custom_dir), "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        record = self.home / "share" / "open-web-corpus" / "desktop-install-path"
+        self.assertTrue(record.is_file())
+        record.unlink()
+        self.assertTrue((custom_dir / ".owc-desktop-install").is_file())
+        running.touch()
+
+        removed = self.run_installer(
+            {
+                "OWC_INSTALL_DIR": str(bin_dir),
+                "XDG_DATA_HOME": str(self.home / "share"),
+                "OWC_OS": "Linux",
+            },
+            ["--uninstall"],
+        )
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertIn("Stopped the running peer.", removed.stdout)
+        self.assertFalse(running.exists())
+        self.assertFalse((custom_dir / "owc").exists())
+        self.assertFalse((custom_dir / "owc-desktop").exists())
+        self.assertFalse(custom_dir.exists())
+        self.assertFalse((bin_dir / "owc").is_symlink())
+        self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
+
 
 if __name__ == "__main__":
     unittest.main()

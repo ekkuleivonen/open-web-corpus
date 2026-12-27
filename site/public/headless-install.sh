@@ -165,7 +165,21 @@ is_owc_path() {
 
 find_existing_desktop() {
   os="$1"
-  [ -z "${OWC_NO_PATH:-}" ] || return 1
+
+  case "$os" in
+    Linux)
+      if [ -n "${OWC_DESKTOP_DIR:-}" ] && [ -f "${OWC_DESKTOP_DIR}/owc-desktop" ]; then
+        printf '%s' "$OWC_DESKTOP_DIR"
+        return 0
+      fi
+      ;;
+    Darwin)
+      if [ -n "${OWC_APP_DIR:-}" ] && [ -f "${OWC_APP_DIR}/Open Web Corpus.app/Contents/MacOS/owc-desktop" ]; then
+        printf '%s' "${OWC_APP_DIR}/Open Web Corpus.app"
+        return 0
+      fi
+      ;;
+  esac
 
   recorded="$(read_install_record)"
   if [ -n "$recorded" ]; then
@@ -208,7 +222,20 @@ find_existing_desktop() {
 
   case "$os" in
     Linux)
-      for cand in "${OWC_DESKTOP_DIR:-$HOME/.local/lib/open-web-corpus}" "${XDG_DATA_HOME:-$HOME/.local/share}/open-web-corpus"; do
+      launcher="${INSTALL_DIR}/open-web-corpus"
+      if [ -L "$launcher" ]; then
+        launcher_target="$(resolve_link_target "$launcher" || true)"
+        case "$launcher_target" in
+          */owc-desktop)
+            cand="${launcher_target%/owc-desktop}"
+            if [ -f "${cand}/${MARKER_NAME}" ] && [ -f "${cand}/owc-desktop" ]; then
+              printf '%s' "$cand"
+              return 0
+            fi
+            ;;
+        esac
+      fi
+      for cand in "$HOME/.local/lib/open-web-corpus" "${XDG_DATA_HOME:-$HOME/.local/share}/open-web-corpus"; do
         if [ -f "${cand}/owc-desktop" ]; then
           printf '%s' "$cand"
           return 0
@@ -216,12 +243,7 @@ find_existing_desktop() {
       done
       ;;
     Darwin)
-      if [ -n "${OWC_APP_DIR:-}" ]; then
-        if [ -f "${OWC_APP_DIR}/Open Web Corpus.app/Contents/MacOS/owc-desktop" ]; then
-          printf '%s' "${OWC_APP_DIR}/Open Web Corpus.app"
-          return 0
-        fi
-      else
+      if [ -z "${OWC_APP_DIR:-}" ]; then
         for app_path in "$HOME/Applications/Open Web Corpus.app" "${SYSTEM_APP_DIR}/Open Web Corpus.app"; do
           if [ -f "${app_path}/Contents/MacOS/owc-desktop" ]; then
             printf '%s' "$app_path"
