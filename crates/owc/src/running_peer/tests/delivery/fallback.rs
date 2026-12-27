@@ -1501,28 +1501,45 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
         d.service.no_answer(id, d.service.renewal_number(id));
     }
 
-    let name = "fast-recovery";
-    let mut state = d.service.new_dispatch(saved_crawl(name));
-    state = d.service.save_dispatch(&state).await?;
-    state.checkpoint = progress_checkpoint(4);
-    state.end = Some(end_note(name));
-    let saved = d.service.save_dispatch(&state).await?;
+    let open_name = "fast-recovery-open";
+    let mut open_state = d.service.new_dispatch(saved_crawl(open_name));
+    open_state = d.service.save_dispatch(&open_state).await?;
+    open_state.checkpoint = progress_checkpoint(4);
+    let open_saved = d.service.save_dispatch(&open_state).await?;
+
+    let ended_name = "fast-recovery-ended";
+    let mut ended_state = d.service.new_dispatch(saved_crawl(ended_name));
+    ended_state = d.service.save_dispatch(&ended_state).await?;
+    ended_state.checkpoint = progress_checkpoint(4);
+    ended_state.end = Some(end_note(ended_name));
+    let ended_saved = d.service.save_dispatch(&ended_state).await?;
 
     d.service.traffic.lock().unwrap().clear();
     timeout(protocol::HANDSHAKE / 2, async {
         for _ in 0..3 {
             assert_eq!(
-                d.service.dispatch_status(SITE, name).await?,
-                Some(saved.clone())
+                d.service.dispatch_status(SITE, open_name).await?,
+                Some(open_saved.clone())
             );
             assert_eq!(
                 d.service
-                    .first_dispatch(SITE, name, |_| true)
+                    .first_dispatch(SITE, open_name, |_| true)
                     .await?
                     .map(|(s, _)| s),
-                Some(saved.clone())
+                Some(open_saved.clone())
             );
-            assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
+            assert_eq!(
+                d.service.dispatch_status(SITE, ended_name).await?,
+                Some(ended_saved.clone())
+            );
+            assert_eq!(
+                d.service
+                    .first_dispatch(SITE, ended_name, |_| true)
+                    .await?
+                    .map(|(s, _)| s),
+                Some(ended_saved.clone())
+            );
+            assert!(d.service.resume_dispatch(SITE, ended_name).await?.is_none());
         }
         anyhow::Ok(())
     })
@@ -1534,6 +1551,67 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
             .iter()
             .any(|(id, _)| [a_id, b_id, c_id].contains(id)),
         "unexpected traffic to silent peers: {traffic:?}"
+    );
+
+    let net2 = Network::new(None).unwrap();
+    let lookup2 = MemoryLookup::new();
+    let keys2 = ranked_four_keys(SITE);
+    let mut peers2 = Vec::new();
+    for key in keys2 {
+        peers2.push(Peer::open(&net2, &lookup2, tempfile::tempdir()?, key).await);
+    }
+    let refs2: Vec<&Peer> = peers2.iter().collect();
+    share_all(&refs2)?;
+    let order2 = peers2[0].service.keep.all_dispatchers(SITE);
+    peers2.sort_by_key(|p| order2.iter().position(|id| *id == p.id()));
+    let [a2, b2, c2, d2]: [Peer; 4] = peers2.try_into().ok().unwrap();
+    let b2_id = b2.id();
+    let c2_id = c2.id();
+    let d2_id = d2.id();
+    let _ = b2.router.shutdown().await;
+    let _ = c2.router.shutdown().await;
+    let _ = d2.router.shutdown().await;
+    for id in [b2_id, c2_id, d2_id] {
+        a2.service.no_answer(id, a2.service.renewal_number(id));
+    }
+    let later_name = "fast-recovery-later-open";
+    let mut later_state = a2.service.new_dispatch(saved_crawl(later_name));
+    later_state = a2.service.save_dispatch(&later_state).await?;
+    later_state.checkpoint = progress_checkpoint(4);
+    let later_saved = a2.service.save_dispatch(&later_state).await?;
+
+    a2.service.traffic.lock().unwrap().clear();
+    timeout(protocol::HANDSHAKE / 2, async {
+        for _ in 0..3 {
+            assert_eq!(
+                a2.service.dispatch_status(SITE, later_name).await?,
+                Some(later_saved.clone())
+            );
+            assert_eq!(
+                a2.service
+                    .first_dispatch(SITE, later_name, |_| true)
+                    .await?
+                    .map(|(s, _)| s),
+                Some(later_saved.clone())
+            );
+            let (resumed, running) = a2
+                .service
+                .resume_dispatch(SITE, later_name)
+                .await?
+                .context("rank 1 did not resume")?;
+            assert_eq!(resumed, later_saved);
+            drop(running);
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    let traffic2 = a2.service.traffic.lock().unwrap().clone();
+    assert!(
+        !traffic2
+            .iter()
+            .any(|(id, _)| [b2_id, c2_id, d2_id].contains(id)),
+        "unexpected traffic to silent later peers: {traffic2:?}"
     );
     Ok(())
 }
@@ -1801,5 +1879,148 @@ async fn stand_in_archivers_replicate_sealed_chunks_between_stand_ins_until_plan
     })
     .await
     .context("waiting for both stand-ins to retire after all three planned archivers confirm")?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stand_in_does_not_restart_an_active_crawl_on_a_full_disk_higher_dispatcher() -> Result<()>
+{
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let keys = ranked_four_keys(SITE);
+    let mut peers = Vec::new();
+    for key in keys {
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let refs: Vec<&Peer> = peers.iter().collect();
+    share_all(&refs)?;
+    let d = peers.pop().unwrap();
+    let order = d.service.keep.dispatchers(SITE);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [a, b, c]: [Peer; 3] = peers.try_into().ok().unwrap();
+    let b_id = b.id();
+    let c_id = c.id();
+    let _ = b.router.shutdown().await;
+    let _ = c.router.shutdown().await;
+    for peer in [&a, &d] {
+        peer.service
+            .no_answer(b_id, peer.service.renewal_number(b_id));
+        peer.service
+            .no_answer(c_id, peer.service.renewal_number(c_id));
+    }
+
+    let name = "full-disk-active-rank-one";
+    let mut state = a.service.new_dispatch(saved_crawl(name));
+    let rev1 = a.service.save_dispatch(&state).await?;
+    a.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(
+        d.service.local_dispatch(SITE, name).await?,
+        Some(rev1.clone())
+    );
+    state = rev1.clone();
+    state.checkpoint = progress_checkpoint(10);
+    let rev2 = a.service.save_dispatch(&state).await?;
+
+    let (resumed_a, running_a) = a
+        .service
+        .resume_dispatch(SITE, name)
+        .await?
+        .context("rank 1 did not resume")?;
+    assert_eq!(resumed_a, rev2);
+
+    Limits {
+        disk_bytes: Some(1),
+        ..Default::default()
+    }
+    .save(a.dir.path())?;
+
+    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
+
+    d.service
+        .no_answer(a.id(), d.service.renewal_number(a.id()));
+    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
+    assert_eq!(a.service.local_dispatch(SITE, name).await?, Some(rev2));
+    assert_eq!(d.service.local_dispatch(SITE, name).await?, Some(rev1));
+    drop(running_a);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_active_crawl_reaches_three_dispatch_copies_when_ranks_two_and_three_refuse_storage()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let keys = ranked_five_keys(SITE);
+    let mut peers = Vec::new();
+    for key in keys {
+        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
+    }
+    let refs: Vec<&Peer> = peers.iter().collect();
+    share_all(&refs)?;
+    let order = peers[0].service.keep.all_dispatchers(SITE);
+    assert_eq!(order.len(), 5);
+    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
+    let [p0, p1, p2, p3, p4]: [Peer; 5] = peers.try_into().ok().unwrap();
+    assert_eq!(
+        p0.service.keep.dispatchers(SITE),
+        vec![p0.id(), p1.id(), p2.id()]
+    );
+
+    for peer in [&p1, &p2] {
+        Limits {
+            disk_bytes: Some(1),
+            ..Default::default()
+        }
+        .save(peer.dir.path())?;
+    }
+
+    let name = "active-five-peer-disk-full";
+    let saved = p0
+        .service
+        .save_dispatch(&p0.service.new_dispatch(saved_crawl(name)))
+        .await?;
+    let (resumed, running) = p0
+        .service
+        .resume_dispatch(SITE, name)
+        .await?
+        .context("rank 1 did not claim active crawl")?;
+    assert_eq!(resumed, saved);
+
+    p0.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(p1.service.local_dispatch(SITE, name).await?, None);
+    assert_eq!(p2.service.local_dispatch(SITE, name).await?, None);
+    assert_eq!(
+        p3.service.local_dispatch(SITE, name).await?,
+        Some(saved.clone())
+    );
+    assert_eq!(p4.service.local_dispatch(SITE, name).await?, None);
+
+    p3.service.repair_dispatch(SITE, name, false).await?;
+    assert_eq!(p1.service.local_dispatch(SITE, name).await?, None);
+    assert_eq!(p2.service.local_dispatch(SITE, name).await?, None);
+    assert_eq!(
+        p3.service.local_dispatch(SITE, name).await?,
+        Some(saved.clone())
+    );
+    assert_eq!(
+        p4.service.local_dispatch(SITE, name).await?,
+        Some(saved.clone())
+    );
+
+    drop(running);
+    fs::remove_file(p1.dir.path().join("contribution.json"))?;
+    fs::remove_file(p2.dir.path().join("contribution.json"))?;
+    p0.service.repair_dispatch(SITE, name, false).await?;
+    p1.service.repair_dispatch(SITE, name, false).await?;
+    p3.service.repair_dispatch(SITE, name, false).await?;
+    p4.service.repair_dispatch(SITE, name, false).await?;
+    for peer in [&p0, &p1, &p2] {
+        assert_eq!(
+            peer.service.local_dispatch(SITE, name).await?,
+            Some(saved.clone())
+        );
+    }
+    assert_eq!(p3.service.local_dispatch(SITE, name).await?, None);
+    assert_eq!(p4.service.local_dispatch(SITE, name).await?, None);
     Ok(())
 }
