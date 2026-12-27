@@ -177,7 +177,7 @@ test("Network board shows wrong clock and no internet without mislabelling them 
   assert.equal(results.unavailableReason(peerReport("p3", false, "noInternet")), "No internet");
   assert.equal(results.unavailableReason(peerReport("p4", false, "browserBroken")), "Cannot render pages");
   assert.equal(results.unavailableReason(peerReport("p5", false, "sandboxBlocked")), "Cannot render pages");
-  assert.equal(results.unavailableReason(peerReport("p6", false, null)), "Cannot render pages");
+  assert.equal(results.unavailableReason(peerReport("p6", false, null)), "Reason unknown");
 
   let answer = {
     connected_peer: "p1",
@@ -243,7 +243,8 @@ test("Network board shows wrong clock and no internet without mislabelling them 
   assert.doesNotMatch(allRows[2], /Cannot render pages/);
   assert.match(allRows[3], /Cannot render pages/);
   assert.match(allRows[4], /Cannot render pages/);
-  assert.match(allRows[5], /Cannot render pages/);
+  assert.match(allRows[5], /Reason unknown/);
+  assert.doesNotMatch(allRows[5], /Cannot render pages/);
 
   const filterInput = document.querySelector("input[type='search']");
   await act(async () => {

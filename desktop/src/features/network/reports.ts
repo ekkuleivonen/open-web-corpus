@@ -25,8 +25,9 @@ export function unavailableReason(report: Report): string | null {
       return "Removed from the network";
     case "sandboxBlocked":
     case "browserBroken":
-    default:
       return "Cannot render pages";
+    default:
+      return "Reason unknown";
   }
 }
 

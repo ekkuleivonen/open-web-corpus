@@ -198,9 +198,8 @@ fn board_unavailable_reason(report: &PeerReport) -> Option<&'static str> {
         Some(LockReason::WrongClock) => "wrong clock",
         Some(LockReason::NoInternet) => "no internet",
         Some(LockReason::RemovedFromNetwork) => "removed from the network",
-        Some(LockReason::SandboxBlocked | LockReason::BrowserBroken) | None => {
-            "cannot render pages"
-        }
+        Some(LockReason::SandboxBlocked | LockReason::BrowserBroken) => "cannot render pages",
+        None => "reason unknown",
     })
 }
 
@@ -1759,25 +1758,33 @@ mod tests {
             "{offline_text}"
         );
 
-        for (lock_reason, expected_json) in [
+        for (lock_reason, expected_reason, expected_json) in [
             (
                 Some(LockReason::BrowserBroken),
+                "cannot render pages",
                 serde_json::json!("browserBroken"),
             ),
             (
                 Some(LockReason::SandboxBlocked),
+                "cannot render pages",
                 serde_json::json!("sandboxBlocked"),
             ),
-            (None, serde_json::Value::Null),
+            (None, "reason unknown", serde_json::Value::Null),
         ] {
             let mut browser_view = sample_board(2, 0);
             browser_view.reports[1].renders_pages = false;
             browser_view.reports[1].lock_reason = lock_reason;
             let browser_text = render_board(&browser_view, false, false, true, 80, now, &plain);
             assert!(
-                browser_text.contains(&format!("{}  ! cannot render pages", &hex_id(101)[..12])),
+                browser_text.contains(&format!("{}  ! {expected_reason}", &hex_id(101)[..12])),
                 "{browser_text}"
             );
+            if lock_reason.is_none() {
+                assert!(
+                    !browser_text.contains("cannot render pages"),
+                    "{browser_text}"
+                );
+            }
             let browser_json = super::board(browser_view, None, true, false, false, false, &plain);
             let parsed: serde_json::Value = serde_json::from_str(&browser_json).unwrap();
             assert_eq!(parsed["board"][1]["rendersPages"], false);
