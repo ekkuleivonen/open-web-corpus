@@ -290,6 +290,43 @@ impl RunningPeer {
         }
     }
 
+    pub(crate) fn confirm_clock(&self, generation: u64, difference: i64) -> bool {
+        let mut clock = self.read_clock();
+        if generation != clock.generation {
+            return false;
+        }
+        clock.checked(difference);
+        let lock = clock_lock(difference);
+        let mut complete = false;
+        self.browser.send_modify(|check| {
+            check.checked_at = Some(now_unix_secs());
+            check.problem = None;
+            if let Some(lock) = lock {
+                let refusal = lock.refusal();
+                tracing::warn!(problem = %refusal, "clock check failed");
+                check.clock_problem = Some(refusal);
+                check.clock_difference = Some(difference);
+                check.lock = Some(lock);
+            } else {
+                check.clock_problem = None;
+                check.clock_difference = None;
+                if check.lock.as_ref().is_some_and(|existing| {
+                    matches!(
+                        existing.reason,
+                        LockReason::NoInternet | LockReason::WrongClock
+                    )
+                }) {
+                    check.lock = None;
+                }
+            }
+            complete = check.complete();
+        });
+        drop(clock);
+        self.expire_reports();
+        self.revise_report();
+        complete
+    }
+
     fn finish_check(&self, generation: u64, mut check: BrowserCheck, retry: bool) {
         let mut clock = self.read_clock();
         if generation != clock.generation {
@@ -343,8 +380,6 @@ pub(crate) async fn keep_checking(
         .send_modify(|check| check.allow_no_sandbox = browsers.allows_no_sandbox());
     let recheck = &running_peer.browser_recheck;
     let mut wait = FIRST_WAIT;
-    let mut clock_wait = online.clock_retry_interval;
-    let mut clock_retry = false;
     let sleep_gap = (online.probe_interval * 3).max(Duration::from_secs(30));
     let mut tracker = OnlineTracker::new(online.lock_after, sleep_gap);
     let mut reinstalled = false;
@@ -384,8 +419,7 @@ pub(crate) async fn keep_checking(
         };
         let mut cap = LONGEST_WAIT;
         let mut no_internet_startup = false;
-        let is_clock_retry = std::mem::take(&mut clock_retry);
-        let is_retry = is_clock_retry || wait > FIRST_WAIT;
+        let is_retry = wait > FIRST_WAIT;
         match result {
             Ok(proof) => {
                 tracing::info!(page = %proof.page, browser = %proof.browser, "browser checked");
@@ -418,17 +452,8 @@ pub(crate) async fn keep_checking(
                 if running_peer.browser.borrow().complete() {
                     wait = FIRST_WAIT;
                     tracker.record(steady_time(), true);
-                    if running_peer.read_clock().true_time().is_some() {
-                        clock_wait = online.clock_retry_interval;
-                    }
-                    clock_retry = monitor_online(
-                        &browsers,
-                        &running_peer,
-                        online,
-                        &mut tracker,
-                        &mut clock_wait,
-                    )
-                    .await;
+                    monitor_online(&browsers, &running_peer, online, &mut tracker, generation)
+                        .await;
                     continue;
                 }
             }
@@ -455,24 +480,6 @@ pub(crate) async fn keep_checking(
                     retry_in_seconds = delay.as_secs(),
                     "browser check failed"
                 );
-                if is_clock_retry
-                    && lock.reason == LockReason::NoInternet
-                    && running_peer.browser.borrow().complete()
-                {
-                    if tracker.record(steady_time(), false) == OnlineOutcome::Locked {
-                        tracing::warn!("internet connection lost; locking peer");
-                        running_peer.set_offline_lock(true);
-                    }
-                    clock_retry = monitor_online(
-                        &browsers,
-                        &running_peer,
-                        online,
-                        &mut tracker,
-                        &mut clock_wait,
-                    )
-                    .await;
-                    continue;
-                }
                 if lock.reason == LockReason::WrongClock {
                     check.clock_problem = Some(lock.refusal());
                 }
@@ -487,13 +494,12 @@ pub(crate) async fn keep_checking(
                 tokio::select! {
                     _ = recheck.notified() => {
                         wait = FIRST_WAIT;
-                        clock_wait = online.clock_retry_interval;
                         break;
                     }
                     _ = tokio::time::sleep(online.retry_interval) => {}
                 }
-                match browsers.probe_online(online.probe_timeout).await {
-                    Ok(()) => {
+                match browsers.probe_online(online.probe_timeout, false).await {
+                    Ok(_) => {
                         wait = FIRST_WAIT;
                         break;
                     }
@@ -506,12 +512,24 @@ pub(crate) async fn keep_checking(
         }
         let delay = wait.min(cap);
         tokio::select! {
-            _ = recheck.notified() => {
-                wait = FIRST_WAIT;
-                clock_wait = online.clock_retry_interval;
-            }
+            _ = recheck.notified() => wait = FIRST_WAIT,
             _ = tokio::time::sleep(delay) => wait = (delay * 2).min(cap),
         }
+    }
+}
+
+fn next_probe_wait(
+    online: OnlineCheck,
+    degraded: bool,
+    needs_clock: bool,
+    clock_wait: Duration,
+) -> Duration {
+    if degraded {
+        online.retry_interval
+    } else if needs_clock {
+        clock_wait.min(online.probe_interval)
+    } else {
+        online.probe_interval
     }
 }
 
@@ -520,49 +538,50 @@ async fn monitor_online(
     running_peer: &RunningPeer,
     online: OnlineCheck,
     tracker: &mut OnlineTracker,
-    clock_wait: &mut Duration,
-) -> bool {
+    generation: u64,
+) {
     let recheck = &running_peer.browser_recheck;
-    let needs_clock = running_peer.read_clock().true_time().is_none();
-    let next_clock_retry = tokio::time::Instant::now() + *clock_wait;
+    let mut clock_wait = online.clock_retry_interval;
     loop {
-        let interval = if tracker.is_degraded() {
-            online.retry_interval
-        } else {
-            online.probe_interval
-        };
+        let needs_clock = running_peer.read_clock().true_time().is_none();
+        let interval = next_probe_wait(online, tracker.is_degraded(), needs_clock, clock_wait);
         tokio::select! {
-            _ = recheck.notified() => {
-                *clock_wait = online.clock_retry_interval;
-                return false;
-            }
-            _ = tokio::time::sleep_until(next_clock_retry), if needs_clock && !tracker.is_degraded() => {
-                *clock_wait = (*clock_wait * 2).min(LONGEST_WAIT);
-                return true;
-            }
+            _ = recheck.notified() => return,
             _ = tokio::time::sleep(interval) => {}
         }
-        let ok = match browsers.probe_online(online.probe_timeout).await {
-            Ok(()) => true,
+        match browsers
+            .probe_online(online.probe_timeout, needs_clock)
+            .await
+        {
+            Ok(clock_difference) => {
+                match tracker.record(steady_time(), true) {
+                    OnlineOutcome::Unlocked => {
+                        if running_peer.read_clock().rechecking {
+                            return;
+                        }
+                        tracing::info!("internet connection restored; unlocking peer");
+                        running_peer.set_offline_lock(false);
+                    }
+                    OnlineOutcome::Locked | OnlineOutcome::Unchanged => {}
+                }
+                if needs_clock {
+                    if let Some(seconds) = clock_difference {
+                        clock_wait = online.clock_retry_interval;
+                        if !running_peer.confirm_clock(generation, seconds) {
+                            return;
+                        }
+                    } else {
+                        clock_wait = (clock_wait * 2).min(online.probe_interval);
+                    }
+                }
+            }
             Err(error) => {
                 tracing::warn!(detail = format!("{error:#}"), "internet check failed");
-                false
-            }
-        };
-        match tracker.record(steady_time(), ok) {
-            OnlineOutcome::Locked => {
-                tracing::warn!("internet connection lost; locking peer");
-                running_peer.set_offline_lock(true);
-            }
-            OnlineOutcome::Unlocked => {
-                if running_peer.read_clock().rechecking {
-                    *clock_wait = online.clock_retry_interval;
-                    return false;
+                if tracker.record(steady_time(), false) == OnlineOutcome::Locked {
+                    tracing::warn!("internet connection lost; locking peer");
+                    running_peer.set_offline_lock(true);
                 }
-                tracing::info!("internet connection restored; unlocking peer");
-                running_peer.set_offline_lock(false);
             }
-            OnlineOutcome::Unchanged => {}
         }
     }
 }
@@ -628,6 +647,66 @@ mod tests {
         assert_eq!(tracker.record(sec(3610), false), OnlineOutcome::Unchanged);
         assert_eq!(tracker.record(sec(3669), false), OnlineOutcome::Unchanged);
         assert_eq!(tracker.record(sec(3670), false), OnlineOutcome::Locked);
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_clock_still_locks_within_two_minutes_on_outage_and_confirms_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer = crate::discovery::Discovery::with_builder(
+            dir.path(),
+            crate::network::Network::new(None).unwrap(),
+            iroh::Endpoint::builder(iroh::endpoint::presets::Minimal),
+        )
+        .await
+        .unwrap();
+        let running = &peer.running_peer;
+        running.finish_check(
+            0,
+            BrowserCheck {
+                page: Some("http://localhost/".into()),
+                problem: Some("This computer's clock could not be checked.".into()),
+                checked_at: Some(1),
+                ..Default::default()
+            },
+            false,
+        );
+        assert!(running.renders_pages());
+        assert!(running.read_clock().true_time().is_none());
+
+        let online = OnlineCheck::default();
+        let sleep_gap = (online.probe_interval * 3).max(Duration::from_secs(30));
+        let mut tracker = OnlineTracker::new(online.lock_after, sleep_gap);
+        let mut now = Duration::ZERO;
+        let mut clock_wait = online.clock_retry_interval;
+        let worst_case_probe = online.probe_timeout * 2;
+        let mut locked_at = None;
+        for _ in 0..20 {
+            let needs_clock = running.read_clock().true_time().is_none();
+            let wait = next_probe_wait(online, tracker.is_degraded(), needs_clock, clock_wait);
+            now += wait + worst_case_probe;
+            if tracker.record(now, false) == OnlineOutcome::Locked {
+                running.set_offline_lock(true);
+                locked_at = Some(now);
+                break;
+            }
+            clock_wait = (clock_wait * 2).min(online.probe_interval);
+        }
+        let locked_at = locked_at.expect("outage should lock even with unconfirmed clock");
+        assert!(
+            locked_at >= Duration::from_secs(60) && locked_at <= Duration::from_secs(90),
+            "expected lock near 60s and well under 120s, got {locked_at:?}"
+        );
+        assert_eq!(running.peer_lock(), Some(PeerLock::no_internet()));
+        assert!(!running.renders_pages());
+
+        now += online.retry_interval;
+        assert_eq!(tracker.record(now, true), OnlineOutcome::Unlocked);
+        running.set_offline_lock(false);
+        assert!(running.confirm_clock(0, 0));
+        assert!(running.renders_pages());
+        assert_eq!(running.peer_lock(), None);
+        assert!(running.read_clock().true_time().is_some());
+        assert_eq!(running.browser_check().problem, None);
     }
 
     #[tokio::test]

@@ -102,9 +102,9 @@ export function Workspace({
 
   return (
     <>
-      {!blocked && <NewCrawlDialog />}
       {showWorkspace && (
         <DialogSuspension.Provider value={blocked}>
+          <NewCrawlDialog />
           <ResearchProvider scope={scope} suspended={blocked}>
             <div
               aria-hidden={blocked || undefined}
