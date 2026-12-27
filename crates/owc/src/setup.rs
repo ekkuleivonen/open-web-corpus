@@ -1322,13 +1322,13 @@ mod tests {
     fn answered(limits: &mut Limits, answers: [&str; 3], retries: &[&str]) {
         let gib = |n| parse_gib_bytes(n);
         let recommended = Contribution {
-            cpu_millicores: Some(5_290),
+            cpu_millicores: Some(10_290),
             memory_bytes: gib("3.29"),
             disk_bytes: gib("186.89"),
             ..Contribution::default()
         };
         let maximum = Amounts {
-            cpu_millicores: Some(10_580),
+            cpu_millicores: Some(20_580),
             memory_bytes: gib("8.03"),
             disk_bytes: gib("373.78"),
         };
@@ -1349,15 +1349,15 @@ mod tests {
     #[test]
     fn contribution_edits_go_up_to_the_whole_computer_and_restore_at_the_recommendation() {
         let mut limits = Limits::default();
-        answered(&mut limits, ["0.5", "512 MiB", "40"], &["10.7", "0"]);
+        answered(&mut limits, ["0.5", "512 MiB", "40"], &["20.7", "0"]);
         assert_eq!(limits.cpu_millicores, Some(500));
         assert_eq!(limits.memory_bytes, Some(512 << 20));
         assert_eq!(limits.disk_bytes, Some(40 << 30));
-        answered(&mut limits, ["10.6", "8", "373.8"], &[]);
-        assert_eq!(limits.cpu_millicores, Some(10_580));
+        answered(&mut limits, ["20.6", "8", "373.8"], &[]);
+        assert_eq!(limits.cpu_millicores, Some(20_580));
         assert_eq!(limits.memory_bytes, Some(8 << 30));
         assert_eq!(limits.disk_bytes, parse_gib_bytes("373.78"));
-        answered(&mut limits, ["5.3", "3.3", "186.9"], &[]);
+        answered(&mut limits, ["10.3", "3.3", "186.9"], &[]);
         assert_eq!(limits.cpu_millicores, None);
         assert_eq!(limits.memory_bytes, None);
         assert_eq!(limits.disk_bytes, parse_gib_bytes("186.89"));
@@ -1366,8 +1366,8 @@ mod tests {
     #[test]
     fn contribution_edits_keep_amounts_that_round_to_the_same_display_text() {
         let mut limits = Limits::default();
-        answered(&mut limits, ["5.26", "3.26", "186.86"], &[]);
-        assert_eq!(limits.cpu_millicores, Some(5_260));
+        answered(&mut limits, ["10.26", "3.26", "186.86"], &[]);
+        assert_eq!(limits.cpu_millicores, Some(10_260));
         assert_eq!(limits.memory_bytes, parse_gib_bytes("3.26"));
         assert_eq!(limits.disk_bytes, parse_gib_bytes("186.86"));
     }
