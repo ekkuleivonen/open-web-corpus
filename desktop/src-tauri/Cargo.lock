@@ -2585,14 +2585,14 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "owc-address"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "psl",
 ]
 
 [[package]]
 name = "owc-ai"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "agent-client-protocol",
  "owc-control",
@@ -2604,7 +2604,7 @@ dependencies = [
 
 [[package]]
 name = "owc-control"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "minicbor",
  "nix",
@@ -2615,7 +2615,7 @@ dependencies = [
 
 [[package]]
 name = "owc-desktop"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "owc-ai",
  "owc-control",
@@ -2634,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "owc-parse"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "encoding_rs",
  "html5ever",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "owc-pattern"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "owc-address",
  "owc-parse",
@@ -2654,7 +2654,7 @@ dependencies = [
 
 [[package]]
 name = "owc-update"
-version = "0.1.32"
+version = "0.1.33"
 dependencies = [
  "anyhow",
  "flate2",
