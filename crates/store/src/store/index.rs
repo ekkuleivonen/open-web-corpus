@@ -97,7 +97,7 @@ impl Store {
     pub fn retain_index(&mut self, site: &str, confirmed: &[ArchiveChunk]) -> io::Result<()> {
         if self.damaged(site)
             || self.transient(site)
-            || self.open_chunk(site).is_some()
+            || (self.open_chunk(site).is_some() && !self.following(site))
             || self.sealed_chunks(site)? != confirmed
             || self.historical_metadata(site)?
         {
@@ -114,6 +114,9 @@ impl Store {
             read.check()?;
             self.finish_index(&segment)?;
             for archive in index_chunks_in(&dir)? {
+                if archive.length == Some(0) {
+                    continue;
+                }
                 if archive.length.is_some() {
                     return Ok(());
                 }

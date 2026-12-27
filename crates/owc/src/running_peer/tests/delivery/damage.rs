@@ -388,7 +388,9 @@ async fn an_indexer_goes_on_to_the_next_one_when_an_earlier_one_has_nothing() ->
 async fn an_indexer_says_it_is_not_ready_while_no_archiver_it_reaches_has_its_input() -> Result<()>
 {
     let copies = Copies::new(1).await?;
-    let (indexer, store) = (&copies.peers[5].service, &copies.stores[5]);
+    let stand_in = copies.peers[0].service.keep.all_archivers(SITE)[3];
+    let at = (3..6).find(|&i| copies.peers[i].id() != stand_in).unwrap();
+    let (indexer, store) = (&copies.peers[at].service, &copies.stores[at]);
     let page = prepare_capture(&copies.stores[0], "https://example.com/next", 0);
     copies.stores[0].with_store(|s| s.archive_group(&[page]))?;
     copies.stores[0].with_store(|s| s.seal_site(SITE))?;

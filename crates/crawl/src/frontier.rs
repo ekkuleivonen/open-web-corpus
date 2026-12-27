@@ -270,6 +270,15 @@ impl Crawl {
             .execute("DELETE FROM interests WHERE want=? AND done=0", [self.id])?)
     }
 
+    pub fn release_in_flight(&self) -> Result<()> {
+        self.frontier.db.lock().unwrap().execute(
+            "UPDATE interests SET done=0 WHERE want=? AND done IS NULL",
+            [self.id],
+        )?;
+        self.frontier.changed.send_replace(());
+        Ok(())
+    }
+
     pub fn share(&self, page: &ResultPage) -> Result<()> {
         self.finish(&self.frontier.db.lock().unwrap(), page)?;
         self.frontier.changed.send_replace(());

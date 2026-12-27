@@ -53,7 +53,11 @@ async fn with_archives(
     Ok(peers)
 }
 
-fn builders(peers: &[Peer], stores: &[Arc<CrawlStore>]) -> Vec<RowsBuilder> {
+fn builders_with(
+    peers: &[Peer],
+    stores: &[Arc<CrawlStore>],
+    on_error: fn(std::io::Error),
+) -> Vec<RowsBuilder> {
     peers
         .iter()
         .zip(stores)
@@ -62,12 +66,16 @@ fn builders(peers: &[Peer], stores: &[Arc<CrawlStore>]) -> Vec<RowsBuilder> {
                 peer.dir.path().into(),
                 store.readers().clone(),
                 peer.service.rows_policy(),
-                |e| panic!("{e}"),
+                on_error,
             );
             store.with_store(|s| s.tell_when_changed(builder.waker()));
             builder
         })
         .collect()
+}
+
+fn builders(peers: &[Peer], stores: &[Arc<CrawlStore>]) -> Vec<RowsBuilder> {
+    builders_with(peers, stores, |e| panic!("{e}"))
 }
 
 fn rank(peers: &[Peer], id: EndpointId) -> usize {
@@ -601,7 +609,9 @@ async fn a_complete_answer_has_every_confirmed_page_once_while_a_site_grows() ->
     net.test_settings.chunk_check_seconds = 3.try_into()?;
     let peers = with_archives(&net, &MemoryLookup::new(), 4, 3).await?;
     let stores = peers.iter().map(Peer::attach).collect::<Result<Vec<_>>>()?;
-    let _rows = builders(&peers, &stores);
+    let _rows = builders_with(&peers, &stores, |e| {
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+    });
     let _text: Vec<_> = peers
         .iter()
         .zip(&stores)

@@ -682,7 +682,7 @@ async fn a_refused_handback_continues_to_dispatchers_missing_the_crawl() -> Resu
     for peer in [&first, &second, &third, &old] {
         peer.service.keep.refresh(board.clone());
     }
-    let ranks = old.service.keep.dispatchers(SITE);
+    let ranks = old.service.keep.all_dispatchers(SITE);
     let current = first
         .service
         .save_dispatch(&first.service.new_dispatch(crawl()))
@@ -698,7 +698,7 @@ async fn a_refused_handback_continues_to_dispatchers_missing_the_crawl() -> Resu
 async fn reject_overwrite(sender: &Peer, first: &Peer, live: Crawl) -> Result<()> {
     let read = sender.service.dispatch_status(SITE, NAME).await?.unwrap();
     assert_eq!(read, live);
-    let ranks = sender.service.keep.dispatchers(SITE);
+    let ranks = sender.service.keep.all_dispatchers(SITE);
     let mut copy = here(sender).await?.unwrap();
     copy.checkpoint.clock += 1;
     let mut copy = sender.service.commit_dispatch(&copy, &ranks).await?;
@@ -729,8 +729,8 @@ async fn a_displaced_dispatcher_cannot_replace_the_new_dispatchers_checkpoint() 
     for peer in [&a, &b, &c, &old] {
         peer.service.keep.refresh(board.clone());
     }
-    let ranks = old.service.keep.dispatchers(SITE);
-    let mut handed = old.service.hand_back_dispatch(&live, &ranks).await?;
+    let ranks = old.service.keep.all_dispatchers(SITE);
+    let (mut handed, _) = old.service.hand_back_dispatch(&live, &ranks).await?;
     assert_eq!(here(&a).await?, Some(handed.clone()));
     handed.checkpoint.clock += 1;
     let advanced = a.service.save_dispatch(&handed).await?;
@@ -815,7 +815,8 @@ async fn displaced_fork(
     }
     let ranks = old.service.keep.dispatchers(SITE);
     assert_eq!(ranks, [a.id(), b.id(), c.id()]);
-    let mut fork = old.service.hand_back_dispatch(&live, &ranks).await?;
+    let all = old.service.keep.all_dispatchers(SITE);
+    let (mut fork, _) = old.service.hand_back_dispatch(&live, &all).await?;
     let mut handed = here(&a).await?.unwrap();
     handed.checkpoint.clock = 4;
     let advanced = a.service.save_dispatch(&handed).await?;
@@ -824,7 +825,7 @@ async fn displaced_fork(
     for (clock, note) in [(90, None), (91, note)] {
         fork.checkpoint.clock = clock;
         fork.end = note;
-        fork = old.service.commit_dispatch(&fork, &ranks).await?;
+        fork = old.service.commit_dispatch(&fork, &all).await?;
     }
     let c = with_board(c, &[old.id()], &net, &lookup).await?;
     c.service.keep.refresh(board);
@@ -1052,8 +1053,16 @@ async fn a_note_cannot_make_the_first_dispatcher_defer_or_hide_its_checkpoint() 
     }
     share_report(third, first)?;
     first.service.dispatch_job(SITE, 1).await?;
-    assert_eq!(resume(third).await?, None);
-    assert_eq!(here(third).await?, Some(newer));
+    first.service.post_for_test();
+    share_report(first, third)?;
+    assert_eq!(
+        resume(third).await.unwrap_err().to_string(),
+        "higher dispatcher available"
+    );
+    assert_eq!(
+        third.service.dispatch_status(SITE, NAME).await?,
+        Some(newer)
+    );
     Ok(())
 }
 

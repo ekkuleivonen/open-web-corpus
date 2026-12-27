@@ -13,7 +13,7 @@ struct Tables {
 }
 
 pub(super) struct Displaced {
-    view: watch::Receiver<View>,
+    pub(super) view: watch::Receiver<View>,
     tables: BTreeMap<String, Tables>,
     archives: BTreeSet<String>,
 }
@@ -111,7 +111,7 @@ impl RunningPeer {
         self.keep.copying()[1] || self.has_displaced()
     }
 
-    pub(super) fn keeps_tables(&self, site: &str) -> bool {
+    pub(in crate::running_peer) fn keeps_tables(&self, site: &str) -> bool {
         self.displaced(|displaced, _| {
             let tables = displaced.tables.get(site);
             tables.is_some_and(|tables| tables.dropped.is_none())

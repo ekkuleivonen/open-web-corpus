@@ -9,7 +9,12 @@ impl RunningPeer {
             .map(Ok)
             .try_for_each_concurrent(8, |(site, file)| async move {
                 let board = self.keep.board();
-                let ranks = holders(&board, &site);
+                let own = self.endpoint.id();
+                let ranks = if holders(&board, &site).contains(&own) {
+                    holders(&board, &site)
+                } else {
+                    board.active_archivers(&site, own)
+                };
                 let ready = || {
                     let view = self.network_view();
                     !view.catching_up && (ranks.len() > 1 || view.last_board_match.is_some())
@@ -17,8 +22,8 @@ impl RunningPeer {
                 if !ready() {
                     return Ok(());
                 }
-                let mut takeover = ranks.contains(&self.endpoint.id());
-                let [_, earlier] = board.repair_order(Job::Archive, &site, self.endpoint.id());
+                let mut takeover = ranks.contains(&own);
+                let [_, earlier] = board.full_repair_order(Job::Archive, &site, own);
                 for id in earlier {
                     if self.follow(&site, id, true).await.is_ok() {
                         takeover = false;
@@ -33,7 +38,12 @@ impl RunningPeer {
                 let announcements = self.keep.announcements.clone();
                 blocking(move || {
                     let current = board.borrow();
-                    if holders(&current, &site) != ranks {
+                    let current_ranks = if holders(&current, &site).contains(&own) {
+                        holders(&current, &site)
+                    } else {
+                        current.active_archivers(&site, own)
+                    };
+                    if current_ranks != ranks {
                         return Ok(());
                     }
                     store.with_store(|s| {
@@ -83,7 +93,7 @@ impl RunningPeer {
             .clone();
         blocking(move || {
             let board = view.borrow();
-            if downstream(&holders(&board, &name), own, holder) {
+            if downstream(&board.all_archivers(&name), own, holder) {
                 store.with_store(|s| s.record_receipt(&name, file, holder))?;
                 receipts.send_modify(|r| {
                     r.insert(holder, file);
@@ -121,8 +131,8 @@ impl RunningPeer {
             let _space = space;
             let taken = free_space(&store, &used, || {
                 let board = view.borrow();
-                let ranks = holders(&board, &name);
-                if !ranks.contains(&own) || !ranks.contains(&peer) {
+                let ranks = board.all_archivers(&name);
+                if !board.archives_for(&name, own) || !board.archives_for(&name, peer) {
                     return Err(io::Error::other("archive holders changed"));
                 }
                 store.with_store(|s| {

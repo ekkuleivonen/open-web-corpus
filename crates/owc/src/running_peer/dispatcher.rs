@@ -82,6 +82,10 @@ impl Lending {
         self.stopped.store(true, Ordering::Relaxed);
     }
 
+    fn resume(&self) {
+        self.stopped.store(false, Ordering::Relaxed);
+    }
+
     fn stopped(&self) -> bool {
         self.stopped.load(Ordering::Relaxed)
     }
@@ -755,9 +759,11 @@ impl RunningPeer {
         let mut board = self.keep.board_view();
         let lending = Lending::default();
         let starting = matches!(progress, Progress::Observer(Some(_)));
+        let mut check_earlier = starting;
         let bytes = state.footprint()?.0;
+        let run_earlier = check_earlier;
         let earlier = async {
-            if starting {
+            if run_earlier {
                 let peers = self.keep.earlier_dispatchers(&name, self.endpoint.id());
                 if self
                     .earlier_dispatcher_available(&name, bytes, peers)
@@ -856,25 +862,42 @@ impl RunningPeer {
                         }
                         break;
                     }
-                    let saved = if !leads {
+                    if !leads {
                         if !save {
                             checkpoint(&mut state)?;
                         }
-                        self.hand_back_dispatch(&state, &ranks).await
+                        match self.hand_back_dispatch(&state, &ranks).await {
+                            Err(error) if error.is::<RankingChanged>() => continue,
+                            Ok((saved, confirmed)) => {
+                                state = saved;
+                                dirty = false;
+                                if confirmed
+                                    || full
+                                    || paused.is_some()
+                                    || !self
+                                        .keep
+                                        .all_dispatchers(&name)
+                                        .contains(&self.endpoint.id())
+                                {
+                                    return Ok(None);
+                                }
+                                pending.clear();
+                                registration.release_in_flight()?;
+                                lending.resume();
+                                break;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     } else if save {
-                        self.commit_dispatch(&state, &ranks).await
+                        match self.commit_dispatch(&state, &ranks).await {
+                            Err(error) if error.is::<RankingChanged>() => continue,
+                            saved => state = saved?,
+                        }
+                        dirty = false;
+                        break;
                     } else {
                         break;
-                    };
-                    match saved {
-                        Err(error) if error.is::<RankingChanged>() => continue,
-                        saved => state = saved?,
                     }
-                    if !leads {
-                        return Ok(None);
-                    }
-                    dirty = false;
-                    break;
                 }
                 flush = Instant::now() + wait_after_saving(started.elapsed());
             }
@@ -914,7 +937,8 @@ impl RunningPeer {
             } else {
                 let page = tokio::select! {
                     biased;
-                    _ = &mut earlier, if !lending.stopped() => {
+                    _ = &mut earlier, if check_earlier && !lending.stopped() => {
+                        check_earlier = false;
                         lending.stop();
                         continue;
                     }
@@ -1033,7 +1057,7 @@ impl RunningPeer {
             ensure!(
                 self.renders_pages()
                     && !lending.stopped()
-                    && self.keep.dispatchers(&name).contains(&own),
+                    && self.keep.all_dispatchers(&name).contains(&own),
                 "dispatcher changed for {name}"
             );
             Ok(())
@@ -1402,7 +1426,8 @@ impl RunningPeer {
         let helper = self.helper.get().context("fetcher not running")?;
         #[cfg(test)]
         self.keep.loans.fetch_add(1, Ordering::Relaxed);
-        let permitted = self.renders_pages() && keep.dispatchers(&name).contains(&conn.remote_id());
+        let permitted =
+            self.renders_pages() && keep.all_dispatchers(&name).contains(&conn.remote_id());
         let capacity = permitted.then(|| self.capacity()).transpose()?;
         let limit = capacity.as_ref().map_or(0, super::crawl::fetch_concurrency);
         if limit == 0 {

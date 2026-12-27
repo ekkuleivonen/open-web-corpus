@@ -172,7 +172,7 @@ impl RunningPeer {
         let (mut whole, mut unknown, mut failed) = (0, 0, [0; 2]);
         let (mut asked, mut found) = (BTreeSet::<EndpointId>::new(), None::<SegmentRecord>);
         for (group, (ask, unanswered)) in board.read_archivers(key).into_iter().enumerate() {
-            if group == 1 && (found.is_some() || unknown == 0 && failed[0] != 1) {
+            if group == 1 && (found.is_some() || unknown == 0 && failed[0] == 0) {
                 break;
             }
             failed[group] = unanswered.len();
@@ -198,6 +198,7 @@ impl RunningPeer {
         let (mut others, mut silent) = board.displaced_archivers(key);
         others.retain(|id| !asked.contains(id));
         silent.retain(|id| !asked.contains(id));
+        asked.extend(&others);
         let others = others
             .into_iter()
             .map(|id| async move { (id, read(id).await) });
@@ -207,8 +208,28 @@ impl RunningPeer {
                 Ok(Some(record)) if !record.witnesses.is_empty() => {
                     found = found.into_iter().chain([record]).max_by_key(|r| r.count);
                 }
-                Ok(_) => {}
+                Ok(Some(_)) => whole += 1,
+                Ok(None) => {}
                 Err(_) => silent.push(id),
+            }
+        }
+        if found.is_none() && whole == 0 && failed[0] > 0 {
+            let (rest, _) = board.try_now_all(Job::Archive, key, Purpose::Read);
+            for id in rest {
+                if !asked.insert(id) {
+                    continue;
+                }
+                match read(id).await {
+                    Ok(Some(record)) if !record.witnesses.is_empty() => {
+                        found = Some(record);
+                        break;
+                    }
+                    Ok(Some(_)) => {
+                        whole += 1;
+                        break;
+                    }
+                    _ => {}
+                }
             }
         }
         if let Some(record) = found {
@@ -238,8 +259,16 @@ impl RunningPeer {
         let reading = matches!(action, Action::Read);
         if reading && !self.keep.archivers(site).contains(&self.endpoint.id()) {
             ensure!(!self.fleets.removed(sender));
+            let holds_site = || {
+                self.archive_writer().is_ok_and(|writer| {
+                    writer.with_store(|store| {
+                        (store.has_site(site) && !store.transient(site)) || store.indexed(site)
+                    })
+                })
+            };
             return Ok(match self.load_segments(site).await? {
                 Stored::Valid(record) => Reply::Segments(record),
+                Stored::Missing if holds_site() => Reply::Segments(SegmentRecord::new(1)),
                 _ => Reply::Missing,
             });
         }
@@ -270,7 +299,12 @@ impl RunningPeer {
         let (site, _) = root(key)?;
         let own = self.endpoint.id();
         let mut answered = false;
-        for id in self.keep.ask_first(Job::Archive, site.as_bytes()) {
+        let peers = if matches!(action, Action::Read) {
+            self.keep.ask_first(Job::Archive, site.as_bytes())
+        } else {
+            self.keep.ask_first_planned(Job::Archive, site.as_bytes())
+        };
+        for id in peers {
             let result = if id == own {
                 self.receive_segments(own, key, action.clone()).await
             } else {
@@ -393,6 +427,17 @@ impl RunningPeer {
         let (site, segment) = root(key)?;
         ensure!(!self.fleets.removed(sender));
         let own = self.endpoint.id();
+        if matches!(action, Action::Read) {
+            ensure!(
+                self.keep.all_archivers(site).contains(&own),
+                "not an archiver"
+            );
+            return match self.load_segments(site).await? {
+                Stored::Missing => Ok(SegmentRecord::new(1)),
+                Stored::Valid(record) => Ok(record),
+                Stored::Corrupt => bail!("corrupt segment count for {site}"),
+            };
+        }
         let ranks = self.keep.archivers(site);
         let rest = keep::after(&ranks, own).context("not a root archiver")?;
         let copy = matches!(action, Action::Copy(_));
@@ -402,13 +447,7 @@ impl RunningPeer {
             record.prune(&self.fleets);
         }
         let incoming = match action {
-            Action::Read => {
-                return match self.load_segments(site).await? {
-                    Stored::Missing => Ok(SegmentRecord::new(1)),
-                    Stored::Valid(record) => Ok(record),
-                    Stored::Corrupt => bail!("corrupt segment count for {site}"),
-                };
-            }
+            Action::Read => unreachable!(),
             Action::Raise(min) => {
                 ensure!(is_valid_segment_count(min));
                 SegmentRecord::new(min)

@@ -252,7 +252,7 @@ impl Crawls {
         };
         if let Some(board) = board {
             if let Some((since, previous)) = &entry.missing
-                && previous.dispatchers(site) == board.dispatchers(site)
+                && previous.all_dispatchers(site) == board.all_dispatchers(site)
             {
                 return since.elapsed() >= Duration::from_secs(60);
             }
@@ -570,19 +570,40 @@ impl RunningPeer {
         }
     }
 
-    async fn ready_to_query(&self, captures: &Captures) -> Result<u64> {
+    async fn ready_to_query(&self, captures: &Captures) -> Result<(u64, bool)> {
         let mut total = 0;
+        let mut partial = false;
+        let board = self.keep.board();
         for (key, ids) in captures {
+            let planned = board.indexes(key);
+            let (_, unanswered) =
+                board.try_now(owc_ranking::Job::Index, key, owc_ranking::Purpose::Handover);
+            let mut failed = std::collections::BTreeSet::new();
             let mut ready = None;
-            for id in self.keep.board().read_indexers(key.as_bytes()) {
-                if let Ok(count) = self.index_progress(id, key, ids).await {
-                    ready = Some(count);
-                    break;
+            for id in board.read_indexers(key.as_bytes()) {
+                match self.index_progress(id, key, ids).await {
+                    Ok(count) => {
+                        let rank = planned.iter().position(|&other| other == id);
+                        let higher_unanswered = rank.is_none_or(|rank| {
+                            planned[..rank]
+                                .iter()
+                                .any(|other| unanswered.contains(other) || failed.contains(other))
+                        });
+                        if rank.is_none() || (count < ids.len() as u64 && higher_unanswered) {
+                            partial = true;
+                        }
+                        ready = Some(count);
+                        break;
+                    }
+                    Err(error) if error.is::<super::protocol::NoAnswer>() => {
+                        failed.insert(id);
+                    }
+                    Err(_) => {}
                 }
             }
             total += ready.context("no indexer answered")?;
         }
-        Ok(total)
+        Ok((total, partial))
     }
 
     pub(super) async fn follow_crawl(&self, key: &str) {
@@ -626,7 +647,11 @@ impl RunningPeer {
         {
             return;
         }
-        let last_known = ready.is_err() || changed;
+        let (ready, partial) = match ready {
+            Ok((count, partial)) => (Ok(count), partial),
+            Err(error) => (Err(error), true),
+        };
+        let last_known = ready.is_err() || partial || changed;
         if entry.summary.ready_last_known != last_known {
             entry.summary.ready_last_known = last_known;
             self.crawls.changed.notify_one();

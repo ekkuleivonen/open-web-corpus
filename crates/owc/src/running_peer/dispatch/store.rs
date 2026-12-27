@@ -295,7 +295,10 @@ impl RunningPeer {
             };
             {
                 let board = view.borrow();
-                ensure!(board.dispatchers(&target) == ranks, super::RankingChanged);
+                ensure!(
+                    board.all_dispatchers(&target) == ranks,
+                    super::RankingChanged
+                );
                 if dispatch.damaged(&file) {
                     let kept = keep_damaged(&file)?;
                     tracing::warn!(path = %kept.display(), "kept a damaged crawl checkpoint");

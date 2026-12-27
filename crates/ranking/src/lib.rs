@@ -273,6 +273,43 @@ pub fn job_order<'a, I: AsRef<[u8]> + PartialEq>(
     ranked
 }
 
+pub fn full_order<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a Board<I>,
+    job: Job,
+    key: &[u8],
+) -> Vec<&'a Offer<I>> {
+    let mut ranked = ranked_offers(board, job, key);
+    if job == Job::Contact {
+        ranked.truncate(CONTACTS);
+    }
+    ranked
+}
+
+pub fn active_order<'a, I: AsRef<[u8]> + PartialEq>(
+    board: &'a Board<I>,
+    job: Job,
+    key: &[u8],
+    own: Option<&I>,
+) -> Vec<&'a Offer<I>> {
+    let limit = match job {
+        Job::Archive | Job::Index => holders(board.copies(job), key),
+        Job::Dispatch => DISPATCHERS,
+        Job::Contact => CONTACTS,
+        Job::Fetch => usize::MAX,
+    };
+    let ranked = ranked_offers(board, job, key);
+    let mut order: Vec<_> = ranked
+        .iter()
+        .copied()
+        .filter(|offer| !offer.no_answer || own == Some(&offer.id))
+        .collect();
+    if order.is_empty() {
+        order = ranked;
+    }
+    order.truncate(limit);
+    order
+}
+
 pub fn contacts<I: AsRef<[u8]> + Clone + PartialEq>(
     board: &Board<I>,
     invitation: &[u8],
@@ -289,10 +326,15 @@ pub fn root_archivers<'a, I: AsRef<[u8]> + PartialEq>(
     site: &[u8],
 ) -> [TryNow<'a, I>; 2] {
     let mut current = ranked_offers(board, Job::Archive, site);
+    let purpose = if current.iter().any(|p| !p.no_answer) {
+        Purpose::Handover
+    } else {
+        Purpose::Read
+    };
     let copies = holders(board.copies(Job::Archive), site);
     current.truncate(2 * copies);
     let displaced = current.split_off(current.len().min(copies));
-    [current, displaced].map(|group| try_now(group, Purpose::Read))
+    [current, displaced].map(|group| try_now(group, purpose))
 }
 
 pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
@@ -300,12 +342,20 @@ pub fn index_sources<'a, I: AsRef<[u8]> + PartialEq>(
     key: &[u8],
     own: &I,
 ) -> Vec<&'a Offer<I>> {
-    let indexes = job_order(board, Job::Index, key);
+    let planned_indexes = job_order(board, Job::Index, key);
+    let (indexes, archives) = if planned_indexes.iter().any(|p| p.id == *own) {
+        (planned_indexes, job_order(board, Job::Archive, key))
+    } else {
+        let active_indexes = active_order(board, Job::Index, key, Some(own));
+        if !active_indexes.iter().any(|p| p.id == *own) {
+            return Vec::new();
+        }
+        (active_indexes, active_order(board, Job::Archive, key, None))
+    };
     let Some(rank) = indexes.iter().position(|p| p.id == *own) else {
         return Vec::new();
     };
     let earlier = &indexes[..rank];
-    let archives = job_order(board, Job::Archive, key);
     let later = indexes[rank + 1..].iter().copied();
     let later = later.filter(|p| !archives.contains(p)).collect::<Vec<_>>();
     let sources = earlier
@@ -416,7 +466,9 @@ fn for_question<I>(board: &Board<I>, job: Job, peers: &mut Vec<&Offer<I>>) {
         .iter()
         .any(|p| p.holds(job) == Some(true) && p.takes(job) && p.weight(job) > 0)
     {
-        peers.retain(|p| p.holds(job) != Some(false) || job == Job::Index && p.displaced);
+        peers.retain(|p| {
+            p.holds(job) != Some(false) || job == Job::Index && (p.displaced || p.no_answer)
+        });
     }
 }
 
@@ -425,7 +477,7 @@ pub fn read_order<'a, I: AsRef<[u8]> + PartialEq>(
     job: Job,
     key: &[u8],
 ) -> Vec<&'a Offer<I>> {
-    let mut holders = job_order(board, job, key);
+    let mut holders = full_order(board, job, key);
     for_question(board, job, &mut holders);
     for_work(holders, job)
 }
@@ -826,7 +878,10 @@ mod tests {
         expected.extend(archives[..3].iter().filter(|id| !indexes[..3].contains(id)));
         expected.push(indexes[1]);
         assert_eq!(sources, expected);
-        assert!(index_sources(on(&board), key, &indexes[3]).is_empty());
+        let stand_in = ids(index_sources(on(&board), key, &indexes[3]));
+        assert!(stand_in.contains(&indexes[0]));
+        assert!(stand_in.contains(&indexes[2]));
+        assert!(index_sources(on(&board), key, &indexes[4]).is_empty());
         let dispatchers = ranking_for(on(&board), Job::Dispatch, key);
         for peer in &mut board {
             peer.no_answer = peer.id == dispatchers[1];
@@ -1061,11 +1116,61 @@ mod tests {
                 .into_iter()
                 .map(|p| p.id)
                 .collect();
-            assert_eq!(read, [order[2], order[1]]);
+            assert_eq!(read, [order[2], order[3], order[1]]);
             let all = try_now(job_order(on(&board), job, key), Purpose::Read);
             assert_eq!(all.ask[0].id, order[0]);
             assert_eq!(all.unanswered[0].id, order[1]);
         }
+    }
+
+    #[test]
+    fn full_and_active_orders_fall_back_past_silent_holders_without_changing_copy_limits() {
+        let mut board = ["a", "b", "c", "d", "e", "f"].map(|id| offer(id, 64, 1, 2));
+        let key = b"example.com";
+        let ids =
+            |peers: Vec<&Offer<&'static str>>| peers.into_iter().map(|p| p.id).collect::<Vec<_>>();
+        for job in [Job::Archive, Job::Index, Job::Dispatch] {
+            let full = ranking_for(on(&board), job, key);
+            assert_eq!(ids(full_order(on(&board), job, key)), full);
+            assert_eq!(ids(job_order(on(&board), job, key)), full[..3]);
+            assert_eq!(ids(active_order(on(&board), job, key, None)), full[..3]);
+            for peer in &mut board {
+                peer.no_answer = full[..3].contains(&peer.id);
+            }
+            assert_eq!(ids(job_order(on(&board), job, key)), full[..3]);
+            assert_eq!(ids(active_order(on(&board), job, key, None)), full[3..6]);
+            for peer in &mut board {
+                peer.no_answer = peer.id != full[4];
+            }
+            assert_eq!(ids(active_order(on(&board), job, key, None)), [full[4]]);
+            assert_eq!(
+                ids(active_order(on(&board), job, key, Some(&full[3]))),
+                [full[3], full[4]]
+            );
+            for peer in &mut board {
+                peer.no_answer = false;
+            }
+        }
+        let indexes = ranking_for(on(&board), Job::Index, key);
+        let archives = ranking_for(on(&board), Job::Archive, key);
+        for peer in &mut board {
+            peer.no_answer = indexes[..3].contains(&peer.id);
+        }
+        let stand_in_sources = ids(index_sources(on(&board), key, &indexes[3]));
+        let active_archives = ids(active_order(
+            on(&board),
+            Job::Archive,
+            key,
+            Some(&indexes[3]),
+        ));
+        assert!(
+            active_archives
+                .iter()
+                .filter(|id| *id != &indexes[3])
+                .all(|id| stand_in_sources.contains(id))
+        );
+        assert_eq!(ids(full_order(on(&board), Job::Contact, key)).len(), 3);
+        assert_eq!(archives.len(), 6);
     }
 
     #[test]
