@@ -1,8 +1,12 @@
 use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use crossterm::event::{
+    DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use inquire::ui::{RenderConfig, Styled};
 use inquire::{Confirm, InquireError, Select, Text};
 use owc::Limits;
@@ -12,10 +16,13 @@ use owc::display::{
 };
 use owc::format::start_command_hint;
 use owc::network::{Joined, Membership, Network};
-use owc_control::{Contribution, MAX_INVITATION, check_network_name, check_socket_path, peer_dir};
+use owc_control::{
+    Contribution, MAX_INVITATION_INPUT, check_network_name, check_socket_path, peer_dir,
+};
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::json;
+use zeroize::Zeroizing;
 
 use owc::moving::{MoveManifest, seal_store, staged_dir, write_manifest};
 
@@ -78,6 +85,130 @@ fn ask_text(message: &str, theme: &Theme) -> Result<String, String> {
         .prompt()
         .map(|s| s.trim().to_owned())
         .map_err(map_inquire_error)
+}
+
+fn push_bounded(buffer: &mut String, text: &str, limit: usize) {
+    for ch in text.chars() {
+        if buffer.len() > limit {
+            break;
+        }
+        buffer.push(ch);
+    }
+}
+
+fn prompt_invitation() -> Result<Zeroizing<String>, String> {
+    const PASTE_SETTLE: Duration = Duration::from_millis(50);
+
+    struct TerminalGuard {
+        bracketed: bool,
+        use_stderr: bool,
+        use_stdout: bool,
+    }
+
+    impl Drop for TerminalGuard {
+        fn drop(&mut self) {
+            if self.bracketed {
+                if self.use_stderr {
+                    let _ = crossterm::execute!(io::stderr(), DisableBracketedPaste);
+                } else if self.use_stdout {
+                    let _ = crossterm::execute!(io::stdout(), DisableBracketedPaste);
+                }
+            }
+            let _ = crossterm::terminal::disable_raw_mode();
+            if self.use_stderr {
+                let mut err = io::stderr();
+                let _ = err.write_all(b"\n").and_then(|()| err.flush());
+            } else if self.use_stdout {
+                let mut out = io::stdout();
+                let _ = out.write_all(b"\n").and_then(|()| out.flush());
+            }
+        }
+    }
+
+    let use_stderr = io::stderr().is_terminal();
+    let use_stdout = !use_stderr && io::stdout().is_terminal();
+    let prompt_result = if use_stderr {
+        let mut err = io::stderr();
+        err.write_all(b"Paste invitation (hidden): ")
+            .and_then(|()| err.flush())
+    } else if use_stdout {
+        let mut out = io::stdout();
+        out.write_all(b"Paste invitation (hidden): ")
+            .and_then(|()| out.flush())
+    } else {
+        Ok(())
+    };
+    prompt_result.map_err(|_| "could not read the invitation")?;
+
+    crossterm::terminal::enable_raw_mode().map_err(|_| "could not read the invitation")?;
+    let bracketed = if use_stderr {
+        crossterm::execute!(io::stderr(), EnableBracketedPaste).is_ok()
+    } else if use_stdout {
+        crossterm::execute!(io::stdout(), EnableBracketedPaste).is_ok()
+    } else {
+        false
+    };
+    let _guard = TerminalGuard {
+        bracketed,
+        use_stderr,
+        use_stdout,
+    };
+
+    let mut text = Zeroizing::new(String::new());
+    loop {
+        match crossterm::event::read().map_err(|_| "could not read the invitation")? {
+            Event::Paste(pasted) => {
+                push_bounded(&mut text, &pasted, MAX_INVITATION_INPUT);
+            }
+            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Err("setup cancelled".into());
+                }
+                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if text.is_empty() {
+                        return Err("setup cancelled".into());
+                    }
+                    break;
+                }
+                KeyCode::Enter => {
+                    if !crossterm::event::poll(PASTE_SETTLE)
+                        .map_err(|_| "could not read the invitation")?
+                    {
+                        break;
+                    }
+                    push_bounded(&mut text, "\n", MAX_INVITATION_INPUT);
+                }
+                KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if !crossterm::event::poll(PASTE_SETTLE)
+                        .map_err(|_| "could not read the invitation")?
+                    {
+                        break;
+                    }
+                    push_bounded(&mut text, "\n", MAX_INVITATION_INPUT);
+                }
+                KeyCode::Backspace => {
+                    text.pop();
+                }
+                KeyCode::Tab => {
+                    push_bounded(&mut text, "\t", MAX_INVITATION_INPUT);
+                }
+                KeyCode::Char(ch)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && text.len() <= MAX_INVITATION_INPUT =>
+                {
+                    text.push(ch);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    if text.len() > MAX_INVITATION_INPUT {
+        return Err("invitation too long".into());
+    }
+    Ok(text)
 }
 
 pub(super) fn ask_network_name() -> Result<String, String> {
@@ -523,12 +654,12 @@ impl Start {
                         .into(),
                 );
             }
-            let mut text = String::new();
+            let mut text = Zeroizing::new(String::new());
             io::stdin()
-                .take(MAX_INVITATION as u64 + 3)
+                .take(MAX_INVITATION_INPUT as u64 + 1)
                 .read_to_string(&mut text)
                 .map_err(|_| "invalid invitation")?;
-            if text.len() > MAX_INVITATION + 2 {
+            if text.len() > MAX_INVITATION_INPUT {
                 return Err("invitation too long".into());
             }
             text
@@ -536,10 +667,9 @@ impl Start {
             if !io::stdin().is_terminal() || (!self.yes && !io::stderr().is_terminal()) {
                 return Err(TERMINAL.into());
             }
-            rpassword::prompt_password("Paste invitation (hidden): ")
-                .map_err(|_| "could not read the invitation")?
+            prompt_invitation()?
         };
-        self.join_with(data, data_flag, ticket.trim(), backup, existing)
+        self.join_with(data, data_flag, &ticket, backup, existing)
             .await
     }
 
@@ -551,7 +681,8 @@ impl Start {
         backup: Option<PathBuf>,
         existing: Option<Found>,
     ) -> Result<Option<String>, String> {
-        let mut joined = Network::join(ticket)?;
+        let ticket = Network::clean_invitation(ticket)?;
+        let mut joined = Network::join(&ticket)?;
         if !self.review && !self.quiet && self.reviewed.is_none() {
             let theme = Theme::for_stderr();
             write_stderr(&format!("{} Invitation read", theme.ok("✓")));

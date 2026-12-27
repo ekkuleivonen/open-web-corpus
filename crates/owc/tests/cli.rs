@@ -2329,3 +2329,197 @@ async fn cli_update_check_caches_for_status_reports_failures_and_guards_dev_buil
     let dev_err = String::from_utf8_lossy(&dev_guard.stderr);
     assert!(dev_err.contains("development build"), "{dev_err}");
 }
+
+#[tokio::test]
+async fn multiline_network_and_fleet_invitations_work_via_stdin_and_hidden_prompt() {
+    let host = Computer(short_dir());
+    let network_stdin = Computer(short_dir());
+    let fleet_stdin = Computer(short_dir());
+    let rejected = Computer(short_dir());
+    let files = short_dir();
+    let fleet_file = files.path().join("fleet.invitation");
+
+    host.run(&["network", "create", "--name", "Nordic news", "--yes"])
+        .await;
+    let first = host.status().await;
+    let network_id = first["networkId"].as_str().unwrap();
+    let fleet_id = first["fleetId"].as_str().unwrap();
+
+    let net_ticket = host.run(&["network", "invite"]).await;
+    let net_ticket = net_ticket.trim();
+    host.run(&["fleet", "invite", fleet_file.to_str().unwrap()])
+        .await;
+    let fleet_ticket = fs::read_to_string(&fleet_file).unwrap();
+    let fleet_ticket = fleet_ticket.trim();
+
+    let wrap = |ticket: &str| {
+        let mut out = String::from("  \r\n");
+        for (i, chunk) in ticket.as_bytes().chunks(41).enumerate() {
+            let part = std::str::from_utf8(chunk).unwrap();
+            match i % 3 {
+                0 => out.push_str(&format!("{part}\n")),
+                1 => out.push_str(&format!("  {part}\r\n")),
+                _ => out.push_str(&format!("\t{part} \n")),
+            }
+        }
+        out
+    };
+
+    let wrapped_net = wrap(net_ticket);
+    let wrapped_fleet = wrap(fleet_ticket);
+
+    assert!(
+        network_stdin
+            .join(&wrapped_net, &["--yes", "--no-start"])
+            .await
+            .status
+            .success()
+    );
+    let joined_net = network_stdin.status().await;
+    assert_eq!(joined_net["networkId"], network_id);
+    assert_ne!(joined_net["fleetId"], fleet_id);
+
+    assert!(
+        fleet_stdin
+            .join(&wrapped_fleet, &["--yes", "--no-start"])
+            .await
+            .status
+            .success()
+    );
+    let joined_fleet = fleet_stdin.status().await;
+    assert_eq!(joined_fleet["networkId"], network_id);
+    assert_eq!(joined_fleet["fleetId"], fleet_id);
+
+    let mut tampered = net_ticket.as_bytes().to_owned();
+    let mid = tampered.len() / 2;
+    tampered[mid] = if tampered[mid] == b'a' { b'b' } else { b'a' };
+    let tampered_wrapped = wrap(std::str::from_utf8(&tampered).unwrap());
+    let truncated_wrapped = wrap(&net_ticket[..net_ticket.len() - 6]);
+    for invalid in [&tampered_wrapped, &truncated_wrapped] {
+        let output = rejected.join(invalid, &["--yes", "--no-start"]).await;
+        assert!(!output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(invalid.trim()));
+        assert!(rejected.status().await.is_null());
+    }
+
+    let pty_bracketed = short_dir();
+    let pty_plain = short_dir();
+    let pty_bad = short_dir();
+    let script = r#"
+import fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, time
+
+owc, check_page, dir_bracketed, dir_plain, dir_bad, wrapped_fleet, wrapped_net, tampered_wrapped = sys.argv[1:]
+ansi_re = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+def run_pty(args, steps):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
+    env = os.environ.copy()
+    env["OWC_TEST_CHECK_PAGES"] = check_page
+    env["OWC_DIRECT_ONLY"] = "1"
+    env["NO_COLOR"] = "1"
+    def preexec():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    proc = subprocess.Popen(
+        [owc] + args,
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        preexec_fn=preexec,
+        close_fds=True,
+    )
+    os.close(slave)
+    buf = b""
+    step_idx = 0
+    deadline = time.time() + 25
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                buf += chunk
+            except OSError:
+                break
+        if step_idx < len(steps):
+            marker, payload = steps[step_idx]
+            if marker in ansi_re.sub(b"", buf):
+                time.sleep(0.05)
+                os.write(master, payload)
+                step_idx += 1
+        if proc.poll() is not None:
+            break
+    rc = proc.wait(timeout=5)
+    while True:
+        r, _, _ = select.select([master], [], [], 0.1)
+        if not r:
+            break
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            buf += chunk
+        except OSError:
+            break
+    os.close(master)
+    return rc, ansi_re.sub(b"", buf).decode("utf-8", "replace")
+
+bracketed_payload = b"\x1b[200~" + wrapped_fleet.encode() + b"\x1b[201~\r"
+rc, clean = run_pty(
+    ["--data", dir_bracketed, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", bracketed_payload)],
+)
+assert rc == 0, f"bracketed paste rc={rc}\n{clean}"
+assert "Invitation read" in clean, clean
+assert "owc3" not in clean, clean
+
+plain_payload = wrapped_net.encode() + b"\r"
+rc, clean = run_pty(
+    ["--data", dir_plain, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", plain_payload)],
+)
+assert rc == 0, f"plain paste rc={rc}\n{clean}"
+assert "Invitation read" in clean, clean
+assert "owc3" not in clean, clean
+
+bad_payload = b"\x1b[200~" + tampered_wrapped.encode() + b"\x1b[201~\r"
+rc, clean = run_pty(
+    ["--data", dir_bad, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", bad_payload)],
+)
+assert rc != 0, f"expected tampered paste failure:\n{clean}"
+assert "Invitation read" not in clean, clean
+assert "owc3" not in clean, clean
+"#;
+    let output = Command::new("python3")
+        .args([
+            "-c",
+            script,
+            owc_bin(),
+            check_page::check_page(),
+            pty_bracketed.path().to_str().unwrap(),
+            pty_plain.path().to_str().unwrap(),
+            pty_bad.path().to_str().unwrap(),
+            &wrapped_fleet,
+            &wrapped_net,
+            &tampered_wrapped,
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bracketed_peer = Computer(pty_bracketed);
+    assert_eq!(bracketed_peer.status().await["fleetId"], fleet_id);
+    let plain_peer = Computer(pty_plain);
+    assert_eq!(plain_peer.status().await["networkId"], network_id);
+    let bad_peer = Computer(pty_bad);
+    assert!(bad_peer.status().await.is_null());
+}

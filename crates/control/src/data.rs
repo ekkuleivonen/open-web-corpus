@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 pub const MAX_INVITATION: usize = 8192;
+pub const MAX_INVITATION_INPUT: usize = MAX_INVITATION * 2;
 
 #[cfg(unix)]
 pub fn suggested_network_name() -> Option<String> {
