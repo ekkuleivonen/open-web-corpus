@@ -806,10 +806,12 @@ impl Keep {
         if only.is_some_and(|other| !rest.contains(&other)) {
             return;
         }
-        if change == Change::Sealed && planned.contains(&own) && !planned.contains(&id) {
+        let all_planned_after_confirmed = || {
             let planned_after = after(&planned, own).unwrap_or_default();
-            let covered = if let Some(&next_planned) = planned_after.first() {
-                self.sealed_confirmed_by(peer, site, next_planned)
+            if !planned_after.is_empty() {
+                planned_after
+                    .iter()
+                    .all(|&p| self.sealed_confirmed_by(peer, site, p))
             } else {
                 let skipped: Vec<_> = planned
                     .iter()
@@ -820,17 +822,21 @@ impl Keep {
                     && skipped
                         .into_iter()
                         .all(|p| self.sealed_confirmed_by(peer, site, p))
-            };
-            if covered {
-                return;
             }
+        };
+        if change == Change::Sealed
+            && planned.contains(&own)
+            && !planned.contains(&id)
+            && all_planned_after_confirmed()
+        {
+            return;
         }
         if !self.queue_site(id, site, change).await
             && self.offer_sealed(peer, id, site).await.is_err()
             && !(change == Change::Sealed
                 && planned.contains(&own)
                 && planned.contains(&id)
-                && self.sealed_confirmed_by(peer, site, id))
+                && all_planned_after_confirmed())
         {
             self.announcements.announce(site, false, Some(id));
         }

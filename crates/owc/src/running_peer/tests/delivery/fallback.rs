@@ -2035,3 +2035,76 @@ async fn restarting_a_caught_up_planned_archiver_does_not_copy_sealed_chunks_to_
     .context("waiting for rank 4 to step in for new unconfirmed sealed chunk")?;
     Ok(())
 }
+
+#[tokio::test]
+async fn rank_one_fails_over_to_rank_four_when_rank_two_confirmed_and_stopped_before_rank_three()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let keys = ranked_four_keys(SITE);
+    let mut nodes = Vec::new();
+    for key in keys {
+        nodes.push(LivePeer::start(&net, &lookup, &server, tempfile::tempdir()?, key).await?);
+    }
+    let refs: Vec<&Peer> = nodes.iter().map(|n| &n.peer).collect();
+    share_all(&refs)?;
+    let rank4 = nodes.pop().unwrap();
+    let archive_order = rank4.peer.service.keep.archivers(SITE);
+    assert_eq!(archive_order.len(), 3);
+    assert!(!archive_order.contains(&rank4.id()));
+    nodes.sort_by_key(|n| archive_order.iter().position(|id| *id == n.id()));
+    let [first, second, third]: [LivePeer; 3] = nodes.try_into().ok().unwrap();
+
+    let third_id = third.id();
+    let _stopped_third = third.stop().await;
+    let (rank4_dir, rank4_key) = rank4.stop().await;
+
+    let page1 = prepare_capture(&first.store, "https://resume.test/", 1);
+    first.store.with_store(|s| s.archive_group(&[page1]))?;
+    first.store.with_store(|s| s.seal_site(SITE))?;
+    first.peer.service.archive_sealed(Some(SITE));
+
+    until(|| {
+        second.store.with_store(|s| s.verify().unwrap_or(0) == 1)
+            && first.peer.service.keep.confirmed_by(SITE, second.id())
+    })
+    .await
+    .context("waiting for rank 2 to confirm sealed chunk to rank 1")?;
+
+    let second_id = second.id();
+    let _stopped_second = second.stop().await;
+    let rank4 = LivePeer::start(&net, &lookup, &server, rank4_dir, rank4_key).await?;
+    share_all(&[&first.peer, &rank4.peer])?;
+    for id in [second_id, third_id] {
+        for node in [&first, &rank4] {
+            node.peer
+                .service
+                .no_answer(id, node.peer.service.renewal_number(id));
+        }
+    }
+    assert!(first.peer.service.keep.confirmed_by(SITE, second_id));
+    assert!(!first.peer.service.keep.confirmed_by(SITE, third_id));
+
+    first
+        .peer
+        .service
+        .keep
+        .tell(
+            &first.peer.service,
+            SITE,
+            crate::running_peer::keep::Change::Sealed,
+            None,
+            None,
+        )
+        .await;
+
+    until(|| {
+        rank4
+            .store
+            .with_store(|s| s.has_site(SITE) && !s.transient(SITE) && s.verify().unwrap_or(0) == 1)
+    })
+    .await
+    .context("waiting for rank 1 to fail over sealed chunk to rank 4")?;
+    Ok(())
+}
