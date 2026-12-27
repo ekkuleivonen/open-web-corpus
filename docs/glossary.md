@@ -194,7 +194,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **Embedded text** — Text inside a web component’s shadow root. **Rows** lists it, but [`css()`](schema.md#pick-elements-with-css) does not match it, so **Content** only counts the components.
 
-**Twins** — The other things on a page built the same way as your **selection**, such as the 19 other books in a list of 20. Without AI, Browse looks for them by the page’s structure alone. For a page about one thing, its twins are on other pages of the site.
+**Twins** — The other things on a page built the same way as your **selection**, such as the 19 other books in a list of 20. For a page about one thing, its twins are on other pages of the site.
 
 **View proposal** — SQL, with a name, a description and a note on each column, that a local **AI harness** suggests for a new fleet **view** of a **selection** and its **twins**. It gets the HTML around the selection and a few saved pages with a similar layout, and checks other pages too. The harness can only read. You decide whether to save the view.
 
