@@ -1,3 +1,5 @@
+For small bug fixes or documentation changes, just describe what changed and how you checked it. For agreed behaviour changes, answer all three sections below.
+
 **What can someone do now?**
 Link the agreed issue or bug if applicable. Which part of the example does this change demonstrate?
 

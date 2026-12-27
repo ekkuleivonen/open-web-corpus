@@ -428,6 +428,14 @@
       color: var(--muted);
     }
 
+    .cta-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px 20px;
+    }
+
     .cta-secondary {
       display: inline-flex;
       align-items: center;
@@ -503,7 +511,7 @@
         </div>
 
         <h1>The web data&nbsp;browser</h1>
-        <p class="sub">The web was designed to be browsed one page at a time. Open Web Corpus lets you ask questions across many pages at once, and check every answer.</p>
+        <p class="sub">The web was designed to be browsed one page at a time. Open Web Corpus saves public web pages you choose so you can ask questions across all of them and check every answer—starting on your own computer, towards one global network everyone can join.</p>
 
         <div class="cta-stack">
           <div class="cta-cli">
@@ -513,14 +521,14 @@
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
               </button>
               <div class="cta-kind-menu" id="installKindMenu" role="menu" hidden>
-                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="true" data-label="Desktop" data-url="https://openwebcorpus.org/desktop-install.sh">
+                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="true" data-label="Desktop" data-url="https://openwebcorpus.org/desktop-install.sh" data-note="macOS &amp; Linux · paste in Terminal · starts in solo mode">
                   <span class="cta-kind-opt-text">
                     <span class="cta-kind-opt-name">Desktop</span>
                     <span class="cta-kind-opt-desc">App for macOS and Linux</span>
                   </span>
                   <svg class="cta-kind-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 8.5l3 3 6-6.5"/></svg>
                 </button>
-                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="false" data-label="Headless" data-url="https://openwebcorpus.org/headless-install.sh">
+                <button type="button" class="cta-kind-opt" role="menuitemradio" aria-checked="false" data-label="Headless" data-url="https://openwebcorpus.org/headless-install.sh" data-note="macOS &amp; Linux · paste in Terminal · then run owc network create --solo">
                   <span class="cta-kind-opt-text">
                     <span class="cta-kind-opt-name">Headless</span>
                     <span class="cta-kind-opt-desc">CLI peer for servers and SSH</span>
@@ -538,12 +546,17 @@
               <span id="copyLabel">Copy</span>
             </button>
           </div>
-          <p class="cta-note">macOS &amp; Linux · paste in Terminal</p>
+          <p class="cta-note" id="installNote">macOS &amp; Linux · paste in Terminal · starts in solo mode</p>
 
-          <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus">
-            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-            <span>View source on GitHub ↗</span>
-          </a>
+          <div class="cta-links">
+            <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/docs/getting-started.md">
+              <span>Getting started ↗</span>
+            </a>
+            <a class="cta-secondary" href="https://github.com/ekkuleivonen/open-web-corpus">
+              <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
+              <span>View source on GitHub ↗</span>
+            </a>
+          </div>
           <nav class="meta-line" aria-label="On this page">
             <a href="#ways">SQL or agents</a>
             <a href="#why">Why build it?</a>
@@ -654,7 +667,7 @@ prices go up every year or two.</pre>
         <h3>Asking questions</h3>
         <p>Browse saved pages, write SQL, or connect an AI agent already installed on your computer. An agent can also suggest pages to collect. In the app, it asks before starting a crawl.</p>
         <h3>Working with others</h3>
-        <p>Start on your own, then create a network or join one when you’re ready. Each computer runs a peer, which is one running copy of Open Web Corpus. You choose how much CPU, memory and storage it contributes.</p>
+        <p>The goal is one global network everyone can join. Today, you start in solo mode on your own computer to try it straight away, then create a network or accept an invitation from people you trust. Each computer runs a peer, which is one running copy of Open Web Corpus, and you choose how much CPU, memory and storage it contributes.</p>
         <p>Even small contributions are useful. If you’re counting how many pages contain a phrase, each peer can count matches on the pages it holds and send back a number instead of the pages themselves.</p>
       </div>
     </section>
@@ -664,7 +677,7 @@ prices go up every year or two.</pre>
       <div>
         <p id="status">You can already collect and question web pages on your own computer, invite other people, keep copies together and query what the network holds. It’s still early, and the software needs more testing before you rely on it for important work.</p>
         <p>What would you like to find out from the web? If you’ve built a collection of your own, we’d love to hear what it took. If you’re interested in running a peer, tell us where you’d like to try it.</p>
-        <p><a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion on GitHub ↗</a></p>
+        <p><a href="https://github.com/ekkuleivonen/open-web-corpus/discussions">Join the discussion ↗</a> · <a href="https://github.com/ekkuleivonen/open-web-corpus/blob/main/CONTRIBUTING.md">Contribute to OWC ↗</a> · <a href="https://github.com/ekkuleivonen/open-web-corpus/issues">Open issues ↗</a></p>
       </div>
     </section>
   </div>
@@ -1331,6 +1344,7 @@ prices go up every year or two.</pre>
       const copyLabel = document.getElementById("copyLabel");
       const copyIcon = document.getElementById("copyIcon");
       const installCmd = document.getElementById("installCmd");
+      const installNote = document.getElementById("installNote");
       if (copyInstallBtn && installCmd) {
         let copyReset = 0;
         const copyIconMarkup = copyIcon ? copyIcon.innerHTML : "";
@@ -1364,8 +1378,12 @@ prices go up every year or two.</pre>
             option.addEventListener("click", function () {
               const url = option.getAttribute("data-url") || "";
               const label = option.getAttribute("data-label") || "";
+              const note = option.getAttribute("data-note") || "";
               installCmd.textContent = "curl -fsSL " + url + " | sh";
               installKindLabel.textContent = label;
+              if (installNote && note) {
+                installNote.textContent = note;
+              }
               options.forEach(function (other) {
                 other.setAttribute("aria-checked", String(other === option));
               });
