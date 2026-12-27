@@ -56,12 +56,27 @@ pub fn check_network_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+pub fn default_data_dir(home: Option<&Path>) -> Option<PathBuf> {
+    home.filter(|home| !home.as_os_str().is_empty())
+        .map(|home| home.join(".local/share/owc"))
+}
+
+pub fn is_default_data_dir(data: &Path, home: Option<&Path>) -> bool {
+    let Some(default) = default_data_dir(home) else {
+        return false;
+    };
+    if data == default {
+        return true;
+    }
+    match (std::fs::canonicalize(data), std::fs::canonicalize(&default)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 pub fn data_dir(given: Option<PathBuf>, home: Option<String>) -> Result<PathBuf, String> {
     given
-        .or_else(|| {
-            home.filter(|home| !home.is_empty())
-                .map(|home| PathBuf::from(home).join(".local/share/owc"))
-        })
+        .or_else(|| default_data_dir(home.as_deref().map(Path::new)))
         .ok_or_else(|| "no --data given, and HOME is not set".to_owned())
 }
 

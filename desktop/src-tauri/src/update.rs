@@ -359,6 +359,15 @@ pub async fn apply_app_update(
                 });
                 return Err(message);
             }
+            if let Err(error) = owc_control::service::stop_for_update(&state.data_dir) {
+                let message =
+                    format!("Could not stop the peer service, so nothing was replaced: {error}");
+                state.set_status(&app, |s| {
+                    s.state = UpdatePhase::UpdateFailed;
+                    s.error = Some(message.clone());
+                });
+                return Err(message);
+            }
             restart_peer = true;
         }
         Err(ClientError::NotRunning(_)) => {}
@@ -397,7 +406,19 @@ pub async fn apply_app_update(
 
     if restart_peer {
         let new_owc = install_target.bundled_owc_path();
-        let _ = crate::start_peer(&new_owc, &state.data_dir).await;
+        match crate::start_peer_with_notice(&new_owc, &state.data_dir).await {
+            Ok((_, notice)) => crate::show_service_notice_and_wait(&app, notice).await,
+            Err(error) => {
+                let message = format!(
+                    "Updated to {target_version}, but could not restart the peer: {error}. Start it after reopening the app."
+                );
+                state.set_status(&app, |s| {
+                    s.state = UpdatePhase::UpdateFailed;
+                    s.error = Some(message.clone());
+                });
+                return Err(message);
+            }
+        }
     }
 
     let spawn_result = match &install_target {

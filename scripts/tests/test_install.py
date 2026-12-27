@@ -1583,6 +1583,143 @@ class DesktopInstallScriptTest(unittest.TestCase):
         self.assertFalse((bin_dir / "owc").is_symlink())
         self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
 
+    def test_uninstall_removes_boot_services_on_linux_and_macos(self):
+        for kind in ("headless", "desktop"):
+            for platform in ("Linux", "Darwin"):
+                with self.subTest(kind=kind, platform=platform):
+                    home = tempfile.TemporaryDirectory()
+                    self.addCleanup(home.cleanup)
+                    self.home = Path(home.name)
+                    log, running = self.home / "calls", self.home / "running"
+                    svc_log = self.home / "svc.log"
+                    fake_tools = self.home / "fake-tools"
+                    fake_tools.mkdir()
+                    place_owc(
+                        fake_tools / "systemctl",
+                        f'#!/bin/sh\necho "systemctl $*" >> "{svc_log}"\nexit 0\n'.encode(),
+                    )
+                    place_owc(
+                        fake_tools / "launchctl",
+                        f'#!/bin/sh\necho "launchctl $*" >> "{svc_log}"\nexit 0\n'.encode(),
+                    )
+                    path_env = f"{fake_tools}:{os.environ['PATH']}"
+                    bin_dir = self.home / ".local" / "bin"
+
+                    if platform == "Linux":
+                        unit_dir = self.home / ".config" / "systemd" / "user"
+                        wants_dir = unit_dir / "default.target.wants"
+                        wants_dir.mkdir(parents=True)
+                        service_file = unit_dir / "owc.service"
+                        service_file.write_text("[Unit]\nDescription=Open Web Corpus peer\n", encoding="utf-8")
+                        wants_link = wants_dir / "owc.service"
+                        os.symlink(service_file, wants_link)
+                    else:
+                        agents_dir = self.home / "Library" / "LaunchAgents"
+                        agents_dir.mkdir(parents=True)
+                        service_file = agents_dir / "org.openwebcorpus.owc.plist"
+                        service_file.write_text("<plist/>", encoding="utf-8")
+                        wants_link = None
+
+                    if kind == "headless":
+                        place_owc(bin_dir / "owc", fake_owc("0.1.20", log, running))
+                        running.touch()
+                        res = self.run_headless(
+                            {"OWC_INSTALL_DIR": str(bin_dir), "OWC_OS": platform, "PATH": path_env},
+                            ["--uninstall"],
+                        )
+                    elif platform == "Linux":
+                        install_res, desktop_root = self.install_linux(
+                            fake_owc("0.1.20", log, running),
+                            env_extra={"OWC_INSTALL_DIR": str(bin_dir), "PATH": path_env},
+                        )
+                        self.assertEqual(install_res.returncode, 0, install_res.stderr)
+                        running.touch()
+                        res = self.run_installer(
+                            {
+                                "OWC_DESKTOP_DIR": str(desktop_root),
+                                "OWC_INSTALL_DIR": str(bin_dir),
+                                "XDG_DATA_HOME": str(self.home / "share"),
+                                "OWC_OS": "Linux",
+                                "PATH": path_env,
+                            },
+                            ["--uninstall"],
+                        )
+                    else:
+                        install_res, _ = self.install_macos(
+                            fake_owc("0.1.20", log, running),
+                            env_extra={"OWC_INSTALL_DIR": str(bin_dir), "PATH": path_env},
+                        )
+                        self.assertEqual(install_res.returncode, 0, install_res.stderr)
+                        running.touch()
+                        res = self.run_installer(
+                            {
+                                "OWC_APP_DIR": str(self.home / "Applications"),
+                                "OWC_INSTALL_DIR": str(bin_dir),
+                                "OWC_OS": "Darwin",
+                                "PATH": path_env,
+                            },
+                            ["--uninstall"],
+                        )
+
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertFalse(running.exists())
+                    self.assertFalse(service_file.exists())
+                    if wants_link is not None:
+                        self.assertFalse(wants_link.exists())
+                        self.assertFalse(wants_link.is_symlink())
+                    svc_calls = svc_log.read_text(encoding="utf-8")
+                    if platform == "Linux":
+                        self.assertIn("systemctl --user disable --now owc.service", svc_calls)
+                        self.assertIn("systemctl --user daemon-reload", svc_calls)
+                    else:
+                        self.assertIn("launchctl disable gui/", svc_calls)
+                        self.assertIn("launchctl bootout gui/", svc_calls)
+
+    def test_desktop_uninstall_leaves_headless_service_alone_and_preserves_service_when_stop_fails(self):
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+        log, running = self.home / "calls", self.home / "running"
+        svc_log = self.home / "svc.log"
+        fake_tools = self.home / "fake-tools"
+        fake_tools.mkdir()
+        place_owc(
+            fake_tools / "systemctl",
+            f'#!/bin/sh\necho "systemctl $*" >> "{svc_log}"\nexit 0\n'.encode(),
+        )
+        path_env = f"{fake_tools}:{os.environ['PATH']}"
+        bin_dir = self.home / ".local" / "bin"
+        unit_file = self.home / ".config" / "systemd" / "user" / "owc.service"
+        unit_file.parent.mkdir(parents=True)
+        unit_file.write_text("[Unit]\nDescription=Open Web Corpus peer\n", encoding="utf-8")
+
+        place_owc(bin_dir / "owc", fake_owc("0.1.20", log, running))
+        res = self.run_installer(
+            {"OWC_INSTALL_DIR": str(bin_dir), "OWC_OS": "Linux", "PATH": path_env},
+            ["--uninstall"],
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Open Web Corpus is not installed.", res.stdout)
+        self.assertTrue(unit_file.is_file())
+        self.assertFalse(svc_log.exists())
+
+        stuck = (
+            b'#!/bin/sh\n'
+            b'case "$*" in\n'
+            b'  --version) echo "owc 0.1.20" ;;\n'
+            b'  --help) echo "Open Web Corpus" ;;\n'
+            b'  "peer stop") echo "owc: peer control socket is unresponsive" >&2; exit 1 ;;\n'
+            b'esac\n'
+        )
+        place_owc(bin_dir / "owc", stuck)
+        blocked = self.run_headless(
+            {"OWC_INSTALL_DIR": str(bin_dir), "OWC_OS": "Linux", "PATH": path_env},
+            ["--uninstall"],
+        )
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertTrue(unit_file.is_file())
+        self.assertFalse(svc_log.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ use owc_control::{Client, ClientError, StatusInfo, Value, resolve_data_dir};
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::process::Command;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
@@ -358,11 +358,59 @@ async fn install_browser(data: PathBuf) {
     }
 }
 
+pub(crate) fn show_service_notice(app: Option<&AppHandle>, notice: Option<String>) {
+    let Some(notice) = notice else {
+        return;
+    };
+    eprintln!("{notice}");
+    if let Some(app) = app {
+        app.dialog()
+            .message(notice)
+            .title("Startup after reboot")
+            .kind(MessageDialogKind::Warning)
+            .show(|_| {});
+    }
+}
+
+pub(crate) async fn show_service_notice_and_wait(app: &AppHandle, notice: Option<String>) {
+    let Some(notice) = notice else {
+        return;
+    };
+    eprintln!("{notice}");
+    let app = app.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        app.dialog()
+            .message(notice)
+            .title("Startup after reboot")
+            .kind(MessageDialogKind::Warning)
+            .blocking_show();
+    })
+    .await;
+}
+
 async fn start_peer(owc: &Path, data: &Path) -> Result<String, String> {
-    run_owc(owc, data, &["peer", "start"]).await
+    let (stdout, notice) = start_peer_with_notice(owc, data).await?;
+    show_service_notice(None, notice);
+    Ok(stdout)
+}
+
+async fn start_peer_with_notice(
+    owc: &Path,
+    data: &Path,
+) -> Result<(String, Option<String>), String> {
+    run_owc_with_notice(owc, data, &["peer", "start"]).await
 }
 
 async fn run_owc(owc: &Path, data: &Path, args: &[&str]) -> Result<String, String> {
+    let (stdout, _) = run_owc_with_notice(owc, data, args).await?;
+    Ok(stdout)
+}
+
+async fn run_owc_with_notice(
+    owc: &Path,
+    data: &Path,
+    args: &[&str],
+) -> Result<(String, Option<String>), String> {
     let output = Command::new(owc)
         .kill_on_drop(true)
         .arg("--data")
@@ -372,10 +420,14 @@ async fn run_owc(owc: &Path, data: &Path, args: &[&str]) -> Result<String, Strin
         .output()
         .await
         .map_err(|error| format!("could not run {}: {error}", owc.display()))?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
-    }
     let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if output.status.success() {
+        let notice = owc_control::service::extract_service_notice(&said);
+        return Ok((
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            notice,
+        ));
+    }
     if said.is_empty() {
         Err(format!(
             "owc {} stopped with {}",

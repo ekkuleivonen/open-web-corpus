@@ -86,7 +86,7 @@ async fn here(folder: &Path) -> Result<Peer, String> {
     })
 }
 
-async fn owc_there(ssh: &str, args: &str) -> Result<Zeroizing<Vec<u8>>, String> {
+async fn owc_there(ssh: &str, args: &str) -> Result<(Zeroizing<Vec<u8>>, Option<String>), String> {
     let output = remote::remote_command(ssh)?
         .arg(format!(
             r#"exec "$HOME/.local/bin/owc" --data "$HOME/.local/share/owc" {args}"#
@@ -96,10 +96,11 @@ async fn owc_there(ssh: &str, args: &str) -> Result<Zeroizing<Vec<u8>>, String> 
         .await
         .map_err(|e| e.to_string())?;
     let stdout = Zeroizing::new(output.stdout);
-    if output.status.success() {
-        return Ok(stdout);
-    }
     let message = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() {
+        let notice = owc_control::service::extract_service_notice(&message);
+        return Ok((stdout, notice));
+    }
     Err(match message.trim() {
         "" => remote::LOST.to_owned(),
         message => message.trim_start_matches("owc: ").to_owned(),
@@ -110,6 +111,18 @@ impl Add {
     fn step(&self, step: &str) {
         if self.reviewed.is_some() {
             write_stdout(&json!({ "step": step }).to_string());
+        }
+    }
+
+    fn notice(&self, notice: Option<String>) {
+        let Some(notice) = notice else {
+            return;
+        };
+        let text = format!("On {}: {notice}", self.destination);
+        if self.reviewed.is_some() {
+            write_stdout(&json!({ "step": "notice", "message": text }).to_string());
+        } else {
+            write_stderr(&text);
         }
     }
 
@@ -230,7 +243,8 @@ impl Add {
         let there = there.ok_or(remote::INVALID)?;
         if there.state != PeerState::Running {
             self.step("starting");
-            owc_there(&self.destination, "peer start").await?;
+            let (_, notice) = owc_there(&self.destination, "peer start").await?;
+            self.notice(notice);
         }
         Ok(there.peer_id.clone())
     }
@@ -238,7 +252,7 @@ impl Add {
     async fn go_there(&self, data: &Path, there: Option<&Peer>) -> Result<String, String> {
         let peer_id = self.wake(there).await?;
         self.step("joining");
-        let invitation = owc_there(
+        let (invitation, _) = owc_there(
             &self.destination,
             &format!("fleet invite --stdout --expected-peer {peer_id}"),
         )
@@ -296,7 +310,8 @@ impl Add {
             .await
             .map_err(|e| e.to_string())?;
         let invitation = Zeroizing::new(Network::fleet_invitation(&folder, &saved, &key, &ticket)?);
-        let peer = remote.join(&invitation).await?;
+        let (peer, notice) = remote.join(&invitation).await?;
+        self.notice(notice);
         if peer.network_id != saved.network.id()
             || peer.fleet_id != Some(saved.fleet_id.to_string())
             || peer.state != PeerState::Running
@@ -434,7 +449,7 @@ impl Remove {
                 .as_str()
                 .or_else(|| review["peerFolder"].as_str())
                 .ok_or(OLDER)?;
-            let status = owc_there(ssh, "status --json").await?;
+            let (status, _) = owc_there(ssh, "status --json").await?;
             let status: Value = serde_json::from_slice(&status).map_err(|_| remote::INVALID)?;
             if status["peer"]["state"] == "stopped"
                 && let Err(e) = owc_there(ssh, "peer start").await
@@ -487,7 +502,7 @@ impl Remove {
     }
 
     async fn review(&self, ssh: &str) -> Result<Value, String> {
-        let review = owc_there(ssh, "peer delete --review").await?;
+        let (review, _) = owc_there(ssh, "peer delete --review").await?;
         let review: Value = serde_json::from_slice(&review).map_err(|_| remote::INVALID)?;
         if let Some(message) = review["interrupted"].as_str() {
             return Err(format!("On {ssh}: {message}"));

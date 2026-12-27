@@ -90,6 +90,8 @@ Stopping keeps the key and captures. Run `owc --data "$owc_data" peer start` to 
 
 On first launch, the desktop app starts a local peer in [solo mode](glossary.md) in the default folder (`~/.local/share/owc`) so you can crawl, browse, query and save views without joining a network first. To work with others, choose **Join a network** in the status bar. [Your pages and saved views come along](running-a-peer.md#move-to-another-network). From the command line, run `owc network create --solo` for solo mode, `owc network create` to start a network (or promote a solo peer in place) and `owc peer start` to resume a stopped peer. Neither copies a separate `--data` trial folder’s key or captures.
 
+A peer in the default folder automatically sets up a [boot service](running-a-peer.md#automatic-startup-after-a-reboot) so it starts by itself after a reboot and restarts after a crash, while `owc peer stop` keeps it stopped until you start it again. On Linux servers, OWC tries to enable systemd lingering so the peer starts before anyone logs in, and prints the `sudo loginctl enable-linger` command if administrator permission is needed. Separate `--data` folders never install a boot service.
+
 If inviting someone or adding a computer starts a network, OWC suggests a name from your account on this computer. Choose the name before you confirm. People you invite will see it and you can’t rename the network later.
 
 - To invite **another person**, open **Network** and choose **Invite someone → Copy invitation**, or use `owc network invite`. The command needs a network first. If you’re in solo mode, run `owc network create` to start one with your existing pages. Send the invitation to someone you trust. They’ll get their own fleet.

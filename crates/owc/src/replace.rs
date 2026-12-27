@@ -352,16 +352,30 @@ fn check_unchanged(data: &Path, reviewed: &Found) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn stop(folder: &Path, data_flag: Option<&Path>) -> Result<Option<String>, String> {
-    let Some(peer) = LocalPeer::find(folder).await? else {
+pub async fn stop(data: &Path, data_flag: Option<&Path>) -> Result<Option<String>, String> {
+    let folder = peer_dir(data);
+    let Some(peer) = LocalPeer::find(&folder).await? else {
+        if owc_control::service::is_active(data) {
+            owc_control::service::disable_and_stop(data)?;
+            if exists(&folder)? {
+                lock_stopped(&folder).await?;
+            }
+            return Ok(Some("peer stopped".to_owned()));
+        }
+        let _ = owc_control::service::disable_and_stop(data);
         return Err(owc::format::format_client_error(
-            ClientError::NotRunning(socket_path(folder)),
+            ClientError::NotRunning(socket_path(&folder)),
             data_flag,
         ));
     };
     peer.stop().await?;
-    lock_stopped(folder).await?;
+    lock_stopped(&folder).await?;
+    owc_control::service::disable_and_stop(data)?;
     Ok(Some("peer stopped".to_owned()))
+}
+
+pub async fn wait_stopped(peer: &Path) -> Result<(), String> {
+    lock_stopped(peer).await.map(|_| ())
 }
 
 pub async fn stop_and_lock(data: &Path, reviewed: &Found) -> Result<Option<File>, String> {
@@ -372,6 +386,7 @@ pub async fn stop_and_lock(data: &Path, reviewed: &Found) -> Result<Option<File>
     let running = LocalPeer::find(&peer).await.map_err(kept)?;
     if let Some(running) = running {
         running.stop().await.map_err(kept)?;
+        owc_control::service::stop_for_update(data).map_err(kept)?;
     }
     let lock = if exists(&peer)? {
         Some(lock_stopped(&peer).await.map_err(kept)?)
@@ -577,6 +592,7 @@ pub async fn finish_deletion(
         check_marker(&peer, id)?;
     }
     delete_folder(data, &peer)?;
+    owc_control::service::remove(data)?;
     Ok(None)
 }
 
@@ -660,6 +676,7 @@ pub async fn delete(
         }
         check_marker(&peer, id)?;
         delete_folder(data, &peer)?;
+        owc_control::service::remove(data)?;
     } else {
         let mut handover = existing.hand_over(data, steps, discard, false).await?;
         let _setup_lock = lock_setup(data)?;
@@ -668,6 +685,7 @@ pub async fn delete(
         }
         let announced = install(data, Some(&existing), None, false, handover.as_mut()).await?;
         finish_handover(handover, announced, steps);
+        owc_control::service::remove(data)?;
     }
     Ok(Some(if steps {
         json!({"deleted": true}).to_string()

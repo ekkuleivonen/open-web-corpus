@@ -116,6 +116,7 @@ pub struct Remote {
     pub child: Child,
     output: BufReader<Take<ChildStdout>>,
     errors: Option<JoinHandle<Vec<u8>>>,
+    notice: Option<String>,
 }
 
 impl Remote {
@@ -142,7 +143,7 @@ impl Remote {
         Ok(Some(remote))
     }
 
-    pub async fn join(mut self, invitation: &str) -> Result<Peer, String> {
+    pub async fn join(mut self, invitation: &str) -> Result<(Peer, Option<String>), String> {
         self.proceed().await?;
         if self.line().await? != "ready" {
             return Err(INVALID.into());
@@ -156,7 +157,11 @@ impl Remote {
             .map_err(|_| LOST)?;
         let peer = self.peer().await?.ok_or(LOST)?;
         self.finish().await?;
-        Ok(peer)
+        Ok((peer, self.notice.take()))
+    }
+
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
     }
 
     pub fn spawn(mut command: Command, script: String) -> Result<Self, String> {
@@ -181,6 +186,7 @@ impl Remote {
             child,
             output,
             errors: Some(errors),
+            notice: None,
         })
     }
 
@@ -197,7 +203,12 @@ impl Remote {
 
     pub async fn finish(&mut self) -> Result<(), String> {
         let message = match self.child.wait().await.map_err(|_| self.lost)?.code() {
-            Some(0) => return Ok(()),
+            Some(0) => {
+                let errors = self.said().await;
+                self.notice =
+                    crate::service::extract_service_notice(&String::from_utf8_lossy(&errors));
+                return Ok(());
+            }
             Some(20) => "Use Linux with glibc on x86-64 or ARM64.",
             Some(21) => "Check Linux utilities, including flock, curl or wget, tar and sha256sum.",
             Some(22) => "Check write permissions for the installation and data folders.",

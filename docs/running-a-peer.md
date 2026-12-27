@@ -45,6 +45,17 @@ If you write `owc crawl '*books.toscrape.com/*'`, the command exits unsuccessful
 
 Closing the terminal doesn’t stop an accepted crawl. Press **Ctrl-C** to stop watching. A saved crawl continues on its dispatcher. If the display falls behind, collection continues. The final line counts all captures and says how many page lines you missed.
 
+### Automatic startup after a reboot
+
+A peer in the default data folder (`~/.local/share/owc`) starts by itself after a reboot. There is no separate setting to turn it on or off:
+
+- **Linux:** starting the peer writes and enables a systemd user service (`~/.config/systemd/user/owc.service`). OWC also tries `loginctl enable-linger` so a headless server starts its peer before anyone logs in. If your system needs an administrator’s permission for lingering, OWC still enables the service for login and prints the `sudo loginctl enable-linger <user>` command to run.
+- **macOS:** starting the peer writes and loads a LaunchAgent (`~/Library/LaunchAgents/org.openwebcorpus.owc.plist`) so it runs whenever you log in.
+- **Without systemd:** in containers and other environments without a systemd user session, OWC starts in the background as usual and notes that it will not start by itself after a reboot.
+- **Custom `--data` folders:** temporary and trial peers using `--data` never create, change or remove boot services.
+- **Crashes vs stopping on purpose:** the service restarts the peer automatically with backoff after an unexpected crash. Stopping the peer deliberately with `owc peer stop` (or **Stop** in the desktop app) stops and disables the service so it stays stopped across reboots until you start it again.
+- **Updates, deletion and uninstall:** `owc update`, the installers, desktop app updates and automatic fleet updates keep the service pointing to the installed binary and restart through it so only one peer runs. `owc peer delete` and uninstalling with `--uninstall` stop, disable and remove the service file completely.
+
 ### Read the logs
 
 `owc logs` asks the running peer for its recent events and prints one line each, oldest first: the time, the level (`ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`), what happened and its details.
@@ -508,7 +519,7 @@ The old peer waits in `solo-import/` until every page has been saved in the new 
 
 - **Keep the peer.** If the app says OWC needs an update, choose **Update it**. It checks that the running peer, network and fleet match this computer’s data folder, stops that peer and starts it again with the app’s version. Its peer ID, fleet and captures stay the same. In a terminal, run `owc peer stop`, then `owc peer start`. `desktop-install.sh` does this for a running peer, even if the old app is gone.
 - **Change network.** [Your computers move together](#move-to-another-network).
-- **Uninstall or start again.** Choose **This computer** in the menu at the bottom right, then **Delete everything…**, or **Remove…** if you have other computers. Or run `owc peer delete` in a terminal. [Check the handover and what you lose](#recognise-remove-or-recover-peers) before you confirm. The installed browser stays. To uninstall the desktop app and remove its `~/.local/bin/owc` link, quit the app without setting up this computer again and run `curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh -s -- --uninstall`, which stops any running peer before removing the app.
+- **Uninstall or start again.** Choose **This computer** in the menu at the bottom right, then **Delete everything…**, or **Remove…** if you have other computers. Or run `owc peer delete` in a terminal. [Check the handover and what you lose](#recognise-remove-or-recover-peers) before you confirm. Deleting the default peer also removes its boot service. The installed browser stays. To uninstall the desktop app and remove its `~/.local/bin/owc` link and boot service, quit the app without setting up this computer again and run `curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh -s -- --uninstall`, which stops any running peer before removing the app.
 
 OWC never forces a peer to stop. If a peer doesn’t answer, can’t be verified or is older than v0.1.14, nothing is deleted. Stop it with the version that started it, then try again. If the peer is newer than the app, update the app. `owc status` shows **incompatible** when the running peer uses another control protocol and **unresponsive** when it doesn’t answer.
 
