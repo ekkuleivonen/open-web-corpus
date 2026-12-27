@@ -214,10 +214,9 @@ Your harness also writes a short note on what each column holds. Hover over a co
 
 If you already have a view of these things, you get that one instead of a second copy.
 
-- **Without AI.** If you cancel, have no AI harness or it finds nothing, you see what OWC can work out from the page’s structure alone. That is often right on clear lists and tables. **Improve with AI** or **Find with AI** tries again.
 - **To change it,** choose **Continue in chat**. Your highlight and the view go to this research’s **Agent** chat, where you can say what you want. The Agent asks before it saves a view.
-- **The harness cannot save.** It can only read. Closing the view or leaving the page stops it.
-- **When there is no view.** Plain text files offer only **Ask**. If the page could not be parsed, the panel says so. Ordinary paragraphs rarely make a useful view, and the harness says why.
+- **The harness cannot save.** It can only read. **Cancel**, closing the view or leaving the page stops it.
+- **When there is no view.** Plain text files, and computers without an available AI harness, offer only **Ask** (which opens **Agent**, where you can set up a harness). If the page could not be parsed, the panel says so. If the harness fails, finds no rows on this page or declines—for example on ordinary paragraphs—the panel explains why and offers **Try again** and **Continue in chat**.
 
 Highlighting alone sends nothing anywhere. **Make into a view** sends the highlighted values, the HTML around them, the page’s address and title, the addresses of the similar pages, your fleet’s view names and descriptions, and the rows it reads to your harness’s model provider, and its SQL to the peers that answer it, like any other query. The [tool boundaries](#ask-with-an-ai-harness) are the same as for **Agent**, and it uses the harness’s default model.
 

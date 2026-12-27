@@ -69,6 +69,11 @@ test("every Browse SQL statement executes cleanly against the real peer schema",
   for (const table of ["dom", "json", "csv"]) {
     assert.deepEqual(ask(emptyTables(sql.rowCountSql(site, "product", table))), [["0"]]);
   }
+  const preview = "SELECT p.url FROM pages p WHERE p.site = 'o''neil.example'";
+  const target = "https://o'neil.example/it's";
+  assert.deepEqual(ask(emptyTables(sql.rowsSql(preview, target, true))), []);
+  assert.deepEqual(ask(emptyTables(sql.rowsSql(preview, target, false))), []);
+  assert.deepEqual(ask(emptyTables(sql.countSql(preview, target))), [["0", "0", "0"]]);
 });
 
 test("timelineSql preserves flagged captures, breaks timestamp ties and computes previous_hash across pages", sidecar, (t) => {

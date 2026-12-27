@@ -1,7 +1,9 @@
+import { useQuery } from "@tanstack/react-query";
 import { Layers } from "lucide-react";
 import type { RefObject } from "react";
 import { AgentIcon } from "@/components/icons/agent-icon";
 import { Button } from "@/components/ui/button";
+import { agentBridge } from "@/features/agent/bridge";
 import { Tooltip } from "./panel";
 import { type Pick, useHighlight } from "./use-highlight";
 
@@ -15,10 +17,18 @@ export function HighlightMenu({
   onAsk: (pick: Pick) => void;
 }) {
   const { pick, drop } = useHighlight(content);
+  const harnesses = useQuery({
+    queryKey: ["agent", "harnesses"],
+    queryFn: () => agentBridge.harnesses(),
+    networkMode: "always",
+    staleTime: 30_000,
+    retry: false,
+  });
+  const canView = Boolean(pick?.parsed && harnesses.data?.some((harness) => harness.available));
   if (!pick) return null;
   return (
     <Tooltip anchor={pick.anchor} onClose={drop}>
-      {pick.parsed && (
+      {canView && (
         <>
           <Button
             type="button"

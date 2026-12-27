@@ -1,15 +1,13 @@
 import { type RefObject, useEffect, useState } from "react";
 import type { Selection } from "@/features/agent/bridge";
 import type { Anchor } from "./panel";
-import { type Highlighted, readHighlight } from "./selection";
+import { readHighlight } from "./selection";
 import { excerptAround } from "./surroundings";
-import { type Twins, findTwins } from "./twins";
 
 export type Pick = {
   selections: Selection[];
   leaves: Element[];
   range: Range;
-  twins: () => Twins | null;
   excerpt: () => string;
   parsed: boolean;
   anchor: Anchor;
@@ -31,14 +29,6 @@ function anchorOf(range: Range, content: Element) {
 function wordsAt({ startContainer, startOffset }: Range, leaf: Element | undefined): string {
   const text = startContainer.nodeType === Node.TEXT_NODE ? startContainer.textContent?.slice(startOffset) : "";
   return (text?.trim() || leaf?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
-}
-
-function twinsOf(read: Highlighted): Twins | null {
-  try {
-    return findTwins(read.leaves, read.root, read.selections);
-  } catch {
-    return null;
-  }
 }
 
 export function useKeptHighlight({ leaves, range }: Pick) {
@@ -81,7 +71,6 @@ export function useHighlight(content: RefObject<HTMLElement | null>) {
         selections: read.selections,
         leaves: read.leaves,
         range: next,
-        twins: () => twinsOf(read),
         excerpt: () => excerptAround(read.leaves, read.root, wordsAt(next, read.leaves[0])),
         parsed: read.root.tagName !== "PRE",
         anchor: anchorOf(next, content.current),

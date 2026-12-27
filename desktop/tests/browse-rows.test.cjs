@@ -26,7 +26,6 @@ function loadRowsModules(imports = {}) {
     "html-reader",
     "selection",
     "surroundings",
-    "twins",
     "panel",
     "use-highlight",
     "timeline",

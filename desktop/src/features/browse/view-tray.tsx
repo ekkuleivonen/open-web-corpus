@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check, Save, Sparkles, SquareTerminal, X } from "lucide-react";
+import { AlertTriangle, Check, RefreshCw, Save, SquareTerminal, X } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { ResearchContextValue } from "@/app/research";
 import { type Column, DataTable } from "@/components/data-table";
@@ -25,9 +25,8 @@ import { type Scope, type Value, control } from "@/lib/control";
 import { count, errorText, formatNumber } from "@/lib/text";
 import { documentContentQueryOptions } from "./content-view";
 import { formatSqlCoverage } from "./history";
-import { parseDocumentContent } from "./sql";
+import { SHOWN_ROWS, countSql, parseDocumentContent, rowsSql } from "./sql";
 import { similarCaptures } from "./surroundings";
-import { SHOWN_ROWS, countSql, rowsSql } from "./twins";
 import { type Pick, useKeptHighlight } from "./use-highlight";
 
 const MESSAGE_MS = 4_500;
@@ -56,7 +55,7 @@ type Proposal = { sql: string; name: string; description: string; notes: Record<
 type Stage = keyof typeof MESSAGES;
 type Ai =
   | { status: "running"; stage: Stage }
-  | { status: "cancelled" }
+  | { status: "stopped" }
   | { status: "done"; checked: boolean }
   | { status: "declined"; reason: string }
   | { status: "failed"; reason: string };
@@ -275,18 +274,6 @@ export function ViewTray({
   useKeptHighlight(pick);
 
   const working = ai.status === "running";
-  const matched = useMemo(() => {
-    const twins = working || proposal ? null : pick.twins();
-    return (
-      twins && {
-        sql: twins.sql(page.site),
-        name: "",
-        description: `One row for each item like the one highlighted on ${page.url}, from the saved pages of ${page.site}.`,
-        notes: {},
-      }
-    );
-  }, [working, proposal, pick, page.site, page.url]);
-  const found = proposal ?? matched;
 
   const previewKey = ["browse", "table", scope.generation, scope.networkId, page.captureId, refreshTick, openedAt];
   const attemptKey = [...previewKey, startedAt];
@@ -298,8 +285,8 @@ export function ViewTray({
       staleTime: Infinity,
       retry: false,
     }));
-  const [here$, others$, totals$] = preview(found?.sql ?? "");
-  const enabled = found !== null;
+  const [here$, others$, totals$] = preview(proposal?.sql ?? "");
+  const enabled = proposal !== null;
   const onPage = useQuery({ ...here$, enabled });
   const elsewhere = useQuery({ ...others$, enabled });
   const totals = useQuery({ ...totals$, enabled });
@@ -326,7 +313,7 @@ export function ViewTray({
     };
   }, [onPage.data, elsewhere.data, pick]);
   const origin = new URL(page.url).origin;
-  const notes = savableNotes(found?.notes ?? {}, onPage.data?.columns ?? []);
+  const notes = savableNotes(proposal?.notes ?? {}, onPage.data?.columns ?? []);
   const columns = (onPage.data?.columns ?? []).map(
     (column, index): Column<Row> => ({
       key: `${index}:${column}`,
@@ -361,7 +348,9 @@ export function ViewTray({
   });
 
   function askAi() {
+    stop.current?.();
     save.reset();
+    setProposal(null);
     setStartedAt(Date.now());
     setAi({ status: "running", stage: "reading" });
     const asking = new AbortController();
@@ -391,9 +380,18 @@ export function ViewTray({
     };
   }
 
+  function retry() {
+    if (source.error) {
+      void source.refetch().then((result) => {
+        if (!result.error && !(result.data && parseDocumentContent(result.data.rows)?.parseError)) askAi();
+      });
+      return;
+    }
+    askAi();
+  }
+
   const start = useEffectEvent(() => {
-    if (ai.status === "cancelled") return;
-    if (parseError || source.error) setAi({ status: "cancelled" });
+    if (parseError || source.error) setAi({ status: "stopped" });
     else askAi();
   });
   useEffect(() => {
@@ -406,8 +404,8 @@ export function ViewTray({
     const highlight = buildSelectionsContextChip({ ...page, selections: pick.selections });
     const view = saved
       ? buildViewContextChip(saved)
-      : found && {
-          ...buildSqlContextChip({ sql: found.sql, error: failed ? errorText(failed) : null }),
+      : proposal && {
+          ...buildSqlContextChip({ sql: proposal.sql, error: failed ? errorText(failed) : null }),
           label: name.trim() || "New view",
         };
     research.openAgent({
@@ -417,11 +415,11 @@ export function ViewTray({
   }
 
   function saveView() {
-    if (!found || saved || save.isPending) return;
+    if (!proposal || saved || save.isPending) return;
     save.mutate({
       name: name.trim(),
-      sql: found.sql,
-      description: found.description,
+      sql: proposal.sql,
+      description: proposal.description,
       column_descriptions: notes,
       dry_run: false,
       create_only: true,
@@ -456,10 +454,10 @@ export function ViewTray({
             )}
           </p>
           <div className="ml-auto flex min-h-7 min-w-0 flex-wrap items-center justify-end gap-2">
-            {idle && !save.isPending && !saved && !proposal && (
-              <Button type="button" size="xs" variant="ghost" className="text-muted-foreground hover:text-foreground" onClick={askAi}>
-                <Sparkles />
-                {failed || missing ? "Find with AI" : "Improve with AI"}
+            {idle && !save.isPending && !saved && (failed || missing) && (
+              <Button type="button" size="xs" variant="ghost" className="text-muted-foreground hover:text-foreground" onClick={retry}>
+                <RefreshCw />
+                Try again
               </Button>
             )}
             {idle && (
@@ -509,16 +507,10 @@ export function ViewTray({
       </header>
 
       {save.error && <Warning>{errorText(save.error)}</Warning>}
-      {ai.status === "failed" && <Warning>{ai.reason}</Warning>}
-      {!busy && ai.status === "done" && !ai.checked && (
+      {!busy && !failed && !missing && ai.status === "done" && !ai.checked && (
         <Warning>Your AI did not check other saved pages, so look through the rows before you save.</Warning>
       )}
-      {!busy && coverage?.uncertain && <Warning>{coverage.text}</Warning>}
-      {ai.status === "declined" && (
-        <div role="status" className="max-h-[50%] shrink-0 overflow-auto border-b bg-panel px-4 py-3 select-text">
-          <AssistantMarkdown compact text={ai.reason} onOpenUrl={(url) => research.openBrowse(url)} />
-        </div>
-      )}
+      {!busy && !failed && !missing && coverage?.uncertain && <Warning>{coverage.text}</Warning>}
 
       {working ? (
         <AiProgress
@@ -526,7 +518,7 @@ export function ViewTray({
           startedAt={startedAt}
           onCancel={() => {
             stop.current?.();
-            setAi({ status: "cancelled" });
+            onClose();
           }}
         />
       ) : loading ? (
@@ -535,15 +527,24 @@ export function ViewTray({
           label={`Looking through every saved page of ${page.site}…`}
           onCancel={onClose}
         />
+      ) : parseError ? (
+        <p className="min-h-0 overflow-auto p-4 text-muted-foreground wrap-anywhere select-text">
+          This page could not be parsed ({parseError}), so there is nothing to make a view from.
+        </p>
+      ) : ai.status === "declined" ? (
+        <div role="status" className="min-h-0 flex-1 overflow-auto p-4 select-text">
+          <AssistantMarkdown compact text={ai.reason} onOpenUrl={(url) => research.openBrowse(url)} />
+        </div>
+      ) : ai.status === "failed" ? (
+        <div role="alert" className="flex min-h-0 flex-1 items-start gap-2 overflow-auto p-4 text-warning-foreground select-text">
+          <AlertTriangle className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+          <p className="min-w-0 wrap-anywhere">{ai.reason}</p>
+        </div>
       ) : failed || missing ? (
         <p className="min-h-0 overflow-auto p-4 text-muted-foreground wrap-anywhere select-text">
-          {parseError
-            ? `This page could not be parsed (${parseError}), so there is nothing to make a view from.`
-            : failed
-              ? `Could not work this out: ${errorText(failed)}`
-              : enabled
-                ? "The saved copy of this page has no rows that match your highlight, so the pattern is probably wrong."
-                : "OWC found nothing built like your highlight by itself. Your AI may still find it."}
+          {failed
+            ? `Could not work this out: ${errorText(failed)}`
+            : "The view your AI made has no rows for this page."}
         </p>
       ) : (
         <DataTable

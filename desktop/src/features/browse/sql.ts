@@ -5,6 +5,8 @@ export const TIMELINE_PAGE_SIZE = 50;
 export const LINKS_LIMIT = 500;
 export const LINKS_ORB_LIMIT = 12;
 export const ROWS_PAGE_SIZE = 100;
+export const SHOWN_ROWS = 25;
+const MAX_ROWS_HERE = 500;
 
 export type RowsTable = "dom" | "json" | "csv";
 
@@ -353,4 +355,16 @@ JOIN csv e USING (capture_id)
 WHERE c.site = ${quote(site)} AND c.capture_id = ${quote(captureId)}
 ORDER BY e.row_index
 LIMIT ${ROWS_PAGE_SIZE}`;
+}
+
+function wrapped(sql: string): string {
+  return `(\n${sql}\n) AS found`;
+}
+
+export function rowsSql(sql: string, url: string, here: boolean): string {
+  return `SELECT * FROM ${wrapped(sql)}\nWHERE url ${here ? "=" : "<>"} ${quote(url)}\nORDER BY ${here ? "1" : "url, 1"}\nLIMIT ${here ? MAX_ROWS_HERE : SHOWN_ROWS}`;
+}
+
+export function countSql(sql: string, url: string): string {
+  return `SELECT count(*) AS total, count(DISTINCT url) AS pages, count(*) FILTER (WHERE url = ${quote(url)}) AS here FROM ${wrapped(sql)}`;
 }

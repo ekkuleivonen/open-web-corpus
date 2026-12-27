@@ -248,7 +248,6 @@ function loadAgentWorkspaceModules(imports = {}) {
     "html-reader",
     "selection",
     "surroundings",
-    "twins",
     "panel",
     "use-highlight",
     "timeline",
@@ -936,7 +935,7 @@ function pricingPage() {
   return { hit, controlImpl };
 }
 
-async function highlightPrices(t, answer, { parseError = null, views = [], saveView, similar } = {}) {
+async function highlightPrices(t, answer, { parseError = null, views = [], saveView, similar, harnesses } = {}) {
   const { hit, controlImpl } = pricingPage();
   const base = controlImpl.sql;
   const saved = [];
@@ -960,7 +959,10 @@ async function highlightPrices(t, answer, { parseError = null, views = [], saveV
     }
     return base(sql, ...rest);
   };
-  const ui = await mountAgentWorkspace(t, { controlImpl });
+  const ui = await mountAgentWorkspace(t, {
+    controlImpl,
+    mockAgent: harnesses !== undefined ? createMockAgentBridge(harnesses) : undefined,
+  });
   window.Range.prototype.getBoundingClientRect = () => ({ top: 10, bottom: 20, left: 30 });
   global.CSS = { highlights: new Map() };
   global.Highlight = class extends Set {
@@ -1036,7 +1038,9 @@ test("the AI makes a view from the page itself, and only a click starts it", asy
   await viewReply(ui, "One row for each plan.\n\n```sql\n-- plans\nSELECT BETTER;\n```");
   assert.match(ui.text(), /557 rows.*3 on this page · 554 on 51 other pages/);
   assert.match(viewTable(), /titlesaved pageTeam.*Free.*Basic/);
+  assert.ok(!ui.findButton("Try again"));
   assert.ok(!ui.findButton("Improve with AI"));
+  assert.ok(!ui.findButton("Find with AI"));
   assert.equal(viewName(), "plans");
   await nameView(ui, "Price plans");
   await ui.click("Save view");
@@ -1077,55 +1081,37 @@ test("the AI makes a view from the page itself, and only a click starts it", asy
   assert.deepEqual(tinted("owc-kept"), []);
 });
 
-test("without an answer from the AI, what OWC worked out is shown and can be saved", async (t) => {
-  const { ui, saved } = await highlightPrices(t, (sql) =>
-    sql.includes("count(*) AS total")
-      ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
-      : { columns: ["title", "url"], rows: [["Team", "x"]] },
-  );
-  await ui.click("Make into a view");
-  assert.ok(!ui.findButton("Continue in chat"));
-  await ui.click("Cancel");
-  assert.equal(ui.mockAgent.calls.closeSession.length, 1);
-  assert.match(ui.text(), /4 rows/);
-  await nameView(ui, "plans");
-  await ui.click("Continue in chat");
-  const { agent, view } = ui.getResearch().active;
-  assert.equal(view, "agent");
-  assert.equal(agent.draft, "Change this view: ");
-  assert.equal(agent.contexts[0].selections[0].selectedText, "Team");
-  assert.equal(agent.contexts[1].label, "plans");
-  assert.match(agent.contexts[1].sql, /li\.plan h3/);
-  assert.equal(ui.mockAgent.calls.prompt.length, 1);
-  await ui.click("Browse");
-  assert.match(ui.text(), /4 rows/);
-  await ui.click("Improve with AI");
-  await nameView(ui, "mine");
-  await viewReply(ui, "The pages differ too much.");
-  assert.match(ui.text(), /differ too much.*4 rows|4 rows.*differ too much/);
-  assert.equal(viewName(), "mine");
-  await ui.click("Save view");
-  assert.match(saved[0].sql, /li\.plan h3/);
-  assert.ok(!ui.findButton("Improve with AI"));
+test("without an available AI harness, a highlight offers only Ask, which opens Agent", async (t) => {
+  for (const [label, harnesses] of [
+    ["no harness", []],
+    ["only unavailable harness", [{ id: "claude", displayName: "Claude Code", available: false, isClaude: true, detail: "Install Claude Code" }]],
+  ]) {
+    await t.test(label, async (t) => {
+      const { ui } = await highlightPrices(t, () => ({ columns: [], rows: [] }), { harnesses });
+      assert.ok(!ui.findButton("Make into a view"));
+      assert.ok(ui.findButton("Ask"));
+      await ui.click("Ask");
+      const { agent, view } = ui.getResearch().active;
+      assert.equal(view, "agent");
+      assert.equal(agent.contexts[0].selections[0].selectedText, "Team");
+      assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
+    });
+  }
 });
 
-test("a view that misses its own page, or is still loading, cannot be saved", async (t) => {
+test("a view that is still loading cannot be saved", async (t) => {
   let release;
   const held = new Promise((resolve) => {
     release = resolve;
   });
   const { ui } = await highlightPrices(t, async (sql) => {
-    if (sql.includes("BETTER")) await held;
+    await held;
     return sql.includes("count(*) AS total")
-      ? { columns: ["total", "pages", "here"], rows: [sql.includes("BETTER") ? [9, 3, 3] : [4, 1, 0]] }
+      ? { columns: ["total", "pages", "here"], rows: [[9, 3, 3]] }
       : { columns: ["title", "url"], rows: [["Team", "x"]] };
   });
   await ui.click("Make into a view");
-  await ui.click("Cancel");
   await nameView(ui, "plans");
-  assert.match(ui.text(), /No view yet/);
-  assert.ok(ui.findButton("Save view").disabled);
-  await ui.click("Find with AI");
   await viewReply(ui, "Plans.\n\n```sql\nSELECT BETTER\n```");
   assert.ok(ui.findButton("Save view").disabled);
   release();
@@ -1133,7 +1119,7 @@ test("a view that misses its own page, or is still loading, cannot be saved", as
   assert.match(ui.text(), /9 rows/);
   assert.equal(ui.findButton("Save view").disabled, false);
   await ui.click("Close view");
-  assert.equal(ui.mockAgent.calls.closeSession.length, 2);
+  assert.equal(ui.mockAgent.calls.closeSession.length, 1);
 });
 
 const planRows = (sql) =>
@@ -1141,22 +1127,60 @@ const planRows = (sql) =>
     ? { columns: ["total", "pages", "here"], rows: [[4, 1, 3]] }
     : { columns: ["title", "url"], rows: sql.includes("url <>") ? [] : [["Team", "x"]] };
 
-test("a view the AI got wrong leaves what OWC found, says why and can be tried again", async (t) => {
-  const { ui } = await highlightPrices(t, (sql) => {
+test("SQL error, zero rows on this page and a refusal show why with no table, disabled save, Try again and Continue in chat", async (t) => {
+  const { ui, saved } = await highlightPrices(t, (sql) => {
     if (sql.includes("BROKEN")) throw "no such column: prices";
     if (sql.includes("ELSEWHERE") && sql.includes("count(*) AS total")) return { columns: ["total", "pages", "here"], rows: [[9, 3, 0]] };
     return planRows(sql);
   });
   await ui.click("Make into a view");
+  assert.ok(!ui.findButton("Continue in chat"));
+  assert.ok(!ui.findButton("Try again"));
+
   await viewReply(ui, "Plans.\n\n```sql\n-- plans\nSELECT BROKEN\n```");
+  assert.match(ui.text(), /No view yet/);
   assert.match(ui.text(), /did not run\. no such column: prices/);
-  assert.match(viewTable(), /Team/);
+  assert.equal(viewTable(), undefined);
   assert.equal(viewName(), "");
-  await ui.click("Improve with AI");
+  await nameView(ui, "plans");
+  assert.ok(ui.findButton("Save view").disabled);
+  assert.ok(ui.findButton("Try again"));
+  assert.ok(ui.findButton("Continue in chat"));
+  assert.ok(!ui.findButton("Improve with AI"));
+  assert.ok(!ui.findButton("Find with AI"));
+
+  await ui.click("Try again");
   await viewReply(ui, "Plans.\n\n```sql\nSELECT ELSEWHERE\n```");
+  assert.match(ui.text(), /No view yet/);
   assert.match(ui.text(), /has no rows for this page/);
+  assert.equal(viewTable(), undefined);
+  assert.ok(ui.findButton("Save view").disabled);
+  assert.ok(ui.findButton("Try again"));
+  assert.ok(ui.findButton("Continue in chat"));
+
+  await ui.click("Try again");
+  await viewReply(ui, "The pages differ too much.");
+  assert.match(ui.text(), /No view yet/);
+  assert.match(ui.text(), /The pages differ too much\./);
+  assert.equal(viewTable(), undefined);
+  assert.ok(ui.findButton("Save view").disabled);
+  assert.ok(ui.findButton("Try again"));
+  await ui.click("Continue in chat");
+  const { agent, view } = ui.getResearch().active;
+  assert.equal(view, "agent");
+  assert.equal(agent.draft, "Make a view of everything like this: ");
+  assert.equal(agent.contexts.length, 1);
+  assert.equal(agent.contexts[0].selections[0].selectedText, "Team");
+
+  await ui.click("Browse");
+  await ui.click("Try again");
+  await viewReply(ui, "Plans.\n\n```sql\nSELECT BETTER\n```");
+  assert.match(ui.text(), /4 rows/);
   assert.match(viewTable(), /Team/);
-  assert.ok(ui.findButton("Improve with AI"));
+  assert.ok(!ui.findButton("Try again"));
+  assert.equal(ui.findButton("Save view").disabled, false);
+  await ui.click("Save view");
+  assert.equal(saved[0].sql, "SELECT BETTER");
 });
 
 test("a view the AI did not check says so, takes an unused name, and a failed save says why", async (t) => {
@@ -1221,44 +1245,37 @@ test("the highlighted record comes first however many the page has", async (t) =
   assert.equal(rows[0].getAttribute("aria-selected"), "true");
 });
 
-test("Escape cancels a view only while it can be seen, and a cancelled one never reaches the AI", async (t) => {
-  let release;
-  const held = new Promise((resolve) => {
-    release = resolve;
+test("Cancel and Escape close the view panel without falling back, and Escape ignores hidden panels", async (t) => {
+  await t.test("Cancel closes the panel", async (t) => {
+    const { ui } = await highlightPrices(t, planRows);
+    await ui.click("Make into a view");
+    await ui.click("Cancel");
+    assert.equal(ui.mockAgent.calls.closeSession.length, 1);
+    assert.equal(document.querySelector('section[aria-label="New view"]'), null);
+    assert.equal(viewTable(), undefined);
   });
-  const { ui } = await highlightPrices(t, planRows, { similar: held });
-  const escape = () =>
-    act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
-  await ui.click("Make into a view");
-  await ui.click("SQL");
-  await escape();
-  assert.equal(ui.mockAgent.calls.closeSession.length, 0);
-  await ui.click("Browse");
-  await escape();
-  assert.equal(ui.mockAgent.calls.closeSession.length, 1);
-  release();
-  await flush();
-  assert.equal(ui.mockAgent.calls.prompt.length, 0);
-  assert.match(ui.text(), /4 rows/);
-});
 
-test("the AI can make a view where OWC finds nothing alike by itself", async (t) => {
-  const { ui } = await highlightPrices(t, (sql) =>
-    sql.includes("count(*) AS total")
-      ? { columns: ["total", "pages", "here"], rows: [[7, 7, 1]] }
-      : { columns: ["remark", "url"], rows: [["A closing remark.", "x"]] },
-  );
-  await act(async () => {
-    document.getSelection().selectAllChildren(document.querySelector(".owc-reader > p"));
-    document.dispatchEvent(new window.Event("selectionchange"));
-    await new Promise((resolve) => setTimeout(resolve, 150));
+  await t.test("Escape closes the panel only while visible and stops late prompts", async (t) => {
+    let release;
+    const held = new Promise((resolve) => {
+      release = resolve;
+    });
+    const { ui } = await highlightPrices(t, planRows, { similar: held });
+    const escape = () =>
+      act(async () => document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    await ui.click("Make into a view");
+    await ui.click("SQL");
+    await escape();
+    assert.equal(ui.mockAgent.calls.closeSession.length, 0);
+    await ui.click("Browse");
+    await escape();
+    assert.equal(ui.mockAgent.calls.closeSession.length, 1);
+    assert.equal(document.querySelector('section[aria-label="New view"]'), null);
+    release();
+    await flush();
+    assert.equal(ui.mockAgent.calls.prompt.length, 0);
+    assert.equal(viewTable(), undefined);
   });
-  await ui.click("Make into a view");
-  await ui.click("Cancel");
-  assert.match(ui.text(), /found nothing built like your highlight by itself/);
-  await ui.click("Find with AI");
-  await viewReply(ui, "Remarks.\n\n```sql\nSELECT BETTER\n```");
-  assert.match(ui.text(), /7 rows/);
 });
 
 test("a page that could not be parsed never reaches the AI", async (t) => {
@@ -1271,7 +1288,10 @@ test("a page that could not be parsed never reaches the AI", async (t) => {
   await flush();
   assert.match(ui.text(), /could not be parsed \(document_malformed\)/);
   assert.equal(ui.mockAgent.calls.startViewProposal.length, 0);
-  assert.ok(!ui.findButton("Find with AI"));
+  assert.equal(viewTable(), undefined);
+  assert.ok(ui.findButton("Save view").disabled);
+  assert.ok(!ui.findButton("Try again"));
+  assert.ok(!ui.findButton("Continue in chat"));
 });
 
 test("Ask attaches each highlight to the chat, and Escape puts everything away", async (t) => {
