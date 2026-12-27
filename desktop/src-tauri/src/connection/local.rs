@@ -28,6 +28,7 @@ const REVIEW_TIMEOUT: Duration = Duration::from_secs(180);
 #[serde(rename_all = "camelCase")]
 pub enum Source {
     Create(String),
+    Solo,
     Paste(String),
     File(PathBuf),
 }
@@ -120,6 +121,10 @@ impl Connections {
                 command
                     .args(["network", "create"])
                     .arg(format!("--name={name}"));
+                None
+            }
+            Source::Solo => {
+                command.args(["network", "create", "--solo"]);
                 None
             }
             Source::Paste(text) if text.len() <= MAX_INVITATION_INPUT => Some(text.into_bytes()),
@@ -855,6 +860,226 @@ mod tests {
                 )
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removed_peer_can_rejoin_or_start_afresh_in_solo_mode_through_desktop_setup() {
+        let host = Computer::new();
+        let create = || Source::Create("Nordic news".into());
+        let reviewed = host.review(create(), "create").await;
+        let first = host.finish(create(), reviewed).await;
+
+        let invite_dir = tempfile::tempdir().unwrap();
+        let invite_path = invite_dir.path().join("fleet.invite");
+        crate::run_owc(
+            &bundled_owc().unwrap(),
+            host.0.path(),
+            &["fleet", "invite", invite_path.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        let fleet_ticket = std::fs::read_to_string(&invite_path).unwrap();
+
+        let member = Computer::new();
+        let review_join = member
+            .review(Source::Paste(fleet_ticket.clone()), "fleet")
+            .await;
+        let joined = member
+            .finish(Source::Paste(fleet_ticket.clone()), review_join)
+            .await;
+        assert_eq!(joined.network_id, first.network_id);
+        assert_eq!(joined.fleet_id, first.fleet_id);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let status = host
+                .1
+                .active()
+                .unwrap()
+                .inspect(true)
+                .await
+                .unwrap()
+                .unwrap()
+                .1;
+            if status.neighbours.contains_key(&joined.peer_id) {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        crate::run_owc(
+            &bundled_owc().unwrap(),
+            host.0.path(),
+            &["fleet", "remove", &joined.peer_id],
+        )
+        .await
+        .unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let status = member
+                .1
+                .active()
+                .unwrap()
+                .inspect(true)
+                .await
+                .unwrap()
+                .unwrap()
+                .1;
+            if status
+                .effective_lock()
+                .is_some_and(|l| l.reason == owc_control::LockReason::RemovedFromNetwork)
+            {
+                assert_eq!(status.waiting(), None);
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let generation = member.1.snapshot().generation;
+        let review_text = member
+            .1
+            .setup(
+                generation,
+                Input {
+                    source: Source::Paste(fleet_ticket.clone()),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let review: serde_json::Value = serde_json::from_str(&review_text).unwrap();
+        assert_eq!(review["action"], "fleet");
+        assert!(!review["moves"].is_null());
+        let rejoined_choices = member
+            .1
+            .finish_setup(
+                generation,
+                Input {
+                    source: Source::Paste(fleet_ticket),
+                },
+                Confirmation {
+                    fingerprint: review["fingerprint"].as_str().unwrap().into(),
+                    limits: Limits::default(),
+                    replace: false,
+                    discard: false,
+                },
+            )
+            .await
+            .unwrap();
+        let rejoined = member
+            .1
+            .active()
+            .unwrap()
+            .inspect(true)
+            .await
+            .unwrap()
+            .unwrap()
+            .1;
+        assert_ne!(rejoined.peer_id, joined.peer_id);
+        assert_eq!(rejoined.network_id, first.network_id);
+        assert_eq!(rejoined.fleet_id, first.fleet_id);
+        assert_ne!(
+            rejoined.effective_lock().map(|l| l.reason),
+            Some(owc_control::LockReason::RemovedFromNetwork)
+        );
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let status = host
+                .1
+                .active()
+                .unwrap()
+                .inspect(true)
+                .await
+                .unwrap()
+                .unwrap()
+                .1;
+            if status.neighbours.contains_key(&rejoined.peer_id)
+                && !member.0.path().join("solo-import").exists()
+            {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        crate::run_owc(
+            &bundled_owc().unwrap(),
+            host.0.path(),
+            &["fleet", "remove", &rejoined.peer_id],
+        )
+        .await
+        .unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let status = member
+                .1
+                .active()
+                .unwrap()
+                .inspect(true)
+                .await
+                .unwrap()
+                .unwrap()
+                .1;
+            if status
+                .effective_lock()
+                .is_some_and(|l| l.reason == owc_control::LockReason::RemovedFromNetwork)
+            {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+
+        let solo_review_text = member
+            .1
+            .setup(
+                rejoined_choices.generation,
+                Input {
+                    source: Source::Solo,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        let solo_review: serde_json::Value = serde_json::from_str(&solo_review_text).unwrap();
+        assert_eq!(solo_review["action"], "solo");
+        assert!(!solo_review["moves"].is_null());
+        member
+            .1
+            .finish_setup(
+                rejoined_choices.generation,
+                Input {
+                    source: Source::Solo,
+                },
+                Confirmation {
+                    fingerprint: solo_review["fingerprint"].as_str().unwrap().into(),
+                    limits: Limits::default(),
+                    replace: false,
+                    discard: false,
+                },
+            )
+            .await
+            .unwrap();
+        let solo = member
+            .1
+            .active()
+            .unwrap()
+            .inspect(true)
+            .await
+            .unwrap()
+            .unwrap()
+            .1;
+        assert!(solo.is_solo());
+        assert_ne!(solo.peer_id, rejoined.peer_id);
+        assert_ne!(
+            solo.effective_lock().map(|l| l.reason),
+            Some(owc_control::LockReason::RemovedFromNetwork)
         );
     }
 }

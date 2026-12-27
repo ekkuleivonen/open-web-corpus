@@ -421,7 +421,7 @@ async fn removing_a_peer_closes_live_connections_and_rejects_new_ones_after_rest
             .await
             .unwrap();
         assert!(
-            matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason == b"removed peer ID"[..]),
+            matches!(&reason, ConnectionError::ApplicationClosed(close) if close.reason.starts_with(b"removed peer ID:")),
             "{reason:?}"
         );
     };

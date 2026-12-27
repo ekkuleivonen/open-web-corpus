@@ -165,6 +165,13 @@ test("LockedPage renders all five lock reasons with plain wording, primary actio
           "Delete peer confirmation",
           createElement("button", { type: "button", onClick: close }, "Cancel delete"),
         ),
+      StartAfresh: ({ close, network }) =>
+        createElement(
+          "div",
+          { "data-testid": "afresh-view" },
+          `Start afresh from ${network}`,
+          createElement("button", { type: "button", onClick: close }, "Cancel afresh"),
+        ),
     },
     "@/features/update/use-app-update": {
       useAppUpdate: () => ({
@@ -247,8 +254,28 @@ test("LockedPage renders all five lock reasons with plain wording, primary actio
   assert.equal(reinstallCalls, 1);
 
   await renderLocked(LOCKS[3]);
-  assert.ok([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Join again")));
-  assert.ok([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Start afresh")));
+  const joinAgainBtn = [...document.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("Join again"),
+  );
+  const startAfreshBtn = [...document.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("Start afresh"),
+  );
+  assert.ok(joinAgainBtn);
+  assert.ok(startAfreshBtn);
+  await act(async () => joinAgainBtn.click());
+  assert.ok(document.querySelector('[data-testid="join-view"]'));
+  assert.match(document.body.textContent, /new peer ID/);
+  await act(async () =>
+    [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Back")).click(),
+  );
+  await act(async () =>
+    [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Start afresh")).click(),
+  );
+  assert.ok(document.querySelector('[data-testid="afresh-view"]'));
+  assert.match(document.body.textContent, /Start afresh from lab/);
+  await act(async () =>
+    [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Back")).click(),
+  );
 
   await renderLocked(LOCKS[0]);
   const logsBtn = [...document.querySelectorAll("button")].find((b) => b.textContent === "Logs");
@@ -867,6 +894,7 @@ test("Logs loads from the locked page when the browser reports offline", async (
       SetupColumn: ({ children }) => createElement("div", null, children),
       JoinNetwork: () => null,
       DeletePeer: () => null,
+      StartAfresh: () => null,
     },
     "@/features/update/use-app-update": {
       useAppUpdate: () => ({
@@ -909,4 +937,144 @@ test("Logs loads from the locked page when the browser reports offline", async (
   assert.ok(document.querySelector('[data-testid="logs-table"]'));
   assert.match(document.body.textContent, /browser check failed/);
   assert.match(document.body.textContent, /net::ERR_TUNNEL_CONNECTION_FAILED/);
+});
+
+test("StartAfresh and DeletePeer handle a removed peer safely", async (t) => {
+  const { client, root } = setupDom(t);
+  const reviewCalls = [];
+  const finishCalls = [];
+  const deleteCalls = [];
+  let closed = 0;
+  let started = 0;
+
+  const control = {
+    reviewSetup: async (input) => {
+      reviewCalls.push(input);
+      return {
+        action: "solo",
+        name: "Solo mode",
+        fingerprint: "fp-solo",
+        recommended: { cpu_millicores: 2000, memory_bytes: 2 << 30, disk_bytes: 10 << 30 },
+        replaces: null,
+        moves: { archiveFiles: 3, archiveBytes: 4096 },
+      };
+    },
+    finishSetup: async (input, fingerprint, limits, replace, generation, discard) => {
+      finishCalls.push({ input, fingerprint, limits, replace, generation, discard });
+      return { generation: generation + 1, selected: { ssh: null, data: null }, saved: [] };
+    },
+    reviewDelete: async () => ({
+      kind: "peer",
+      network: "lab",
+      peerId: "peer1",
+      olderFolder: null,
+      archiveFiles: 3,
+      archiveBytes: 4096,
+      archiveFolder: "/tmp/archive",
+      removed: true,
+      fingerprint: "fp-del",
+      interrupted: null,
+    }),
+    deletePeer: async (fingerprint, discard) => {
+      deleteCalls.push({ fingerprint, discard });
+      return { generation: 8, selected: null, saved: [] };
+    },
+  };
+
+  const { StartAfresh, DeletePeer } = loader({
+    "@/lib/control": { control },
+    "@/features/computers/list": { useComputers: () => ({ computers: [] }) },
+    "@/features/computers/steps": {
+      handoverProblem: () => null,
+      handoverProgress: () => "Deleting…",
+      useStep: () => null,
+    },
+    "@/features/network/queries": {
+      replacingPeer: () => {},
+      useChangeConnection: () => ({
+        isPending: false,
+        error: null,
+        reset: () => {},
+        mutate: (fn, opts) => {
+          void Promise.resolve(fn()).then(() => opts?.onSuccess?.());
+        },
+      }),
+    },
+    "@/app/session": { autoOpen: { set: () => {} } },
+    "@tauri-apps/api/window": {
+      getCurrentWindow: () => ({ onDragDropEvent: async () => () => {} }),
+    },
+  })("@/features/network/setup");
+
+  await act(async () =>
+    root.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(StartAfresh, {
+          generation: 7,
+          network: "lab",
+          close: () => {
+            closed += 1;
+          },
+          started: () => {
+            started += 1;
+          },
+        }),
+      ),
+    ),
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  assert.deepEqual(reviewCalls, [{ source: "solo" }]);
+  assert.match(document.body.textContent, /Start afresh in solo mode/);
+  assert.match(document.body.textContent, /pages your fleet fetched/);
+  const startBtn = [...document.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("Start in solo mode"),
+  );
+  assert.ok(startBtn);
+  await act(async () => startBtn.click());
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.equal(finishCalls.length, 1);
+  assert.deepEqual(finishCalls[0], {
+    input: { source: "solo" },
+    fingerprint: "fp-solo",
+    limits: {},
+    replace: false,
+    generation: 7,
+    discard: false,
+  });
+  assert.equal(started, 1);
+
+  await act(async () =>
+    root.render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(DeletePeer, {
+          close: () => {
+            closed += 1;
+          },
+        }),
+      ),
+    ),
+  );
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+
+  assert.match(document.body.textContent, /removed from its network/);
+  assert.match(document.body.textContent, /3 archive files/);
+  assert.match(document.body.textContent, /Join again or start afresh in solo mode/);
+  const delBtn = [...document.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("Delete anyway"),
+  );
+  assert.ok(delBtn);
+  await act(async () => delBtn.click());
+  assert.deepEqual(deleteCalls, [{ fingerprint: "fp-del", discard: true }]);
+  assert.equal(closed, 0);
 });

@@ -269,7 +269,9 @@ impl PeerLock {
     pub fn cli_hint(&self) -> Option<&'static str> {
         match self.reason {
             LockReason::SandboxBlocked => Some("Run `owc browser allow-without-sandbox`."),
-            LockReason::RemovedFromNetwork => Some("Run `owc join` or `owc peer delete`."),
+            LockReason::RemovedFromNetwork => {
+                Some("Run `owc join` or `owc network create --solo`.")
+            }
             LockReason::BrowserBroken => Some("Run `owc browser install`."),
             LockReason::NoInternet | LockReason::WrongClock => None,
         }
@@ -355,6 +357,12 @@ impl StatusInfo {
     }
 
     pub fn waiting(&self) -> Option<&'static str> {
+        if self
+            .effective_lock()
+            .is_some_and(|lock| lock.reason == LockReason::RemovedFromNetwork)
+        {
+            return None;
+        }
         let contacts = self.contacts.filter(|_| self.neighbours.is_empty())?;
         Some(if contacts == 0 {
             "None of the contacts in your invitation is still in the network. Ask a member for a new invitation."

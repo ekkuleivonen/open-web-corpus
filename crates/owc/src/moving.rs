@@ -676,7 +676,8 @@ pub(crate) async fn run(
     }
 
     let former = Arc::new(FormerPeers {
-        same_fleet: manifest.source_fleet_id == Some(manifest.target_fleet_id),
+        same_fleet: manifest.source_fleet_id == Some(manifest.target_fleet_id)
+            && manifest.source_network_id == manifest.target_network_id,
         fleets: discovery.running_peer.fleets.clone(),
         known: Mutex::default(),
     });

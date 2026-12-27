@@ -37,6 +37,7 @@ pub enum Existing {
         name: String,
         peer: String,
         solo: bool,
+        removed: bool,
     },
 }
 
@@ -138,7 +139,7 @@ fn inspect(data: &Path, peer_only: bool) -> Result<Option<Found>, String> {
     let staged = owc::moving::staged_dir(data);
     let existing = if exists(&peer)? {
         match Membership::load(&peer) {
-            Ok((saved, _)) => Existing::Peer {
+            Ok((saved, key)) => Existing::Peer {
                 network_id: saved.network.id(),
                 peer: saved.peer.to_string(),
                 name: if saved.solo {
@@ -147,6 +148,9 @@ fn inspect(data: &Path, peer_only: bool) -> Result<Option<Found>, String> {
                     network_label(saved.network.name.as_deref()).to_owned()
                 },
                 solo: saved.solo,
+                removed: !saved.solo
+                    && !exists(&peer.join(DELETING))?
+                    && owc::is_removed_on_disk(&peer, saved.network.network_id(), &key),
             },
             Err(_) => Existing::Unreadable,
         }
@@ -215,6 +219,10 @@ impl Found {
         matches!(self.existing, Existing::Peer { solo: true, .. })
     }
 
+    pub fn is_removed(&self) -> bool {
+        matches!(self.existing, Existing::Peer { removed: true, .. })
+    }
+
     pub fn archive_files(&self) -> u64 {
         self.files
     }
@@ -229,6 +237,7 @@ impl Found {
                 network_id: id,
                 name,
                 solo: false,
+                removed: false,
                 ..
             } if id == network_id => Some(name),
             _ => None,
@@ -240,8 +249,16 @@ impl Found {
         match &self.existing {
             Existing::Older => format!("older {}", archive()),
             Existing::Unreadable => format!("unreadable {}", archive()),
-            Existing::Peer { peer, solo, .. } => {
-                format!("peer {peer} solo={solo} older={}", self.older.is_some())
+            Existing::Peer {
+                peer,
+                solo,
+                removed,
+                ..
+            } => {
+                format!(
+                    "peer {peer} solo={solo} removed={removed} older={}",
+                    self.older.is_some()
+                )
             }
         }
     }
@@ -293,7 +310,7 @@ impl Found {
                 files.display()
             )
         };
-        let Existing::Peer { peer, .. } = &self.existing else {
+        let Existing::Peer { peer, removed, .. } = &self.existing else {
             if discard {
                 return Ok(None);
             }
@@ -301,6 +318,32 @@ impl Found {
                 "OWC cannot read this peer to hand over its pages.".into(),
             ));
         };
+        if *removed {
+            if discard || self.files == 0 {
+                return Ok(None);
+            }
+            let message = format!(
+                "This peer was removed from its network and cannot hand over its pages. {} standard WARC {} ({}) are stored in {}. Run `owc join` or `owc network create --solo` to keep the pages your fleet fetched.",
+                self.files,
+                if self.files == 1 { "file" } else { "files" },
+                format_bytes(self.bytes),
+                files.display()
+            );
+            if !steps && io::stdin().is_terminal() && io::stderr().is_terminal() {
+                write_stderr(&message);
+                return match super::setup::ask_select(
+                    "What would you like to do?",
+                    vec!["Cancel", "Delete anyway"],
+                    &Theme::for_stderr(),
+                )? {
+                    1 => Ok(None),
+                    _ => Err("Nothing was deleted.".into()),
+                };
+            }
+            return Err(format!(
+                "{message} Nothing was deleted. Add --discard only if you want to delete them anyway."
+            ));
+        }
         if folder.is_symlink() {
             return Err(format!(
                 "{} is a symbolic link. Nothing was deleted.",
@@ -341,6 +384,7 @@ impl Found {
             "archiveFiles": self.files,
             "archiveBytes": self.bytes,
             "archiveFolder": self.folder,
+            "removed": self.is_removed(),
         })
     }
 }
@@ -460,7 +504,7 @@ pub async fn install(
         }
         Some(found) => (
             stop_and_lock(data, found).await?,
-            set_aside || found.is_solo(),
+            set_aside || found.is_solo() || found.is_removed(),
         ),
         None if contents(data)?.is_some() => return Err(CHANGED.into()),
         None => (None, true),

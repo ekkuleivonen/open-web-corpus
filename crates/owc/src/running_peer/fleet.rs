@@ -19,8 +19,42 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 pub(crate) const GOSSIP_ALPN: &[u8] = b"owc/discovery/2";
+const REMOVED_PREFIX: &[u8] = b"removed peer ID:";
 const BATCH: usize = 32;
 const RELAYED_BINDINGS: usize = 1024;
+
+pub(super) fn removal_close_reason(signature: Signature) -> Vec<u8> {
+    let mut out = Vec::with_capacity(REMOVED_PREFIX.len() + 128);
+    out.extend_from_slice(REMOVED_PREFIX);
+    for byte in signature.to_bytes() {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        out.push(HEX[(byte >> 4) as usize]);
+        out.push(HEX[(byte & 0x0f) as usize]);
+    }
+    out
+}
+
+fn parse_removal_signature(reason: &[u8]) -> Option<Signature> {
+    let hex = reason.strip_prefix(REMOVED_PREFIX)?;
+    if hex.len() != 128 {
+        return None;
+    }
+    let nibble = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    };
+    let mut bytes = [0u8; 64];
+    let (pairs, _) = hex.as_chunks::<2>();
+    for (slot, pair) in bytes.iter_mut().zip(pairs) {
+        *slot = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+    }
+    Some(Signature::from_bytes(&bytes))
+}
+
+pub(super) fn is_removed_close_reason(reason: &[u8]) -> bool {
+    reason == b"removed peer ID" || parse_removal_signature(reason).is_some()
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SignedFleetBinding {
@@ -232,7 +266,8 @@ impl Fleets {
             }
             anyhow::anyhow!("{reason}")
         };
-        if self.removed(peer) {
+        if let Some(removal) = self.removal_signature(peer) {
+            conn.close(1u8.into(), &removal_close_reason(removal));
             return Err(reject("removed peer ID"));
         }
         let mut binding = [0; 32];
@@ -264,7 +299,8 @@ impl Fleets {
             if known.signed != signed {
                 return Err(reject("conflicting fleet binding"));
             }
-            if known.removal.is_some() {
+            if let Some(removal) = known.removal {
+                conn.close(1u8.into(), &removal_close_reason(removal));
                 return Err(reject("removed peer ID"));
             }
             return Ok(());
@@ -326,12 +362,71 @@ impl Fleets {
     }
 
     pub fn removed(&self, peer: EndpointId) -> bool {
+        self.removal_signature(peer).is_some()
+    }
+
+    pub(super) fn removal_signature(&self, peer: EndpointId) -> Option<Signature> {
         self.state
             .lock()
             .unwrap()
             .known
             .get(&peer)
-            .is_some_and(|e| e.removal.is_some())
+            .and_then(|e| e.removal)
+    }
+
+    pub(super) fn verify_own_removal_close(&self, reason: &[u8]) -> Option<FleetUpdate> {
+        if self.removed(self.own.peer) {
+            return None;
+        }
+        let signature = parse_removal_signature(reason)?;
+        let entry = FleetUpdate {
+            signed: self.own,
+            removal: Some(signature),
+        };
+        entry.verify(self.secret.network_id).ok()?;
+        Some(entry)
+    }
+
+    fn persist_own_removal(&self, entry: FleetUpdate) -> bool {
+        let mut db = self.disk.lock().unwrap();
+        if self
+            .state
+            .lock()
+            .unwrap()
+            .known
+            .get(&self.own.peer)
+            .is_some_and(|known| known.removal.is_some())
+        {
+            return false;
+        }
+        if let Err(error) = save(&mut db, &[entry]) {
+            tracing::warn!(%error, "cannot save peer removal");
+            return false;
+        }
+        let mut state = self.state.lock().unwrap();
+        state.record(entry);
+        state.approvals.clear_all();
+        for handle in state.connections.drain(..) {
+            if let Some(conn) = handle.upgrade() {
+                conn.close(1u8.into(), b"removed peer ID");
+            }
+        }
+        drop(state);
+        drop(db);
+        tracing::warn!(peer = %self.own.peer, "this peer was removed from the network");
+        self.changed.notify_one();
+        self.updates.send_replace(());
+        true
+    }
+
+    pub(crate) async fn observe_removal_close(self: &Arc<Self>, reason: &[u8]) -> bool {
+        let Some(entry) = self.verify_own_removal_close(reason) else {
+            return false;
+        };
+        let fleets = self.clone();
+        tokio::task::spawn_blocking(move || fleets.persist_own_removal(entry))
+            .await
+            .unwrap_or(false)
     }
 
     pub fn admit(&self, peer: EndpointId, signed: SignedFleetBinding) -> Result<()> {
@@ -373,7 +468,8 @@ impl Fleets {
         for entry in updates {
             let peer = entry.signed.peer;
             state.record(entry);
-            if entry.removal.is_some() {
+            if let Some(removal) = entry.removal {
+                let reason = removal_close_reason(removal);
                 state.approvals.clear(peer);
                 state.connections.retain(|handle| {
                     let Some(conn) = handle.upgrade() else {
@@ -384,7 +480,7 @@ impl Fleets {
                     {
                         return true;
                     }
-                    conn.close(1u8.into(), b"removed peer ID");
+                    conn.close(1u8.into(), &reason);
                     false
                 });
                 self.changed.notify_one();
@@ -431,6 +527,33 @@ impl Fleets {
             .map(|(&id, entry)| (id, entry.signed.binding.fleet_id, entry.removal.is_some()))
             .collect()
     }
+}
+
+pub fn is_removed_on_disk(dir: &Path, network: [u8; 32], key: &SecretKey) -> bool {
+    let Ok(secret) = FleetSecret::load(dir) else {
+        return false;
+    };
+    if secret.network_id != network {
+        return false;
+    }
+    let own = SignedFleetBinding::new(key, &secret);
+    let Ok(db) = rusqlite::Connection::open_with_flags(
+        dir.join("fleets.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ) else {
+        return false;
+    };
+    let Ok(data): Result<Vec<u8>, _> = db.query_row(
+        "SELECT data FROM fleets WHERE peer = ?",
+        [own.peer.as_bytes()],
+        |row| row.get(0),
+    ) else {
+        return false;
+    };
+    let Ok(update): Result<FleetUpdate, _> = serde_json::from_slice(&data) else {
+        return false;
+    };
+    update.signed == own && update.removal.is_some() && update.verify(network).is_ok()
 }
 
 #[cfg(test)]

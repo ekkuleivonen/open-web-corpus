@@ -240,14 +240,14 @@ export type UpdateReview = {
 
 export type Limits = Partial<Pick<Contribution, "cpu_millicores" | "memory_bytes" | "disk_bytes">>;
 export type SetupInput = {
-  source: { create: string } | { paste: string } | { file: string };
+  source: { create: string } | "solo" | { paste: string } | { file: string };
 };
 export type Moves = {
   archiveFiles: number;
   archiveBytes: number;
 };
 export type SetupReview = {
-  action: "create" | "promote" | "network" | "fleet" | "recover" | "contacts";
+  action: "create" | "solo" | "promote" | "network" | "fleet" | "recover" | "contacts";
   name: string;
   fingerprint: string;
   recommended: Contribution;
@@ -262,6 +262,7 @@ export type Replaces = {
   archiveFiles: number;
   archiveBytes: number;
   archiveFolder: string | null;
+  removed?: boolean;
 };
 
 export type DeleteReview = Replaces & { fingerprint: string; interrupted?: string | null };

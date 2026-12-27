@@ -140,6 +140,10 @@ impl RunningPeer {
         self.browser.borrow().clone()
     }
 
+    pub(crate) fn is_leaving(&self) -> bool {
+        self.leaving.load(Ordering::Acquire)
+    }
+
     pub(crate) fn peer_lock(&self) -> Option<owc_control::PeerLock> {
         if self.fleets.removed(self.endpoint.id()) {
             return Some(owc_control::PeerLock::removed_from_network());

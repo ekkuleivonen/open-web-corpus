@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(running.peer_lock(), Some(PeerLock::removed_from_network()));
         assert_eq!(
             running.lock_refusal(),
-            "Removed from the network. Join again or start afresh. Run `owc join` or `owc peer delete`."
+            "Removed from the network. Join again or start afresh. Run `owc join` or `owc network create --solo`."
         );
     }
 
