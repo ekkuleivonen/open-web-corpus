@@ -5021,7 +5021,6 @@ dependencies = [
  "chrono",
  "clap",
  "comfy-table",
- "crossterm",
  "flate2",
  "futures",
  "http-body-util",

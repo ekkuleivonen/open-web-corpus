@@ -2333,17 +2333,48 @@ async fn cli_update_check_caches_for_status_reports_failures_and_guards_dev_buil
 #[tokio::test]
 async fn multiline_network_and_fleet_invitations_work_via_stdin_and_hidden_prompt() {
     let host = Computer(short_dir());
+    let contact_a = Computer(short_dir());
+    let contact_b = Computer(short_dir());
+    let contact_c = Computer(short_dir());
     let network_stdin = Computer(short_dir());
     let fleet_stdin = Computer(short_dir());
     let rejected = Computer(short_dir());
     let files = short_dir();
     let fleet_file = files.path().join("fleet.invitation");
+    let redirected_log = files.path().join("join.log");
 
-    host.run(&["network", "create", "--name", "Nordic news", "--yes"])
-        .await;
+    host.run(&[
+        "network",
+        "create",
+        "--name",
+        "Nordic news archive for multi-line wrapped fleet invitations",
+        "--yes",
+    ])
+    .await;
     let first = host.status().await;
     let network_id = first["networkId"].as_str().unwrap();
     let fleet_id = first["fleetId"].as_str().unwrap();
+
+    let initial_ticket = host.run(&["network", "invite"]).await;
+    for extra in [&contact_a, &contact_b, &contact_c] {
+        assert!(
+            extra
+                .join(initial_ticket.trim(), &["--yes"])
+                .await
+                .status
+                .success()
+        );
+    }
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        wait::until("four peers on the board", || async {
+            let board: serde_json::Value =
+                serde_json::from_str(&host.run(&["board", "--json"]).await).unwrap();
+            (board["board"].as_array().unwrap().len() >= 4).then_some(())
+        }),
+    )
+    .await
+    .unwrap();
 
     let net_ticket = host.run(&["network", "invite"]).await;
     let net_ticket = net_ticket.trim();
@@ -2351,6 +2382,11 @@ async fn multiline_network_and_fleet_invitations_work_via_stdin_and_hidden_promp
         .await;
     let fleet_ticket = fs::read_to_string(&fleet_file).unwrap();
     let fleet_ticket = fleet_ticket.trim();
+    assert!(
+        fleet_ticket.len() > 1024,
+        "expected fleet invitation > 1024 bytes, got {}",
+        fleet_ticket.len()
+    );
 
     let wrap = |ticket: &str| {
         let mut out = String::from("  \r\n");
@@ -2364,9 +2400,17 @@ async fn multiline_network_and_fleet_invitations_work_via_stdin_and_hidden_promp
         }
         out
     };
+    let wrap_62_crlf = |ticket: &str| {
+        ticket
+            .as_bytes()
+            .chunks(62)
+            .map(|chunk| format!("{}\r\n", std::str::from_utf8(chunk).unwrap()))
+            .collect::<String>()
+    };
 
     let wrapped_net = wrap(net_ticket);
-    let wrapped_fleet = wrap(fleet_ticket);
+    let wrapped_fleet = wrap_62_crlf(fleet_ticket);
+    assert_eq!(&wrapped_fleet.as_bytes()[1022..1024], b"\r\n");
 
     assert!(
         network_stdin
@@ -2404,15 +2448,32 @@ async fn multiline_network_and_fleet_invitations_work_via_stdin_and_hidden_promp
 
     let pty_bracketed = short_dir();
     let pty_plain = short_dir();
+    let pty_split = short_dir();
+    let pty_redirected = short_dir();
+    let pty_cancel = short_dir();
     let pty_bad = short_dir();
     let script = r#"
-import fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, time
+import fcntl, os, pty, re, select, struct, subprocess, sys, termios, time
 
-owc, check_page, dir_bracketed, dir_plain, dir_bad, wrapped_fleet, wrapped_net, tampered_wrapped = sys.argv[1:]
+(
+    owc,
+    check_page,
+    dir_bracketed,
+    dir_plain,
+    dir_split,
+    dir_redirected,
+    dir_cancel,
+    dir_bad,
+    redirected_log,
+    wrapped_fleet,
+    wrapped_net,
+    tampered_wrapped,
+) = sys.argv[1:]
 ansi_re = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
-def run_pty(args, steps):
+def run_pty(args, steps, redirect_path=None):
     master, slave = pty.openpty()
+    slave_check = os.dup(slave)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 80, 0, 0))
     env = os.environ.copy()
     env["OWC_TEST_CHECK_PAGES"] = check_page
@@ -2421,16 +2482,21 @@ def run_pty(args, steps):
     def preexec():
         os.setsid()
         fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-    proc = subprocess.Popen(
-        [owc] + args,
-        stdin=slave,
-        stdout=slave,
-        stderr=slave,
-        env=env,
-        preexec_fn=preexec,
-        close_fds=True,
-    )
-    os.close(slave)
+    log_file = open(redirect_path, "wb") if redirect_path else None
+    try:
+        proc = subprocess.Popen(
+            [owc] + args,
+            stdin=slave,
+            stdout=log_file if log_file else slave,
+            stderr=log_file if log_file else slave,
+            env=env,
+            preexec_fn=preexec,
+            close_fds=True,
+        )
+    finally:
+        os.close(slave)
+        if log_file:
+            log_file.close()
     buf = b""
     step_idx = 0
     deadline = time.time() + 25
@@ -2445,14 +2511,18 @@ def run_pty(args, steps):
             except OSError:
                 break
         if step_idx < len(steps):
-            marker, payload = steps[step_idx]
+            marker, chunks = steps[step_idx]
             if marker in ansi_re.sub(b"", buf):
                 time.sleep(0.05)
-                os.write(master, payload)
+                for delay, payload in chunks:
+                    if delay:
+                        time.sleep(delay)
+                    os.write(master, payload)
                 step_idx += 1
         if proc.poll() is not None:
             break
     rc = proc.wait(timeout=5)
+    queued = struct.unpack("I", fcntl.ioctl(slave_check, termios.FIONREAD, b"\x00\x00\x00\x00"))[0]
     while True:
         r, _, _ = select.select([master], [], [], 0.1)
         if not r:
@@ -2464,33 +2534,67 @@ def run_pty(args, steps):
             buf += chunk
         except OSError:
             break
+    os.close(slave_check)
     os.close(master)
-    return rc, ansi_re.sub(b"", buf).decode("utf-8", "replace")
+    return rc, ansi_re.sub(b"", buf).decode("utf-8", "replace"), queued
 
 bracketed_payload = b"\x1b[200~" + wrapped_fleet.encode() + b"\x1b[201~\r"
-rc, clean = run_pty(
+rc, clean, queued = run_pty(
     ["--data", dir_bracketed, "join", "--yes", "--no-start"],
-    [(b"Paste invitation", bracketed_payload)],
+    [(b"Paste invitation", [(0.0, bracketed_payload)])],
 )
 assert rc == 0, f"bracketed paste rc={rc}\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
 assert "Invitation read" in clean, clean
 assert "owc3" not in clean, clean
 
-plain_payload = wrapped_net.encode() + b"\r"
-rc, clean = run_pty(
+plain_payload = wrapped_fleet.encode()
+rc, clean, queued = run_pty(
     ["--data", dir_plain, "join", "--yes", "--no-start"],
-    [(b"Paste invitation", plain_payload)],
+    [(b"Paste invitation", [(0.0, plain_payload)])],
 )
-assert rc == 0, f"plain paste rc={rc}\n{clean}"
+assert rc == 0, f"plain >1024-byte paste rc={rc}\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
 assert "Invitation read" in clean, clean
+assert "owc3" not in clean, clean
+
+rc, clean, queued = run_pty(
+    ["--data", dir_split, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, plain_payload[:1024]), (0.02, plain_payload[1024:])])],
+)
+assert rc == 0, f"split-at-1024 paste rc={rc}\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
+assert "Invitation read" in clean, clean
+assert "owc3" not in clean, clean
+
+rc, clean, queued = run_pty(
+    ["--data", dir_redirected, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, wrapped_net.encode())])],
+    redirect_path=redirected_log,
+)
+with open(redirected_log, "r", encoding="utf-8", errors="replace") as f:
+    logged = f.read()
+assert rc == 0, f"redirected join rc={rc}\ntty={clean}\nlog={logged}"
+assert queued == 0, f"left {queued} bytes in tty queue"
+assert "Paste invitation" in clean, f"prompt missing from tty: {clean!r}"
+assert "Paste invitation" not in logged, f"prompt leaked into log: {logged!r}"
+assert "owc3" not in clean and "owc3" not in logged
+
+rc, clean, queued = run_pty(
+    ["--data", dir_cancel, "join", "--yes", "--no-start"],
+    [(b"Paste invitation", [(0.0, b"\x1b[200~owc3partial\x03")])],
+)
+assert rc != 0, f"expected ctrl-c cancellation:\n{clean}"
+assert "setup cancelled" in clean, clean
 assert "owc3" not in clean, clean
 
 bad_payload = b"\x1b[200~" + tampered_wrapped.encode() + b"\x1b[201~\r"
-rc, clean = run_pty(
+rc, clean, queued = run_pty(
     ["--data", dir_bad, "join", "--yes", "--no-start"],
-    [(b"Paste invitation", bad_payload)],
+    [(b"Paste invitation", [(0.0, bad_payload)])],
 )
 assert rc != 0, f"expected tampered paste failure:\n{clean}"
+assert queued == 0, f"left {queued} bytes in tty queue"
 assert "Invitation read" not in clean, clean
 assert "owc3" not in clean, clean
 "#;
@@ -2502,7 +2606,11 @@ assert "owc3" not in clean, clean
             check_page::check_page(),
             pty_bracketed.path().to_str().unwrap(),
             pty_plain.path().to_str().unwrap(),
+            pty_split.path().to_str().unwrap(),
+            pty_redirected.path().to_str().unwrap(),
+            pty_cancel.path().to_str().unwrap(),
             pty_bad.path().to_str().unwrap(),
+            redirected_log.to_str().unwrap(),
             &wrapped_fleet,
             &wrapped_net,
             &tampered_wrapped,
@@ -2519,7 +2627,13 @@ assert "owc3" not in clean, clean
     let bracketed_peer = Computer(pty_bracketed);
     assert_eq!(bracketed_peer.status().await["fleetId"], fleet_id);
     let plain_peer = Computer(pty_plain);
-    assert_eq!(plain_peer.status().await["networkId"], network_id);
+    assert_eq!(plain_peer.status().await["fleetId"], fleet_id);
+    let split_peer = Computer(pty_split);
+    assert_eq!(split_peer.status().await["fleetId"], fleet_id);
+    let redirected_peer = Computer(pty_redirected);
+    assert_eq!(redirected_peer.status().await["networkId"], network_id);
+    let cancel_peer = Computer(pty_cancel);
+    assert!(cancel_peer.status().await.is_null());
     let bad_peer = Computer(pty_bad);
     assert!(bad_peer.status().await.is_null());
 }

@@ -1,12 +1,9 @@
-use std::fs::{self, File};
-use std::io::{self, IsTerminal, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, IsTerminal, Read};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
-};
 use inquire::ui::{RenderConfig, Styled};
 use inquire::{Confirm, InquireError, Select, Text};
 use owc::Limits;
@@ -21,6 +18,7 @@ use owc_control::{
 };
 use owc_keys::FleetSecret;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
+use rustix::termios::{self, OptionalActions, SpecialCodeIndex, Termios};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -87,128 +85,232 @@ fn ask_text(message: &str, theme: &Theme) -> Result<String, String> {
         .map_err(map_inquire_error)
 }
 
-fn push_bounded(buffer: &mut String, text: &str, limit: usize) {
-    for ch in text.chars() {
-        if buffer.len() > limit {
+fn write_all_fd(fd: BorrowedFd<'_>, mut data: &[u8]) -> io::Result<()> {
+    while !data.is_empty() {
+        match rustix::io::write(fd, data) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(n) => data = &data[n..],
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(())
+}
+
+fn push_byte(buffer: &mut Vec<u8>, too_long: &mut bool, byte: u8) {
+    if buffer.len() < MAX_INVITATION_INPUT {
+        buffer.push(byte);
+    } else {
+        *too_long = true;
+    }
+}
+
+fn pop_utf8_char(buffer: &mut Vec<u8>) {
+    while let Some(byte) = buffer.pop() {
+        if (byte & 0b1100_0000) != 0b1000_0000 {
             break;
         }
-        buffer.push(ch);
     }
 }
 
 fn prompt_invitation() -> Result<Zeroizing<String>, String> {
-    const PASTE_SETTLE: Duration = Duration::from_millis(50);
+    const BRACKETED_START: &[u8] = b"\x1b[200~";
+    const BRACKETED_END: &[u8] = b"\x1b[201~";
 
-    struct TerminalGuard {
+    struct TerminalGuard<'a> {
+        input: BorrowedFd<'a>,
+        output: BorrowedFd<'a>,
+        original: Termios,
         bracketed: bool,
-        use_stderr: bool,
-        use_stdout: bool,
     }
 
-    impl Drop for TerminalGuard {
+    impl Drop for TerminalGuard<'_> {
         fn drop(&mut self) {
             if self.bracketed {
-                if self.use_stderr {
-                    let _ = crossterm::execute!(io::stderr(), DisableBracketedPaste);
-                } else if self.use_stdout {
-                    let _ = crossterm::execute!(io::stdout(), DisableBracketedPaste);
-                }
+                let _ = write_all_fd(self.output, b"\x1b[?2004l");
             }
-            let _ = crossterm::terminal::disable_raw_mode();
-            if self.use_stderr {
-                let mut err = io::stderr();
-                let _ = err.write_all(b"\n").and_then(|()| err.flush());
-            } else if self.use_stdout {
-                let mut out = io::stdout();
-                let _ = out.write_all(b"\n").and_then(|()| out.flush());
-            }
+            let _ = termios::tcsetattr(self.input, OptionalActions::Now, &self.original);
+            let _ = write_all_fd(self.output, b"\n");
         }
     }
 
-    let use_stderr = io::stderr().is_terminal();
-    let use_stdout = !use_stderr && io::stdout().is_terminal();
-    let prompt_result = if use_stderr {
-        let mut err = io::stderr();
-        err.write_all(b"Paste invitation (hidden): ")
-            .and_then(|()| err.flush())
-    } else if use_stdout {
-        let mut out = io::stdout();
-        out.write_all(b"Paste invitation (hidden): ")
-            .and_then(|()| out.flush())
-    } else {
-        Ok(())
-    };
-    prompt_result.map_err(|_| "could not read the invitation")?;
+    enum Escape {
+        None,
+        Prefix(Vec<u8>),
+        Csi,
+    }
 
-    crossterm::terminal::enable_raw_mode().map_err(|_| "could not read the invitation")?;
-    let bracketed = if use_stderr {
-        crossterm::execute!(io::stderr(), EnableBracketedPaste).is_ok()
-    } else if use_stdout {
-        crossterm::execute!(io::stdout(), EnableBracketedPaste).is_ok()
-    } else {
-        false
+    let tty = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok();
+    let stdin = io::stdin();
+    let stderr = io::stderr();
+    let (input_fd, output_fd) = match &tty {
+        Some(file) => (file.as_fd(), file.as_fd()),
+        None => (stdin.as_fd(), stderr.as_fd()),
     };
+
+    write_all_fd(output_fd, b"Paste invitation (hidden): ")
+        .map_err(|_| "could not read the invitation")?;
+
+    let original = termios::tcgetattr(input_fd).map_err(|_| "could not read the invitation")?;
+    let mut raw = original.clone();
+    raw.make_raw();
+    raw.special_codes[SpecialCodeIndex::VMIN] = 1;
+    raw.special_codes[SpecialCodeIndex::VTIME] = 0;
+    termios::tcsetattr(input_fd, OptionalActions::Now, &raw)
+        .map_err(|_| "could not read the invitation")?;
+
+    let bracketed = write_all_fd(output_fd, b"\x1b[?2004h").is_ok();
     let _guard = TerminalGuard {
+        input: input_fd,
+        output: output_fd,
+        original,
         bracketed,
-        use_stderr,
-        use_stdout,
     };
 
-    let mut text = Zeroizing::new(String::new());
+    let mut timed = false;
+    let mut in_paste = false;
+    let mut ended_with_newline = false;
+    let mut too_long = false;
+    let mut escape = Escape::None;
+    let mut buf = Zeroizing::new(Vec::new());
+    let mut chunk = Zeroizing::new([0u8; 4096]);
+
     loop {
-        match crossterm::event::read().map_err(|_| "could not read the invitation")? {
-            Event::Paste(pasted) => {
-                push_bounded(&mut text, &pasted, MAX_INVITATION_INPUT);
-            }
-            Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    return Err("setup cancelled".into());
-                }
-                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if text.is_empty() {
-                        return Err("setup cancelled".into());
-                    }
+        let want_timed = !in_paste && ended_with_newline;
+        if want_timed != timed {
+            raw.special_codes[SpecialCodeIndex::VMIN] = u8::from(!want_timed);
+            raw.special_codes[SpecialCodeIndex::VTIME] = u8::from(want_timed);
+            termios::tcsetattr(input_fd, OptionalActions::Now, &raw)
+                .map_err(|_| "could not read the invitation")?;
+            timed = want_timed;
+        }
+        let n = match rustix::io::read(input_fd, &mut chunk[..]) {
+            Ok(0) => {
+                if timed {
                     break;
                 }
-                KeyCode::Enter => {
-                    if !crossterm::event::poll(PASTE_SETTLE)
-                        .map_err(|_| "could not read the invitation")?
-                    {
+                if buf.is_empty() && !too_long {
+                    return Err("setup cancelled".into());
+                }
+                break;
+            }
+            Ok(n) => n,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return Err("could not read the invitation".into()),
+        };
+
+        let mut done = false;
+        for &byte in &chunk[..n] {
+            if byte == 0x03 {
+                return Err("setup cancelled".into());
+            }
+            if in_paste {
+                match &mut escape {
+                    Escape::None => {
+                        if byte == 0x1b {
+                            escape = Escape::Prefix(vec![0x1b]);
+                        } else {
+                            push_byte(&mut buf, &mut too_long, byte);
+                        }
+                    }
+                    Escape::Prefix(seq) => {
+                        seq.push(byte);
+                        if seq.as_slice() == BRACKETED_END {
+                            escape = Escape::None;
+                            in_paste = false;
+                        } else if !BRACKETED_END.starts_with(seq) {
+                            let mut flushed = std::mem::take(seq);
+                            if flushed.last() == Some(&0x1b) {
+                                flushed.pop();
+                                for b in flushed {
+                                    push_byte(&mut buf, &mut too_long, b);
+                                }
+                                *seq = vec![0x1b];
+                            } else {
+                                for b in flushed {
+                                    push_byte(&mut buf, &mut too_long, b);
+                                }
+                                escape = Escape::None;
+                            }
+                        }
+                    }
+                    Escape::Csi => escape = Escape::None,
+                }
+                continue;
+            }
+
+            match &mut escape {
+                Escape::Csi => {
+                    if (0x40..=0x7e).contains(&byte) {
+                        escape = Escape::None;
+                    }
+                }
+                Escape::Prefix(seq) => {
+                    seq.push(byte);
+                    if seq.as_slice() == BRACKETED_START {
+                        escape = Escape::None;
+                        in_paste = true;
+                        ended_with_newline = false;
+                    } else if BRACKETED_START.starts_with(seq) {
+                    } else if seq.starts_with(b"\x1b[") {
+                        escape = if (0x40..=0x7e).contains(&byte) {
+                            Escape::None
+                        } else {
+                            Escape::Csi
+                        };
+                    } else if byte == 0x1b {
+                        *seq = vec![0x1b];
+                    } else {
+                        escape = Escape::None;
+                    }
+                }
+                Escape::None => match byte {
+                    0x04 => {
+                        if buf.is_empty() && !too_long {
+                            return Err("setup cancelled".into());
+                        }
+                        done = true;
                         break;
                     }
-                    push_bounded(&mut text, "\n", MAX_INVITATION_INPUT);
-                }
-                KeyCode::Char('j') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    if !crossterm::event::poll(PASTE_SETTLE)
-                        .map_err(|_| "could not read the invitation")?
-                    {
-                        break;
+                    0x1b => escape = Escape::Prefix(vec![0x1b]),
+                    b'\r' | b'\n' => {
+                        push_byte(&mut buf, &mut too_long, byte);
+                        ended_with_newline = true;
                     }
-                    push_bounded(&mut text, "\n", MAX_INVITATION_INPUT);
-                }
-                KeyCode::Backspace => {
-                    text.pop();
-                }
-                KeyCode::Tab => {
-                    push_bounded(&mut text, "\t", MAX_INVITATION_INPUT);
-                }
-                KeyCode::Char(ch)
-                    if !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                        && text.len() <= MAX_INVITATION_INPUT =>
-                {
-                    text.push(ch);
-                }
-                _ => {}
-            },
-            _ => {}
+                    0x08 | 0x7f => {
+                        if !too_long {
+                            pop_utf8_char(&mut buf);
+                        }
+                        ended_with_newline = false;
+                    }
+                    b'\t' | 0x20..=0x7e | 0x80..=0xff => {
+                        push_byte(&mut buf, &mut too_long, byte);
+                        ended_with_newline = false;
+                    }
+                    _ => {}
+                },
+            }
+        }
+        if done {
+            break;
         }
     }
-    if text.len() > MAX_INVITATION_INPUT {
+
+    if too_long {
         return Err("invitation too long".into());
     }
-    Ok(text)
+    let bytes = std::mem::take(&mut *buf);
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(Zeroizing::new(text)),
+        Err(err) => {
+            drop(Zeroizing::new(err.into_bytes()));
+            Err("invalid invitation".into())
+        }
+    }
 }
 
 pub(super) fn ask_network_name() -> Result<String, String> {
