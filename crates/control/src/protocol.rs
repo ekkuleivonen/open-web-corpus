@@ -186,6 +186,9 @@ pub struct StatusInfo {
     #[n(25)]
     #[cbor(default)]
     pub lock: Option<PeerLock>,
+    #[n(26)]
+    #[cbor(default)]
+    pub disk_full: bool,
 }
 
 #[derive(

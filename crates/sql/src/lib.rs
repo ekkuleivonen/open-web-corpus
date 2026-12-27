@@ -60,6 +60,7 @@ pub struct QueryLimits {
 impl QueryLimits {
     pub fn of_this_machine() -> Result<QueryLimits, String> {
         let memory = resources::memory()
+            .map(|memory| memory.available)
             .filter(|&bytes| bytes >= 2)
             .ok_or("cannot determine available memory for SQL")?;
         Ok(QueryLimits {

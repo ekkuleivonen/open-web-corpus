@@ -416,6 +416,27 @@ async fn a_named_question_rechecks_the_count_but_not_declined_indexes_after_a_di
     Ok(())
 }
 
+#[tokio::test]
+async fn sql_uses_the_saved_memory_instead_of_half_of_what_is_free() -> Result<()> {
+    let peer = Peer::new(&Network::new(None).unwrap(), &MemoryLookup::new()).await;
+    let half = QueryLimits::of_this_machine().unwrap().memory;
+    for (saved, expected) in [
+        (64 << 20, 64 << 20..=64 << 20),
+        (u64::MAX, half / 2 * 3..=usize::MAX),
+    ] {
+        let limits = Limits {
+            memory_bytes: Some(saved),
+            ..Default::default()
+        };
+        limits.replace(peer.dir.path())?;
+        let own = peer.service.query_limits().map_err(anyhow::Error::msg)?;
+        assert!(expected.contains(&own.memory), "{} of {half}", own.memory);
+        let worker = peer.service.worker_limits()?.memory;
+        assert!(expected.contains(&(worker * 2)), "{worker} of {half}");
+    }
+    Ok(())
+}
+
 async fn idle(peer: &Peer) -> Result<()> {
     let readers = peer.service.readers().unwrap();
     timeout(Duration::from_secs(10), async {

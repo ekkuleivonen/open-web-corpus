@@ -686,7 +686,12 @@ impl RunningPeer {
             .checked_add(1)
             .ok_or_else(|| anyhow::anyhow!("peer report counter exhausted"))?
             .max(floor);
-        disk::save(&path, &counter)?;
+        match disk::save(&path, &counter) {
+            Err(error) if confirmed => {
+                tracing::warn!(%error, "cannot save peer report counter; using the time");
+            }
+            saved => saved?,
+        }
         Ok(counter)
     }
 

@@ -84,15 +84,16 @@ test("restoring the measured contribution clears CPU and memory limits while kee
   const MiB = 2 ** 20;
   const GiB = 2 ** 30;
   const recommended = { cpu_millicores: 375, memory_bytes: 750 * MiB + 600, disk_bytes: 40 * GiB };
+  const maximum = { cpu_millicores: 1000, memory_bytes: 2000 * MiB, disk_bytes: 80 * GiB };
   const draft = new FormData();
   draft.set("cpu_millicores", "25");
   draft.set("memory_bytes", "512");
   draft.set("disk_bytes", "40");
-  const limits = editedLimits(draft, recommended);
+  const limits = editedLimits(draft, recommended, maximum);
   assert.deepEqual(limits, { cpu_millicores: 25, memory_bytes: 512 * MiB, disk_bytes: 40 * GiB });
   draft.set("cpu_millicores", "375");
   draft.set("memory_bytes", "750");
-  const restored = editedLimits(draft, recommended);
+  const restored = editedLimits(draft, recommended, maximum);
   assert.deepEqual(restored, { disk_bytes: 40 * GiB });
 });
 

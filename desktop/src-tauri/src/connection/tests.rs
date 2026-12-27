@@ -34,6 +34,7 @@ fn status(peer: &str) -> Response {
         connections: Default::default(),
         uptime: None,
         lock: None,
+        disk_full: false,
     })
 }
 

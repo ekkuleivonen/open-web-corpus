@@ -54,11 +54,11 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 ## Board and ranking
 
-**Contribution** — The storage, CPU and memory a peer offers its network. OWC recommends amounts based on the computer’s hardware. They are estimates, not reservations. The storage part, **storage offered**, is a total that includes **OWC usage** already stored on the peer. A peer refuses to start if it cannot read its settings or cannot offer a positive amount of each resource. A **contributor** is a peer making that offer.
+**Contribution** — The storage, CPU and memory a peer offers its network. By default OWC offers half of the CPU, half of the free memory and half of the free space. The owner can save other amounts, up to everything the computer has. They are estimates, not reservations. The storage part, **storage offered**, is a total that includes **OWC usage** already stored on the peer. A peer refuses to start if it cannot read its settings or cannot offer a positive amount of each resource. A **contributor** is a peer making that offer.
 
 **Storage offered** — The storage part of a peer’s **contribution**, including **OWC usage** already stored. Setup persists it in `contribution.json` so `owc status`, `owc board`, the desktop app and the ranking all use the same total and it does not change as OWC stores data.
 
-**Capacity** — Total logical CPU cores, memory or space on the filesystem holding the peer’s data. **Available** is an estimate of how much is free now. A **saved limit** caps the contribution even when more is available.
+**Capacity** — Total logical CPU cores, memory or space on the filesystem holding the peer’s data. **Available** is an estimate of how much is free now. A **saved limit** is the amount the owner chose. It replaces the default half, and OWC offers less while less CPU or memory is available.
 
 **OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored, including tables.
 

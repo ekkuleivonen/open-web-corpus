@@ -684,6 +684,7 @@ test("Locked Workspace suspends Ctrl+W, Escape, and open Radix dialogs without l
             createElement(Editor, {
               name: "lab",
               recommended,
+              maximum: recommended,
               limits,
               save: () => setActiveDialog(null),
               cancel: () => setActiveDialog(null),

@@ -328,7 +328,7 @@ impl RunningPeer {
         asking: &mut Report,
     ) -> Result<BTreeMap<String, BTreeSet<String>>> {
         let readers = self.readers().context("no local tables")?;
-        let limits = QueryLimits::of_this_machine().map_err(anyhow::Error::msg)?;
+        let limits = self.query_limits().map_err(anyhow::Error::msg)?;
         let mut report = self.sql.report("older versions", limits);
         report.assigned = Some(assigned.clone());
         let mut run = Box::pin(self.attempt(sql, &readers, limits, report)).await?;
