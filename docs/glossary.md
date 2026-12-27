@@ -16,7 +16,7 @@
 
 **Peer** — One running copy of Open Web Corpus.
 
-**Complete peer** — A peer whose browser for its release has rendered a real page since it started and whose clock has not been found to be more than five minutes out. Only a complete peer fetches, dispatches, requests crawls or runs SQL or searches. Any peer can hold and answer. Its peer report says whether it renders pages. The peer is locked while it checks again after a clock jump.
+**Complete peer** — A peer whose browser for its release has rendered a real page since it started, whose internet connection is working, whose clock has not been found to be more than five minutes out and which has not been removed from its network. Only a complete peer fetches, dispatches, requests crawls or runs SQL or searches. Any peer can hold and answer. Its peer report says whether it renders pages. When a peer cannot be used, it locks with one plain reason and one fix; it also locks after about a minute if the internet drops while it is running, or while it checks again after a clock jump.
 
 **Site clock** — The newest date the dispatcher uses for a site. It keeps that date across a small backward correction and ignores any date more than five minutes ahead of the computer’s clock, including one in a saved checkpoint.
 

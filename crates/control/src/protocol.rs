@@ -4,7 +4,7 @@ use minicbor::data::Type;
 use minicbor::encode::Write;
 use minicbor::{Decode, Decoder, Encode, Encoder, decode, encode};
 
-pub const PROTOCOL_VERSION: u32 = 31;
+pub const PROTOCOL_VERSION: u32 = 32;
 
 pub const COMMAND_STATUS: u32 = 1;
 pub const COMMAND_CRAWL: u32 = 2;
@@ -26,6 +26,7 @@ pub const COMMAND_DELETE_VIEW: u32 = 21;
 pub const COMMAND_CRAWL_STATUS: u32 = 22;
 pub const COMMAND_LIST_CRAWLS: u32 = 23;
 pub const COMMAND_HANDOVER: u32 = 24;
+pub const COMMAND_BROWSER_REINSTALL: u32 = 25;
 
 pub const RESPONSE_STATUS: u32 = 1;
 pub const RESPONSE_CAPTURE: u32 = 2;
@@ -49,6 +50,7 @@ pub const RESPONSE_VIEWS: u32 = 21;
 pub const RESPONSE_VIEW: u32 = 22;
 pub const RESPONSE_VIEWS_DELETED: u32 = 23;
 pub const RESPONSE_HANDOVER: u32 = 24;
+pub const RESPONSE_BROWSER_REINSTALL: u32 = 25;
 
 pub const MAX_LOG_ENTRIES: u16 = 250;
 pub const LOG_LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
@@ -181,6 +183,109 @@ pub struct StatusInfo {
     #[n(24)]
     #[cbor(default)]
     pub chunks: ChunkHealth,
+    #[n(25)]
+    #[cbor(default)]
+    pub lock: Option<PeerLock>,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
+pub enum LockReason {
+    #[n(0)]
+    NoInternet,
+    #[n(1)]
+    SandboxBlocked,
+    #[n(2)]
+    WrongClock,
+    #[n(3)]
+    RemovedFromNetwork,
+    #[n(4)]
+    BrowserBroken,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
+#[cbor(map)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerLock {
+    #[n(0)]
+    pub reason: LockReason,
+    #[n(1)]
+    pub title: String,
+    #[n(2)]
+    pub advice: String,
+    #[n(3)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl PeerLock {
+    pub fn no_internet() -> Self {
+        Self {
+            reason: LockReason::NoInternet,
+            title: "No internet".into(),
+            advice: "Connect. It unlocks by itself.".into(),
+            detail: None,
+        }
+    }
+
+    pub fn sandbox_blocked() -> Self {
+        Self {
+            reason: LockReason::SandboxBlocked,
+            title: "Browser sandbox blocked".into(),
+            advice: "Allow running without sandbox.".into(),
+            detail: None,
+        }
+    }
+
+    pub fn wrong_clock(detail: Option<String>) -> Self {
+        Self {
+            reason: LockReason::WrongClock,
+            title: "Wrong clock".into(),
+            advice: "Set the right time or time zone.".into(),
+            detail,
+        }
+    }
+
+    pub fn removed_from_network() -> Self {
+        Self {
+            reason: LockReason::RemovedFromNetwork,
+            title: "Removed from the network".into(),
+            advice: "Join again or start afresh.".into(),
+            detail: None,
+        }
+    }
+
+    pub fn browser_broken() -> Self {
+        Self {
+            reason: LockReason::BrowserBroken,
+            title: "Browser missing or broken".into(),
+            advice: "Install it again.".into(),
+            detail: None,
+        }
+    }
+
+    pub fn cli_hint(&self) -> Option<&'static str> {
+        match self.reason {
+            LockReason::SandboxBlocked => Some("Run `owc browser allow-without-sandbox`."),
+            LockReason::RemovedFromNetwork => Some("Run `owc join` or `owc peer delete`."),
+            LockReason::BrowserBroken => Some("Run `owc browser install`."),
+            LockReason::NoInternet | LockReason::WrongClock => None,
+        }
+    }
+
+    pub fn refusal(&self) -> String {
+        let mut parts = vec![format!("{}.", self.title)];
+        if let Some(detail) = self.detail.as_deref().filter(|text| !text.is_empty()) {
+            parts.push(detail.to_owned());
+        }
+        parts.push(self.advice.clone());
+        if let Some(hint) = self.cli_hint() {
+            parts.push(hint.to_owned());
+        }
+        parts.join(" ")
+    }
 }
 
 #[derive(
@@ -239,6 +344,16 @@ impl StatusInfo {
         self.solo.unwrap_or(false)
     }
 
+    pub fn effective_lock(&self) -> Option<PeerLock> {
+        self.lock
+            .clone()
+            .or_else(|| self.browser.as_ref().and_then(BrowserCheck::effective_lock))
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.effective_lock().is_none() && self.browser.as_ref().is_some_and(BrowserCheck::complete)
+    }
+
     pub fn waiting(&self) -> Option<&'static str> {
         let contacts = self.contacts.filter(|_| self.neighbours.is_empty())?;
         Some(if contacts == 0 {
@@ -293,24 +408,34 @@ pub struct BrowserCheck {
     pub clock_problem: Option<String>,
     #[n(8)]
     pub clock_difference: Option<i64>,
+    #[n(9)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<PeerLock>,
 }
 
 impl BrowserCheck {
+    pub fn effective_lock(&self) -> Option<PeerLock> {
+        if let Some(lock) = &self.lock {
+            return Some(lock.clone());
+        }
+        if let Some(problem) = &self.clock_problem {
+            return Some(PeerLock::wrong_clock(Some(problem.clone())));
+        }
+        if self.page.is_none() && self.sandbox_blocked {
+            return Some(PeerLock::sandbox_blocked());
+        }
+        None
+    }
+
     pub fn complete(&self) -> bool {
-        self.page.is_some() && self.clock_problem.is_none()
+        self.page.is_some() && self.lock.is_none() && self.clock_problem.is_none()
     }
 
     pub fn refusal(&self) -> String {
-        if let Some(message) = &self.clock_problem {
-            return message.clone();
+        if let Some(lock) = self.effective_lock() {
+            return lock.refusal();
         }
-        let why = self
-            .problem
-            .as_deref()
-            .unwrap_or("the browser check has not finished yet");
-        format!(
-            "this peer is not complete: its browser has not rendered a real page since it started ({why}). It keeps holding and answering for the network and checks again on its own. Run `owc status` to follow it"
-        )
+        "Starting OWC. Try again in a moment.".into()
     }
 }
 
@@ -1065,6 +1190,10 @@ impl Request {
         req
     }
 
+    pub fn browser_reinstall() -> Request {
+        Request::base(COMMAND_BROWSER_REINSTALL)
+    }
+
     pub fn list_views() -> Request {
         Request::base(COMMAND_LIST_VIEWS)
     }
@@ -1276,6 +1405,12 @@ impl Response {
 
     pub fn browser_sandbox(check: BrowserCheck) -> Response {
         let mut response = Response::base(RESPONSE_BROWSER_SANDBOX);
+        response.browser = Some(check);
+        response
+    }
+
+    pub fn browser_reinstall(check: BrowserCheck) -> Response {
+        let mut response = Response::base(RESPONSE_BROWSER_REINSTALL);
         response.browser = Some(check);
         response
     }

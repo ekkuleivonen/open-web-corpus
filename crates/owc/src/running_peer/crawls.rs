@@ -132,13 +132,13 @@ impl Entry {
         let reason = if self.gone {
             None
         } else if summary.ended.is_none()
-            && let Some(problem) = peer.browser_check().clock_problem
+            && let Some(lock) = peer.peer_lock()
             && peer
                 .keep
                 .dispatchers(key.split_once('/').unwrap().0)
                 .is_empty()
         {
-            Some(problem)
+            Some(lock.refusal())
         } else {
             self.waiting.map(|reason| reason.to_string()).or_else(|| {
                 (last_known && summary.ended.is_none())

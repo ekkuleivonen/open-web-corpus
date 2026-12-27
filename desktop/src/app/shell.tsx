@@ -9,7 +9,8 @@ import { CrawlsScreen, CrawlView } from "@/features/crawls/crawls-screen";
 import { NewCrawlDialog } from "@/features/crawls/new-crawl-dialog";
 import { LogsScreen } from "@/features/logs/logs-screen";
 import { NetworkScreen } from "@/features/network/network-screen";
-import { BrowserSandboxBanner } from "@/features/peer/browser-sandbox";
+import { LockedPage } from "@/features/peer/locked-page";
+import { effectivePeerLock, peerReadiness } from "@/features/peer/peer-lock";
 import { useStatus } from "@/features/peer/queries";
 import { useFleetUpdateWatcher } from "@/features/update/use-app-update";
 import { QueryScreen } from "@/features/query/query-screen";
@@ -18,7 +19,7 @@ import { MessagePage, WaitingPage } from "@/features/network/setup";
 import { StartPage } from "@/features/network/start-page";
 import { connectionState } from "@/features/network/connection-state";
 import { replacingPeer, useChoices, useChangeConnection } from "@/features/network/queries";
-import { control, type BrowserCheck, type Scope } from "@/lib/control";
+import { control, type PeerStatus, type Scope } from "@/lib/control";
 import { MenuBar } from "./menu-bar";
 import { MenuCommands } from "./menu-commands";
 import { NetworkScope } from "./network-scope";
@@ -44,7 +45,6 @@ export function Shell() {
   return (
     <RunPeerAction.Provider value={run}>
       <NetworkScope />
-      <NewCrawlDialog />
       <MenuBar state={state} />
       {action && current?.selected ? (
         change.error ? (
@@ -70,7 +70,7 @@ export function Shell() {
         <Workspace
           scope={{ generation: status.data.generation, networkId: status.data.peer.networkId }}
           peer={status.data.peer}
-          browser={status.data.peer.browser}
+          network={status.data.network}
           key={`${status.data.generation}/${status.data.peer.networkId}`}
         />
       ) : (
@@ -80,39 +80,65 @@ export function Shell() {
   );
 }
 
-function Workspace({
+export function Workspace({
   scope,
   peer,
-  browser,
+  network,
 }: {
   scope: Scope;
-  peer: import("@/lib/control").PeerStatus;
-  browser: BrowserCheck | null | undefined;
+  peer: PeerStatus;
+  network: string;
 }) {
   useFleetUpdateWatcher(peer, scope);
+  const lock = effectivePeerLock(peer);
+  const readiness = peerReadiness(peer);
+  const [everReady, setEverReady] = useState(readiness === "ready");
+  useEffect(() => {
+    if (readiness === "ready" && !everReady) setEverReady(true);
+  }, [readiness, everReady]);
+  const showWorkspace = everReady || readiness === "ready";
+  const blocked = readiness !== "ready";
+
   return (
-    <ResearchProvider scope={scope}>
-      <div className="flex h-screen flex-col overflow-hidden bg-background text-foreground">
-        <ResearchHeader />
-        <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          <ResearchSidebar />
-          <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {browser?.clockProblem && (
-              <div role="alert" className="shrink-0 border-b bg-warning/10 px-4 py-2 text-xs text-warning-foreground">
-                {browser.clockProblem}
-              </div>
-            )}
-            <BrowserSandboxBanner browser={browser} generation={scope.generation} />
-            <CrawlView>
-              <ResearchPanels />
-            </CrawlView>
-          </main>
+    <>
+      {!blocked && <NewCrawlDialog />}
+      {showWorkspace && (
+        <ResearchProvider scope={scope}>
+          <div
+            aria-hidden={blocked || undefined}
+            inert={blocked || undefined}
+            className="flex h-screen flex-col overflow-hidden bg-background text-foreground"
+          >
+            <ResearchHeader />
+            <div className="relative flex min-h-0 flex-1 overflow-hidden">
+              <ResearchSidebar />
+              <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                <CrawlView>
+                  <ResearchPanels />
+                </CrawlView>
+              </main>
+            </div>
+            <StatusBar />
+            {!blocked && <MenuCommands scope={scope} />}
+            <RouteResearchBridge />
+          </div>
+        </ResearchProvider>
+      )}
+      {readiness === "starting" && (
+        <div className="fixed inset-0 z-[60] bg-background">
+          <WaitingPage>Starting OWC…</WaitingPage>
         </div>
-        <StatusBar />
-        <MenuCommands scope={scope} />
-        <RouteResearchBridge />
-      </div>
-    </ResearchProvider>
+      )}
+      {readiness === "locked" && lock && (
+        <LockedPage
+          lock={lock}
+          peer={peer}
+          browser={peer.browser}
+          generation={scope.generation}
+          network={network}
+        />
+      )}
+    </>
   );
 }
 

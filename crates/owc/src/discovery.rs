@@ -301,6 +301,7 @@ impl Discovery {
             connections: BTreeMap::new(),
             uptime: self.running_peer.uptime.lock().unwrap().info(),
             chunks: self.running_peer.chunk_health(),
+            lock: self.running_peer.peer_lock(),
         }
     }
 

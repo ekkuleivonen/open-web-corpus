@@ -4,7 +4,7 @@ import { PeerClusterTiles } from "@/components/tile-meters";
 import { openDialog } from "@/features/computers/list";
 import { ComputersMenu } from "@/features/computers/menu";
 import { InviteDialog } from "@/features/network/invitations";
-import { isBrowserSandboxBlocked } from "@/features/peer/browser-sandbox";
+import { effectivePeerLock } from "@/features/peer/peer-lock";
 import { useStatus } from "@/features/peer/queries";
 import { UpdatePill } from "@/features/update/update-pill";
 import { useStore } from "@/lib/store";
@@ -23,20 +23,17 @@ export function StatusBar() {
   const noNeighbours = Boolean(peer && Object.keys(peer.neighbours).length === 0);
   const alone = noNeighbours && (peer?.boardPeers ?? 0) <= 1;
 
-  const sandboxBlocked = isBrowserSandboxBlocked(peer?.browser);
-  const checkingBrowser = sandboxBlocked && Boolean(peer?.browser?.allowNoSandbox);
+  const lock = effectivePeerLock(peer);
   const waiting = peer?.fetchMemory?.enough === false;
   const peerState = isPending
     ? "pending"
     : isError
       ? "error"
-      : checkingBrowser
-        ? "info"
-        : sandboxBlocked || waiting
-          ? "warning"
-          : peer
-            ? "running"
-            : "idle";
+      : lock || waiting
+        ? "warning"
+        : peer
+          ? "running"
+          : "idle";
   const peerLabel = (
     <>
       <PeerClusterTiles
@@ -49,15 +46,13 @@ export function StatusBar() {
           ? "Checking…"
           : isError
             ? "Not answering"
-            : checkingBrowser
-              ? "Checking browser…"
-              : sandboxBlocked
-                ? "Browser sandbox blocked"
-                : waiting
-                  ? "Waiting for memory"
-                  : peer
-                    ? "Running"
-                    : "Not running"}
+            : lock
+              ? lock.title
+              : waiting
+                ? "Waiting for memory"
+                : peer
+                  ? "Running"
+                  : "Not running"}
       </span>
     </>
   );

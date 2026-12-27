@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use owc_control::{
-    COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DELETE_VIEW, COMMAND_DOCTOR, COMMAND_INVITE,
-    COMMAND_LIST_VIEWS, COMMAND_LOGS, COMMAND_QUERY, COMMAND_SAVE_VIEW, COMMAND_SQL,
-    COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener, CrawlReport, ErrorCode, LogEntry,
-    MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES, PROTOCOL_VERSION, QueryAnswer,
-    RecentLogs, Request, Response, Value, read_frame_with_limit, write_frame,
+    COMMAND_BROWSER_REINSTALL, COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DELETE_VIEW,
+    COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LIST_VIEWS, COMMAND_LOGS, COMMAND_QUERY,
+    COMMAND_SAVE_VIEW, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, ControlError, ControlListener,
+    CrawlReport, ErrorCode, LogEntry, MAX_FRAME_BYTES, MAX_LOG_ENTRIES, MAX_REQUEST_FRAME_BYTES,
+    PROTOCOL_VERSION, QueryAnswer, RecentLogs, Request, Response, Value, read_frame_with_limit,
+    write_frame,
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
@@ -29,6 +30,7 @@ use crate::{
     network::{Membership, SOLO_REFUSAL},
 };
 
+pub use crate::browser::OnlineCheck;
 pub const DEFAULT_PROGRESS_CAPACITY: usize = 256;
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -62,6 +64,7 @@ pub struct DaemonOptions {
     pub browsers: Option<owc_browser::Browsers>,
     pub pause_indexing: Option<Arc<AtomicBool>>,
     pub fleet_auto_update: Option<FleetAutoUpdate>,
+    pub online_check: crate::browser::OnlineCheck,
 }
 
 impl Default for DaemonOptions {
@@ -72,6 +75,7 @@ impl Default for DaemonOptions {
             browsers: None,
             pause_indexing: None,
             fleet_auto_update: None,
+            online_check: crate::browser::OnlineCheck::default(),
         }
     }
 }
@@ -166,6 +170,7 @@ where
         browsers,
         pause_indexing,
         fleet_auto_update,
+        online_check,
     } = options;
     let peer = Arc::new(std::sync::OnceLock::<Arc<crate::running_peer::RunningPeer>>::new());
     let clock = peer.clone();
@@ -236,6 +241,7 @@ where
     let browser_check = tokio::spawn(crate::browser::keep_checking(
         browsers.clone(),
         Arc::clone(&discovery.running_peer),
+        online_check,
     ));
     let shutdown_fetcher = Arc::clone(&fetcher);
     let shutdown_browser: ShutdownBrowser = Arc::new(move || {
@@ -802,8 +808,17 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
             discovery.running_peer.first_browser_check(),
         )
         .await;
+        if let Some(lock) = discovery.running_peer.peer_lock() {
+            let _ = write_bounded(
+                &mut stream,
+                &Response::error(ErrorCode::Incomplete, lock.refusal()),
+                write_timeout,
+            )
+            .await;
+            return;
+        }
         if !discovery.running_peer.renders_pages() {
-            let refusal = discovery.running_peer.browser_check().refusal();
+            let refusal = discovery.running_peer.lock_refusal();
             let _ = write_bounded(
                 &mut stream,
                 &Response::error(ErrorCode::Incomplete, refusal),
@@ -857,6 +872,23 @@ async fn handle_connection(mut stream: UnixStream, ctx: ConnectionContext) {
                 }
                 None => {
                     Response::error(ErrorCode::InvalidRequest, "missing browser sandbox setting")
+                }
+            };
+            let _ = write_bounded(&mut stream, &response, write_timeout).await;
+        }
+        COMMAND_BROWSER_REINSTALL => {
+            let _ = timeout(Duration::from_secs(7), (shutdown_browser)()).await;
+            let response = match browsers.force_reinstall().await {
+                Ok(_) => {
+                    discovery.running_peer.browser_recheck.notify_one();
+                    Response::browser_reinstall(discovery.running_peer.browser_check())
+                }
+                Err(error) => {
+                    tracing::warn!(error = format!("{error:#}"), "browser reinstall failed");
+                    Response::error(
+                        ErrorCode::StorageFailed,
+                        "Could not install the browser. Check your internet connection and free disk space, then try again.",
+                    )
                 }
             };
             let _ = write_bounded(&mut stream, &response, write_timeout).await;

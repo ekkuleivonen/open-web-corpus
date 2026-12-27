@@ -28,6 +28,20 @@ export type NetworkView = {
   reports: PeerReport[];
 };
 
+export type LockReason =
+  | "noInternet"
+  | "sandboxBlocked"
+  | "wrongClock"
+  | "removedFromNetwork"
+  | "browserBroken";
+
+export type PeerLock = {
+  reason: LockReason;
+  title: string;
+  advice: string;
+  detail?: string | null;
+};
+
 export type BrowserCheck = {
   clockProblem?: string | null;
   version: string;
@@ -37,6 +51,7 @@ export type BrowserCheck = {
   checkedAt: number | null;
   sandboxBlocked: boolean;
   allowNoSandbox: boolean;
+  lock?: PeerLock | null;
 };
 
 export type MoveStatus = {
@@ -65,6 +80,7 @@ export type PeerStatus = {
   boardPeers: number;
   waiting: string | null;
   browser: BrowserCheck | null;
+  lock?: PeerLock | null;
   fetchMemory?: FetchMemory | null;
   softwareVersion?: string | null;
   solo?: boolean;

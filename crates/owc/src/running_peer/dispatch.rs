@@ -348,7 +348,7 @@ impl RunningPeer {
         site: &str,
         bytes: u64,
     ) -> Result<(Vec<EndpointId>, Vec<EndpointId>)> {
-        ensure!(self.renders_pages(), self.browser_check().refusal());
+        ensure!(self.renders_pages(), self.lock_refusal());
         let (ranks, order) = self.keep.dispatch_order(site, self.endpoint.id());
         let rank = order
             .iter()

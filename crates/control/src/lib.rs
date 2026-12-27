@@ -19,16 +19,17 @@ pub use frame::{
     write_frame,
 };
 pub use protocol::{
-    BrowserCheck, COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL, COMMAND_DELETE_VIEW, COMMAND_DOCTOR,
-    COMMAND_INVITE, COMMAND_LIST_VIEWS, COMMAND_LOGS, COMMAND_QUERY, COMMAND_SAVE_VIEW,
-    COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureCoverage, CaptureEvent, ChunkHealth,
-    Contribution, ControlError, CrawlArgs, CrawlReport, CrawlState, CrawlStatus, DeleteViewRequest,
-    DoctorReport, ErrorCode, FetchMemory, LOG_LEVELS, LogEntry, MAX_LOG_ENTRIES, MoveStatus,
-    PROTOCOL_VERSION, Problem, QueryAnswer, QueryHit, QueryMode, QueryReply, QueryStatus,
-    RESPONSE_ANSWER, RESPONSE_ANSWER_DONE, RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE,
-    RESPONSE_CRAWL_DONE, RESPONSE_ERROR, RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED,
-    RESPONSE_VIEW, RESPONSE_VIEWS, RESPONSE_VIEWS_DELETED, RecentLogs, Request, Response,
-    SaveViewRequest, SealedFile, StatusInfo, TimeOn, Uptime, Value, ViewColumn, ViewInfo,
+    BrowserCheck, COMMAND_BROWSER_REINSTALL, COMMAND_BROWSER_SANDBOX, COMMAND_CRAWL,
+    COMMAND_DELETE_VIEW, COMMAND_DOCTOR, COMMAND_INVITE, COMMAND_LIST_VIEWS, COMMAND_LOGS,
+    COMMAND_QUERY, COMMAND_SAVE_VIEW, COMMAND_SQL, COMMAND_STATUS, COMMAND_STOP, CaptureCoverage,
+    CaptureEvent, ChunkHealth, Contribution, ControlError, CrawlArgs, CrawlReport, CrawlState,
+    CrawlStatus, DeleteViewRequest, DoctorReport, ErrorCode, FetchMemory, LOG_LEVELS, LockReason,
+    LogEntry, MAX_LOG_ENTRIES, MoveStatus, PROTOCOL_VERSION, PeerLock, Problem, QueryAnswer,
+    QueryHit, QueryMode, QueryReply, QueryStatus, RESPONSE_ANSWER, RESPONSE_ANSWER_DONE,
+    RESPONSE_BROWSER_REINSTALL, RESPONSE_BROWSER_SANDBOX, RESPONSE_CAPTURE, RESPONSE_CRAWL_DONE,
+    RESPONSE_ERROR, RESPONSE_QUERY, RESPONSE_STATUS, RESPONSE_STOPPED, RESPONSE_VIEW,
+    RESPONSE_VIEWS, RESPONSE_VIEWS_DELETED, RecentLogs, Request, Response, SaveViewRequest,
+    SealedFile, StatusInfo, TimeOn, Uptime, Value, ViewColumn, ViewInfo,
 };
 
 #[cfg(unix)]

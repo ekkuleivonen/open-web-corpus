@@ -97,7 +97,7 @@ export function ComputerDialog({ computer, only, status, member, close }: Props)
           </Row>
         ))}
       </dl>
-      {here && status.peer?.browser && (!status.peer.browser.page || status.peer.browser.clockProblem || status.peer.browser.problem) && (
+      {here && status.peer?.browser && (status.peer.lock || status.peer.browser.allowNoSandbox || status.peer.browser.problem) && (
         <BrowserStatusSection browser={status.peer.browser} generation={status.generation} />
       )}
       {computer.problem && computer.state !== "offline" && <Problem error={computer.problem} />}
