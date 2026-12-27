@@ -87,6 +87,47 @@ impl RunningPeer {
         Ok(self.remember_count(site, self.route_segments(site, Action::Read).await?))
     }
 
+    pub(crate) async fn adopt_sealed_chunk(
+        &self,
+        site: &str,
+        file: owc_store::ArchiveChunk,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let writer = self.archive_writer()?;
+        let name = site.to_owned();
+        let used = self.used.clone();
+        let length = bytes.len() as u64;
+        let (sealed_here, kept) = blocking(move || {
+            let mut replaced = 0;
+            let result = writer.with_store(|s| -> Result<(bool, bool)> {
+                s.select_storage(&name, true)?;
+                if s.sealed_chunks(&name)?.iter().any(|f| f.hash == file.hash) {
+                    return Ok((false, false));
+                }
+                let sealed_here = s.open_chunk(&name).is_some();
+                s.seal_open(&name)?;
+                if s.sealed_chunks(&name)?.iter().any(|f| f.hash == file.hash) {
+                    return Ok((true, false));
+                }
+                replaced = s.receive_sealed(&name, file, &bytes)?;
+                s.wake_rows();
+                Ok((sealed_here, true))
+            })?;
+            if result.1 {
+                super::keep::account(&used, (replaced, length));
+            }
+            Ok::<_, anyhow::Error>(result)
+        })
+        .await??;
+        if kept || sealed_here {
+            let _ = self.count_segment(site).await;
+            self.keep.changed(site);
+            self.keep.reconnected();
+            self.report_changed.notify_one();
+        }
+        Ok(())
+    }
+
     pub(crate) async fn deliver_capture(
         &self,
         capture: &SignedCapture,

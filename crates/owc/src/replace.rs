@@ -108,10 +108,28 @@ pub fn recover_staged_solo_locked(data: &Path) -> Result<bool, String> {
         })?;
         let _ = owc::moving::remove_manifest(&staged);
         fs::rename(&staged, &peer).map_err(|e| format!("{}: {e}", staged.display()))?;
+        let previous = peer.join(owc::moving::PREVIOUS_DIR);
+        if previous.try_exists().map_err(|e| e.to_string())? {
+            fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
+            let _ = File::open(&peer).and_then(|dir| dir.sync_all());
+        }
         File::open(data)
             .and_then(|dir| dir.sync_all())
             .map_err(|e| e.to_string())?;
         return Ok(true);
+    }
+    if peer_exists && !peer.is_symlink() {
+        let previous = peer.join(owc::moving::PREVIOUS_DIR);
+        if !staged_exists && previous.try_exists().map_err(|e| e.to_string())? {
+            let _ = owc::moving::remove_manifest(&peer);
+            fs::rename(&previous, &staged).map_err(|e| format!("{}: {e}", previous.display()))?;
+            let _ = File::open(&peer).and_then(|dir| dir.sync_all());
+            File::open(data)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| e.to_string())?;
+            return Ok(true);
+        }
+        let _ = owc::moving::remove_manifest(&peer);
     }
     Ok(false)
 }
@@ -862,5 +880,48 @@ mod tests {
         assert_eq!(refused, CHANGED);
         assert_eq!(fs::read(peer.join("private")).unwrap(), b"keep");
         assert_eq!(fs::read_dir(data.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn recover_staged_solo_restores_previous_import_from_both_crash_windows() {
+        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let peer = peer_dir(data.path());
+        let staged = owc::moving::staged_dir(data.path());
+        fs::create_dir_all(&peer).unwrap();
+        let network = owc::network::Network::new(Some("CrashNet".into())).unwrap();
+        let saved = network.initialise(&peer).unwrap();
+        let prev_dir = peer.join(owc::moving::PREVIOUS_DIR);
+        fs::create_dir_all(&prev_dir).unwrap();
+        fs::write(prev_dir.join("marker"), b"prev-data").unwrap();
+        let manifest = owc::moving::MoveManifest {
+            source_peer: saved.peer,
+            source_network_id: saved.network.network_id(),
+            source_fleet_id: Some(saved.fleet_id),
+            target_peer: saved.peer,
+            target_network_id: saved.network.network_id(),
+            target_fleet_id: saved.fleet_id,
+            views_done: false,
+            skipped_views: Vec::new(),
+            total_captures: 0,
+            imported_captures: 0,
+        };
+        owc::moving::write_manifest(&peer, &manifest).unwrap();
+
+        assert!(recover_staged_solo_locked(data.path()).unwrap());
+        assert!(peer.exists());
+        assert!(!peer.join(owc::moving::PREVIOUS_DIR).exists());
+        assert!(!peer.join("solo-import.json").exists());
+        assert_eq!(fs::read(staged.join("marker")).unwrap(), b"prev-data");
+
+        fs::rename(&staged, peer.join(owc::moving::PREVIOUS_DIR)).unwrap();
+        owc::moving::write_manifest(&peer, &manifest).unwrap();
+        fs::rename(&peer, &staged).unwrap();
+        assert!(!peer.exists());
+
+        assert!(recover_staged_solo_locked(data.path()).unwrap());
+        assert!(peer.exists());
+        assert!(!peer.join(owc::moving::PREVIOUS_DIR).exists());
+        assert!(!peer.join("solo-import.json").exists());
+        assert_eq!(fs::read(staged.join("marker")).unwrap(), b"prev-data");
     }
 }
