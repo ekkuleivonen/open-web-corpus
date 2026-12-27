@@ -2866,3 +2866,456 @@ async fn interrupted_move_preserves_segment_one_and_redirect_follows_across_remo
         "expected redirect target to keep follows link to moved redirect capture ID"
     );
 }
+
+#[tokio::test]
+async fn same_network_adoption_repairs_corrupted_destination_chunk_instead_of_deleting_source() {
+    let host_dir = short_dir();
+    let host_data = host_dir.path().to_str().unwrap();
+    let host_peer = peer_dir(host_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            host_data,
+            "network",
+            "create",
+            "--name",
+            "RepairAdoptNet",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&host_peer).await;
+    let fleet_ticket = fleet_invitation(host_dir.path()).await;
+
+    let member_dir = short_dir();
+    let member_data = member_dir.path().to_str().unwrap();
+    let member_peer = peer_dir(member_dir.path());
+    assert!(
+        run_cli_stdin(
+            &["--data", member_data, "join", "--stdin", "--yes"],
+            &fleet_ticket,
+        )
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&member_peer).await;
+    let member_id = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    wait_connected(&host_peer, &member_id).await;
+
+    assert!(
+        run_cli(&["--data", host_data, "fleet", "remove", &member_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_peer).await;
+    stop_peer(member_dir.path()).await;
+
+    let (chunk_site, chunk_meta, good_bytes) = {
+        let (_, _, mut store) = Membership::open_store(&member_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse("https://repair-dest.test/page").unwrap()).unwrap();
+        let html = b"<html><head><title>Repair Dest</title></head><body>Intact body</body></html>";
+        let mut rec = CaptureRecord::new(
+            "https://repair-dest.test/page",
+            1_700_000_080_000_000_000,
+            "rd1",
+        );
+        rec.http_status = Some(200);
+        rec.media_type = Some("text/html".into());
+        rec.format = Some("html".into());
+        rec.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, rec, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg.site).unwrap();
+        let chunks = store.sealed_chunks(&seg.site).unwrap();
+        assert_eq!(chunks.len(), 1);
+        let mut warcs = Vec::new();
+        collect_warc_files(&member_peer.join("archive"), &mut warcs);
+        assert_eq!(warcs.len(), 1);
+        (seg.site, chunks[0], fs::read(&warcs[0]).unwrap())
+    };
+
+    let rejoin = run_cli_stdin(
+        &[
+            "--data",
+            member_data,
+            "join",
+            "--stdin",
+            "--yes",
+            "--no-start",
+        ],
+        &fleet_ticket,
+    )
+    .await;
+    assert!(
+        rejoin.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rejoin.stderr)
+    );
+
+    {
+        let (_, _, mut dest_store) = Membership::open_store(&member_peer).unwrap();
+        dest_store
+            .receive_sealed(&chunk_site, chunk_meta, &good_bytes)
+            .unwrap();
+    }
+    let mut dest_warcs = Vec::new();
+    collect_warc_files(&member_peer.join("archive"), &mut dest_warcs);
+    assert_eq!(dest_warcs.len(), 1);
+    let dest_warc = dest_warcs[0].clone();
+    let mut corrupted = good_bytes.clone();
+    corrupted[0] ^= 0xff;
+    fs::write(&dest_warc, &corrupted).unwrap();
+    assert_ne!(fs::read(&dest_warc).unwrap(), good_bytes);
+
+    assert!(
+        run_cli(&["--data", member_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let rows = query_sql(
+            &host_peer,
+            "SELECT url FROM pages WHERE url = 'https://repair-dest.test/page'",
+        )
+        .await;
+        if !rows.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected repaired page to be queryable across network"
+        );
+        sleep(Duration::from_millis(200)).await;
+    }
+
+    stop_peer(member_dir.path()).await;
+    stop_peer(host_dir.path()).await;
+
+    let mut final_warcs = Vec::new();
+    collect_warc_files(&member_peer.join("archive"), &mut final_warcs);
+    collect_warc_files(&host_peer.join("archive"), &mut final_warcs);
+    assert!(
+        final_warcs
+            .iter()
+            .any(|p| fs::read(p).ok().as_deref() == Some(good_bytes.as_slice())),
+        "expected intact bytes to survive after repairing corrupted destination chunk"
+    );
+    if dest_warc.exists() {
+        assert_eq!(fs::read(&dest_warc).unwrap(), good_bytes);
+    }
+}
+
+#[tokio::test]
+async fn restarting_interrupted_three_hop_move_preserves_redirect_follows_link() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let solo_src_dir = short_dir();
+    let solo_src_data = solo_src_dir.path().to_str().unwrap();
+    let solo_src_peer = peer_dir(solo_src_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            solo_src_data,
+            "network",
+            "create",
+            "--solo",
+            "--yes",
+            "--no-start",
+        ])
+        .await
+        .status
+        .success()
+    );
+    let (src_a_saved, _) = Membership::load(&solo_src_peer).unwrap();
+    let old_redir_id_a = {
+        let (_, _, mut store) = Membership::open_store(&solo_src_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse("https://three-hop.test/old").unwrap()).unwrap();
+        let mut redir = CaptureRecord::new(
+            "https://three-hop.test/old",
+            1_700_000_090_000_000_000,
+            "h1",
+        );
+        redir.http_status = Some(301);
+        redir.redirect_url = Some("https://three-hop.test/new".into());
+        redir.response_headers = vec![header(b"location", b"https://three-hop.test/new")];
+        let redir_kept = store.record_response(&seg, redir, None, None).unwrap();
+        store.seal_site(&seg.site).unwrap();
+
+        let html = b"<html><head><title>Hop One</title></head><body>Before restart</body></html>";
+        let mut dest1 = CaptureRecord::new(
+            "https://three-hop.test/new",
+            1_700_000_091_000_000_000,
+            "h1",
+        );
+        dest1.http_status = Some(200);
+        dest1.follows = Some(redir_kept.capture_id.into());
+        dest1.media_type = Some("text/html".into());
+        dest1.format = Some("html".into());
+        dest1.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, dest1, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg.site).unwrap();
+        redir_kept.capture_id
+    };
+
+    let after_restart_warc = {
+        let (_, _, mut store) = Membership::open_store(&solo_src_peer).unwrap();
+        let seg =
+            Segment::of(&url::Url::parse("https://three-hop.test/after-restart").unwrap()).unwrap();
+        let html = b"<html><head><title>Hop Two</title></head><body>After restart</body></html>";
+        let mut dest2 = CaptureRecord::new(
+            "https://three-hop.test/after-restart",
+            1_700_000_092_000_000_000,
+            "h1",
+        );
+        dest2.http_status = Some(200);
+        dest2.follows = Some(old_redir_id_a.into());
+        dest2.media_type = Some("text/html".into());
+        dest2.format = Some("html".into());
+        dest2.response_headers = vec![header(b"content-type", b"text/html")];
+        store
+            .record_response(&seg, dest2, Some(html), Some(html))
+            .unwrap();
+        store.seal_site(&seg.site).unwrap();
+        let mut warcs = Vec::new();
+        collect_warc_files(&solo_src_peer.join("archive"), &mut warcs);
+        let mut found = None;
+        for path in warcs {
+            let bytes = fs::read(&path).unwrap();
+            let scanned = scan_capture_ranges(&bytes).unwrap();
+            if scanned
+                .iter()
+                .any(|entry| entry.record.url == "https://three-hop.test/old")
+            {
+                fs::remove_file(&path).unwrap();
+            } else if scanned
+                .iter()
+                .any(|entry| entry.record.url == "https://three-hop.test/after-restart")
+            {
+                let rel = path
+                    .strip_prefix(solo_src_peer.join("archive"))
+                    .unwrap()
+                    .to_path_buf();
+                fs::remove_file(&path).unwrap();
+                found = Some((rel, bytes));
+            }
+        }
+        found.unwrap()
+    };
+
+    let host_b_dir = short_dir();
+    let host_b_data = host_b_dir.path().to_str().unwrap();
+    let host_b_peer = peer_dir(host_b_dir.path());
+    assert!(
+        run_cli(&[
+            "--data",
+            host_b_data,
+            "network",
+            "create",
+            "--name",
+            "ThreeHopB",
+            "--yes",
+        ])
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&host_b_peer).await;
+    let ticket_b = fleet_invitation(host_b_dir.path()).await;
+
+    let member_dir = short_dir();
+    let member_data = member_dir.path().to_str().unwrap();
+    let member_peer = peer_dir(member_dir.path());
+    assert!(
+        run_cli_stdin(
+            &["--data", member_data, "join", "--stdin", "--yes"],
+            &ticket_b,
+        )
+        .await
+        .status
+        .success()
+    );
+    wait_complete(&member_peer).await;
+    let member_b_id = Client::connect(&member_peer)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    wait_connected(&host_b_peer, &member_b_id).await;
+    assert!(
+        run_cli(&["--data", host_b_data, "fleet", "remove", &member_b_id])
+            .await
+            .status
+            .success()
+    );
+    wait_removed(&member_peer).await;
+    stop_peer(member_dir.path()).await;
+    stop_peer(host_b_dir.path()).await;
+
+    let (member_b_saved, _) = Membership::load(&member_peer).unwrap();
+    let moved_redir_id_b = {
+        let (_, _, mut store) = Membership::open_store(&member_peer).unwrap();
+        let seg = Segment::of(&url::Url::parse("https://three-hop.test/old").unwrap()).unwrap();
+        let mut redir = CaptureRecord::new(
+            "https://three-hop.test/old",
+            1_700_000_090_000_000_000,
+            "h1",
+        );
+        redir.http_status = Some(301);
+        redir.redirect_url = Some("https://three-hop.test/new".into());
+        redir.response_headers = vec![header(b"location", b"https://three-hop.test/new")];
+        let kept = store.record_response(&seg, redir, None, None).unwrap();
+        store.seal_site(&seg.site).unwrap();
+        kept.capture_id
+    };
+
+    let staged_b = owc::moving::staged_dir(member_dir.path());
+    fs::rename(&solo_src_peer, &staged_b).unwrap();
+    let old_hex: String = old_redir_id_a.iter().map(|b| format!("{b:02x}")).collect();
+    let moved_hex: String = moved_redir_id_b
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let expected_a_to_b = serde_json::to_vec(&BTreeMap::from([(old_hex, moved_hex)])).unwrap();
+    fs::write(staged_b.join("solo-follows.json"), &expected_a_to_b).unwrap();
+    owc::moving::write_manifest(
+        &staged_b,
+        &owc::moving::MoveManifest {
+            source_peer: src_a_saved.peer,
+            source_network_id: src_a_saved.network.network_id(),
+            source_fleet_id: Some(src_a_saved.fleet_id),
+            target_peer: member_b_saved.peer,
+            target_network_id: member_b_saved.network.network_id(),
+            target_fleet_id: member_b_saved.fleet_id,
+            total_captures: 2,
+            imported_captures: 1,
+        },
+    )
+    .unwrap();
+
+    let to_solo = run_cli(&[
+        "--data",
+        member_data,
+        "network",
+        "create",
+        "--solo",
+        "--yes",
+        "--no-start",
+    ])
+    .await;
+    assert!(
+        to_solo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&to_solo.stderr)
+    );
+
+    let prev_dir = staged_b.join(owc::moving::PREVIOUS_DIR);
+    let mut prev_warcs = Vec::new();
+    collect_warc_files(&prev_dir.join("archive"), &mut prev_warcs);
+    assert_eq!(prev_warcs.len(), 1);
+    let prev_day_dir = prev_warcs[0].parent().unwrap().to_path_buf();
+    fs::set_permissions(&prev_day_dir, fs::Permissions::from_mode(0o500)).unwrap();
+
+    assert!(
+        run_cli(&["--data", member_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_complete(&member_peer).await;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = Client::connect(&member_peer)
+            .await
+            .unwrap()
+            .status()
+            .await
+            .unwrap();
+        if status
+            .moving
+            .as_ref()
+            .and_then(|m| m.error.as_deref())
+            .is_some_and(|e| e.contains("removing moved chunk"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected run 1 to pause on read-only previous-import dir: {status:?}"
+        );
+        sleep(Duration::from_millis(100)).await;
+    }
+
+    stop_peer(member_dir.path()).await;
+    fs::set_permissions(&prev_day_dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let on_disk_a_to_b = fs::read(prev_dir.join("solo-follows.json")).unwrap();
+    assert_eq!(
+        on_disk_a_to_b, expected_a_to_b,
+        "expected previous-import solo-follows.json to stay untouched as A->B"
+    );
+
+    let after_restart_path = prev_dir.join("archive").join(&after_restart_warc.0);
+    fs::create_dir_all(after_restart_path.parent().unwrap()).unwrap();
+    fs::write(&after_restart_path, &after_restart_warc.1).unwrap();
+
+    assert!(
+        run_cli(&["--data", member_data, "peer", "start"])
+            .await
+            .status
+            .success()
+    );
+    wait_complete(&member_peer).await;
+    wait_moved(member_dir.path()).await;
+    stop_peer(member_dir.path()).await;
+
+    let mut final_warcs = Vec::new();
+    collect_warc_files(&member_peer.join("archive"), &mut final_warcs);
+    let mut redir_id_c = None;
+    let mut after_restart_follows = None;
+    for path in final_warcs {
+        let bytes = fs::read(&path).unwrap();
+        let Ok(scanned) = scan_capture_ranges(&bytes) else {
+            continue;
+        };
+        for entry in scanned {
+            if entry.record.url == "https://three-hop.test/old" {
+                redir_id_c = Some(entry.capture_id);
+            }
+            if entry.record.url == "https://three-hop.test/after-restart" {
+                let slice = &bytes[entry.range.start as usize..entry.range.end as usize];
+                let verified = signed_capture(slice, entry.capture_id).unwrap();
+                after_restart_follows = verified.record().follows.map(|f| *f);
+            }
+        }
+    }
+    assert!(
+        redir_id_c.is_some(),
+        "expected moved redirect capture to exist in target network C"
+    );
+    assert_ne!(redir_id_c, Some(moved_redir_id_b));
+    assert_eq!(
+        after_restart_follows, redir_id_c,
+        "expected capture imported after restart to keep exact composed follows link to C"
+    );
+}

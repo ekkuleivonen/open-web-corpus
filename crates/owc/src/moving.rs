@@ -168,9 +168,8 @@ fn collect_warcs(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-fn load_follows_map(staged: &Path) -> Result<BTreeMap<[u8; 32], [u8; 32]>, String> {
-    let path = staged.join(FOLLOWS_FILE);
-    let bytes = match fs::read(&path) {
+fn load_follows_file(path: &Path) -> Result<BTreeMap<[u8; 32], [u8; 32]>, String> {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -186,13 +185,17 @@ fn load_follows_map(staged: &Path) -> Result<BTreeMap<[u8; 32], [u8; 32]>, Strin
     Ok(map)
 }
 
-fn save_follows_map(staged: &Path, map: &BTreeMap<[u8; 32], [u8; 32]>) -> Result<(), String> {
+fn save_follows_file(path: &Path, map: &BTreeMap<[u8; 32], [u8; 32]>) -> Result<(), String> {
     let encoded: BTreeMap<String, String> = map
         .iter()
         .map(|(k, v)| (encode_hex(k), encode_hex(v)))
         .collect();
     let bytes = serde_json::to_vec(&encoded).map_err(|e| e.to_string())?;
-    replace_private(&staged.join(FOLLOWS_FILE), &bytes).map_err(|e| e.to_string())
+    replace_private(path, &bytes).map_err(|e| e.to_string())
+}
+
+fn target_follows_path(staged: &Path, own_network: &[u8; 32]) -> PathBuf {
+    staged.join(format!("solo-follows-{}.json", encode_hex(own_network)))
 }
 
 fn encode_hex(bytes: &[u8; 32]) -> String {
@@ -377,7 +380,13 @@ fn build_plan(
     persist_all_mappings: bool,
     shutdown: &watch::Receiver<Signal>,
 ) -> Result<Option<Plan>, String> {
-    let saved_follows = load_follows_map(staged)?;
+    let saved_follows = load_follows_file(&staged.join(FOLLOWS_FILE))?;
+    let same_target = manifest.target_network_id == own_network;
+    let direct_follows = if same_target {
+        BTreeMap::new()
+    } else {
+        load_follows_file(&target_follows_path(staged, &own_network))?
+    };
     let files = sealed_warc_files(staged)?;
     let mut records_by_id: BTreeMap<[u8; 32], CaptureRecord> = BTreeMap::new();
     let mut seen_all = BTreeSet::new();
@@ -431,11 +440,12 @@ fn build_plan(
     chunks.sort_by(|a, b| a.site.cmp(&b.site).then_with(|| a.path.cmp(&b.path)));
 
     let mut follows_map = BTreeMap::new();
+    let mut composed_ids = BTreeSet::new();
     for (old_id, prev_mapped) in saved_follows {
         if records_by_id.contains_key(&old_id) {
             continue;
         }
-        if manifest.target_network_id == own_network {
+        if same_target {
             follows_map.insert(old_id, prev_mapped);
         } else if let Some(next_mapped) = remapped_by_network
             .get(&manifest.target_network_id)
@@ -443,6 +453,12 @@ fn build_plan(
             .copied()
         {
             follows_map.insert(old_id, next_mapped);
+            composed_ids.insert(old_id);
+        }
+    }
+    for (old_id, direct_mapped) in direct_follows {
+        if !records_by_id.contains_key(&old_id) {
+            follows_map.entry(old_id).or_insert(direct_mapped);
         }
     }
 
@@ -471,7 +487,7 @@ fn build_plan(
         }
     }
 
-    let persisted_follows: BTreeMap<[u8; 32], [u8; 32]> = if persist_all_mappings {
+    let effective_follows: BTreeMap<[u8; 32], [u8; 32]> = if persist_all_mappings {
         follows_map
     } else {
         follows_map
@@ -479,15 +495,26 @@ fn build_plan(
             .filter(|(k, _)| referenced_follows.contains(k))
             .collect()
     };
-    if !persisted_follows.is_empty() {
-        save_follows_map(staged, &persisted_follows)?;
+    if same_target {
+        if !effective_follows.is_empty() {
+            save_follows_file(&staged.join(FOLLOWS_FILE), &effective_follows)?;
+        }
+    } else {
+        let direct_to_save: BTreeMap<[u8; 32], [u8; 32]> = effective_follows
+            .iter()
+            .filter(|(k, _)| !composed_ids.contains(*k))
+            .map(|(&k, &v)| (k, v))
+            .collect();
+        if !direct_to_save.is_empty() {
+            save_follows_file(&target_follows_path(staged, &own_network), &direct_to_save)?;
+        }
     }
 
     Ok(Some(Plan {
         chunks,
         total_bytes,
         unique_captures: seen_all.len() as u64,
-        follows_map: Arc::new(persisted_follows),
+        follows_map: Arc::new(effective_follows),
     }))
 }
 
