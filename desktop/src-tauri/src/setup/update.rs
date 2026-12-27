@@ -24,6 +24,8 @@ pub struct Installation {
     version: String,
     protocol: Option<u32>,
     peer: Option<Peer>,
+    #[serde(default)]
+    desktop: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -39,6 +41,12 @@ impl Installation {
     fn eligible(&self) -> Result<(), String> {
         if self.data != format!("{}/.local/share/owc", self.home) {
             return Err(MANUAL.into());
+        }
+        if self.desktop {
+            return Err(
+                "This owc belongs to the Open Web Corpus desktop app. Update the desktop app on that computer so both stay in sync."
+                    .into(),
+            );
         }
         let current = Version::parse(&self.version).map_err(|_| MANUAL)?;
         let proposed = Version::parse(VERSION).unwrap();
@@ -94,8 +102,15 @@ fn open(command: Command, action: &str, data: Option<&str>) -> Result<Remote, St
 async fn inventory(remote: &mut Remote, ssh: &str) -> Result<Installation, String> {
     let header = remote.line().await?;
     let fields: Vec<_> = header.split('\t').collect();
-    let [user, home, release, data, boot] = fields.as_slice() else {
-        return Err(MANUAL.into());
+    let (user, home, release, data, boot, desktop) = match fields.as_slice() {
+        [user, home, release, data, boot] => (*user, *home, *release, *data, *boot, false),
+        [user, home, release, data, boot, "headless"] => {
+            (*user, *home, *release, *data, *boot, false)
+        }
+        [user, home, release, data, boot, "desktop"] => {
+            (*user, *home, *release, *data, *boot, true)
+        }
+        _ => return Err(MANUAL.into()),
     };
     let version = release.strip_prefix("owc ").ok_or(MANUAL)?;
     let status = status(remote.line().await?.as_bytes()).map_err(|_| MANUAL)?;
@@ -123,6 +138,7 @@ async fn inventory(remote: &mut Remote, ssh: &str) -> Result<Installation, Strin
         version: version.into(),
         protocol: status.control_protocol,
         peer,
+        desktop,
     })
 }
 

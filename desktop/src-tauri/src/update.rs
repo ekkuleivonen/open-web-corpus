@@ -8,7 +8,7 @@ use owc_update::{
     CachedCheck, CheckOutcome, DesktopInstall, ReleaseInfo, ReleaseSource, StagedDesktop,
     cached_update, check_desktop_install_target, check_for_update, current_target,
     install_staged_desktop, is_newer, now_unix_secs, read_fresh_cache, stage_desktop,
-    updates_disabled, write_cache,
+    sync_desktop_links, updates_disabled, write_cache,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
@@ -387,6 +387,13 @@ pub async fn apply_app_update(
             return Err(message);
         }
     };
+
+    if let Some(bin_dir) = std::env::var_os("OWC_INSTALL_DIR")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin")))
+    {
+        let _ = sync_desktop_links(&bin_dir, &install_target);
+    }
 
     if restart_peer {
         let new_owc = install_target.bundled_owc_path();

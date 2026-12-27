@@ -90,13 +90,16 @@ async fn bad_digest_or_changed_state_leaves_the_old_peer_running() {
 async fn only_running_peers_stop_with_the_old_program_and_start_with_the_new_one() {
     let linux = installation();
     let old = inspect(linux.command(), "box").await.unwrap().installed;
-    apply(download(&linux), &old).await.unwrap();
+    let mut cmd = download(&linux);
+    cmd.env("SHELL", "/bin/bash");
+    apply(cmd, &old).await.unwrap();
     let new = inspect(linux.command(), "box").await.unwrap().installed;
     assert_eq!(new.peer, old.peer);
     assert_eq!(
         fs::read_to_string(linux.0.path().join("actions")).unwrap(),
         format!("{VERSION} browser install\n0.0.1 peer stop\n{VERSION} peer start\n")
     );
+    assert!(!linux.0.path().join(".bashrc").exists());
 }
 
 #[tokio::test]
@@ -482,4 +485,52 @@ async fn a_removed_computer_that_was_off_comes_back_with_its_pages() {
     let back = pair.status(there).await;
     assert_ne!(back.peer_id, removed);
     assert_eq!(back.fleet_id, pair.status(laptop).await.fleet_id);
+}
+
+#[tokio::test]
+async fn desktop_symlink_can_be_inspected_and_managed_but_blocks_headless_update() {
+    let linux = installation();
+    let root = linux.0.path();
+    let desktop_dir = root.join(".local/lib/open-web-corpus");
+    fs::create_dir_all(&desktop_dir).unwrap();
+    fs::rename(root.join(".local/bin/owc"), desktop_dir.join("owc")).unwrap();
+    linux.tool(".local/lib/open-web-corpus/owc-desktop", "exit 0");
+    std::os::unix::fs::symlink(desktop_dir.join("owc"), root.join(".local/bin/owc")).unwrap();
+
+    let review = inspect(linux.command(), "box").await.unwrap();
+    assert!(review.installed.desktop);
+    assert!(
+        review
+            .blocked
+            .as_deref()
+            .is_some_and(|msg| msg.contains("desktop app")),
+        "{review:?}"
+    );
+
+    lifecycle(linux.command(), &review.installed, Action::Stop)
+        .await
+        .unwrap();
+    let stopped = inspect(linux.command(), "box").await.unwrap().installed;
+    assert_eq!(stopped.peer.as_ref().unwrap().state, PeerState::Stopped);
+    lifecycle(linux.command(), &stopped, Action::Start)
+        .await
+        .unwrap();
+
+    let err = apply(download(&linux), &review.installed)
+        .await
+        .unwrap_err();
+    assert!(err.contains("desktop app"), "{err}");
+    assert!(
+        fs::symlink_metadata(root.join(".local/bin/owc"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+
+    let outside = tempfile::tempdir_in("/tmp").unwrap();
+    let external = outside.path().join("owc");
+    fs::copy(desktop_dir.join("owc"), &external).unwrap();
+    fs::remove_file(root.join(".local/bin/owc")).unwrap();
+    std::os::unix::fs::symlink(&external, root.join(".local/bin/owc")).unwrap();
+    assert_eq!(inspect(linux.command(), "box").await.unwrap_err(), MANUAL);
 }

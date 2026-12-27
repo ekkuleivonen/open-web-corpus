@@ -18,7 +18,7 @@ If the installer says it added the folder to your `PATH`, open a new terminal or
 owc --version
 ```
 
-The [desktop app](../README.md#try-it) has its own installer, which doesn’t add `owc` to your `PATH`. To build from source instead, [install Rust](../CONTRIBUTING.md#choose-checks), run `cargo build -p owc` and add `target/debug` to your `PATH`.
+The [desktop app](../README.md#try-it) installer also links `owc` into `~/.local/bin` and adds that folder to your `PATH`. If the desktop app is installed and you want the headless command only, uninstall the desktop app first (`curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh -s -- --uninstall`). To build from source instead, [install Rust](../CONTRIBUTING.md#choose-checks), run `cargo build -p owc` and add `target/debug` to your `PATH`.
 
 ## Create a network and start its peer
 

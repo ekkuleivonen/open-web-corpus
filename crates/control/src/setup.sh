@@ -6,11 +6,26 @@ case "$(uname -s):$(uname -m)" in
   *) exit 20 ;;
 esac
 getconf GNU_LIBC_VERSION >/dev/null 2>&1 || exit 20
-for tool in awk df nproc flock mv mktemp; do command -v "$tool" >/dev/null || exit 21; done
+for tool in awk df nproc flock mv mktemp readlink; do command -v "$tool" >/dev/null || exit 21; done
 bin=$HOME/.local/bin
 data=$HOME/.local/share/owc
 owc=$bin/owc
 dest=$data/peer
+resolve_owc() {
+  p=$1
+  i=0
+  while [ -L "$p" ]; do
+    i=$((i + 1))
+    [ "$i" -le 16 ] || return 1
+    t=$(readlink "$p") || return 1
+    case "$t" in
+      /*) p=$t ;;
+      *) p=$(dirname "$p")/$t ;;
+    esac
+  done
+  d=$(cd "$(dirname "$p")" && pwd -P) || return 1
+  printf '%s/%s' "$d" "$(basename "$p")"
+}
 writable() {
   parent=$1
   while [ ! -e "$parent" ]; do
@@ -30,7 +45,15 @@ free=$(df -Pk "$parent" | awk 'END {print $4}')
 tmpbin=
 installed=0
 if [ -e "$owc" ] || [ -L "$owc" ]; then
-  [ ! -L "$owc" ] && [ -f "$owc" ] && [ -x "$owc" ] || exit 23
+  [ -f "$owc" ] && [ -x "$owc" ] || exit 23
+  if [ -L "$owc" ]; then
+    real_owc=$(resolve_owc "$owc") || exit 23
+    [ -f "$real_owc" ] && [ -x "$real_owc" ] || exit 23
+    case "$real_owc" in
+      "$HOME"/*) ;;
+      *) exit 23 ;;
+    esac
+  fi
   installed=1
 else
   writable "$bin"
@@ -58,6 +81,7 @@ if [ "$installed" = 0 ]; then
   proceed
   "$tmpbin/owc" --data "$data" browser install </dev/null >/dev/null 2>&1 || exit 28
   ln -T "$tmpbin/owc" "$owc" || exit 26
+  configure_path </dev/null >&2 || exit 29
   status "$owc" "$data"
   exit 0
 fi
