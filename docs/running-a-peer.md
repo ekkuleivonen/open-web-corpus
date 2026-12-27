@@ -323,7 +323,7 @@ If no known route works, wait for a former neighbour or a contact to come back, 
 
 **Remove a computer.** Choose it in the menu at the bottom right, then **Remove…**. In a terminal, run `owc fleet remove <peer-id> --over user@computer` on another of your computers.
 
-On builds of `main`, the same handover runs when you delete this computer’s peer with `owc peer delete` or replace it with `--replace`. The program and browser stay installed.
+The same handover runs when you delete this computer’s peer with `owc peer delete` or replace it with `--replace`. The program and browser stay installed.
 
 - OWC starts a stopped peer first. While handing over pages, it offers no storage. The [ranking](glossary.md) chooses the computers to keep each site. They can belong to someone else’s fleet.
 - OWC waits for at least one confirmed copy elsewhere of every part of each site. Just before deleting the peer, OWC checks again. A computer that is itself leaving cannot count as a copy. When deletion finishes, OWC tells you which sites have only one confirmed copy left. The holders make the missing copies as they normally do.
@@ -492,8 +492,6 @@ Each moved capture is signed again for the new network, under an ID that stands 
 The old peer waits in `solo-import/` until every page has been saved in the new network, and is then deleted. The status bar shows the progress. A computer that is still moving can’t move again until it finishes. Until a computer has moved, it stays in the old network. In a terminal, `owc join` moves only the computer you run it on; add the others again with `owc fleet add`.
 
 ### Reinstall, change network or uninstall
-
-This describes builds of `main`. v0.1.26 and earlier can’t update an older running peer or delete one from the app.
 
 **Removing the app doesn’t stop the peer or delete its data.** After you reinstall, the older peer may still be running.
 

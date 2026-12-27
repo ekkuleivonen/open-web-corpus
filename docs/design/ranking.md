@@ -1078,7 +1078,7 @@ OWC downloads the release from GitHub Releases over HTTPS, checks the archive ag
 
 ## 15. Separate rankings
 
-**Decided 19 and 20 December 2026. Built for 0.1.12 (unreleased).** Contact was added on 26 December 2026 and is [set out below](#contacts). The other four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. In all four a direct [connection](#the-steady-connection) weighs 20, a mixed or unknown one 18 and a relayed one 16. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. Contact uses the invitation. [How the offers are weighed](../running-a-peer.md#read-the-board).
+**Decided 19 and 20 December 2026.** Contact was added on 26 December 2026 and is [set out below](#contacts). The other four rankings use storage, CPU and memory offered on the board. Since 25 December 2026 Archive and Index follow [the plan](#the-plan), and Dispatch counts reliability step 3 twice. Fetch ignores reliability. In all four a direct [connection](#the-steady-connection) weighs 20, a mixed or unknown one 18 and a relayed one 16. Each job has its own key prefix. Archive and Index use the segment key. Dispatch uses the site. Fetch uses the address. Contact uses the invitation. [How the offers are weighed](../running-a-peer.md#read-the-board).
 
 | Job | Weighed by | Keeps |
 |---|---|---|
