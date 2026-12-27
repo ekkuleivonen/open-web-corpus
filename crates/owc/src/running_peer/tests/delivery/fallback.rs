@@ -1949,3 +1949,89 @@ async fn an_active_crawl_reaches_three_dispatch_copies_when_ranks_two_and_three_
     assert_eq!(p4.service.local_dispatch(SITE, name).await?, None);
     Ok(())
 }
+
+#[tokio::test]
+async fn restarting_a_caught_up_planned_archiver_does_not_copy_sealed_chunks_to_rank_four()
+-> Result<()> {
+    let net = Network::new(None).unwrap();
+    let lookup = MemoryLookup::new();
+    let server = TestServer::start().await;
+    let keys = ranked_four_keys(SITE);
+    let mut nodes = Vec::new();
+    for key in keys {
+        nodes.push(LivePeer::start(&net, &lookup, &server, tempfile::tempdir()?, key).await?);
+    }
+    let refs: Vec<&Peer> = nodes.iter().map(|n| &n.peer).collect();
+    share_all(&refs)?;
+    let rank4 = nodes.pop().unwrap();
+    let archive_order = rank4.peer.service.keep.archivers(SITE);
+    assert_eq!(archive_order.len(), 3);
+    assert!(!archive_order.contains(&rank4.id()));
+    nodes.sort_by_key(|n| archive_order.iter().position(|id| *id == n.id()));
+    let [first, second, third]: [LivePeer; 3] = nodes.try_into().ok().unwrap();
+
+    let page1 = prepare_capture(&first.store, "https://resume.test/", 1);
+    first.store.with_store(|s| s.archive_group(&[page1]))?;
+    first.store.with_store(|s| s.seal_site(SITE))?;
+    first.peer.service.archive_sealed(Some(SITE));
+
+    until(|| {
+        [&first, &second, &third].iter().all(|n| {
+            n.store.with_store(|s| {
+                s.has_site(SITE) && s.open_chunk(SITE).is_none() && s.verify().unwrap_or(0) == 1
+            })
+        }) && second.peer.service.keep.confirmed_by(SITE, third.id())
+    })
+    .await
+    .context("waiting for all three planned archivers to confirm first sealed chunk")?;
+    assert!(!rank4.store.with_store(|s| s.has_site(SITE)));
+
+    let third_id = third.id();
+    let _stopped = third.stop().await;
+    for node in [&first, &second, &rank4] {
+        node.peer
+            .service
+            .no_answer(third_id, node.peer.service.renewal_number(third_id));
+    }
+    second
+        .peer
+        .service
+        .keep
+        .tell(
+            &second.peer.service,
+            SITE,
+            crate::running_peer::keep::Change::Sealed,
+            None,
+            Some(third_id),
+        )
+        .await;
+    second
+        .peer
+        .service
+        .keep
+        .tell(
+            &second.peer.service,
+            SITE,
+            crate::running_peer::keep::Change::Sealed,
+            None,
+            None,
+        )
+        .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!rank4.store.with_store(|s| s.has_site(SITE)));
+
+    let page2 = prepare_capture(&first.store, "https://resume.test/next", 2);
+    first.store.with_store(|s| s.archive_group(&[page2]))?;
+    first.store.with_store(|s| s.seal_site(SITE))?;
+    first.peer.service.archive_sealed(Some(SITE));
+
+    until(|| {
+        second.store.with_store(|s| s.verify().unwrap_or(0) == 2)
+            && rank4.store.with_store(|s| {
+                s.has_site(SITE) && !s.transient(SITE) && s.verify().unwrap_or(0) == 2
+            })
+    })
+    .await
+    .context("waiting for rank 4 to step in for new unconfirmed sealed chunk")?;
+    Ok(())
+}

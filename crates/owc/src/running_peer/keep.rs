@@ -806,8 +806,31 @@ impl Keep {
         if only.is_some_and(|other| !rest.contains(&other)) {
             return;
         }
+        if change == Change::Sealed && planned.contains(&own) && !planned.contains(&id) {
+            let planned_after = after(&planned, own).unwrap_or_default();
+            let covered = if let Some(&next_planned) = planned_after.first() {
+                self.sealed_confirmed_by(peer, site, next_planned)
+            } else {
+                let skipped: Vec<_> = planned
+                    .iter()
+                    .copied()
+                    .filter(|p| !active.contains(p) || failed == Some(*p))
+                    .collect();
+                !skipped.is_empty()
+                    && skipped
+                        .into_iter()
+                        .all(|p| self.sealed_confirmed_by(peer, site, p))
+            };
+            if covered {
+                return;
+            }
+        }
         if !self.queue_site(id, site, change).await
             && self.offer_sealed(peer, id, site).await.is_err()
+            && !(change == Change::Sealed
+                && planned.contains(&own)
+                && planned.contains(&id)
+                && self.sealed_confirmed_by(peer, site, id))
         {
             self.announcements.announce(site, false, Some(id));
         }
@@ -1643,6 +1666,39 @@ impl Keep {
         Ok(())
     }
 
+    pub(super) fn note_sealed_confirmed(
+        &self,
+        site: &str,
+        holder: EndpointId,
+        hashes: impl IntoIterator<Item = Hash>,
+    ) {
+        let mut segments = self.segments.lock().unwrap();
+        segments
+            .entry(site.to_owned())
+            .or_default()
+            .confirmed
+            .entry(holder)
+            .or_default()
+            .extend(hashes);
+    }
+
+    fn sealed_confirmed_by(&self, peer: &RunningPeer, site: &str, holder: EndpointId) -> bool {
+        let Ok(writer) = peer.archive_writer() else {
+            return false;
+        };
+        let Ok(files) = writer.with_store(|s| s.sealed_chunks(site)) else {
+            return false;
+        };
+        if files.is_empty() {
+            return false;
+        }
+        let segments = self.segments.lock().unwrap();
+        let Some(confirmed) = segments.get(site).and_then(|s| s.confirmed.get(&holder)) else {
+            return false;
+        };
+        files.iter().all(|f| confirmed.contains(&chunk(*f).hash))
+    }
+
     pub(super) async fn confirm(
         &self,
         peer: &RunningPeer,
@@ -1652,11 +1708,17 @@ impl Keep {
     ) -> Result<()> {
         let holders = self.archivers(site);
         let own = peer.endpoint.id();
-        if holders.is_empty() || holders.contains(&own) || files.is_empty() {
+        if holders.is_empty() || files.is_empty() {
             return Ok(());
         }
         let writer = peer.archive_writer()?;
         if writer.with_store(|s| s.damaged(site)) {
+            return Ok(());
+        }
+        if holders.contains(&own) {
+            if holders.contains(&holder) {
+                self.note_sealed_confirmed(site, holder, files.iter().map(|f| chunk(*f).hash));
+            }
             return Ok(());
         }
         self.passed_on(peer, site, holder, &files)?;
@@ -2236,6 +2298,13 @@ impl RunningPeer {
                         .archive_writer()?
                         .with_store(|s| inputs(s, site, !indexing))?;
                     if inventory(&files).as_bytes() == &header[17..] {
+                        if !indexing && !files.is_empty() {
+                            keep.note_sealed_confirmed(
+                                site,
+                                writer,
+                                files.iter().map(|f| chunk(*f).hash),
+                            );
+                        }
                         return Ok(true);
                     }
                 }

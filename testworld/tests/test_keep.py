@@ -244,12 +244,19 @@ assert prefix and any((root / name).read_bytes().startswith(prefix) for name in 
         other = next(p for p in ids if ids[p] not in indexes['big.test'])
         for id in indexes['big.test']:
             self.world.owc(peers[id], 'peer', 'stop')
-        code, answer = self.world.run_owc(other, ['sql', query])
-        self.assertNotEqual(code, 0, answer)
         if set(segments['big.test']) == set(indexes['big.test']):
+            code, answer = self.world.run_owc(other, ['sql', query])
+            self.assertNotEqual(code, 0, answer)
             self.assertEqual(answer.strip(), 'owc: no root archiver confirmed the segment count for big.test')
         else:
-            self.assertEqual(answer.strip(), 'owc: 0 of 1 peers answered; no holder could be read for big.test')
+            deadline = time.monotonic() + 60
+            while True:
+                code, answer = self.world.run_owc(other, ['sql', query])
+                if code == 0 and int(answer.splitlines()[1]) == 40:
+                    self.assertIn('Some computers are still moving data, so some pages may be missing', answer)
+                    break
+                self.assertLess(time.monotonic(), deadline, answer)
+                time.sleep(0.5)
 
 
 class SingleHolder(RankedWorld):

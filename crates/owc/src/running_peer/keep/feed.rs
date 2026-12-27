@@ -604,6 +604,10 @@ impl RunningPeer {
         kept: bool,
     ) -> Result<()> {
         self.saved(site, id, file, kept).await?;
+        if sealed && kept {
+            self.keep
+                .note_sealed_confirmed(site, id, [chunk(file).hash]);
+        }
         if sealed && !self.keep.archives_for(site, self.endpoint.id()) {
             let writer = self.archive_writer()?;
             self.keep.forwarded(&writer, site, id, &[file]);
@@ -897,6 +901,10 @@ impl RunningPeer {
             Ok::<_, anyhow::Error>(kept && !holders(&board, &name).contains(&own))
         })
         .await??;
+        if sealed {
+            self.keep
+                .note_sealed_confirmed(site, id, [chunk(file).hash]);
+        }
         if displaced {
             self.keep.mark_displaced();
             self.report_changed.notify_one();
