@@ -62,6 +62,7 @@ def fake_owc(version: str, log: Path, running: Path, start_fails: bool = False) 
 echo "{version} $*" >> "{log}"
 case "$*" in
   --version) echo "owc {version}" ;;
+  --help) echo "Open Web Corpus: the public web, kept as tables." ;;
   "peer stop")
     [ -e "{running}" ] || {{ echo "owc: peer is not running (sock)" >&2; exit 1; }}
     rm "{running}"
@@ -152,7 +153,13 @@ class InstallScriptTest(unittest.TestCase):
         env = os.environ.copy()
         env.pop("ZDOTDIR", None)
         env.pop("XDG_CONFIG_HOME", None)
-        env.update({"HOME": str(self.home), "SHELL": "/bin/bash"})
+        env.update(
+            {
+                "HOME": str(self.home),
+                "SHELL": "/bin/bash",
+                "OWC_SYSTEM_APP_DIR": str(self.home / "SystemApplications"),
+            }
+        )
         env.update(env_extra)
         return subprocess.run(
             ["sh", str(HEADLESS_INSTALL_SH), *(args or [])],
@@ -196,7 +203,14 @@ class InstallScriptTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             self.calls(),
-            ["0.1.20 --version", "0.1.19 --version", "0.1.20 browser install", "0.1.19 peer stop", "0.1.20 peer start"],
+            [
+                "0.1.20 --version",
+                "0.1.19 --version",
+                "0.1.19 --help",
+                "0.1.20 browser install",
+                "0.1.19 peer stop",
+                "0.1.20 peer start",
+            ],
         )
         self.assertTrue(running.exists())
         self.assertIn("Stopped the peer to upgrade it.", result.stdout)
@@ -246,7 +260,14 @@ class InstallScriptTest(unittest.TestCase):
 
     def test_a_peer_that_will_not_stop_keeps_the_old_version(self):
         log, running = self.home / "calls", self.home / "running"
-        stuck = b'#!/bin/sh\n[ "$1" = peer ] && { echo "owc: peer control socket is unresponsive" >&2; exit 1; }\necho "owc 0.1.19"\n'
+        stuck = (
+            b'#!/bin/sh\n'
+            b'case "$*" in\n'
+            b'  --version) echo "owc 0.1.19" ;;\n'
+            b'  --help) echo "Open Web Corpus" ;;\n'
+            b'  "peer stop") echo "owc: peer control socket is unresponsive" >&2; exit 1 ;;\n'
+            b'esac\n'
+        )
         result, owc = self.upgrade(fake_owc("0.1.20", log, running), stuck)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("could not stop the running peer, so nothing was replaced: owc: peer control socket is unresponsive", result.stderr)
@@ -319,7 +340,9 @@ class InstallScriptTest(unittest.TestCase):
             self.assertIn("unsupported operating system", result.stderr)
 
     def install_latest(self, install_dir: Path, env_extra: dict[str, str]) -> subprocess.CompletedProcess[str]:
-        archive = make_archive(b"#!/bin/sh\necho 'owc 0.1.0'\n")
+        archive = make_archive(
+            b'#!/bin/sh\ncase "$*" in --version) echo "owc 0.1.0";; --help) echo "Open Web Corpus";; "peer stop") echo "owc: peer is not running" >&2; exit 1;; esac\n'
+        )
         digest = hashlib.sha256(archive).hexdigest()
         sums = f"{digest}  owc-x86_64-unknown-linux-gnu.tar.gz\n".encode("utf-8")
         files = {
@@ -367,7 +390,9 @@ class InstallScriptTest(unittest.TestCase):
         for env, startup in cases:
             with self.subTest(startup=startup.name):
                 if env.get("OWC_OS") == "Darwin":
-                    archive = make_archive(b"#!/bin/sh\necho 'owc 0.1.0'\n")
+                    archive = make_archive(
+                        b'#!/bin/sh\ncase "$*" in --version) echo "owc 0.1.0";; --help) echo "Open Web Corpus";; "peer stop") echo "owc: peer is not running" >&2; exit 1;; esac\n'
+                    )
                     digest = hashlib.sha256(archive).hexdigest()
                     files = {
                         "/latest/download/owc-aarch64-apple-darwin.tar.gz": archive,
@@ -463,7 +488,13 @@ class DesktopInstallScriptTest(unittest.TestCase):
         env.pop("XDG_DATA_HOME", None)
         env.pop("ZDOTDIR", None)
         env.pop("XDG_CONFIG_HOME", None)
-        env.update({"HOME": str(self.home), "SHELL": "/bin/bash"})
+        env.update(
+            {
+                "HOME": str(self.home),
+                "SHELL": "/bin/bash",
+                "OWC_SYSTEM_APP_DIR": str(self.home / "SystemApplications"),
+            }
+        )
         env.update(env_extra)
         return subprocess.run(
             ["sh", str(DESKTOP_INSTALL_SH), *(args or [])],
@@ -477,7 +508,13 @@ class DesktopInstallScriptTest(unittest.TestCase):
         env.pop("XDG_DATA_HOME", None)
         env.pop("ZDOTDIR", None)
         env.pop("XDG_CONFIG_HOME", None)
-        env.update({"HOME": str(self.home), "SHELL": "/bin/bash"})
+        env.update(
+            {
+                "HOME": str(self.home),
+                "SHELL": "/bin/bash",
+                "OWC_SYSTEM_APP_DIR": str(self.home / "SystemApplications"),
+            }
+        )
         env.update(env_extra)
         return subprocess.run(
             ["sh", str(HEADLESS_INSTALL_SH), *(args or [])],
@@ -803,7 +840,10 @@ class DesktopInstallScriptTest(unittest.TestCase):
                 self.assertTrue(owc_link.is_symlink())
                 self.assertEqual(owc_link.resolve(), bundled.resolve())
                 self.assertTrue(running.exists())
-                self.assertEqual(self.calls()[-3:], ["0.1.20 peer stop", "0.1.19 --version", "0.1.20 peer start"])
+                self.assertEqual(
+                    self.calls()[-4:],
+                    ["0.1.20 peer stop", "0.1.19 --version", "0.1.19 --help", "0.1.20 peer start"],
+                )
                 out = subprocess.run([str(owc_link), "--version"], capture_output=True, text=True, check=True)
                 self.assertEqual(out.stdout.strip(), "owc 0.1.20")
 
@@ -1010,6 +1050,304 @@ class DesktopInstallScriptTest(unittest.TestCase):
         self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
         out = subprocess.run([str(bin_dir / "owc"), "--version"], capture_output=True, text=True, check=True)
         self.assertEqual(out.stdout.strip(), "owc 0.1.21")
+
+    def test_switching_or_uninstalling_preserves_unrelated_files_in_custom_folder(self):
+        log, running = self.home / "calls", self.home / "running"
+        bin_dir = self.home / "bin"
+        downloads = self.home / "Downloads"
+        downloads.mkdir()
+        pdf = downloads / "report.pdf"
+        pdf.write_text("important document", encoding="utf-8")
+        other_license = downloads / "LICENSE"
+        other_license.write_text("unrelated license", encoding="utf-8")
+        place_owc(downloads / "owc", fake_owc("0.1.19", log, running))
+        place_owc(downloads / "owc-desktop", b"#!/bin/sh\nexit 0\n")
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        os.symlink(downloads / "owc", bin_dir / "owc")
+
+        files = release("owc-x86_64-unknown-linux-gnu.tar.gz", make_archive(fake_owc("0.1.20", log, running)))
+        with StaticServer(files) as server:
+            res = self.run_headless(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(bin_dir),
+                    "XDG_DATA_HOME": str(self.home / "share"),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                }
+            )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(downloads.is_dir())
+        self.assertEqual(pdf.read_text(encoding="utf-8"), "important document")
+        self.assertEqual(other_license.read_text(encoding="utf-8"), "unrelated license")
+        self.assertFalse((downloads / "owc").exists())
+        self.assertFalse((downloads / "owc-desktop").exists())
+        self.assertFalse((bin_dir / "owc").is_symlink())
+
+        (bin_dir / "owc").unlink()
+        place_owc(downloads / "owc", fake_owc("0.1.20", log, running))
+        place_owc(downloads / "owc-desktop", b"#!/bin/sh\nexit 0\n")
+        os.symlink(downloads / "owc", bin_dir / "owc")
+        res = self.run_installer(
+            {
+                "OWC_INSTALL_DIR": str(bin_dir),
+                "XDG_DATA_HOME": str(self.home / "share"),
+                "OWC_OS": "Linux",
+            },
+            ["--uninstall"],
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(downloads.is_dir())
+        self.assertEqual(pdf.read_text(encoding="utf-8"), "important document")
+        self.assertFalse((downloads / "owc").exists())
+        self.assertFalse((downloads / "owc-desktop").exists())
+        self.assertFalse((bin_dir / "owc").is_symlink())
+
+    def test_protects_unrelated_owc_that_prints_semver_without_owc_help(self):
+        fake_other = (
+            b'#!/bin/sh\n'
+            b'case "$1" in\n'
+            b'  --version) echo "owc 1.2.3" ;;\n'
+            b'  --help) echo "Usage: owc [files]" ;;\n'
+            b'esac\n'
+        )
+        for platform in ("Linux", "Darwin"):
+            with self.subTest(platform=platform):
+                home = tempfile.TemporaryDirectory()
+                self.addCleanup(home.cleanup)
+                self.home = Path(home.name)
+                log, running = self.home / "calls", self.home / "running"
+                bin_dir = self.home / ("bin" if platform == "Linux" else ".local/bin")
+                owc_path = bin_dir / "owc"
+                place_owc(owc_path, fake_other)
+
+                if platform == "Linux":
+                    res, _ = self.install_linux(fake_owc("0.1.20", log, running))
+                else:
+                    res, _ = self.install_macos(fake_owc("0.1.20", log, running))
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("not Open Web Corpus", res.stderr)
+                self.assertFalse(owc_path.is_symlink())
+                self.assertEqual(owc_path.read_bytes(), fake_other)
+
+                target = "x86_64-unknown-linux-gnu" if platform == "Linux" else "aarch64-apple-darwin"
+                arch = "x86_64" if platform == "Linux" else "arm64"
+                files = release(f"owc-{target}.tar.gz", make_archive(fake_owc("0.1.20", log, running)))
+                with StaticServer(files) as server:
+                    res = self.run_headless(
+                        {
+                            "OWC_BASE_URL": server.url,
+                            "OWC_INSTALL_DIR": str(bin_dir),
+                            "OWC_OS": platform,
+                            "OWC_ARCH": arch,
+                        }
+                    )
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("not Open Web Corpus", res.stderr)
+                self.assertEqual(owc_path.read_bytes(), fake_other)
+
+                res = self.run_headless({"OWC_INSTALL_DIR": str(bin_dir), "OWC_OS": platform}, ["--uninstall"])
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("not Open Web Corpus", res.stderr)
+                self.assertEqual(owc_path.read_bytes(), fake_other)
+
+    def test_desktop_to_headless_and_uninstall_refuse_while_desktop_app_is_running(self):
+        log, running = self.home / "calls", self.home / "running"
+        bin_dir = self.home / "bin"
+        res, desktop_dir = self.install_linux(
+            fake_owc("0.1.19", log, running),
+            env_extra={"PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        running.touch()
+        open_env = self.app_open()
+
+        files = release("owc-x86_64-unknown-linux-gnu.tar.gz", make_archive(fake_owc("0.1.20", log, running)))
+        with StaticServer(files) as server:
+            res = self.run_headless(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(bin_dir),
+                    "XDG_DATA_HOME": str(self.home / "share"),
+                    "OWC_OS": "Linux",
+                    "OWC_ARCH": "x86_64",
+                    **open_env,
+                }
+            )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Open Web Corpus is open", res.stderr)
+        self.assertTrue((desktop_dir / "owc-desktop").is_file())
+        self.assertTrue((bin_dir / "owc").is_symlink())
+        self.assertTrue(running.exists())
+
+        res = self.run_installer(
+            {
+                "OWC_DESKTOP_DIR": str(desktop_dir),
+                "OWC_INSTALL_DIR": str(bin_dir),
+                "XDG_DATA_HOME": str(self.home / "share"),
+                "OWC_OS": "Linux",
+                **open_env,
+            },
+            ["--uninstall"],
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Open Web Corpus is open", res.stderr)
+        self.assertTrue((desktop_dir / "owc-desktop").is_file())
+        self.assertTrue((bin_dir / "owc").is_symlink())
+        self.assertTrue(running.exists())
+
+        res = self.run_headless(
+            {
+                "OWC_INSTALL_DIR": str(bin_dir),
+                "XDG_DATA_HOME": str(self.home / "share"),
+                "OWC_OS": "Linux",
+                **open_env,
+            },
+            ["--uninstall"],
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("Open Web Corpus is open", res.stderr)
+        self.assertTrue((desktop_dir / "owc-desktop").is_file())
+
+    def test_uninstall_stops_running_peer_and_refuses_if_peer_will_not_stop(self):
+        for platform in ("Linux", "Darwin"):
+            with self.subTest(kind="desktop", platform=platform):
+                home = tempfile.TemporaryDirectory()
+                self.addCleanup(home.cleanup)
+                self.home = Path(home.name)
+                log, running = self.home / "calls", self.home / "running"
+                bin_dir = self.home / ("bin" if platform == "Linux" else ".local/bin")
+                if platform == "Linux":
+                    res, desktop_root = self.install_linux(fake_owc("0.1.20", log, running))
+                    uninstall_env = {
+                        "OWC_DESKTOP_DIR": str(desktop_root),
+                        "OWC_INSTALL_DIR": str(bin_dir),
+                        "XDG_DATA_HOME": str(self.home / "share"),
+                        "OWC_OS": "Linux",
+                    }
+                else:
+                    res, bundled = self.install_macos(fake_owc("0.1.20", log, running))
+                    desktop_root = bundled.parents[2]
+                    uninstall_env = {
+                        "OWC_APP_DIR": str(self.home / "Applications"),
+                        "OWC_INSTALL_DIR": str(bin_dir),
+                        "OWC_OS": "Darwin",
+                    }
+                self.assertEqual(res.returncode, 0, res.stderr)
+                running.touch()
+                removed = self.run_installer(uninstall_env, ["--uninstall"])
+                self.assertEqual(removed.returncode, 0, removed.stderr)
+                self.assertIn("Stopped the running peer.", removed.stdout)
+                self.assertFalse(running.exists())
+                self.assertFalse(desktop_root.exists())
+                self.assertFalse((bin_dir / "owc").is_symlink())
+
+                stuck = (
+                    b'#!/bin/sh\n'
+                    b'case "$*" in\n'
+                    b'  --version) echo "owc 0.1.20" ;;\n'
+                    b'  --help) echo "Open Web Corpus" ;;\n'
+                    b'  "peer stop") echo "owc: peer control socket is unresponsive" >&2; exit 1 ;;\n'
+                    b'esac\n'
+                )
+                if platform == "Linux":
+                    place_owc(desktop_root / "owc", stuck)
+                    place_owc(desktop_root / "owc-desktop", b"#!/bin/sh\nexit 0\n")
+                    os.symlink(desktop_root / "owc", bin_dir / "owc")
+                else:
+                    place_owc(desktop_root / "Contents" / "MacOS" / "owc", stuck)
+                    place_owc(desktop_root / "Contents" / "MacOS" / "owc-desktop", b"#!/bin/sh\nexit 0\n")
+                    os.symlink(desktop_root / "Contents" / "MacOS" / "owc", bin_dir / "owc")
+                running.touch()
+                blocked = self.run_installer(uninstall_env, ["--uninstall"])
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertIn("nothing was removed", blocked.stderr)
+                self.assertTrue(desktop_root.exists())
+                self.assertTrue((bin_dir / "owc").is_symlink())
+
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        self.home = Path(home.name)
+        log, running = self.home / "calls", self.home / "running"
+        bin_dir = self.home / ".local" / "bin"
+        place_owc(bin_dir / "owc", fake_owc("0.1.20", log, running))
+        running.touch()
+        removed = self.run_headless({"OWC_INSTALL_DIR": str(bin_dir), "OWC_OS": "Linux"}, ["--uninstall"])
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertIn("Stopped the running peer.", removed.stdout)
+        self.assertFalse(running.exists())
+        self.assertFalse((bin_dir / "owc").exists())
+
+        stuck = (
+            b'#!/bin/sh\n'
+            b'case "$*" in\n'
+            b'  --version) echo "owc 0.1.20" ;;\n'
+            b'  --help) echo "Open Web Corpus" ;;\n'
+            b'  "peer stop") echo "owc: peer control socket is unresponsive" >&2; exit 1 ;;\n'
+            b'esac\n'
+        )
+        place_owc(bin_dir / "owc", stuck)
+        blocked = self.run_headless({"OWC_INSTALL_DIR": str(bin_dir), "OWC_OS": "Linux"}, ["--uninstall"])
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn("nothing was removed", blocked.stderr)
+        self.assertTrue((bin_dir / "owc").is_file())
+
+    def test_headless_removes_unlinked_macos_system_applications_bundle(self):
+        log, running = self.home / "calls", self.home / "running"
+        sys_apps = self.home / "SystemApplications"
+        bundle = sys_apps / "Open Web Corpus.app"
+        place_owc(bundle / "Contents" / "MacOS" / "owc", fake_owc("0.1.19", log, running))
+        place_owc(bundle / "Contents" / "MacOS" / "owc-desktop", b"#!/bin/sh\nexit 0\n")
+        (bundle / "Contents" / "Info.plist").write_text("<plist/>", encoding="utf-8")
+        bin_dir = self.home / ".local" / "bin"
+        running.touch()
+
+        files = release("owc-aarch64-apple-darwin.tar.gz", make_archive(fake_owc("0.1.20", log, running)))
+        with StaticServer(files) as server:
+            res = self.run_headless(
+                {
+                    "OWC_BASE_URL": server.url,
+                    "OWC_INSTALL_DIR": str(bin_dir),
+                    "OWC_SYSTEM_APP_DIR": str(sys_apps),
+                    "OWC_OS": "Darwin",
+                    "OWC_ARCH": "arm64",
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                }
+            )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(bundle.exists())
+        self.assertTrue((bin_dir / "owc").is_file())
+        self.assertFalse((bin_dir / "owc").is_symlink())
+        self.assertTrue(running.exists())
+        self.assertEqual(self.calls()[-2:], ["0.1.19 peer stop", "0.1.20 peer start"])
+
+    def test_linux_uninstall_custom_desktop_dir_without_override_leaves_no_dangling_link(self):
+        log, running = self.home / "calls", self.home / "running"
+        bin_dir = self.home / "bin"
+        custom_dir = self.home / "my-custom-app"
+        res, _ = self.install_linux(
+            fake_owc("0.1.20", log, running),
+            env_extra={"OWC_DESKTOP_DIR": str(custom_dir), "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual((bin_dir / "owc").resolve(), (custom_dir / "owc").resolve())
+
+        removed = self.run_installer(
+            {
+                "OWC_INSTALL_DIR": str(bin_dir),
+                "XDG_DATA_HOME": str(self.home / "share"),
+                "OWC_OS": "Linux",
+            },
+            ["--uninstall"],
+        )
+        self.assertEqual(removed.returncode, 0, removed.stderr)
+        self.assertFalse((custom_dir / "owc").exists())
+        self.assertFalse((custom_dir / "owc-desktop").exists())
+        self.assertFalse((bin_dir / "owc").exists())
+        self.assertFalse((bin_dir / "owc").is_symlink())
+        self.assertFalse((bin_dir / "open-web-corpus").exists())
+        self.assertFalse((bin_dir / "open-web-corpus").is_symlink())
 
 
 if __name__ == "__main__":

@@ -870,19 +870,13 @@ fn resolve_link_target(link: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_owc_desktop_target(target: &Path, expected: &Path) -> bool {
+fn is_known_owc_desktop_target(target: &Path, expected: &Path) -> bool {
     if target == expected {
         return true;
     }
     let text = target.to_string_lossy();
-    if text.ends_with("/Open Web Corpus.app/Contents/MacOS/owc")
+    text.ends_with("/Open Web Corpus.app/Contents/MacOS/owc")
         || text.ends_with("/open-web-corpus/owc")
-    {
-        return true;
-    }
-    target
-        .parent()
-        .is_some_and(|dir| dir.join("owc-desktop").is_file())
 }
 
 #[cfg(unix)]
@@ -894,7 +888,8 @@ fn is_owc_path(path: &Path, expected: &Path) -> bool {
         return false;
     };
     if meta.file_type().is_symlink() {
-        if resolve_link_target(path).is_some_and(|target| is_owc_desktop_target(&target, expected))
+        if resolve_link_target(path)
+            .is_some_and(|target| is_known_owc_desktop_target(&target, expected))
         {
             return true;
         }
@@ -902,7 +897,7 @@ fn is_owc_path(path: &Path, expected: &Path) -> bool {
             return false;
         }
     }
-    std::process::Command::new(path)
+    let version_ok = std::process::Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -910,6 +905,18 @@ fn is_owc_path(path: &Path, expected: &Path) -> bool {
         .is_ok_and(|output| {
             output.status.success()
                 && is_owc_version_output(&String::from_utf8_lossy(&output.stdout))
+        });
+    if !version_ok {
+        return false;
+    }
+    std::process::Command::new(path)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("Open Web Corpus")
         })
 }
 
@@ -1356,7 +1363,11 @@ mod tests {
         );
 
         fs::remove_file(bin_dir.join("owc")).unwrap();
-        fs::write(bin_dir.join("owc"), b"#!/bin/sh\necho 'owc 0.1.9'\n").unwrap();
+        fs::write(
+            bin_dir.join("owc"),
+            b"#!/bin/sh\ncase \"$1\" in --version) echo 'owc 0.1.9';; --help) echo 'Open Web Corpus';; esac\n",
+        )
+        .unwrap();
         set_executable(&bin_dir.join("owc")).unwrap();
         assert!(sync_desktop_links(&bin_dir, &install).unwrap());
         assert_eq!(
@@ -1376,15 +1387,20 @@ mod tests {
             desktop_dir.join("owc")
         );
 
-        fs::remove_file(bin_dir.join("owc")).unwrap();
-        fs::write(bin_dir.join("owc"), b"#!/bin/sh\necho 'other-tool 1.0'\n").unwrap();
-        set_executable(&bin_dir.join("owc")).unwrap();
-        assert!(!sync_desktop_links(&bin_dir, &install).unwrap());
-        assert!(
-            !fs::symlink_metadata(bin_dir.join("owc"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        for fake_unrelated in [
+            &b"#!/bin/sh\necho 'other-tool 1.0'\n"[..],
+            &b"#!/bin/sh\ncase \"$1\" in --version) echo 'owc 1.2.3';; --help) echo 'Usage: owc [files]';; esac\n"[..],
+        ] {
+            fs::remove_file(bin_dir.join("owc")).unwrap();
+            fs::write(bin_dir.join("owc"), fake_unrelated).unwrap();
+            set_executable(&bin_dir.join("owc")).unwrap();
+            assert!(!sync_desktop_links(&bin_dir, &install).unwrap());
+            assert!(
+                !fs::symlink_metadata(bin_dir.join("owc"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
     }
 }

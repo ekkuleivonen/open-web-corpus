@@ -211,9 +211,15 @@ impl Remote {
             Some(28) => {
                 "Could not install the browser for this release. Check that the computer can reach GitHub and has about 500 MB free."
             }
+            Some(29) => {
+                "Installed owc into ~/.local/bin, but could not add it to PATH in the shell startup file. Check permissions on the remote computer’s shell startup file."
+            }
             Some(30) => MANUAL,
             Some(31) => "Another change is in progress. Check again when it finishes.",
             Some(32) => "Could not replace owc. Check the installation and the stopped peer.",
+            Some(33) => {
+                "This owc belongs to the Open Web Corpus desktop app. Update the desktop app on that computer so both stay in sync."
+            }
             Some(27) => {
                 let errors = self.said().await;
                 let reason = String::from_utf8_lossy(&errors);

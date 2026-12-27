@@ -178,6 +178,34 @@ async fn remote_install_updates_path_for_zsh_and_fish_and_accepts_desktop_owc_sy
     fs::set_permissions(&bundled, fs::Permissions::from_mode(0o755)).unwrap();
     symlink(&bundled, root.join(".local/bin/owc")).unwrap();
     assert!(linux.request().await.computer.installed);
+
+    let outside = tempfile::tempdir_in("/tmp").unwrap();
+    let external = outside.path().join("owc");
+    fs::copy(crate::bundled_owc().unwrap(), &external).unwrap();
+    fs::set_permissions(&external, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_file(root.join(".local/bin/owc")).unwrap();
+    symlink(&external, root.join(".local/bin/owc")).unwrap();
+    let mut remote = Remote::open(linux.command(), None).unwrap();
+    let err = remote.check("linux".into()).await.unwrap_err();
+    assert!(
+        err.contains("No existing installation was replaced"),
+        "{err}"
+    );
+
+    let unwritable = Linux::new();
+    let r = unwritable.request().await;
+    unwritable.tool("ln", r#"shift; exec /bin/ln "$@""#);
+    unwritable.tool("tar", r#"cp "$RELEASE" "$4/owc""#);
+    let bashrc = unwritable.0.path().join(".bashrc");
+    fs::write(&bashrc, "").unwrap();
+    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o444)).unwrap();
+    let mut cmd = unwritable.command();
+    cmd.env("SHELL", "/bin/bash")
+        .env("RELEASE", crate::bundled_owc().unwrap())
+        .env("SUMS", "e80b71cd14d3cbd65f4173abcbfcf01a545dbca32a72d575108b553a648cc96f  owc-aarch64-unknown-linux-gnu.tar.gz");
+    let err = prepare(cmd, &r).await.unwrap_err();
+    assert!(err.contains("could not add it to PATH"), "{err}");
+    fs::set_permissions(&bashrc, fs::Permissions::from_mode(0o644)).unwrap();
 }
 
 #[tokio::test]
