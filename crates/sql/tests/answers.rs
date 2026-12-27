@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use owc_parse::{Format, parse};
-use owc_query::{QueryLimits, Value, ask};
+use owc_sql::{QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, RowsFile, RowsPolicy, RowsTable, Segment, Store,
     build_missing_rows,
@@ -996,7 +996,7 @@ async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk
         .path
         .clone();
     let deadline = tokio::time::Instant::now() + limits.time;
-    let mut ans = owc_query::ask_snapshot(
+    let mut ans = owc_sql::ask_snapshot(
         vec![seg_files],
         "SELECT count(*) FROM captures WHERE url LIKE 'https://example.com/open-%'",
         limits,
@@ -1026,7 +1026,7 @@ async fn bloom_pruning_lazy_dom_and_damage_checks_hold_with_cache_and_open_chunk
     let (_, view) = owc_store::ReadView::open(dir.path(), segment.clone(), Some(&guard)).unwrap();
     let seg_files = view.ready_files(&guard).unwrap();
     let deadline = tokio::time::Instant::now() + limits.time;
-    let mut ans = owc_query::ask_snapshot(
+    let mut ans = owc_sql::ask_snapshot(
         vec![seg_files],
         "SELECT text FROM documents",
         limits,

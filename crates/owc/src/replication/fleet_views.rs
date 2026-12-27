@@ -5,7 +5,7 @@ use super::{
 use anyhow::{Result, ensure};
 use iroh::EndpointId;
 use owc_control::{DeleteViewRequest, ErrorCode, SaveViewRequest, ViewColumn, ViewInfo};
-use owc_query::views::{FleetView, ResolvedView};
+use owc_sql::views::{FleetView, ResolvedView};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -121,7 +121,7 @@ fn validate(entries: &[StoredView], fleet: &str) -> Result<()> {
             entry.author.parse::<EndpointId>().is_ok(),
             "invalid view author ID"
         );
-        owc_query::views::validate_name(&entry.name).map_err(anyhow::Error::msg)?;
+        owc_sql::views::validate_name(&entry.name).map_err(anyhow::Error::msg)?;
         if entry.deleted {
             ensure!(
                 entry.sql.is_empty()
@@ -130,8 +130,7 @@ fn validate(entries: &[StoredView], fleet: &str) -> Result<()> {
                 "deleted view must have empty content"
             );
         } else {
-            owc_query::views::validate_fields(&entry.to_fleet_view())
-                .map_err(anyhow::Error::msg)?;
+            owc_sql::views::validate_fields(&entry.to_fleet_view()).map_err(anyhow::Error::msg)?;
         }
     }
     Ok(())
@@ -375,8 +374,8 @@ impl Replication {
                     continue;
                 }
                 let candidate = view.to_fleet_view();
-                if owc_query::views::validate_name(&candidate.name).is_err()
-                    || owc_query::views::validate_fields(&candidate).is_err()
+                if owc_sql::views::validate_name(&candidate.name).is_err()
+                    || owc_sql::views::validate_fields(&candidate).is_err()
                 {
                     skipped.push(view.name.clone());
                     continue;
@@ -389,7 +388,7 @@ impl Replication {
                 }
                 let mut combined = existing_active.clone();
                 combined.extend(candidates.iter().cloned());
-                let resolved = owc_query::views::resolve_views(&combined)
+                let resolved = owc_sql::views::resolve_views(&combined)
                     .await
                     .map_err(ViewError::Internal)?;
                 let broken: std::collections::BTreeSet<String> = resolved
@@ -481,7 +480,7 @@ impl Replication {
             }
             (meta, active)
         };
-        let resolved = owc_query::views::resolve_views(&active)
+        let resolved = owc_sql::views::resolve_views(&active)
             .await
             .map_err(ViewError::Internal)?;
         Ok(resolved
@@ -529,7 +528,7 @@ impl Replication {
                 .map(StoredView::to_fleet_view)
                 .collect();
             active.sort_by(|a, b| a.name.cmp(&b.name));
-            let resolved = owc_query::views::validate_save(&active, &candidate)
+            let resolved = owc_sql::views::validate_save(&active, &candidate)
                 .await
                 .map_err(ViewError::Invalid)?;
             let updated_at = next_updated_at(now_ms(), prev_updated_at)?;
@@ -561,7 +560,7 @@ impl Replication {
                 .map(StoredView::to_fleet_view)
                 .collect();
             active.sort_by(|a, b| a.name.cmp(&b.name));
-            let resolved = owc_query::views::validate_save(&active, &candidate)
+            let resolved = owc_sql::views::validate_save(&active, &candidate)
                 .await
                 .map_err(ViewError::Invalid)?;
             let updated_at = next_updated_at(now_ms(), prev_updated_at)?;
@@ -611,7 +610,7 @@ impl Replication {
                 }
             }
             active.sort_by(|a, b| a.name.cmp(&b.name));
-            let targets = owc_query::views::plan_delete(&active, &request.name, request.cascade)
+            let targets = owc_sql::views::plan_delete(&active, &request.name, request.cascade)
                 .map_err(ViewError::Invalid)?;
             let now = now_ms();
             let mut tombstones = Vec::with_capacity(targets.len());

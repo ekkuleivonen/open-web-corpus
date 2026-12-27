@@ -246,7 +246,7 @@ impl Replication {
         let (asking, asked) = tokio::sync::oneshot::channel::<()>();
         let words = blocking(move || {
             let _working = working;
-            owc_query::count_words(&count.searches, &segments, &guard, &|| !asking.is_closed())
+            owc_sql::count_words(&count.searches, &segments, &guard, &|| !asking.is_closed())
         })
         .await??;
         drop(asked);
@@ -538,7 +538,7 @@ impl Replication {
             .await
             .map_err(anyhow::Error::msg)?;
         if !question.reads_collection {
-            let answer = owc_query::ask_snapshot_with_views(
+            let answer = owc_sql::ask_snapshot_with_views(
                 vec![],
                 sql,
                 limits,
@@ -626,7 +626,7 @@ impl Replication {
         }
         if assigned.is_empty() && !leaves_out {
             let answer =
-                owc_query::ask_snapshot_with_views(segments, sql, limits, deadline, guard, &views)
+                owc_sql::ask_snapshot_with_views(segments, sql, limits, deadline, guard, &views)
                     .await
                     .map_err(anyhow::Error::msg)?;
             return Ok((answer, vec![], status));

@@ -13,7 +13,7 @@ mod versions;
 use crate::discovery::Discovery;
 use crate::test_server;
 use owc_crawl::{CrawlRequest, Pattern};
-use owc_query::{QueryLimits, Value, ask};
+use owc_sql::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Readers, RowsBuilder, Segment, SignedCapture, Store};
 use test_server::TestServer;
 

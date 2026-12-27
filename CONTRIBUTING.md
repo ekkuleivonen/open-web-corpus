@@ -50,7 +50,7 @@ To run some of the tests, give `make test-one` a [nextest filter](https://nexte.
 
 ```sh
 make test-one T='test(part_of_a_name)'
-make test-one T='package(=owc-query)'
+make test-one T='package(=owc-sql)'
 make desktop-test T=browse-sql
 ```
 

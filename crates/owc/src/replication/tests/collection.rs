@@ -504,10 +504,7 @@ async fn pages_with_real_content_are_told_from_those_without_and_the_flag_says_w
     .await;
     assert_eq!(
         pages,
-        [[
-            owc_query::Value::Boolean(true),
-            owc_query::Value::Boolean(true)
-        ]]
+        [[owc_sql::Value::Boolean(true), owc_sql::Value::Boolean(true)]]
     );
 
     let fetch: Value = owc_logs::recent(&data, 250, tracing::Level::TRACE)

@@ -15,7 +15,7 @@ use owc_control::{
 };
 use owc_crawl::{CrawlOutcome, CrawlRequest, CrawlStore, Ending, crawl_shared};
 use owc_fetcher::{AddressCheck, Fetcher, Lookup};
-use owc_query::QueryLimits;
+use owc_sql::QueryLimits;
 use owc_store::{Readers, RowsBuilder, RowsPolicy, TextBuilder};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
@@ -1195,13 +1195,13 @@ async fn unless_hung_up<T>(
     }
 }
 
-fn value_of(value: owc_query::Value) -> Value {
+fn value_of(value: owc_sql::Value) -> Value {
     match value {
-        owc_query::Value::Null => Value::Null,
-        owc_query::Value::Integer(number) => Value::Integer(number),
-        owc_query::Value::Float(number) => Value::Float(number),
-        owc_query::Value::Boolean(truth) => Value::Boolean(truth),
-        owc_query::Value::Text(text) => Value::Text(text),
+        owc_sql::Value::Null => Value::Null,
+        owc_sql::Value::Integer(number) => Value::Integer(number),
+        owc_sql::Value::Float(number) => Value::Float(number),
+        owc_sql::Value::Boolean(truth) => Value::Boolean(truth),
+        owc_sql::Value::Text(text) => Value::Text(text),
     }
 }
 
@@ -1242,7 +1242,7 @@ async fn whole_answer(
     readers: &Arc<Readers>,
     limits: QueryLimits,
     deadline: tokio::time::Instant,
-) -> Result<(Vec<Vec<owc_query::Value>>, owc_control::QueryStatus), String> {
+) -> Result<(Vec<Vec<owc_sql::Value>>, owc_control::QueryStatus), String> {
     let mut running = peer.sql(sql, readers, limits).await?;
     loop {
         let holders = matches!(running.status, owc_control::QueryStatus::Holders { .. });
@@ -1268,7 +1268,7 @@ async fn whole_answer(
 
 async fn collect_query_rows(
     running: &mut crate::replication::Running,
-) -> Result<Vec<Vec<owc_query::Value>>, String> {
+) -> Result<Vec<Vec<owc_sql::Value>>, String> {
     let mut rows = Vec::new();
     while let Some(batch) = running.next_rows().await? {
         rows.extend(batch);

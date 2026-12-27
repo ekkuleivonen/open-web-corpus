@@ -670,7 +670,7 @@ async fn offline_delete_of_base_view_flags_dependent_view_without_blocking_healt
         result = timeout(Duration::from_secs(5), converged) => result?,
     }
 
-    let limits = owc_query::QueryLimits::of_this_machine().unwrap();
+    let limits = owc_sql::QueryLimits::of_this_machine().unwrap();
     let readers = Arc::new(owc_store::Readers::new());
     for peer in [&a, &b] {
         let views = peer.service.list_views().await?;
@@ -698,7 +698,7 @@ async fn offline_delete_of_base_view_flags_dependent_view_without_blocking_healt
             .await
             .map_err(anyhow::Error::msg)?
             .unwrap();
-        assert_eq!(rows, vec![vec![owc_query::Value::Integer(42)]]);
+        assert_eq!(rows, vec![vec![owc_sql::Value::Integer(42)]]);
         healthy_run.finish(&Ok(()));
 
         let mut captures_run = peer
@@ -711,7 +711,7 @@ async fn offline_delete_of_base_view_flags_dependent_view_without_blocking_healt
             .await
             .map_err(anyhow::Error::msg)?
             .unwrap();
-        assert_eq!(cap_rows, vec![vec![owc_query::Value::Integer(0)]]);
+        assert_eq!(cap_rows, vec![vec![owc_sql::Value::Integer(0)]]);
         captures_run.finish(&Ok(()));
     }
     Ok(())

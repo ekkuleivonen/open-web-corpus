@@ -69,7 +69,7 @@ async fn local_answer(peers: &[&Peer], sql: &str) -> Result<Answer> {
         files.extend(owc_store::snapshot(p.dir.path())?);
     }
     let limits = QueryLimits::of_this_machine().unwrap();
-    owc_query::ask_snapshot(
+    owc_sql::ask_snapshot(
         files,
         sql,
         limits,
@@ -126,14 +126,14 @@ async fn asking_a_holder_counts_only_assigned_sites_and_reports_the_ready_prefix
         work: Work::Sites {
             sites: [SITE.to_string()].into(),
         },
-        fragments: owc_query::distributed::question(SQL, QueryLimits::of_this_machine().unwrap())
+        fragments: owc_sql::distributed::question(SQL, QueryLimits::of_this_machine().unwrap())
             .await
             .unwrap()
             .distribute()
             .unwrap()
             .fragments,
 
-        message_bytes: owc_query::distributed::MAX_MESSAGE,
+        message_bytes: owc_sql::distributed::MAX_MESSAGE,
     };
     let (_connection, mut reply) = b
         .service
@@ -1398,9 +1398,9 @@ async fn distributed_query_through_fleet_views_narrows_sites_and_stays_private_f
         .collect();
     assert_eq!(desc_cols, vec!["site", "url", "price"]);
 
-    let distributed_plan = owc_query::distributed::question_with_views(
+    let distributed_plan = owc_sql::distributed::question_with_views(
         "SELECT url, price FROM views.expensive_products WHERE site = 'shop.test' ORDER BY price",
-        owc_query::QueryLimits::of_this_machine().unwrap(),
+        owc_sql::QueryLimits::of_this_machine().unwrap(),
         &b.service.active_views(),
     )
     .await

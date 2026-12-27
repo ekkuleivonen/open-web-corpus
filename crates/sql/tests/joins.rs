@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use owc_query::{QueryLimits, Value, ask};
+use owc_sql::{QueryLimits, Value, ask};
 use owc_store::{CaptureRecord, Readers, Segment, Store, build_missing_rows};
 
 const HISTORY: &str = "WITH history AS (

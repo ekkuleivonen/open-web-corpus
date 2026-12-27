@@ -9,9 +9,9 @@ use std::sync::atomic::AtomicBool;
 
 use hyper_util::rt::TokioIo;
 use owc_parse::Format;
-use owc_query::distributed::{self, BoxCloneSyncChannel, MAX_MESSAGE, question_with_views};
-use owc_query::views::FleetView;
-use owc_query::{Answer, QueryLimits, Value, ask_snapshot_with_views};
+use owc_sql::distributed::{self, BoxCloneSyncChannel, MAX_MESSAGE, question_with_views};
+use owc_sql::views::FleetView;
+use owc_sql::{Answer, QueryLimits, Value, ask_snapshot_with_views};
 use owc_store::{
     CaptureRecord, Readers, RowsFormat, RowsPolicy, RowsTable, Segment, SegmentFiles, Store,
     build_missing_rows, build_missing_rows_with, snapshot,

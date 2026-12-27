@@ -4,7 +4,7 @@ mod test_peer;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use owc_query::{QueryLimits, Value, ask, ask_snapshot};
+use owc_sql::{QueryLimits, Value, ask, ask_snapshot};
 use owc_store::{
     CaptureRecord, ReadView, Readers, RowsFormat, RowsPolicy, Segment, Store,
     build_missing_rows_with, snapshot,

@@ -55,7 +55,7 @@ owc-logs = { path = "../logs" }
 owc-fetcher = { path = "../fetcher" }
 owc-keys = { path = "../keys" }
 owc-parse = { path = "../parse" }
-owc-query = { path = "../query" }
+owc-sql = { path = "../sql" }
 owc-ranking = { path = "../ranking" }
 owc-store = { path = "../store" }
 owc-update = { path = "../update" }

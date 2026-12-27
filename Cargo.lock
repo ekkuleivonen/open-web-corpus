@@ -5042,8 +5042,8 @@ dependencies = [
  "owc-keys",
  "owc-logs",
  "owc-parse",
- "owc-query",
  "owc-ranking",
+ "owc-sql",
  "owc-store",
  "owc-update",
  "prost",
@@ -5223,7 +5223,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "owc-query"
+name = "owc-ranking"
+version = "0.1.32"
+dependencies = [
+ "blake3",
+]
+
+[[package]]
+name = "owc-sql"
 version = "0.1.32"
 dependencies = [
  "async-trait",
@@ -5254,13 +5261,6 @@ dependencies = [
  "tower",
  "url",
  "uuid 1.29.3",
-]
-
-[[package]]
-name = "owc-ranking"
-version = "0.1.32"
-dependencies = [
- "blake3",
 ]
 
 [[package]]

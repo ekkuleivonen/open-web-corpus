@@ -11,7 +11,7 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use owc_query::distributed::{BoxCloneSyncChannel, MAX_MESSAGE, Worker, task_bytes};
+use owc_sql::distributed::{BoxCloneSyncChannel, MAX_MESSAGE, Worker, task_bytes};
 use prost::Message;
 use tonic::{Status, body::Body, transport::Channel};
 use tower::ServiceExt;

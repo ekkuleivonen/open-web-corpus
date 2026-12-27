@@ -10,8 +10,8 @@ use owc_control::{
     fleet::{Amounts, Limit},
 };
 use owc_fetcher::address::is_public;
-pub(crate) use owc_query::resources::disk;
-use owc_query::resources::memory;
+pub(crate) use owc_sql::resources::disk;
+use owc_sql::resources::memory;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, clap::Args)]
@@ -273,7 +273,7 @@ impl Capacity {
     }
 
     pub(crate) fn readings(&self) -> (Amounts, Amounts) {
-        let (cpu_millicores, idle, memory_bytes) = owc_query::resources::host();
+        let (cpu_millicores, idle, memory_bytes) = owc_sql::resources::host();
         (
             Amounts {
                 cpu_millicores,

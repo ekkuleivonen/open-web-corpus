@@ -22,7 +22,7 @@ fn documented_columns(schema: &str, table: &str) -> Vec<(String, String)> {
 async fn every_table_has_the_columns_the_schema_documents() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/schema.md");
     let schema = std::fs::read_to_string(path).unwrap();
-    for (table, columns) in owc_query::tables().await.unwrap() {
+    for (table, columns) in owc_sql::tables().await.unwrap() {
         assert_eq!(
             columns,
             documented_columns(&schema, &table),

@@ -1,7 +1,7 @@
 use super::Budget;
 use iroh::EndpointId;
 use owc_control::protocol::SqlStats;
-use owc_query::{
+use owc_sql::{
     QueryLimits,
     distributed::{Cost, Operations},
 };

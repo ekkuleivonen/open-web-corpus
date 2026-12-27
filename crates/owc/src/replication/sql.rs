@@ -13,7 +13,7 @@ use iroh::{
     endpoint::{Connection, ConnectionError, SendStream},
 };
 use owc_control::QueryStatus;
-use owc_query::{
+use owc_sql::{
     Answer, QueryLimits, Value,
     distributed::{self, BoxCloneSyncChannel, Fragment, Unreadable},
 };

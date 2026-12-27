@@ -1,7 +1,7 @@
 use super::sealed::distributed::{collect, search::build_text, start};
 use super::*;
-use owc_query::Value;
 use owc_ranking::{Job, Offer, segment_key};
+use owc_sql::Value;
 use owc_store::RowsBuilder;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

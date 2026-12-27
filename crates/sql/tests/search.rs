@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use owc_query::views::{FleetView, validate_save};
-use owc_query::{QueryLimits, Value, ask, ask_snapshot, ask_with_views};
+use owc_sql::views::{FleetView, validate_save};
+use owc_sql::{QueryLimits, Value, ask, ask_snapshot, ask_with_views};
 use owc_store::{
     CaptureRecord, ReadView, Readers, Segment, Store, build_missing_rows, build_missing_text,
 };
@@ -480,7 +480,7 @@ async fn a_cancelled_count_stops_before_it_reads_the_pages() {
     for word in ["absent", "privacy"] {
         let segments = [Segment::from_key("a.test")];
         let guard = pages.readers.enter();
-        let counts = owc_query::count_words(&[word.into()], &segments, &guard, &|| false);
+        let counts = owc_sql::count_words(&[word.into()], &segments, &guard, &|| false);
         assert!(counts.is_err(), "{counts:?}");
     }
     pages.readers.check_text().unwrap();

@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use owc_parse::{PARSER_VERSION, ParseLimits};
-use owc_query::{Answer, QueryLimits, Value, ask};
+use owc_sql::{Answer, QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, RowsFile, RowsFormat, RowsPolicy, RowsTable, Segment,
     Store, build_missing_rows, build_missing_rows_with, published_segment, snapshot,
@@ -1026,7 +1026,7 @@ async fn a_join_keeps_its_stream_ends_through_append_compaction_and_split() {
     assert_eq!(rows_of(old).await, before);
     assert!(first.exists());
     let deadline = tokio::time::Instant::now() + limits().time;
-    let assigned = owc_query::ask_snapshot(vec![pinned], question, limits(), deadline, guard)
+    let assigned = owc_sql::ask_snapshot(vec![pinned], question, limits(), deadline, guard)
         .await
         .unwrap();
     assert_eq!(rows_of(assigned).await, before);

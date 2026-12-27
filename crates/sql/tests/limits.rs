@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use owc_query::{QueryLimits, ask};
+use owc_sql::{QueryLimits, ask};
 use tokio::time::timeout;
 
 async fn answer(sql: &str, limits: QueryLimits) -> Result<usize, String> {

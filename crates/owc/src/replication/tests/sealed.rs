@@ -1,5 +1,5 @@
 use super::*;
-use owc_query::{Answer, QueryLimits, Value};
+use owc_sql::{Answer, QueryLimits, Value};
 use owc_store::{CaptureRecord, RowsBuilder, RowsPolicy, Segment};
 
 const SITE: &str = "example.com";

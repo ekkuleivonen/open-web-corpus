@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use owc_address::{site as site_of_host, suffix as suffix_of_host};
 use owc_parse::{Format, characters, parse};
-use owc_query::{QueryLimits, Value, ask};
+use owc_sql::{QueryLimits, Value, ask};
 use owc_store::{
     CaptureRecord, Readers, RowsBuilder, Segment, Store, build_missing_rows, first_header, header,
     snapshot,
