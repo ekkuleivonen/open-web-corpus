@@ -847,6 +847,127 @@ pub fn install_staged_desktop(staged: &StagedDesktop, target: &DesktopInstall) -
     Ok(target.relaunch_target())
 }
 
+#[cfg(unix)]
+fn is_owc_version_output(text: &str) -> bool {
+    let trimmed = text.trim_end_matches(['\r', '\n']);
+    if trimmed.contains('\n') {
+        return false;
+    }
+    let Some(rest) = trimmed.strip_prefix("owc ") else {
+        return false;
+    };
+    parse_version(rest).is_ok()
+}
+
+#[cfg(unix)]
+fn resolve_link_target(link: &Path) -> Option<PathBuf> {
+    let raw = fs::read_link(link).ok()?;
+    if raw.is_absolute() {
+        Some(raw)
+    } else {
+        link.parent().map(|parent| parent.join(raw))
+    }
+}
+
+#[cfg(unix)]
+fn is_owc_desktop_target(target: &Path, expected: &Path) -> bool {
+    if target == expected {
+        return true;
+    }
+    let text = target.to_string_lossy();
+    if text.ends_with("/Open Web Corpus.app/Contents/MacOS/owc")
+        || text.ends_with("/open-web-corpus/owc")
+    {
+        return true;
+    }
+    target
+        .parent()
+        .is_some_and(|dir| dir.join("owc-desktop").is_file())
+}
+
+#[cfg(unix)]
+fn is_owc_path(path: &Path, expected: &Path) -> bool {
+    if path.is_dir() {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        if resolve_link_target(path).is_some_and(|target| is_owc_desktop_target(&target, expected))
+        {
+            return true;
+        }
+        if !path.exists() {
+            return false;
+        }
+    }
+    std::process::Command::new(path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && is_owc_version_output(&String::from_utf8_lossy(&output.stdout))
+        })
+}
+
+#[cfg(unix)]
+fn replace_symlink(target: &Path, link_path: &Path) -> Result<()> {
+    let name = link_path
+        .file_name()
+        .ok_or_else(|| anyhow!("cannot determine file name for {}", link_path.display()))?
+        .to_string_lossy();
+    let temp = link_path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    std::os::unix::fs::symlink(target, &temp)
+        .with_context(|| format!("cannot create temporary link {}", temp.display()))?;
+    if let Err(error) = fs::rename(&temp, link_path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error).with_context(|| format!("cannot link {}", link_path.display()));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+pub fn sync_desktop_links(bin_dir: &Path, target: &DesktopInstall) -> Result<bool> {
+    fs::create_dir_all(bin_dir).with_context(|| format!("cannot create {}", bin_dir.display()))?;
+    if let DesktopInstall::LinuxDir { install_dir } = target {
+        let launcher = bin_dir.join("open-web-corpus");
+        let desktop_bin = install_dir.join("owc-desktop");
+        let update_launcher = match fs::symlink_metadata(&launcher) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+            Ok(meta) if meta.file_type().is_symlink() => resolve_link_target(&launcher)
+                .is_some_and(|dest| dest.to_string_lossy().ends_with("/owc-desktop")),
+            _ => false,
+        };
+        if update_launcher {
+            replace_symlink(&desktop_bin, &launcher)?;
+        }
+    }
+
+    let owc_link = bin_dir.join("owc");
+    let bundled = target.bundled_owc_path();
+    match fs::symlink_metadata(&owc_link) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            replace_symlink(&bundled, &owc_link)?;
+            Ok(true)
+        }
+        Err(error) => Err(error).with_context(|| format!("cannot inspect {}", owc_link.display())),
+        Ok(_) if is_owc_path(&owc_link, &bundled) => {
+            replace_symlink(&bundled, &owc_link)?;
+            Ok(true)
+        }
+        Ok(_) => Ok(false),
+    }
+}
+
+#[cfg(not(unix))]
+pub fn sync_desktop_links(_bin_dir: &Path, _target: &DesktopInstall) -> Result<bool> {
+    Ok(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1207,5 +1328,63 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "owc 0.2.0");
 
         server.abort();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_desktop_links_replaces_owc_and_protects_unrelated_programs() {
+        let root = TempDir::new().unwrap();
+        let bin_dir = root.path().join("bin");
+        let desktop_dir = root.path().join("lib/open-web-corpus");
+        fs::create_dir_all(&desktop_dir).unwrap();
+        fs::write(desktop_dir.join("owc"), b"#!/bin/sh\necho 'owc 0.2.0'\n").unwrap();
+        fs::write(desktop_dir.join("owc-desktop"), b"#!/bin/sh\nexit 0\n").unwrap();
+        set_executable(&desktop_dir.join("owc")).unwrap();
+        set_executable(&desktop_dir.join("owc-desktop")).unwrap();
+        let install = DesktopInstall::LinuxDir {
+            install_dir: desktop_dir.clone(),
+        };
+
+        assert!(sync_desktop_links(&bin_dir, &install).unwrap());
+        assert_eq!(
+            fs::read_link(bin_dir.join("owc")).unwrap(),
+            desktop_dir.join("owc")
+        );
+        assert_eq!(
+            fs::read_link(bin_dir.join("open-web-corpus")).unwrap(),
+            desktop_dir.join("owc-desktop")
+        );
+
+        fs::remove_file(bin_dir.join("owc")).unwrap();
+        fs::write(bin_dir.join("owc"), b"#!/bin/sh\necho 'owc 0.1.9'\n").unwrap();
+        set_executable(&bin_dir.join("owc")).unwrap();
+        assert!(sync_desktop_links(&bin_dir, &install).unwrap());
+        assert_eq!(
+            fs::read_link(bin_dir.join("owc")).unwrap(),
+            desktop_dir.join("owc")
+        );
+
+        fs::remove_file(bin_dir.join("owc")).unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("old/open-web-corpus/owc"),
+            bin_dir.join("owc"),
+        )
+        .unwrap();
+        assert!(sync_desktop_links(&bin_dir, &install).unwrap());
+        assert_eq!(
+            fs::read_link(bin_dir.join("owc")).unwrap(),
+            desktop_dir.join("owc")
+        );
+
+        fs::remove_file(bin_dir.join("owc")).unwrap();
+        fs::write(bin_dir.join("owc"), b"#!/bin/sh\necho 'other-tool 1.0'\n").unwrap();
+        set_executable(&bin_dir.join("owc")).unwrap();
+        assert!(!sync_desktop_links(&bin_dir, &install).unwrap());
+        assert!(
+            !fs::symlink_metadata(bin_dir.join("owc"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 }

@@ -30,7 +30,7 @@ free=$(df -Pk "$parent" | awk 'END {print $4}')
 tmpbin=
 installed=0
 if [ -e "$owc" ] || [ -L "$owc" ]; then
-  [ ! -L "$owc" ] && [ -f "$owc" ] && [ -x "$owc" ] || exit 23
+  [ -f "$owc" ] && [ -x "$owc" ] || exit 23
   installed=1
 else
   writable "$bin"
@@ -58,6 +58,7 @@ if [ "$installed" = 0 ]; then
   proceed
   "$tmpbin/owc" --data "$data" browser install </dev/null >/dev/null 2>&1 || exit 28
   ln -T "$tmpbin/owc" "$owc" || exit 26
+  configure_path </dev/null >/dev/null 2>&1 || true
   status "$owc" "$data"
   exit 0
 fi

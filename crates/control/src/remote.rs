@@ -75,13 +75,20 @@ pub const MANUAL: &str = "Cannot safely check this installation. On the remote c
 pub fn with_installer(script: &str) -> String {
     let installer = include_str!("../../../site/public/headless-install.sh");
     format!(
-        r#"install_release() {{
+        r#"owc_installer() {{
+    sh -c {} headless-install "$@"
+}}
+install_release() {{
     unset OWC_BASE_URL OWC_ARCH OWC_OS
-    OWC_NO_BROWSER=1 OWC_INSTALL_DIR="$tmpbin" OWC_VERSION={} sh -c {}
+    OWC_NO_BROWSER=1 OWC_NO_PATH=1 OWC_INSTALL_DIR="$tmpbin" OWC_VERSION={} owc_installer
+}}
+configure_path() {{
+    unset OWC_OS
+    OWC_INSTALL_DIR="$bin" owc_installer --path-only
 }}
 {}"#,
-        env!("CARGO_PKG_VERSION"),
         quote(installer),
+        env!("CARGO_PKG_VERSION"),
         script
     )
 }

@@ -12,13 +12,13 @@ Install the desktop app on macOS or Linux:
 curl -fsSL https://openwebcorpus.org/desktop-install.sh | sh
 ```
 
-Or install the headless `owc` command into `~/.local/bin` (if that folder isn’t on your `PATH`, the installer adds it in your shell’s startup file):
+Or install the headless `owc` command:
 
 ```sh
 curl -fsSL https://openwebcorpus.org/headless-install.sh | sh
 ```
 
-Run the same command again to upgrade. If a peer is running, the installer stops it, upgrades it and starts it again.
+Both installers make `owc` available in `~/.local/bin` and add that folder to your `PATH` in your shell’s startup file if needed. Run the same command again to upgrade, or pass `--uninstall` (`| sh -s -- --uninstall`) to remove it. If a peer is running during an upgrade, the installer stops it, upgrades it and starts it again.
 
 Follow [Getting started](docs/getting-started.md) to install `owc`, create a peer and crawl a few pages. This query shows which hosts you’ve collected data from and when you last saw them:
 

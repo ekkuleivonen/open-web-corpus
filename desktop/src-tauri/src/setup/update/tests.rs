@@ -90,13 +90,16 @@ async fn bad_digest_or_changed_state_leaves_the_old_peer_running() {
 async fn only_running_peers_stop_with_the_old_program_and_start_with_the_new_one() {
     let linux = installation();
     let old = inspect(linux.command(), "box").await.unwrap().installed;
-    apply(download(&linux), &old).await.unwrap();
+    let mut cmd = download(&linux);
+    cmd.env("SHELL", "/bin/bash");
+    apply(cmd, &old).await.unwrap();
     let new = inspect(linux.command(), "box").await.unwrap().installed;
     assert_eq!(new.peer, old.peer);
     assert_eq!(
         fs::read_to_string(linux.0.path().join("actions")).unwrap(),
         format!("{VERSION} browser install\n0.0.1 peer stop\n{VERSION} peer start\n")
     );
+    assert!(!linux.0.path().join(".bashrc").exists());
 }
 
 #[tokio::test]
