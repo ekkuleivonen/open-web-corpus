@@ -71,6 +71,7 @@ pub struct MethodCache {
     canary_interval: u64,
     max_entries: usize,
     approvals: u64,
+    generation: u64,
 }
 
 impl Default for MethodCache {
@@ -90,6 +91,7 @@ impl MethodCache {
             canary_interval: DEFAULT_CANARY_INTERVAL,
             max_entries: DEFAULT_MAX_ENTRIES,
             approvals: 0,
+            generation: 0,
         }
     }
 
@@ -109,7 +111,12 @@ impl MethodCache {
             canary_interval,
             max_entries: max_entries.max(1),
             approvals: 0,
+            generation: 0,
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn len(&self) -> usize {
@@ -204,6 +211,7 @@ impl MethodCache {
         if !obs.rendered {
             return;
         }
+        self.generation = self.generation.wrapping_add(1);
         let (exact_key, pattern_key) = url_keys(url);
         let exact_hash = hash_key(&exact_key);
         let pattern_hash = hash_key(&pattern_key);

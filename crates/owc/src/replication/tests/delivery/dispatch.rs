@@ -501,6 +501,30 @@ fn an_old_signed_checkpoint_with_recent_and_releases_keeps_its_bytes() {
     assert_eq!(serde_json::to_string(&checkpoint).unwrap(), saved);
     assert_eq!(checkpoint.recent.len(), 1);
     assert_eq!(checkpoint.releases, vec![999999]);
+    let key = iroh::SecretKey::from_bytes(&[7; 32]);
+    let payload = serde_json::to_vec(&(
+        "owc:dispatch:1",
+        [9u8; 32],
+        key.public(),
+        crawl(),
+        1u64,
+        &checkpoint,
+        Option::<EndNote>::None,
+    ))
+    .unwrap();
+    let sig = key.sign(&payload);
+    let round_tripped: Checkpoint = serde_json::from_str(&saved).unwrap();
+    let verified_payload = serde_json::to_vec(&(
+        "owc:dispatch:1",
+        [9u8; 32],
+        key.public(),
+        crawl(),
+        1u64,
+        &round_tripped,
+        Option::<EndNote>::None,
+    ))
+    .unwrap();
+    assert!(key.public().verify(&verified_payload, &sig).is_ok());
 }
 
 #[test]

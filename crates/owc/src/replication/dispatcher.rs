@@ -1045,6 +1045,7 @@ impl Replication {
         let mut busy_waited = Duration::ZERO;
         let max_busy_wait = helper.fetch_timeout().saturating_mul(2);
         let mut backoff = INITIAL_BACKOFF;
+        let mut cached_hint: Option<(owc_fetcher::RenderHint, u64)> = None;
         loop {
             board.borrow_and_update();
             let slot_freed = self.fetching.notified();
@@ -1087,50 +1088,52 @@ impl Replication {
                 } else {
                     None
                 };
+                let mut logged_wait = false;
                 let Some((mut slot, fetcher)) = (loop {
+                    if !logged_wait
+                        && let Some(wait) = pace.next_wait()
+                        && wait >= Duration::from_secs(1)
+                    {
+                        tracing::info!(
+                            site = %name,
+                            wait_ms = wait.as_millis() as u64,
+                            "waiting for site pace"
+                        );
+                        logged_wait = true;
+                    }
+                    pace.wait_ready().await;
+                    dispatching()?;
+                    if let Some(limit) = own_limit {
+                        let expected_browser = self
+                            .keep
+                            .method_cache(&name)
+                            .lock()
+                            .unwrap()
+                            .expects_browser(&job.address);
+                        if let Some(slot) = pace.try_start(expected_browser) {
+                            break Some((slot, Fetcher::Own(limit)));
+                        }
+                        continue;
+                    }
+                    let place = self.requests.place(id, Place::Borrow).await;
+                    let (conn, tx, rx) = match self.frontier_stream(self.address(id).await).await {
+                        Ok(stream) => stream,
+                        Err(e) => {
+                            last = e;
+                            break None;
+                        }
+                    };
+                    dispatching()?;
                     let expected_browser = self
                         .keep
                         .method_cache(&name)
                         .lock()
                         .unwrap()
                         .expects_browser(&job.address);
-                    let wait_started = Instant::now();
-                    let slot = pace.start(expected_browser).await;
-                    let waited = wait_started.elapsed();
-                    if waited >= Duration::from_secs(1) {
-                        tracing::info!(
-                            site = %name,
-                            wait_ms = waited.as_millis() as u64,
-                            "waiting for site pace"
-                        );
+                    if let Some(slot) = pace.try_start(expected_browser) {
+                        break Some((slot, Fetcher::Peer(place, conn, tx, rx)));
                     }
-                    if let Err(e) = dispatching() {
-                        slot.unused();
-                        return Err(e);
-                    }
-                    if let Some(limit) = own_limit {
-                        break Some((slot, Fetcher::Own(limit)));
-                    }
-                    let place = self.requests.place(id, Place::Borrow).await;
-                    let (conn, tx, rx) = match self.frontier_stream(self.address(id).await).await {
-                        Ok(stream) => stream,
-                        Err(e) => {
-                            slot.unused();
-                            last = e;
-                            break None;
-                        }
-                    };
-                    if let Err(e) = dispatching() {
-                        drop((place, conn, tx, rx));
-                        slot.unused();
-                        return Err(e);
-                    }
-                    if !slot.still_admitted() {
-                        drop((place, conn, tx, rx));
-                        slot.unused();
-                        continue;
-                    }
-                    break Some((slot, Fetcher::Peer(place, conn, tx, rx)));
+                    drop((place, conn, tx, rx));
                 }) else {
                     continue;
                 };
@@ -1155,24 +1158,28 @@ impl Replication {
                 };
                 let mut send_job = job.clone();
                 if send_job.render_hint.is_none() {
-                    let hint = self
-                        .keep
-                        .method_cache(&name)
-                        .lock()
-                        .unwrap()
-                        .hint(&send_job.address);
-                    let sending_browser = !matches!(
-                        hint,
-                        owc_fetcher::RenderHint::SkipIfUsual { canary: false, .. }
-                    );
-                    slot.sending(sending_browser);
+                    let method_cache = self.keep.method_cache(&name);
+                    let mut cache = method_cache.lock().unwrap();
+                    let revision = cache.generation();
+                    let hint = match cached_hint {
+                        Some((prev, prev_rev)) if prev_rev == revision => prev,
+                        prev => {
+                            let mut next = cache.hint(&send_job.address);
+                            if let Some((
+                                owc_fetcher::RenderHint::SkipIfUsual { canary: true, .. },
+                                _,
+                            )) = prev
+                                && let owc_fetcher::RenderHint::SkipIfUsual { canary, .. } =
+                                    &mut next
+                            {
+                                *canary = true;
+                            }
+                            cached_hint = Some((next, revision));
+                            next
+                        }
+                    };
+                    drop(cache);
                     send_job.render_hint = Some(hint);
-                } else {
-                    let sending_browser = !matches!(
-                        send_job.render_hint,
-                        Some(owc_fetcher::RenderHint::SkipIfUsual { canary: false, .. })
-                    );
-                    slot.sending(sending_browser);
                 }
                 let result = match fetcher {
                     Fetcher::Own(_) => {
