@@ -521,8 +521,7 @@ impl Replication {
         let id = peer.id;
         ensure!(!self.fleets.removed(id), "removed peer ID");
         #[cfg(test)]
-        {
-            let delay = self.requests.delay_ms.load(super::Ordering::Relaxed);
+        if let delay @ 1.. = self.requests.delay_ms.load(super::Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(delay)).await;
         }
         #[cfg(test)]

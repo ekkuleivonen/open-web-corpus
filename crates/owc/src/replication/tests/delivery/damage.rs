@@ -165,6 +165,7 @@ async fn a_leaving_peer_counts_only_copies_that_were_read() -> Result<()> {
     copies.stores[6].with_store(|s| s.receive_sealed(SITE, good, &copies.good[0]))?;
     for at in 0..3 {
         copies.damage(at)?;
+        super::ends::room(&copies.peers[at], 1)?;
     }
     let mut leaving = peer.leave(peer.endpoint.id()).await.unwrap();
     let mut waiting = async || {
