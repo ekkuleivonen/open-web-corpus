@@ -1180,6 +1180,19 @@ test("a view the AI did not check says so, takes an unused name, and a failed sa
   assert.equal(ui.findButton("Close view").disabled, false);
 });
 
+test("a view keeps the AI's column notes and drops those that would block saving", async (t) => {
+  const { ui, saved } = await highlightPrices(t, planRows);
+  await ui.click("Make into a view");
+  const notes = `-- title: Plan name:\tas shown\n-- price: Not a column\n-- url: ${"é".repeat(129)}`;
+  await viewReply(ui, `Plans.\n\n\`\`\`sql\n-- plans\n${notes}\n-- Cheapest first\nSELECT BETTER\n\`\`\``);
+  const headers = [...document.querySelectorAll('table[aria-label="Everything like the highlight"] th[title]')];
+  assert.deepEqual(headers.map((header) => [header.textContent, header.title]), [["title", "Plan name: as shown"]]);
+  await ui.click("Save view");
+  assert.equal(saved[0].name, "plans");
+  assert.equal(saved[0].sql, "-- Cheapest first\nSELECT BETTER");
+  assert.deepEqual(saved[0].column_descriptions, { title: "Plan name: as shown" });
+});
+
 test("a view that already exists is shown as saved", async (t) => {
   const { ui } = await highlightPrices(t, planRows, {
     views: [{ name: "plans", sql: "SELECT 1", description: "", columns: [] }],

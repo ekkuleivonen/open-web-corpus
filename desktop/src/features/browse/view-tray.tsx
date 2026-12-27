@@ -43,14 +43,16 @@ const MESSAGES = {
 };
 
 const NAME_LINE = /^--[ \t]*([a-z][a-z0-9_]{0,63})[ \t]*\n/;
+const NOTE_LINE = /^--[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*(\S.*)\n/;
 const SAVED_VIEW = /^SELECT \* FROM views\.([a-z0-9_]+)$/i;
 const MIN_PARTIAL_MATCH = 3;
 const MAX_NAME_LENGTH = 64;
+const MAX_NOTE_BYTES = 256;
 const SAVING_DELAY_MS = 150;
 const SAVED_MS = 1_200;
 const BUTTON_BORDERS = 2;
 
-type Proposal = { sql: string; name: string; description: string };
+type Proposal = { sql: string; name: string; description: string; notes: Record<string, string> };
 type Stage = keyof typeof MESSAGES;
 type Ai =
   | { status: "running"; stage: Stage }
@@ -63,11 +65,23 @@ type Row = { index: number; values: Value[] };
 function readProposal(tab: AgentTab): Proposal | string {
   const { sql, explanation } = readSqlFixProposal(tab);
   if (!sql) return explanation || "The AI harness gave no answer.";
+  let rest = sql.replace(NAME_LINE, "");
+  const notes: Record<string, string> = {};
+  for (let line = NOTE_LINE.exec(rest); line; line = NOTE_LINE.exec(rest)) {
+    notes[line[1]] = clean(line[2]);
+    rest = rest.slice(line[0].length);
+  }
   return {
-    sql: sql.replace(NAME_LINE, "").trim().replace(/;+$/, ""),
+    sql: rest.trim().replace(/;+$/, ""),
     name: NAME_LINE.exec(sql)?.[1] ?? "",
     description: explanation,
+    notes,
   };
+}
+
+function savableNotes(notes: Record<string, string>, columns: readonly string[]): Record<string, string> {
+  const fits = (note: string) => new TextEncoder().encode(note).length <= MAX_NOTE_BYTES;
+  return Object.fromEntries(Object.entries(notes).filter(([column, note]) => columns.includes(column) && fits(note)));
 }
 
 function hasChecked(tab: AgentTab): boolean {
@@ -268,6 +282,7 @@ export function ViewTray({
         sql: twins.sql(page.site),
         name: "",
         description: `One row for each item like the one highlighted on ${page.url}, from the saved pages of ${page.site}.`,
+        notes: {},
       }
     );
   }, [working, proposal, pick, page.site, page.url]);
@@ -311,10 +326,12 @@ export function ViewTray({
     };
   }, [onPage.data, elsewhere.data, pick]);
   const origin = new URL(page.url).origin;
+  const notes = savableNotes(found?.notes ?? {}, onPage.data?.columns ?? []);
   const columns = (onPage.data?.columns ?? []).map(
     (column, index): Column<Row> => ({
       key: `${index}:${column}`,
       header: column === "url" ? "saved page" : column,
+      title: notes[column],
       align: rows.some(({ values }) => typeof values[index] === "number") ? "right" : undefined,
       className: column === "url" ? "max-w-80 font-mono text-muted-foreground" : "max-w-80",
       cell: ({ values }) => <Cell value={values[index]} origin={origin} />,
@@ -405,7 +422,7 @@ export function ViewTray({
       name: name.trim(),
       sql: found.sql,
       description: found.description,
-      column_descriptions: {},
+      column_descriptions: notes,
       dry_run: false,
       create_only: true,
     });
