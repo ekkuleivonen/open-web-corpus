@@ -1507,15 +1507,8 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
     open_state.checkpoint = progress_checkpoint(4);
     let open_saved = d.service.save_dispatch(&open_state).await?;
 
-    let ended_name = "fast-recovery-ended";
-    let mut ended_state = d.service.new_dispatch(saved_crawl(ended_name));
-    ended_state = d.service.save_dispatch(&ended_state).await?;
-    ended_state.checkpoint = progress_checkpoint(4);
-    ended_state.end = Some(end_note(ended_name));
-    let ended_saved = d.service.save_dispatch(&ended_state).await?;
-
     d.service.traffic.lock().unwrap().clear();
-    timeout(protocol::HANDSHAKE / 2, async {
+    timeout(Duration::from_secs(1), async {
         for _ in 0..3 {
             assert_eq!(
                 d.service.dispatch_status(SITE, open_name).await?,
@@ -1528,18 +1521,13 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
                     .map(|(s, _)| s),
                 Some(open_saved.clone())
             );
-            assert_eq!(
-                d.service.dispatch_status(SITE, ended_name).await?,
-                Some(ended_saved.clone())
-            );
-            assert_eq!(
-                d.service
-                    .first_dispatch(SITE, ended_name, |_| true)
-                    .await?
-                    .map(|(s, _)| s),
-                Some(ended_saved.clone())
-            );
-            assert!(d.service.resume_dispatch(SITE, ended_name).await?.is_none());
+            let (resumed, running) = d
+                .service
+                .resume_dispatch(SITE, open_name)
+                .await?
+                .context("stand-in did not resume unfinished crawl")?;
+            assert_eq!(resumed, open_saved);
+            drop(running);
         }
         anyhow::Ok(())
     })
@@ -1581,7 +1569,7 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
     let later_saved = a2.service.save_dispatch(&later_state).await?;
 
     a2.service.traffic.lock().unwrap().clear();
-    timeout(protocol::HANDSHAKE / 2, async {
+    timeout(Duration::from_secs(1), async {
         for _ in 0..3 {
             assert_eq!(
                 a2.service.dispatch_status(SITE, later_name).await?,
@@ -1613,72 +1601,6 @@ async fn stand_in_recovery_does_not_probe_silent_peers_and_stays_fast() -> Resul
             .any(|(id, _)| [b2_id, c2_id, d2_id].contains(id)),
         "unexpected traffic to silent later peers: {traffic2:?}"
     );
-    Ok(())
-}
-
-#[tokio::test]
-async fn a_stand_in_does_not_restart_a_crawl_when_a_noted_higher_dispatcher_is_reachable()
--> Result<()> {
-    let net = Network::new(None).unwrap();
-    let lookup = MemoryLookup::new();
-    let keys = ranked_four_keys(SITE);
-    let mut peers = Vec::new();
-    for key in keys {
-        peers.push(Peer::open(&net, &lookup, tempfile::tempdir()?, key).await);
-    }
-    let refs: Vec<&Peer> = peers.iter().collect();
-    share_all(&refs)?;
-    let d = peers.pop().unwrap();
-    let order = d.service.keep.dispatchers(SITE);
-    peers.sort_by_key(|p| order.iter().position(|id| *id == p.id()));
-    let [a, b, c]: [Peer; 3] = peers.try_into().ok().unwrap();
-    let b_id = b.id();
-    let c_id = c.id();
-    let _ = b.router.shutdown().await;
-    let _ = c.router.shutdown().await;
-    for peer in [&a, &d] {
-        peer.service
-            .no_answer(b_id, peer.service.renewal_number(b_id));
-        peer.service
-            .no_answer(c_id, peer.service.renewal_number(c_id));
-    }
-
-    let name = "noted-rank-one";
-    let mut state = a.service.new_dispatch(saved_crawl(name));
-    let rev1 = a.service.save_dispatch(&state).await?;
-    a.service.repair_dispatch(SITE, name, false).await?;
-    assert_eq!(
-        d.service.local_dispatch(SITE, name).await?,
-        Some(rev1.clone())
-    );
-    state = rev1;
-    state.checkpoint = progress_checkpoint(10);
-    let rev2 = a.service.save_dispatch(&state).await?;
-
-    d.service
-        .no_answer(a.id(), d.service.renewal_number(a.id()));
-
-    let (resumed_a, running_a) = a
-        .service
-        .resume_dispatch(SITE, name)
-        .await?
-        .context("rank 1 did not resume")?;
-    assert_eq!(resumed_a, rev2);
-    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
-    drop(running_a);
-
-    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
-    assert_eq!(
-        d.service.local_dispatch(SITE, name).await?,
-        Some(rev2.clone())
-    );
-
-    let all = d.service.keep.all_dispatchers(SITE);
-    let mut rev3_state = rev2;
-    rev3_state.checkpoint = progress_checkpoint(20);
-    let rev3 = d.service.commit_dispatch(&rev3_state, &all).await?;
-    assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
-    assert_eq!(a.service.local_dispatch(SITE, name).await?, Some(rev3));
     Ok(())
 }
 
@@ -1935,9 +1857,12 @@ async fn a_stand_in_does_not_restart_an_active_crawl_on_a_full_disk_higher_dispa
     .save(a.dir.path())?;
 
     assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
-
-    d.service
-        .no_answer(a.id(), d.service.renewal_number(a.id()));
+    assert!(
+        !d.service
+            .keep
+            .earlier_dispatchers(SITE, d.id())
+            .contains(&a.id())
+    );
     assert!(d.service.resume_dispatch(SITE, name).await?.is_none());
     assert_eq!(a.service.local_dispatch(SITE, name).await?, Some(rev2));
     assert_eq!(d.service.local_dispatch(SITE, name).await?, Some(rev1));

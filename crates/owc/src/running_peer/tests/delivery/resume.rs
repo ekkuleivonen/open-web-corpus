@@ -1634,8 +1634,10 @@ async fn a_wrong_note_about_the_running_dispatcher_does_not_lend_an_address_twic
                 .ask_first(owc_ranking::Job::Dispatch, SITE.as_bytes())[0],
             second.id()
         );
-        assert!(second.service.resume_dispatch(SITE, &name).await?.is_none());
         share_report(second, first)?;
+        first.service.post_for_test();
+        share_report(first, second)?;
+        assert!(second.service.resume_dispatch(SITE, &name).await.is_err());
         assert_eq!(run.await?.captured, 2);
         once(&server).await;
         anyhow::Ok(())

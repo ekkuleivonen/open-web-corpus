@@ -537,6 +537,9 @@ impl RunningPeer {
                 _ => {}
             }
         }
+        if confirmed {
+            self.dispatch.track(site, saved.crawl.name.clone(), false);
+        }
         Ok((saved, confirmed))
     }
 
@@ -685,18 +688,12 @@ impl RunningPeer {
             .await
             .map_or(1, |info| info.len());
         let own = self.endpoint.id();
-        let earlier = self.keep.earlier_dispatchers(site, own);
         let (ranks, later) = self.dispatch_job(site, size).await?;
         let board = self.keep.board();
         let planned = board.dispatchers(site);
         let (_, unanswered) = board.try_now_all(Job::Dispatch, site, Purpose::Handover);
-        let running = if earlier.is_empty() {
-            let Some(running) = self.claim(site, name) else {
-                return Ok(None);
-            };
-            Some(running)
-        } else {
-            None
+        let Some(running) = self.claim(site, name) else {
+            return Ok(None);
         };
         #[cfg(test)]
         {
@@ -725,55 +722,18 @@ impl RunningPeer {
                 _ => {}
             }
         }
-        let (mut latest, collecting_elsewhere) =
+        let (latest, collecting_elsewhere) =
             self.dispatch_status_skipping(site, name, &failed).await?;
         if collecting_elsewhere {
             return Ok(None);
         }
-        let mut available = None;
-        if latest.as_ref().is_none_or(|state| state.end.is_none()) {
-            for id in earlier {
-                match self
-                    .dispatch_request(id, Message::Running(site.into(), name.into()))
-                    .await
-                {
-                    Ok(Reply::Busy) => return Ok(None),
-                    Ok(_) => {
-                        if let Ok(Some((higher, activity))) =
-                            self.fetch_dispatch(id, site, name).await
-                        {
-                            if matches!(activity, Activity::Collecting) {
-                                return Ok(None);
-                            }
-                            if latest
-                                .as_ref()
-                                .is_none_or(|old| higher.wins_over(old, &planned))
-                            {
-                                latest = Some(higher);
-                            }
-                        }
-                        if matches!(
-                            self.dispatch_request(id, Message::Available(site.into(), size))
-                                .await,
-                            Ok(Reply::Ready)
-                        ) {
-                            available = Some(id);
-                            break;
-                        }
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
         let Some(mut state) = latest else {
-            return Ok(None);
-        };
-        let Some(running) = running.or_else(|| self.claim(site, name)) else {
             return Ok(None);
         };
         if state.end.is_none() && state.author != own {
             let author_is_collecting = async {
                 !ranks.contains(&state.author)
+                    && !unanswered.contains(&state.author)
                     && self.dispatch_running(state.author, site, name).await
             };
             let board_changed = async {
@@ -798,11 +758,6 @@ impl RunningPeer {
             state = self.store_dispatch(state, guard, &ranks).await?;
         } else {
             ensure!(self.keep.all_dispatchers(site) == ranks, RankingChanged);
-        }
-        if let Some(id) = available {
-            let file = store::path(&self.dir, site, name);
-            self.pass_dispatch(site, &file, id).await?;
-            return Ok(None);
         }
         Ok(state.end.is_none().then_some((state, running)))
     }

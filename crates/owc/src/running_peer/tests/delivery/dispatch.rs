@@ -1053,8 +1053,16 @@ async fn a_note_cannot_make_the_first_dispatcher_defer_or_hide_its_checkpoint() 
     }
     share_report(third, first)?;
     first.service.dispatch_job(SITE, 1).await?;
-    assert_eq!(resume(third).await?, None);
-    assert_eq!(here(third).await?, Some(newer));
+    first.service.post_for_test();
+    share_report(first, third)?;
+    assert_eq!(
+        resume(third).await.unwrap_err().to_string(),
+        "higher dispatcher available"
+    );
+    assert_eq!(
+        third.service.dispatch_status(SITE, NAME).await?,
+        Some(newer)
+    );
     Ok(())
 }
 
