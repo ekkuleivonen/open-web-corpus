@@ -162,6 +162,9 @@ fn is_bot_challenge(
         {
             return true;
         }
+        if title == "client challenge" && lower_html.contains("/_fs-ch-") {
+            return true;
+        }
     }
 
     false
@@ -301,6 +304,27 @@ mod tests {
             ),
             Some(Flag::Blocked)
         );
+
+        for (title, script) in [
+            ("Client Challenge", "/challenge.js"),
+            ("How we met Fastly", "/_fs-ch-1T1wmsGaOgGaSxcX/script.js"),
+        ] {
+            let html = format!(
+                "<html><head><title>{title}</title></head><body><p>A short page</p><script src=\"{script}\"></script></body></html>"
+            );
+            let info = analyze_str(&html, &url("https://example.com/"));
+            assert_eq!(
+                assess_http(
+                    &url("https://example.com/"),
+                    Some(200),
+                    &HeaderMap::new(),
+                    &info,
+                    &html
+                ),
+                None,
+                "{title}"
+            );
+        }
 
         let mut sucuri = HeaderMap::new();
         sucuri.insert(

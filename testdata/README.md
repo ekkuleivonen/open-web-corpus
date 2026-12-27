@@ -125,6 +125,10 @@ What parsing each one costs, measured on 10 December 2026 with the parse process
 
 Under the shipped limits of 1 GiB and 30 seconds, the closest is `r004`, at about half the memory limit.
 
+## Batch 003
+
+One guard page, for the fetcher's bot challenge check. Fetched at 04:00:57 UTC on 27 December 2026. `r001` is Fastly's client challenge, which `https://pypi.org/search/?o=&page=2&q=crawling` answered with status 200 instead of search results. The body is 3,038 bytes and arrived uncompressed.
+
 ## Who owns the responses
 
 The files were served publicly by the sites named in the manifest and belong to their publishers. The project's MIT licence covers the project's own work, not them. Batch 002 lists each response's licence above.
