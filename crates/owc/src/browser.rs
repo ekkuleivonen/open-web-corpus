@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime};
 use owc_browser::{Browsers, DidNotStart, SandboxUnavailable, pin};
 use owc_control::BrowserCheck;
 
-use crate::replication::Replication;
+use crate::running_peer::RunningPeer;
 
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 const SANDBOX_LONGEST_WAIT: Duration = Duration::from_secs(15);
@@ -138,7 +138,7 @@ fn clock_problem(seconds: i64) -> Option<String> {
     ))
 }
 
-impl Replication {
+impl RunningPeer {
     pub(crate) fn read_clock(&self) -> std::sync::MutexGuard<'_, Clock> {
         let mut clock = self.clock.lock().unwrap();
         let wall = SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default();
@@ -209,16 +209,16 @@ impl Replication {
     }
 }
 
-pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replication>) {
-    replication
+pub(crate) async fn keep_checking(browsers: Browsers, running_peer: Arc<RunningPeer>) {
+    running_peer
         .browser
         .send_modify(|check| check.allow_no_sandbox = browsers.allows_no_sandbox());
-    let recheck = &replication.browser_recheck;
+    let recheck = &running_peer.browser_recheck;
     let mut wait = FIRST_WAIT;
     let mut reinstalled = false;
     let mut held = None;
     loop {
-        let generation = replication.read_clock().generation;
+        let generation = running_peer.read_clock().generation;
         let result = async {
             if held.is_none() {
                 held = Some(browsers.hold().await?);
@@ -271,7 +271,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.sandbox_blocked = false;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
                 check.clock_difference = proof.clock_difference;
-                replication.finish_check(generation, check, wait > FIRST_WAIT);
+                running_peer.finish_check(generation, check, wait > FIRST_WAIT);
                 match browsers.remove_unused().await {
                     Ok(removed) => {
                         for version in removed {
@@ -314,7 +314,7 @@ pub(crate) async fn keep_checking(browsers: Browsers, replication: Arc<Replicati
                 check.problem = Some(problem);
                 check.sandbox_blocked = is_sandbox;
                 check.allow_no_sandbox = browsers.allows_no_sandbox();
-                replication.finish_check(generation, check, wait > FIRST_WAIT);
+                running_peer.finish_check(generation, check, wait > FIRST_WAIT);
             }
         }
         let delay = wait.min(cap);
@@ -362,7 +362,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let peer = &peer.replication;
+        let peer = &peer.running_peer;
         let rendered = BrowserCheck {
             page: Some("http://localhost/".into()),
             checked_at: Some(1),
@@ -420,9 +420,9 @@ mod tests {
             clock_difference: Some(-240),
             ..Default::default()
         };
-        peer.replication.finish_check(0, check, false);
-        assert!(peer.replication.renders_pages());
-        let clock = peer.replication.read_clock();
+        peer.running_peer.finish_check(0, check, false);
+        assert!(peer.running_peer.renders_pages());
+        let clock = peer.running_peer.read_clock();
         assert_eq!(clock.reports, clock.wall);
         let ahead = clock.true_time().unwrap().as_secs() - clock.wall.as_secs();
         assert!((239..=241).contains(&ahead), "{ahead}");

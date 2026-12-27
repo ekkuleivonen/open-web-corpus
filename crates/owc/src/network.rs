@@ -10,7 +10,7 @@ use owc_keys::{FleetSecret, replace_private, save_private};
 use owc_store::{ArchivePolicy, Store};
 use serde::{Deserialize, Serialize};
 
-use crate::replication::uptime;
+use crate::running_peer::uptime;
 
 const FILE: &str = "network.json";
 pub const DELETING: &str = "deleting";

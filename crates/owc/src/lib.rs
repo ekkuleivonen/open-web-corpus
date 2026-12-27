@@ -12,7 +12,7 @@ pub mod moving;
 pub mod network;
 pub mod query;
 mod release;
-mod replication;
+mod running_peer;
 
 #[cfg(test)]
 #[path = "../../query_cases.rs"]

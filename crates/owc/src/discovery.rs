@@ -22,8 +22,8 @@ use self::contacts::Contacts;
 use crate::contribution::{self, Limits};
 use crate::data_centre;
 use crate::network::Network;
-use crate::replication::{
-    self, Replication,
+use crate::running_peer::{
+    self, RunningPeer,
     fleet::{Admission, Fleets, GOSSIP_ALPN},
     management,
     reports::connection,
@@ -77,7 +77,7 @@ pub(crate) struct Discovery {
     network: Network,
     solo: bool,
     pub(crate) moving: Arc<Mutex<Option<MoveStatus>>>,
-    pub replication: Arc<Replication>,
+    pub running_peer: Arc<RunningPeer>,
     router: Router,
     gossip: Gossip,
     contacts: Arc<tokio::sync::Mutex<Contacts>>,
@@ -195,21 +195,21 @@ impl Discovery {
         fleets: Arc<Fleets>,
         admission: Admission,
     ) -> Result<Self, String> {
-        let replication = Arc::new(
-            Replication::open(dir, &network, endpoint.clone(), fleets)
+        let running_peer = Arc::new(
+            RunningPeer::open(dir, &network, endpoint.clone(), fleets)
                 .map_err(|e| crate::network::startup_error(format!("{e:#}")))?,
         );
-        admission.attach(&replication);
-        replication.set_data_centre(replication.in_data_centre(&endpoint.addr()));
-        let limits = replication.settings.read().map_err(|e| e.to_string())?;
+        admission.attach(&running_peer);
+        running_peer.set_data_centre(running_peer.in_data_centre(&endpoint.addr()));
+        let limits = running_peer.settings.read().map_err(|e| e.to_string())?;
         let capacity = contribution::Capacity::measure(dir);
-        let own = replication.contribution_from(
+        let own = running_peer.contribution_from(
             &capacity,
             &limits,
             contribution::country(&endpoint.addr()),
         );
         capacity.check(&own)?;
-        *replication.own_contribution.lock().unwrap() = own;
+        *running_peer.own_contribution.lock().unwrap() = own;
         let contacts = Contacts::load(dir, &network, endpoint.id());
         let mut membership = iroh_gossip::MembershipConfig::default();
         membership.shuffle_interval = Duration::from_secs(300);
@@ -222,10 +222,10 @@ impl Discovery {
         } else {
             Router::builder(endpoint)
                 .accept(GOSSIP_ALPN, gossip.clone())
-                .accept(replication::ALPN, replication.clone())
+                .accept(running_peer::ALPN, running_peer.clone())
                 .accept(
                     management::ALPN,
-                    management::Management(replication.clone()),
+                    management::Management(running_peer.clone()),
                 )
                 .spawn()
         };
@@ -233,7 +233,7 @@ impl Discovery {
             network,
             solo,
             moving: Arc::new(Mutex::new(None)),
-            replication,
+            running_peer,
             router,
             gossip,
             contacts: Arc::new(tokio::sync::Mutex::new(contacts)),
@@ -246,7 +246,7 @@ impl Discovery {
     }
 
     pub fn is_removed(&self) -> bool {
-        let fleets = &self.replication.fleets;
+        let fleets = &self.running_peer.fleets;
         fleets.removed(fleets.own.peer)
     }
 
@@ -255,19 +255,19 @@ impl Discovery {
     }
 
     pub fn invite(&self) -> String {
-        let contacts = self.replication.contacts();
+        let contacts = self.running_peer.contacts();
         self.network.invite(self.router.endpoint(), contacts)
     }
 
     pub fn newer_fleet_version(&self, current: &str) -> Option<String> {
-        self.replication.newer_fleet_version(current)
+        self.running_peer.newer_fleet_version(current)
     }
 
     pub fn status(&self, active_crawls: u32) -> StatusInfo {
-        let fleets = &self.replication.fleets;
+        let fleets = &self.running_peer.fleets;
         let mut fleet_ids = BTreeMap::new();
         let mut removed = Vec::new();
-        for (peer, fleet, is_removed) in self.replication.fleets.known_peers() {
+        for (peer, fleet, is_removed) in self.running_peer.fleets.known_peers() {
             let id = peer.to_string();
             if is_removed {
                 removed.push(id.clone());
@@ -276,10 +276,10 @@ impl Discovery {
         }
         StatusInfo {
             peer_id: self.router.endpoint().id().to_string(),
-            fleet_id: self.replication.fleets.own.binding.fleet_id.to_string(),
+            fleet_id: self.running_peer.fleets.own.binding.fleet_id.to_string(),
             fleet_ids,
             removed,
-            board_peers: self.replication.board_peers(),
+            board_peers: self.running_peer.board_peers(),
             contacts: self.network.bootstrap.is_some().then(|| {
                 let contacts = self.network.contacts();
                 contacts.filter(|addr| !fleets.removed(addr.id)).count() as u32
@@ -290,17 +290,17 @@ impl Discovery {
             network_id: self.network.id(),
             name: self.network.name.clone(),
             contribution: self.contribution(),
-            sql: Some(self.replication.sql_status()),
-            neighbours: self.replication.neighbour_contributions(),
-            browser: Some(self.replication.browser_check()),
-            fetch_memory: self.replication.fetch_memory(),
+            sql: Some(self.running_peer.sql_status()),
+            neighbours: self.running_peer.neighbour_contributions(),
+            browser: Some(self.running_peer.browser_check()),
+            fetch_memory: self.running_peer.fetch_memory(),
             software_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             solo: Some(self.solo),
             moving: self.moving.lock().unwrap().clone(),
             damaged_files: vec![],
             connections: BTreeMap::new(),
-            uptime: self.replication.uptime.lock().unwrap().info(),
-            chunks: self.replication.chunk_health(),
+            uptime: self.running_peer.uptime.lock().unwrap().info(),
+            chunks: self.running_peer.chunk_health(),
         }
     }
 
@@ -314,22 +314,23 @@ impl Discovery {
 
     pub async fn shutdown(&self) {
         self.save_uptime().await;
-        self.replication.live_bytes.close();
+        self.running_peer.live_bytes.close();
         let _ = self.router.shutdown().await;
-        self.replication.save_board(true);
-        self.save_contacts(self.replication.dir(), Vec::new()).await;
+        self.running_peer.save_board(true);
+        self.save_contacts(self.running_peer.dir(), Vec::new())
+            .await;
     }
 
     fn neighbours(&self) -> std::sync::MutexGuard<'_, Neighbours> {
-        self.replication.neighbours.lock().unwrap()
+        self.running_peer.neighbours.lock().unwrap()
     }
 
     pub(crate) fn contribution(&self) -> Contribution {
-        self.replication.own_contribution.lock().unwrap().clone()
+        self.running_peer.own_contribution.lock().unwrap().clone()
     }
 
     pub(crate) fn country(&self) -> Option<String> {
-        self.replication
+        self.running_peer
             .own_contribution
             .lock()
             .unwrap()
@@ -338,7 +339,7 @@ impl Discovery {
     }
 
     pub async fn replicate(&self) {
-        self.replication.run().await;
+        self.running_peer.run().await;
     }
 
     async fn active_neighbours(&self) -> Vec<EndpointAddr> {
@@ -352,7 +353,7 @@ impl Discovery {
     }
 
     async fn save_contacts(&self, dir: &Path, active: Vec<EndpointAddr>) {
-        let fleets = self.replication.fleets.clone();
+        let fleets = self.running_peer.fleets.clone();
         let mut contacts = self.contacts.clone().lock_owned().await;
         let dir = dir.to_owned();
         if let Err(error) =
@@ -369,7 +370,7 @@ impl Discovery {
         if self.solo {
             return self.exchange_solo().await;
         }
-        let fleets = &self.replication.fleets;
+        let fleets = &self.running_peer.fleets;
         let topic = TopicId::from_bytes(self.network.topic);
         let endpoint = self.router.endpoint();
         let lookup = MemoryLookup::new();
@@ -384,22 +385,22 @@ impl Discovery {
             self.gossip.subscribe(topic, bootstrap.clone()).await
         };
         let (mut sender, mut events) = subscribe().await?.split();
-        anyhow::ensure!(sender.max_content_size() >= replication::reports::MAX_REPORT);
+        anyhow::ensure!(sender.max_content_size() >= running_peer::reports::MAX_REPORT);
         let mut deliveries = tokio::task::JoinSet::new();
         let mut sharing = BTreeMap::<_, tokio::task::AbortHandle>::new();
         let mut rejoining: Option<tokio::task::AbortHandle> = None;
         let addresses = endpoint.watch_addr().stream().then(|addr| {
-            let replication = self.replication.clone();
+            let running_peer = self.running_peer.clone();
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let in_data_centre = replication.in_data_centre(&addr);
+                    let in_data_centre = running_peer.in_data_centre(&addr);
                     (contribution::country(&addr), in_data_centre)
                 })
                 .await
                 .unwrap_or_default()
             }
         });
-        let failed = self.replication.settings.failed();
+        let failed = self.running_peer.settings.failed();
         tokio::pin!(addresses, failed);
         let mut config = interval(Duration::from_secs(2));
         let mut limits = self.initial_limits.clone();
@@ -414,23 +415,23 @@ impl Discovery {
                         && let Some((&id, task)) = sharing.iter_mut().find(|(_, task)| task.id() == error.id())
                     {
                         tracing::warn!(peer = %id, "fleet updates stopped unexpectedly; retrying");
-                        let replication = self.replication.clone();
+                        let running_peer = self.running_peer.clone();
                         *task = deliveries.spawn(async move {
                             tokio::time::sleep(Duration::from_secs(1)).await;
-                            replication.share_fleets(id).await;
+                            running_peer.share_fleets(id).await;
                         });
                     }
                     continue;
                 }
-                _ = self.replication.peer_report_posted.notified(), if events.is_joined() => {
-                    if let Some(report) = self.replication.own_peer_report() {
+                _ = self.running_peer.peer_report_posted.notified(), if events.is_joined() => {
+                    if let Some(report) = self.running_peer.own_peer_report() {
                         sender.broadcast(report.into()).await?;
                     }
                     if rejoining.as_ref().is_none_or(|task| task.is_finished()) {
-                        let replication = self.replication.clone();
+                        let running_peer = self.running_peer.clone();
                         let sender = sender.clone();
                         rejoining = Some(deliveries.spawn(async move {
-                            if let Some(id) = replication.reachable_overdue_peer().await {
+                            if let Some(id) = running_peer.reachable_overdue_peer().await {
                                 tracing::info!(peer = %id, "rejoining a peer with an overdue report");
                                 let _ = sender.join_peers(vec![id]).await;
                             }
@@ -446,24 +447,24 @@ impl Discovery {
                                 continue;
                             }
                             tracing::debug!(peer = %id, "neighbour connected");
-                            self.replication.fleet_neighbour_changed(id);
+                            self.running_peer.fleet_neighbour_changed(id);
                             self.neighbours().connected(id);
-                            self.replication.compare_board_now.notify_one();
+                            self.running_peer.compare_board_now.notify_one();
                             sharing.entry(id).or_insert_with(|| {
-                                deliveries.spawn(self.replication.clone().share_fleets(id))
+                                deliveries.spawn(self.running_peer.clone().share_fleets(id))
                             });
-                            deliveries.spawn(self.replication.clone().learn_addresses(id));
+                            deliveries.spawn(self.running_peer.clone().learn_addresses(id));
                             self.refresh_contacts(dir).await;
                         }
                         Event::NeighborDown(id) => {
                             tracing::debug!(peer = %id, "neighbour disconnected");
-                            self.replication.fleet_neighbour_changed(id);
+                            self.running_peer.fleet_neighbour_changed(id);
                             if let Some(task) = sharing.remove(&id) {
                                 task.abort();
                             }
                             self.neighbours().connected.remove(&id);
-                            self.replication.board_changed.notify_one();
-                            self.replication.changed.notify_one();
+                            self.running_peer.board_changed.notify_one();
+                            self.running_peer.changed.notify_one();
                             self.refresh_contacts(dir).await;
                             continue;
                         }
@@ -474,7 +475,7 @@ impl Discovery {
                             }
                             if matches!(msg.scope, DeliveryScope::Swarm(_))
                                 && let Err(error) =
-                                    self.replication.receive_peer_report(id, &msg.content)
+                                    self.running_peer.receive_peer_report(id, &msg.content)
                             {
                                 tracing::debug!(peer = %id, %error, "peer report refused");
                             }
@@ -485,7 +486,7 @@ impl Discovery {
                             deliveries.abort_all();
                             sharing.clear();
                             self.neighbours().connected.clear();
-                            self.replication.changed.notify_one();
+                            self.running_peer.changed.notify_one();
                             (sender, events) = subscribe().await?.split();
                             continue;
                         }
@@ -505,28 +506,28 @@ impl Discovery {
                             false
                         });
                     }
-                    self.replication.changed.notify_one();
+                    self.running_peer.changed.notify_one();
                     self.refresh_contacts(dir).await;
                     continue;
                 }
                 error = &mut failed => anyhow::bail!(error),
-                _ = self.replication.limits_changed.notified() => {
-                    let updated = self.replication.settings.read()?;
+                _ = self.running_peer.limits_changed.notified() => {
+                    let updated = self.running_peer.settings.read()?;
                     revised = updated != limits;
                     limits = updated;
                 }
                 _ = config.tick() => {
-                    let updated = self.replication.settings.read()?;
+                    let updated = self.running_peer.settings.read()?;
                     if updated == limits { continue; }
                     revised = true;
                     limits = updated;
                 }
                 Some((updated, in_data_centre)) = addresses.next() => {
                     if in_data_centre {
-                        self.replication.set_data_centre(true);
+                        self.running_peer.set_data_centre(true);
                     }
                     clears_at = data_centre::clears_at(
-                        self.replication.data_centre(),
+                        self.running_peer.data_centre(),
                         in_data_centre,
                         clears_at,
                         Instant::now(),
@@ -537,7 +538,7 @@ impl Discovery {
                 }
                 _ = sleep_until(clears_at.unwrap_or(refresh)), if clears_at.is_some() => {
                     clears_at = None;
-                    self.replication.set_data_centre(false);
+                    self.running_peer.set_data_centre(false);
                     continue;
                 }
                 _ = sleep_until(refresh) => {
@@ -553,19 +554,19 @@ impl Discovery {
                 }
             }
             let mut own = self
-                .replication
+                .running_peer
                 .local_contribution(&limits, country.clone());
-            own.outbound_bytes_per_second = self.replication.resources().0;
-            self.replication.changed.notify_one();
-            *self.replication.own_contribution.lock().unwrap() = own;
+            own.outbound_bytes_per_second = self.running_peer.resources().0;
+            self.running_peer.changed.notify_one();
+            *self.running_peer.own_contribution.lock().unwrap() = own;
             if revised {
-                self.replication.revise_report();
+                self.running_peer.revise_report();
             }
         }
     }
 
     async fn exchange_solo(&self) -> anyhow::Result<()> {
-        let failed = self.replication.settings.failed();
+        let failed = self.running_peer.settings.failed();
         tokio::pin!(failed);
         let mut config = interval(Duration::from_secs(2));
         let mut limits = self.initial_limits.clone();
@@ -573,24 +574,24 @@ impl Discovery {
             let revised;
             tokio::select! {
                 error = &mut failed => anyhow::bail!(error),
-                _ = self.replication.limits_changed.notified() => {
-                    let updated = self.replication.settings.read()?;
+                _ = self.running_peer.limits_changed.notified() => {
+                    let updated = self.running_peer.settings.read()?;
                     revised = updated != limits;
                     limits = updated;
                 }
                 _ = config.tick() => {
-                    let updated = self.replication.settings.read()?;
+                    let updated = self.running_peer.settings.read()?;
                     if updated == limits { continue; }
                     revised = true;
                     limits = updated;
                 }
             }
-            let mut own = self.replication.local_contribution(&limits, None);
-            own.outbound_bytes_per_second = self.replication.resources().0;
-            self.replication.changed.notify_one();
-            *self.replication.own_contribution.lock().unwrap() = own;
+            let mut own = self.running_peer.local_contribution(&limits, None);
+            own.outbound_bytes_per_second = self.running_peer.resources().0;
+            self.running_peer.changed.notify_one();
+            *self.running_peer.own_contribution.lock().unwrap() = own;
             if revised {
-                self.replication.revise_report();
+                self.running_peer.revise_report();
             }
         }
     }
