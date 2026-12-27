@@ -388,7 +388,7 @@ test("this computer hands over to another fleet before deletion and shows the si
   });
   const { DeletePeer } = ui.load("@/features/network/setup");
   await ui.render(createElement(DeletePeer, { close() {} }));
-  assert.match(ui.text(), /crawls and saved views/);
+  assert.match(ui.text(), /crawl list and saved views/);
   await ui.click("Delete peer");
   assert.deepEqual(ui.calls.at(-1), ["deletePeer", "reviewed", false]);
   assert.match(ui.text(), /21 sites .*news.test and 20 more.*\/saved/);

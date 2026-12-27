@@ -29,7 +29,7 @@ impl RunningPeer {
             now(),
             Contribution::default(),
             Usage::default(),
-            fields(true, None),
+            fields(true, None, None),
         );
         report
             .fields
@@ -104,7 +104,7 @@ fn make(key: &SecretKey, fleet: &FleetSecret, time: u64, contribution: Contribut
         time,
         contribution,
         Usage::default(),
-        fields(true, None),
+        fields(true, None, None),
     )
 }
 
@@ -150,6 +150,41 @@ fn peer_report_keeps_unknown_signed_fields_and_signs_the_counter() -> Result<()>
     assert_eq!(forwarded.fields["future"], "kept");
     forwarded.fields.insert("future".into(), "changed".into());
     assert!(forwarded.verify(network, at, FRESH).is_err());
+
+    let locked = Signed::new(
+        &key,
+        forwarded.author,
+        forwarded.counter + 1,
+        at,
+        Contribution::default(),
+        Usage::default(),
+        fields(false, Some(owc_control::LockReason::WrongClock), None),
+    );
+    let bytes = serde_json::to_vec(&Reply::PeerReports(vec![locked], false))?;
+    let Reply::PeerReports(mut batch, false) = serde_json::from_slice(&bytes)? else {
+        unreachable!()
+    };
+    let mut received = batch.pop().unwrap();
+    received.verify(network, at, FRESH)?;
+    assert!(!received.renders_pages());
+    assert_eq!(
+        received.lock_reason(),
+        Some(owc_control::LockReason::WrongClock)
+    );
+    received
+        .fields
+        .insert(LOCK_REASON.into(), "future_lock".into());
+    received.signature = key.sign(&message(
+        &received.author,
+        received.counter,
+        at,
+        &received.contribution,
+        &received.usage,
+        &received.fields,
+    ));
+    received.verify(network, at, FRESH)?;
+    assert!(!received.renders_pages());
+    assert_eq!(received.lock_reason(), None);
     Ok(())
 }
 
@@ -192,7 +227,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
         at,
         Contribution::default(),
         Usage::default(),
-        fields(true, None),
+        fields(true, None, None),
     );
     let cross = make(
         &key,
@@ -232,7 +267,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             }),
             ..Default::default()
         },
-        fields(true, None),
+        fields(true, None, None),
     );
     for report in [&cross, &forged_binding, &oversized, &bad_usage] {
         receive(report.clone())?;
@@ -1127,7 +1162,7 @@ async fn board_comparison_works_across_old_and_new_digest_requests() -> Result<(
                 ..Default::default()
             },
             Usage::default(),
-            fields(true, None),
+            fields(true, None, None),
         );
         older.current_reports(at).latest.insert(older_id, updated);
         timeout(
@@ -1263,7 +1298,7 @@ async fn a_higher_signed_counter_wins_even_if_the_clock_steps_back() -> Result<(
             posted,
             Contribution::default(),
             Usage::default(),
-            fields(true, None),
+            fields(true, None, None),
         );
         service.receive_reports(id, vec![report], false, at + 1)?;
     }
@@ -1982,7 +2017,7 @@ fn a_full_report_with_no_answer_notes_still_fits_in_a_broadcast() -> Result<()> 
     let secret = [network, fleet_key.to_bytes()].concat();
     let fleet = FleetSecret::decode(&[secret.as_slice(), &proof.to_bytes()].concat())?;
     let author = SignedFleetBinding::new(&key, &fleet);
-    let mut fields = fields(true, Some(Connection::Relayed));
+    let mut fields = fields(true, None, Some(Connection::Relayed));
     fields.insert("not_ready".into(), "Archive,Index,Dispatch,Fetch".into());
     fields.insert(HOLDS_INDEX.into(), "yes".into());
     fields.insert(HOLDS_ARCHIVE.into(), "yes".into());
@@ -2721,5 +2756,172 @@ async fn a_segment_that_cannot_be_read_counts_as_last_known_beside_the_rest() ->
     let bytes = store.with_store(|s| s.archive_bytes("fine.com"))?;
     owc_ranking::add_segment(&mut fine, "fine.com", bytes);
     assert_eq!(service.archive_sketch().unwrap(), fine);
+    Ok(())
+}
+
+#[tokio::test]
+async fn locked_peer_publishes_its_lock_reason_on_the_board_while_staying_outside_dispatch_and_fetch()
+-> Result<()> {
+    use owc_control::{BrowserCheck, LockReason, PeerLock};
+
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let a = peer(first.path(), Network::new(None).unwrap()).await;
+    let b = peer(second.path(), Network::join(&a.invite()).unwrap().network).await;
+    let a_id = a.running_peer.endpoint.id();
+    let b_id = b.running_peer.endpoint.id();
+    a.running_peer
+        .fleets
+        .admit(b_id, b.running_peer.fleets.own)?;
+    b.running_peer
+        .fleets
+        .admit(a_id, a.running_peer.fleets.own)?;
+    a.running_peer.neighbours.lock().unwrap().connected(b_id);
+    b.running_peer.neighbours.lock().unwrap().connected(a_id);
+    b.running_peer.set_browser_check(BrowserCheck {
+        version: "test".into(),
+        page: Some("https://example.test/".into()),
+        browser: Some("chrome".into()),
+        checked_at: Some(now()),
+        ..Default::default()
+    });
+    b.running_peer.post_for_test();
+
+    let share_from_a = || -> Result<()> {
+        let bytes = a.running_peer.own_peer_report().unwrap();
+        b.running_peer.receive_peer_report(a_id, &bytes)?;
+        Ok(())
+    };
+
+    let check_case = |check: BrowserCheck,
+                      expected_renders: bool,
+                      expected_reason: Option<LockReason>|
+     -> Result<()> {
+        a.running_peer.set_browser_check(check);
+        a.running_peer.post_for_test();
+        share_from_a()?;
+        let view = b.running_peer.network_view();
+        let report = view
+            .reports
+            .iter()
+            .find(|report| report.peer_id == a_id.to_string())
+            .unwrap();
+        assert_eq!(report.renders_pages, expected_renders);
+        assert_eq!(report.lock_reason, expected_reason);
+        let board = b.running_peer.keep.board();
+        let dispatchers = board.dispatchers("example.test");
+        let fetchers = board.ask_first(Job::Fetch, b"https://example.test/");
+        let archivers = board.ask_first(Job::Archive, b"example.test");
+        let indexers = board.ask_first(Job::Index, b"example.test");
+        assert!(archivers.contains(&a_id));
+        assert!(indexers.contains(&a_id));
+        assert_eq!(dispatchers.contains(&a_id), expected_renders);
+        assert_eq!(fetchers.contains(&a_id), expected_renders);
+        Ok(())
+    };
+
+    check_case(
+        BrowserCheck {
+            version: "test".into(),
+            checked_at: None,
+            ..Default::default()
+        },
+        false,
+        None,
+    )?;
+
+    check_case(
+        BrowserCheck {
+            version: "test".into(),
+            page: Some("https://example.test/".into()),
+            browser: Some("chrome".into()),
+            checked_at: Some(now()),
+            clock_problem: Some(PeerLock::wrong_clock(None).refusal()),
+            clock_difference: Some(7200),
+            lock: Some(PeerLock::wrong_clock(None)),
+            ..Default::default()
+        },
+        false,
+        Some(LockReason::WrongClock),
+    )?;
+
+    check_case(
+        BrowserCheck {
+            version: "test".into(),
+            checked_at: Some(now()),
+            lock: Some(PeerLock::browser_broken()),
+            ..Default::default()
+        },
+        false,
+        Some(LockReason::BrowserBroken),
+    )?;
+
+    check_case(
+        BrowserCheck {
+            version: "test".into(),
+            checked_at: Some(now()),
+            sandbox_blocked: true,
+            lock: Some(PeerLock::sandbox_blocked()),
+            ..Default::default()
+        },
+        false,
+        Some(LockReason::SandboxBlocked),
+    )?;
+
+    check_case(
+        BrowserCheck {
+            version: "test".into(),
+            checked_at: Some(now()),
+            lock: Some(PeerLock::no_internet()),
+            ..Default::default()
+        },
+        false,
+        Some(LockReason::NoInternet),
+    )?;
+
+    check_case(
+        BrowserCheck {
+            version: "test".into(),
+            page: Some("https://example.test/".into()),
+            browser: Some("chrome".into()),
+            checked_at: Some(now()),
+            ..Default::default()
+        },
+        true,
+        None,
+    )?;
+
+    let reporting = a.reporting();
+    let live = async {
+        a.running_peer.set_browser_check(BrowserCheck {
+            version: "test".into(),
+            checked_at: Some(now()),
+            lock: Some(PeerLock::no_internet()),
+            ..Default::default()
+        });
+        wait(|| {
+            a.running_peer.network_view().reports.iter().any(|r| {
+                r.peer_id == a_id.to_string() && r.lock_reason == Some(LockReason::NoInternet)
+            })
+        })
+        .await;
+        a.running_peer.set_browser_check(BrowserCheck {
+            version: "test".into(),
+            checked_at: Some(now()),
+            clock_problem: Some(PeerLock::wrong_clock(None).refusal()),
+            lock: Some(PeerLock::wrong_clock(None)),
+            ..Default::default()
+        });
+        wait(|| {
+            a.running_peer.network_view().reports.iter().any(|r| {
+                r.peer_id == a_id.to_string() && r.lock_reason == Some(LockReason::WrongClock)
+            })
+        })
+        .await;
+    };
+    tokio::select! {
+        _ = reporting => unreachable!(),
+        result = timeout(Duration::from_secs(10), live) => result?,
+    }
     Ok(())
 }

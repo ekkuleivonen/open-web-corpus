@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tauri::State;
+use tauri::{AppHandle, State};
 use tokio::{net::UnixStream, sync::watch, time::timeout};
 
 pub(crate) const CHANGED: &str = "The connection changed.";
@@ -117,34 +117,41 @@ impl Session {
         }
     }
 
-    async fn start(&self) -> Result<(), String> {
+    async fn start(&self) -> Result<Option<String>, String> {
         self.stopped().await?;
         let target = self.target();
-        if let Some(alias) = &target.ssh {
+        let notice = if let Some(alias) = &target.ssh {
             let script = crate::reads::remote_owc(target.data.as_deref(), &["peer", "start"])?;
-            let status = crate::ssh::remote_command(alias)?
+            let output = crate::ssh::remote_command(alias)?
                 .arg(script)
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
+                .stderr(std::process::Stdio::piped())
+                .output()
                 .await
                 .map_err(|e| format!("{UNKNOWN} ({e})"))?;
-            match status.code() {
-                Some(0) => (),
+            match output.status.code() {
+                Some(0) => {
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    owc_control::service::extract_service_notice(&stderr)
+                        .map(|notice| format!("On {alias}: {notice}"))
+                }
                 Some(255) | None => return Err(UNKNOWN.into()),
                 _ => {
                     return Err(format!(
-                        "Could not start the peer on {alias} ({status}). Check the installation and data folder."
+                        "Could not start the peer on {alias} ({}). Check the installation and data folder.",
+                        output.status
                     ));
                 }
             }
         } else {
-            crate::start_peer(&crate::bundled_owc()?, &self.0.local_data).await?;
-        }
+            let (_, notice) =
+                crate::start_peer_with_notice(&crate::bundled_owc()?, &self.0.local_data).await?;
+            notice
+        };
         self.inspect(true)
             .await?
             .ok_or("The peer did not answer after start.")?;
-        Ok(())
+        Ok(notice)
     }
 
     pub fn generation(&self) -> u64 {
@@ -677,7 +684,17 @@ pub enum PeerAction {
 }
 
 impl Connections {
+    #[cfg(test)]
     async fn perform(&self, generation: u64, action: PeerAction) -> Result<Choices, String> {
+        let (choices, _) = self.perform_with_notice(generation, action).await?;
+        Ok(choices)
+    }
+
+    async fn perform_with_notice(
+        &self,
+        generation: u64,
+        action: PeerAction,
+    ) -> Result<(Choices, Option<String>), String> {
         let session = self.session(generation)?;
         let _guard = session
             .0
@@ -690,14 +707,24 @@ impl Connections {
                 PeerAction::Update => session.until_closed(session.stop_older(), UNKNOWN).await?,
                 PeerAction::Stop | PeerAction::Restart => {
                     session.call(true, None, Client::stop).await?;
+                    if session.target().ssh.is_none() {
+                        let data = session.local_data_dir();
+                        if matches!(action, PeerAction::Stop) {
+                            owc_control::service::disable_and_stop(&data)?;
+                        } else {
+                            owc_control::service::stop_for_update(&data)?;
+                        }
+                    }
                 }
             }
-            if !matches!(action, PeerAction::Stop) {
-                session.until_closed(session.start(), UNKNOWN).await?;
-            }
+            let notice = if !matches!(action, PeerAction::Stop) {
+                session.until_closed(session.start(), UNKNOWN).await?
+            } else {
+                None
+            };
             let target = Some(session.target().clone());
             self.replace(target, None, None, Some(generation), false)?;
-            Ok(self.snapshot())
+            Ok((self.snapshot(), notice))
         };
         let limit = if matches!(action, PeerAction::Update) {
             180
@@ -712,11 +739,14 @@ impl Connections {
 
 #[tauri::command]
 pub async fn peer_action(
+    app: AppHandle,
     state: State<'_, Connections>,
     generation: u64,
     action: PeerAction,
 ) -> Result<Choices, String> {
-    state.perform(generation, action).await
+    let (choices, notice) = state.perform_with_notice(generation, action).await?;
+    crate::show_service_notice(Some(&app), notice);
+    Ok(choices)
 }
 
 #[tauri::command]

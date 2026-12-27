@@ -101,8 +101,10 @@ impl Connections {
         input: Input,
         confirmation: Option<Confirmation>,
     ) -> Result<String, String> {
-        self.setup_in(generation, &self.local_data, input, confirmation)
-            .await
+        let (stdout, _) = self
+            .setup_in(generation, &self.local_data, input, confirmation)
+            .await?;
+        Ok(stdout)
     }
 
     async fn setup_in(
@@ -111,7 +113,7 @@ impl Connections {
         data_dir: &Path,
         input: Input,
         confirmation: Option<Confirmation>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Option<String>), String> {
         self.check_setup_generation(generation)?;
         let mut command = Command::new(bundled_owc()?);
         command.arg("--data").arg(data_dir);
@@ -175,27 +177,44 @@ impl Connections {
             .map_err(|_| LOST)?
             .map_err(|_| LOST)?;
         self.check_setup_generation(generation).map_err(|_| LOST)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
         if !output.status.success() {
-            let message = String::from_utf8_lossy(&output.stderr);
-            let message = message.rsplit("owc: ").next().unwrap_or_default().trim();
+            let message = stderr.rsplit("owc: ").next().unwrap_or_default().trim();
             return Err(if message.is_empty() {
                 LOST.into()
             } else {
                 message.into()
             });
         }
-        Ok(String::from_utf8(output.stdout)
-            .map_err(|_| LOST)?
-            .trim()
-            .into())
+        let notice = owc_control::service::extract_service_notice(&stderr);
+        Ok((
+            String::from_utf8(output.stdout)
+                .map_err(|_| LOST)?
+                .trim()
+                .into(),
+            notice,
+        ))
     }
 
+    #[cfg(test)]
     async fn finish_setup(
         &self,
         generation: u64,
         input: Input,
         confirmation: Confirmation,
     ) -> Result<Choices, String> {
+        let (choices, _) = self
+            .finish_setup_with_notice(generation, input, confirmation)
+            .await?;
+        Ok(choices)
+    }
+
+    async fn finish_setup_with_notice(
+        &self,
+        generation: u64,
+        input: Input,
+        confirmation: Confirmation,
+    ) -> Result<(Choices, Option<String>), String> {
         let target = Target::local();
         let has_pending_remote = self
             .snapshot()
@@ -219,7 +238,7 @@ impl Connections {
                     .unwrap_or(false),
             };
         }
-        let peer_id = self
+        let (peer_id, notice) = self
             .setup_in(generation, &self.local_data, input, Some(confirmation))
             .await?;
         let peer = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
@@ -238,7 +257,7 @@ impl Connections {
             self.replace(Some(target), Some(local), None, Some(generation), true)
         }
         .map_err(|_| LOST)?;
-        Ok(self.snapshot())
+        Ok((self.snapshot(), notice))
     }
 
     pub(super) async fn review_delete(&self, generation: u64) -> Result<serde_json::Value, String> {
@@ -264,7 +283,16 @@ impl Connections {
         self.forget_local(generation).map_err(|_| LOST.into())
     }
 
+    #[cfg(test)]
     pub(crate) async fn quick_start(&self, generation: u64) -> Result<Choices, String> {
+        let (choices, _) = self.quick_start_with_notice(generation).await?;
+        Ok(choices)
+    }
+
+    pub(crate) async fn quick_start_with_notice(
+        &self,
+        generation: u64,
+    ) -> Result<(Choices, Option<String>), String> {
         self.check_generation(generation)?;
         if self
             .snapshot()
@@ -275,17 +303,14 @@ impl Connections {
             return Err("This computer already has a saved peer.".into());
         }
         let existing = reads::local_peer(&self.local_data).await?;
-        let peer_id = match existing {
-            Some(peer) if matches!(peer.state, PeerState::Running | PeerState::Incompatible) => {
-                peer.peer_id
-            }
-            Some(peer) if matches!(peer.state, PeerState::Stopped) => {
-                crate::start_peer(&bundled_owc()?, &self.local_data).await?;
-                let started = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
-                if started.peer_id != peer.peer_id || !matches!(started.state, PeerState::Running) {
-                    return Err(LOST.into());
-                }
-                started.peer_id
+        let (peer_id, notice) = match existing {
+            Some(peer)
+                if matches!(
+                    peer.state,
+                    PeerState::Running | PeerState::Stopped | PeerState::Incompatible
+                ) =>
+            {
+                (peer.peer_id, None)
             }
             Some(_) => return Err("An existing peer on this computer did not answer.".into()),
             None => {
@@ -303,19 +328,20 @@ impl Connections {
                     .map_err(|_| LOST)?
                     .map_err(|_| LOST)?;
                 self.check_generation(generation).map_err(|_| LOST)?;
+                let stderr = String::from_utf8_lossy(&output.stderr);
                 if !output.status.success() {
-                    let message = String::from_utf8_lossy(&output.stderr);
-                    return Err(if message.trim().is_empty() {
+                    return Err(if stderr.trim().is_empty() {
                         LOST.into()
                     } else {
-                        message.trim().into()
+                        stderr.trim().into()
                     });
                 }
+                let notice = owc_control::service::extract_service_notice(&stderr);
                 let started = reads::local_peer(&self.local_data).await?.ok_or(LOST)?;
                 if !matches!(started.state, PeerState::Running) {
                     return Err(LOST.into());
                 }
-                started.peer_id
+                (started.peer_id, notice)
             }
         };
         let target = Target::local();
@@ -332,16 +358,19 @@ impl Connections {
             true,
         )
         .map_err(|_| LOST)?;
-        Ok(self.snapshot())
+        Ok((self.snapshot(), notice))
     }
 }
 
 #[tauri::command]
 pub async fn quick_start(
+    app: AppHandle,
     state: State<'_, Connections>,
     generation: u64,
 ) -> Result<Choices, String> {
-    state.quick_start(generation).await
+    let (choices, notice) = state.quick_start_with_notice(generation).await?;
+    crate::show_service_notice(Some(&app), notice);
+    Ok(choices)
 }
 
 #[tauri::command]
@@ -377,12 +406,17 @@ pub async fn review_setup(
 
 #[tauri::command]
 pub async fn finish_setup(
+    app: AppHandle,
     state: State<'_, Connections>,
     generation: u64,
     input: Input,
     confirmation: Confirmation,
 ) -> Result<Choices, String> {
-    state.finish_setup(generation, input, confirmation).await
+    let (choices, notice) = state
+        .finish_setup_with_notice(generation, input, confirmation)
+        .await?;
+    crate::show_service_notice(Some(&app), notice);
+    Ok(choices)
 }
 
 #[tauri::command]
@@ -1149,5 +1183,33 @@ mod tests {
             solo.effective_lock().map(|l| l.reason),
             Some(owc_control::LockReason::RemovedFromNetwork)
         );
+    }
+
+    #[tokio::test]
+    async fn quick_start_leaves_an_already_stopped_peer_stopped() {
+        let computer = Computer::new();
+        crate::run_owc(
+            &bundled_owc().unwrap(),
+            computer.0.path(),
+            &["network", "create", "--yes", "--no-start"],
+        )
+        .await
+        .unwrap();
+        let before = reads::local_peer(computer.0.path()).await.unwrap().unwrap();
+        assert_eq!(before.state, PeerState::Stopped);
+
+        let choices = computer
+            .1
+            .quick_start(computer.1.snapshot().generation)
+            .await
+            .unwrap();
+        assert_eq!(choices.selected, Some(Target::local()));
+        assert_eq!(choices.saved.len(), 1);
+        assert_eq!(choices.saved[0].peer_id, before.peer_id);
+
+        let after = reads::local_peer(computer.0.path()).await.unwrap().unwrap();
+        assert_eq!(after.state, PeerState::Stopped);
+        let status = computer.1.active().unwrap().status().await.unwrap();
+        assert!(status.peer.is_none());
     }
 }

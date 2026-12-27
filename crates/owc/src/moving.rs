@@ -20,15 +20,12 @@ use url::Url;
 use crate::discovery::Discovery;
 use crate::network::Membership;
 use crate::running_peer::fleet::Fleets;
-use crate::running_peer::fleet_views::{StoredView, ViewError};
 
 pub const STAGED_DIR: &str = "solo-import";
 pub const PREVIOUS_DIR: &str = "previous-import";
 const MANIFEST_FILE: &str = "solo-import.json";
 const FOLLOWS_FILE: &str = "solo-follows.json";
-const VIEWS_FILE: &str = "fleet-views.json";
 const BOARD_WAIT: Duration = Duration::from_secs(3);
-const MAX_VIEW_RETRIES: usize = 3;
 const MAX_CAPTURE_ATTEMPTS: usize = 4;
 const DEFERRED_CHUNK_PAUSE: Duration = Duration::from_secs(15);
 
@@ -42,10 +39,6 @@ pub struct MoveManifest {
     pub target_network_id: [u8; 32],
     pub target_fleet_id: EndpointId,
     #[serde(default)]
-    pub views_done: bool,
-    #[serde(default)]
-    pub skipped_views: Vec<String>,
-    #[serde(default)]
     pub total_captures: u64,
     #[serde(default)]
     pub imported_captures: u64,
@@ -53,6 +46,16 @@ pub struct MoveManifest {
 
 pub fn staged_dir(data: &Path) -> PathBuf {
     data.join(STAGED_DIR)
+}
+
+pub fn copy_views(from: &Path, to: &Path) -> Result<(), String> {
+    let name = crate::running_peer::views::FILE;
+    match fs::read(from.join(name)) {
+        Ok(bytes) => owc_keys::save_private(&to.join(name), &bytes)
+            .map_err(|e| format!("copying saved views: {e}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("reading saved views: {error}")),
+    }
 }
 
 pub fn write_manifest(dir: &Path, manifest: &MoveManifest) -> Result<(), String> {
@@ -115,14 +118,12 @@ pub fn disk_status(data: &Path) -> Option<MoveStatus> {
     let bytes_remaining: u64 = chain.iter().map(|dir| dir_bytes(dir)).sum();
     let mut imported = 0u64;
     let mut total = 0u64;
-    let mut skipped_views = Vec::new();
     let mut error = None;
     for dir in &chain {
         match read_manifest(dir) {
             Ok(Some(manifest)) => {
                 imported = imported.saturating_add(manifest.imported_captures);
                 total = total.saturating_add(manifest.total_captures);
-                skipped_views.extend(manifest.skipped_views);
             }
             Ok(None) => {
                 error.get_or_insert_with(|| {
@@ -138,7 +139,6 @@ pub fn disk_status(data: &Path) -> Option<MoveStatus> {
         imported,
         total,
         bytes_remaining,
-        skipped_views,
         error,
     })
 }
@@ -540,17 +540,12 @@ fn update_aggregate_status(
     let total = manifests
         .iter()
         .fold(0u64, |acc, (_, m)| acc.saturating_add(m.total_captures));
-    let skipped_views = manifests
-        .iter()
-        .flat_map(|(_, m)| m.skipped_views.iter().cloned())
-        .collect();
     set_status(
         discovery,
         Some(MoveStatus {
             imported,
             total,
             bytes_remaining,
-            skipped_views,
             error,
         }),
     );
@@ -567,83 +562,6 @@ async fn wait_backoff(backoff: &mut Duration, shutdown: &mut watch::Receiver<Sig
         _ = sleep(wait) => !is_shutdown(shutdown),
         _ = shutdown.changed() => false,
     }
-}
-
-async fn migrate_views(
-    manifests: &mut [(PathBuf, MoveManifest)],
-    idx: usize,
-    discovery: &Discovery,
-    bytes_remaining: u64,
-    shutdown: &mut watch::Receiver<Signal>,
-) -> Option<String> {
-    if manifests[idx].1.views_done {
-        return None;
-    }
-    let views_path = manifests[idx].0.join(VIEWS_FILE);
-    let views: Vec<StoredView> = match fs::read(&views_path) {
-        Ok(bytes) => match serde_json::from_slice(&bytes) {
-            Ok(views) => views,
-            Err(error) => {
-                let msg = format!("reading views: {error}");
-                tracing::error!(error = %msg, "moving pages failed");
-                update_aggregate_status(discovery, manifests, bytes_remaining, Some(msg.clone()));
-                return Some(msg);
-            }
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => {
-            let msg = format!("reading views: {error}");
-            tracing::error!(error = %msg, "moving pages failed");
-            update_aggregate_status(discovery, manifests, bytes_remaining, Some(msg.clone()));
-            return Some(msg);
-        }
-    };
-    let mut backoff = Duration::from_secs(1);
-    for attempt in 0..MAX_VIEW_RETRIES {
-        if is_shutdown(shutdown) || discovery.is_removed() {
-            return None;
-        }
-        let outcome = tokio::select! {
-            result = discovery.running_peer.import_views(views.clone()) => result,
-            _ = shutdown.changed() => return None,
-        };
-        match outcome {
-            Ok(skipped) => {
-                manifests[idx].1.views_done = true;
-                manifests[idx].1.skipped_views = skipped;
-                let (dir, manifest) = &manifests[idx];
-                if let Err(error) = write_manifest(dir, manifest) {
-                    let msg = format!("saving moving state: {error}");
-                    tracing::error!(error = %msg, "moving pages failed");
-                    update_aggregate_status(
-                        discovery,
-                        manifests,
-                        bytes_remaining,
-                        Some(msg.clone()),
-                    );
-                    return Some(msg);
-                }
-                update_aggregate_status(discovery, manifests, bytes_remaining, None);
-                return None;
-            }
-            Err(ViewError::Invalid(msg)) => {
-                tracing::error!(error = %msg, "moving pages failed");
-                update_aggregate_status(discovery, manifests, bytes_remaining, Some(msg.clone()));
-                return Some(msg);
-            }
-            Err(ViewError::Internal(msg)) => {
-                tracing::warn!(error = %msg, "moving pages failed; retrying");
-                update_aggregate_status(discovery, manifests, bytes_remaining, Some(msg.clone()));
-                if attempt + 1 == MAX_VIEW_RETRIES {
-                    return Some(msg);
-                }
-                if !wait_backoff(&mut backoff, shutdown).await {
-                    return None;
-                }
-            }
-        }
-    }
-    None
 }
 
 enum ChunkOutcome {
@@ -811,7 +729,6 @@ async fn adopt_same_network_source(
     idx: usize,
     own_network: [u8; 32],
     bytes_remaining: &mut u64,
-    view_error: Option<&str>,
     shutdown: &mut watch::Receiver<Signal>,
 ) -> Result<(usize, Option<String>), ()> {
     let src_dir = manifests[idx].0.clone();
@@ -857,12 +774,7 @@ async fn adopt_same_network_source(
             return Ok((1, Some(msg)));
         }
     }
-    update_aggregate_status(
-        discovery,
-        manifests,
-        *bytes_remaining,
-        view_error.map(str::to_owned),
-    );
+    update_aggregate_status(discovery, manifests, *bytes_remaining, None);
 
     let mut permanent_failures = 0usize;
     let mut chunk_error: Option<String> = None;
@@ -940,14 +852,7 @@ async fn adopt_same_network_source(
             tracing::error!(error = %msg, "moving pages failed");
             chunk_error = Some(msg);
         }
-        update_aggregate_status(
-            discovery,
-            manifests,
-            *bytes_remaining,
-            chunk_error
-                .clone()
-                .or_else(|| view_error.map(str::to_owned)),
-        );
+        update_aggregate_status(discovery, manifests, *bytes_remaining, chunk_error.clone());
     }
 
     Ok((permanent_failures, chunk_error))
@@ -962,7 +867,6 @@ async fn import_different_network_source(
     former: &Arc<FormerPeers>,
     remapped_by_network: &mut RemappedByNetwork,
     bytes_remaining: &mut u64,
-    view_error: Option<&str>,
     shutdown: &mut watch::Receiver<Signal>,
 ) -> Result<(usize, Option<String>), ()> {
     let src_dir = manifests[idx].0.clone();
@@ -1028,12 +932,7 @@ async fn import_different_network_source(
             return Ok((1, Some(msg)));
         }
     }
-    update_aggregate_status(
-        discovery,
-        manifests,
-        *bytes_remaining,
-        view_error.map(str::to_owned),
-    );
+    update_aggregate_status(discovery, manifests, *bytes_remaining, None);
 
     let ctx = ImportContext {
         former,
@@ -1084,9 +983,7 @@ async fn import_different_network_source(
                         discovery,
                         manifests,
                         *bytes_remaining,
-                        chunk_error
-                            .clone()
-                            .or_else(|| view_error.map(str::to_owned)),
+                        chunk_error.clone(),
                     );
                 }
                 ChunkOutcome::Shutdown => return Err(()),
@@ -1183,17 +1080,6 @@ pub(crate) async fn run(
         if is_shutdown(&shutdown) || discovery.is_removed() {
             return;
         }
-        let view_error = migrate_views(
-            &mut manifests,
-            idx,
-            &discovery,
-            bytes_remaining,
-            &mut shutdown,
-        )
-        .await;
-        if is_shutdown(&shutdown) || discovery.is_removed() {
-            return;
-        }
         let outcome = if manifests[idx].1.source_network_id == own_network {
             adopt_same_network_source(
                 &discovery,
@@ -1201,7 +1087,6 @@ pub(crate) async fn run(
                 idx,
                 own_network,
                 &mut bytes_remaining,
-                view_error.as_deref(),
                 &mut shutdown,
             )
             .await
@@ -1214,7 +1099,6 @@ pub(crate) async fn run(
                 &former,
                 &mut remapped_by_network,
                 &mut bytes_remaining,
-                view_error.as_deref(),
                 &mut shutdown,
             )
             .await
@@ -1222,10 +1106,8 @@ pub(crate) async fn run(
         let Ok((permanent_failures, chunk_error)) = outcome else {
             return;
         };
-        let src_error = chunk_error.or(view_error);
-        source_ok[idx] =
-            manifests[idx].1.views_done && permanent_failures == 0 && src_error.is_none();
-        if let Some(error) = src_error {
+        source_ok[idx] = permanent_failures == 0 && chunk_error.is_none();
+        if let Some(error) = chunk_error {
             last_error = Some(error);
         }
     }
@@ -1258,10 +1140,5 @@ pub(crate) async fn run(
     let imported: u64 = manifests
         .iter()
         .fold(0u64, |acc, (_, m)| acc.saturating_add(m.imported_captures));
-    let skipped: Vec<&str> = manifests
-        .iter()
-        .flat_map(|(_, m)| m.skipped_views.iter().map(String::as_str))
-        .collect();
-    let skipped_views = (!skipped.is_empty()).then(|| skipped.join(", "));
-    tracing::info!(imported, skipped_views, "moved pages");
+    tracing::info!(imported, "moved pages");
 }

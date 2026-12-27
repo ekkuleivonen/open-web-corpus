@@ -223,7 +223,7 @@ async fn over_segments(
     limits: QueryLimits,
     guard: &Arc<ReaderGuard>,
     shared: Option<&SessionContext>,
-    fleet_views: &[views::FleetView],
+    views: &[views::View],
     query_sql: Option<&str>,
 ) -> Result<(SessionContext, Vec<views::ResolvedView>, bool), String> {
     let pending = segments
@@ -270,7 +270,7 @@ async fn over_segments(
         None => session(limits)?,
     };
     search::register(&context, Some(Arc::new(source)));
-    let (context, resolved) = context_over(context, base, fleet_views, query_sql).await?;
+    let (context, resolved) = context_over(context, base, views, query_sql).await?;
     Ok((context, resolved, pending))
 }
 
@@ -336,7 +336,7 @@ fn config(limits: QueryLimits) -> SessionConfig {
 async fn context_over(
     context: SessionContext,
     base: Vec<(&str, Arc<dyn TableProvider>)>,
-    fleet_views: &[views::FleetView],
+    views: &[views::View],
     query_sql: Option<&str>,
 ) -> Result<(SessionContext, Vec<views::ResolvedView>), String> {
     context.add_analyzer_rule(Arc::new(search::NameSearches));
@@ -374,7 +374,7 @@ async fn context_over(
             .map_err(|error| error.to_string())?;
     }
     context.deregister_udf("suffix_of");
-    let resolved = views::register_fleet_views(&context, fleet_views, query_sql).await?;
+    let resolved = views::register_views(&context, views, query_sql).await?;
     Ok((context, resolved))
 }
 
@@ -494,7 +494,7 @@ pub async fn ask_with_views(
     sql: &str,
     limits: QueryLimits,
     readers: &Arc<Readers>,
-    views: &[views::FleetView],
+    views: &[views::View],
 ) -> Result<Answer, String> {
     let deadline = Instant::now() + limits.time;
     let guard = readers.enter();
@@ -528,7 +528,7 @@ pub async fn ask_snapshot_with_views(
     limits: QueryLimits,
     deadline: Instant,
     guard: Arc<ReaderGuard>,
-    views: &[views::FleetView],
+    views: &[views::View],
 ) -> Result<Answer, String> {
     let (context, resolved_views, _) =
         over_segments(segments, limits, &guard, None, views, Some(sql)).await?;

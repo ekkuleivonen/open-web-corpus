@@ -707,6 +707,9 @@ impl Start {
         drop(lock);
         drop(setup_lock);
         let result = if self.no_start {
+            owc_control::service::disable_and_stop(data).map_err(|e| {
+                format!("network started, but could not disable automatic startup: {e}")
+            })?;
             let stdout_theme = Theme::for_stdout();
             Some(format!(
                 "{} Network started ({} · peer {} · stopped)\nStart it with `{}`.",
@@ -879,6 +882,9 @@ impl Start {
         drop(lock);
         drop(setup_lock);
         let started = if self.no_start {
+            owc_control::service::disable_and_stop(data).map_err(|e| {
+                format!("contacts added, but could not disable automatic startup: {e}")
+            })?;
             Some(format!(
                 "Start it with `{}`.",
                 start_command_hint(data_flag)
@@ -1150,6 +1156,7 @@ impl Start {
                 None => network.initialise(stage.path()),
             }
             .map_err(|e| e.to_string())?;
+            owc::moving::copy_views(&folder, stage.path())?;
             drop(lock);
             seal_store(&folder)?;
             let manifest = MoveManifest {
@@ -1159,8 +1166,6 @@ impl Start {
                 target_peer: target_saved.peer,
                 target_network_id: target_saved.network.network_id(),
                 target_fleet_id: target_saved.fleet_id,
-                views_done: false,
-                skipped_views: Vec::new(),
                 total_captures: 0,
                 imported_captures: 0,
             };
@@ -1243,6 +1248,9 @@ impl Start {
             saved
         };
         let result = if self.no_start {
+            owc_control::service::disable_and_stop(data).map_err(|e| {
+                format!("peer created, but could not disable automatic startup: {e}")
+            })?;
             let stdout_theme = Theme::for_stdout();
             let heading = if solo {
                 format!(

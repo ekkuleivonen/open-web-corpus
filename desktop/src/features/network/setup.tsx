@@ -438,7 +438,7 @@ export function DeletePeer({ close }: { close: () => void }) {
           <p className="wrap-anywhere select-text">
             {stalled ?? "OWC hands the pages to other computers in the network before deleting this peer. It starts the peer if it’s stopped."}
           </p>
-          {!others && <p>If this is the only computer in your fleet, you also lose your crawls and saved views.</p>}
+          <p>This also deletes this computer’s crawl list and saved views.</p>
         </>
       )}
       {error && (

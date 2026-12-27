@@ -293,7 +293,7 @@ impl Found {
             Existing::Older => "This folder has data from an older OWC version that this build can’t use.".to_owned(),
             Existing::Unreadable => "This folder has a peer this build can’t read. It is damaged or from an older build.".to_owned(),
             Existing::Peer { name, .. } => format!(
-                "This computer’s peer is in {name}. Deleting it leaves {name}. If this is the only computer in your fleet, you also lose your crawls and saved views. If you haven’t yet, back up its fleet secret with `owc fleet backup <file>`."
+                "This computer’s peer is in {name}. Deleting it leaves {name} and removes this computer’s crawl list and saved views. If you haven’t yet, back up its fleet secret with `owc fleet backup <file>`."
             ),
         };
         if let Some(older) = self
@@ -421,16 +421,30 @@ fn check_unchanged(data: &Path, reviewed: &Found) -> Result<(), String> {
     Ok(())
 }
 
-pub async fn stop(folder: &Path, data_flag: Option<&Path>) -> Result<Option<String>, String> {
-    let Some(peer) = LocalPeer::find(folder).await? else {
+pub async fn stop(data: &Path, data_flag: Option<&Path>) -> Result<Option<String>, String> {
+    let folder = peer_dir(data);
+    let Some(peer) = LocalPeer::find(&folder).await? else {
+        if owc_control::service::is_active(data) {
+            owc_control::service::disable_and_stop(data)?;
+            if exists(&folder)? {
+                lock_stopped(&folder).await?;
+            }
+            return Ok(Some("peer stopped".to_owned()));
+        }
+        let _ = owc_control::service::disable_and_stop(data);
         return Err(owc::format::format_client_error(
-            ClientError::NotRunning(socket_path(folder)),
+            ClientError::NotRunning(socket_path(&folder)),
             data_flag,
         ));
     };
     peer.stop().await?;
-    lock_stopped(folder).await?;
+    lock_stopped(&folder).await?;
+    owc_control::service::disable_and_stop(data)?;
     Ok(Some("peer stopped".to_owned()))
+}
+
+pub async fn wait_stopped(peer: &Path) -> Result<(), String> {
+    lock_stopped(peer).await.map(|_| ())
 }
 
 pub async fn stop_and_lock(data: &Path, reviewed: &Found) -> Result<Option<File>, String> {
@@ -441,6 +455,7 @@ pub async fn stop_and_lock(data: &Path, reviewed: &Found) -> Result<Option<File>
     let running = LocalPeer::find(&peer).await.map_err(kept)?;
     if let Some(running) = running {
         running.stop().await.map_err(kept)?;
+        owc_control::service::stop_for_update(data).map_err(kept)?;
     }
     let lock = if exists(&peer)? {
         Some(lock_stopped(&peer).await.map_err(kept)?)
@@ -646,6 +661,7 @@ pub async fn finish_deletion(
         check_marker(&peer, id)?;
     }
     delete_folder(data, &peer)?;
+    owc_control::service::remove(data)?;
     Ok(None)
 }
 
@@ -729,6 +745,7 @@ pub async fn delete(
         }
         check_marker(&peer, id)?;
         delete_folder(data, &peer)?;
+        owc_control::service::remove(data)?;
     } else {
         let mut handover = existing.hand_over(data, steps, discard, false).await?;
         let _setup_lock = lock_setup(data)?;
@@ -737,6 +754,7 @@ pub async fn delete(
         }
         let announced = install(data, Some(&existing), None, false, handover.as_mut()).await?;
         finish_handover(handover, announced, steps);
+        owc_control::service::remove(data)?;
     }
     Ok(Some(if steps {
         json!({"deleted": true}).to_string()
@@ -900,8 +918,6 @@ mod tests {
             target_peer: saved.peer,
             target_network_id: saved.network.network_id(),
             target_fleet_id: saved.fleet_id,
-            views_done: false,
-            skipped_views: Vec::new(),
             total_captures: 0,
             imported_captures: 0,
         };

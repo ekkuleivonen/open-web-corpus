@@ -23,7 +23,7 @@ pub use harness::{
 };
 pub use instructions::{
     PromptPreferences, PromptSpec, SCHEMA_MD, SCHEMA_RESOURCE_URI, TaskProfile,
-    compose_instructions, format_fleet_views_for_instructions, schema_tables,
+    compose_instructions, format_views_for_instructions, schema_tables,
 };
 pub use models::{ModelChoice, ModelInfo, list_models};
 pub use policy::{

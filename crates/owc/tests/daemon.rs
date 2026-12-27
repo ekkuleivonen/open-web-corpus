@@ -1131,13 +1131,16 @@ async fn a_peer_that_has_not_rendered_a_page_holds_but_refuses_sql_and_crawls_un
         .await
         .unwrap();
     assert!(!status.browser.unwrap().complete());
-    let board = Client::connect(&data)
-        .await
-        .unwrap()
-        .reports()
-        .await
-        .unwrap();
-    assert!(board.reports.iter().all(|report| !report.renders_pages));
+    wait::until("board to report no internet lock reason", || async {
+        let board = Client::connect(&data).await.ok()?.reports().await.ok()?;
+        (!board.reports.is_empty()
+            && board.reports.iter().all(|report| {
+                !report.renders_pages
+                    && report.lock_reason == Some(owc_control::LockReason::NoInternet)
+            }))
+        .then_some(())
+    })
+    .await;
     answering.store(true, std::sync::atomic::Ordering::SeqCst);
     wait::complete(&data).await;
     Client::connect(&data)
@@ -1457,7 +1460,7 @@ async fn browser_sandbox_command_updates_marker_and_wakes_recheck_immediately() 
 }
 
 #[tokio::test]
-async fn fleet_views_control_sql_and_cli_work_end_to_end() {
+async fn views_control_sql_and_cli_work_end_to_end() {
     use owc_control::{DeleteViewRequest, SaveViewRequest, ViewInfo};
     use std::collections::BTreeMap;
 
@@ -1782,7 +1785,7 @@ async fn fleet_views_control_sql_and_cli_work_end_to_end() {
     assert!(empty_list.status.success(), "{empty_list:?}");
     assert_eq!(
         String::from_utf8(empty_list.stdout).unwrap().trim(),
-        "No fleet views saved yet."
+        "No views saved yet."
     );
 
     let dry_cli = run_cli(&[
@@ -2154,4 +2157,139 @@ async fn missing_clock_reading_keeps_retrying_until_confirmed() {
 
     Client::connect(&data).await.unwrap().stop().await.unwrap();
     daemon.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn wrong_clock_peer_reports_wrong_clock_on_another_peers_board() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use tokio::process::Command;
+
+    let server = TestServer::start().await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let body = "<!doctype html><h1>OWC wrong clock test</h1>";
+            let past = (chrono::Utc::now() - chrono::Duration::hours(2))
+                .format("%a, %d %b %Y %H:%M:%S GMT");
+            let _ = write!(
+                &stream,
+                "HTTP/1.1 200 OK\r\nDate: {past}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+
+    let root_a = tempfile::tempdir_in("/tmp").unwrap();
+    let data_a = owc_control::peer_dir(root_a.path());
+    fs::create_dir(&data_a).unwrap();
+    Network::new(None).unwrap().initialise(&data_a).unwrap();
+
+    let options_a = DaemonOptions {
+        browsers: Some(owc_browser::Browsers {
+            pages: vec![format!("http://{address}/")],
+            ..check_page::browsers()
+        }),
+        ..DaemonOptions::default()
+    };
+    let daemon_a = tokio::spawn(serve_with_options(
+        data_a.clone(),
+        server.fetcher(),
+        options_a,
+        std::future::pending(),
+    ));
+    wait::peer_answers(&data_a, &daemon_a).await;
+
+    let peer_a_id = Client::connect(&data_a)
+        .await
+        .unwrap()
+        .status()
+        .await
+        .unwrap()
+        .peer_id;
+    let ticket = Client::connect(&data_a)
+        .await
+        .unwrap()
+        .invite()
+        .await
+        .unwrap();
+
+    let root_b = tempfile::tempdir_in("/tmp").unwrap();
+    let data_b = owc_control::peer_dir(root_b.path());
+    fs::create_dir(&data_b).unwrap();
+    Network::join(&ticket)
+        .unwrap()
+        .network
+        .initialise(&data_b)
+        .unwrap();
+    let daemon_b = tokio::spawn(serve(
+        data_b.clone(),
+        server.fetcher(),
+        std::future::pending(),
+    ));
+    wait::peer_answers(&data_b, &daemon_b).await;
+    wait::complete(&data_b).await;
+
+    wait::until(
+        "peer B to see peer A locked for wrong clock on the board",
+        || async {
+            let view = Client::connect(&data_b).await.ok()?.reports().await.ok()?;
+            view.reports
+                .iter()
+                .find(|report| report.peer_id == peer_a_id)
+                .filter(|report| {
+                    !report.renders_pages
+                        && report.lock_reason == Some(owc_control::LockReason::WrongClock)
+                })
+                .map(|_| ())
+        },
+    )
+    .await;
+
+    let board_cmd = Command::new(env!("CARGO_BIN_EXE_owc"))
+        .args(["--data", root_b.path().to_str().unwrap(), "board"])
+        .output()
+        .await
+        .unwrap();
+    assert!(board_cmd.status.success(), "{board_cmd:?}");
+    let board_text = String::from_utf8(board_cmd.stdout).unwrap();
+    assert!(
+        board_text.contains(&format!("{}  ! wrong clock", &peer_a_id[..12])),
+        "{board_text}"
+    );
+    assert!(!board_text.contains("cannot render pages"), "{board_text}");
+
+    let json_cmd = Command::new(env!("CARGO_BIN_EXE_owc"))
+        .args(["--data", root_b.path().to_str().unwrap(), "board", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(json_cmd.status.success(), "{json_cmd:?}");
+    let parsed: serde_json::Value = serde_json::from_slice(&json_cmd.stdout).unwrap();
+    let entry = parsed["board"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["peerId"] == peer_a_id)
+        .unwrap();
+    assert_eq!(entry["rendersPages"], false);
+    assert_eq!(entry["lockReason"], "wrongClock");
+
+    Client::connect(&data_b)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    Client::connect(&data_a)
+        .await
+        .unwrap()
+        .stop()
+        .await
+        .unwrap();
+    daemon_b.await.unwrap().unwrap();
+    daemon_a.await.unwrap().unwrap();
 }

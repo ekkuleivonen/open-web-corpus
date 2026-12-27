@@ -205,6 +205,26 @@ pub enum LockReason {
     BrowserBroken,
 }
 
+impl LockReason {
+    pub const ALL: [Self; 5] = [
+        Self::NoInternet,
+        Self::SandboxBlocked,
+        Self::WrongClock,
+        Self::RemovedFromNetwork,
+        Self::BrowserBroken,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoInternet => "no_internet",
+            Self::SandboxBlocked => "sandbox_blocked",
+            Self::WrongClock => "wrong_clock",
+            Self::RemovedFromNetwork => "removed_from_network",
+            Self::BrowserBroken => "browser_broken",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, serde::Serialize, serde::Deserialize)]
 #[cbor(map)]
 #[serde(rename_all = "camelCase")]
@@ -384,8 +404,6 @@ pub struct MoveStatus {
     pub total: u64,
     #[n(2)]
     pub bytes_remaining: u64,
-    #[n(3)]
-    pub skipped_views: Vec<String>,
     #[n(4)]
     pub error: Option<String>,
 }
@@ -1024,8 +1042,6 @@ pub struct ViewInfo {
     pub description: String,
     #[n(3)]
     pub updated_at: u64,
-    #[n(4)]
-    pub author: String,
     #[n(5)]
     pub columns: Vec<ViewColumn>,
     #[n(6)]

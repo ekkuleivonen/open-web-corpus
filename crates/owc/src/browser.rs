@@ -271,6 +271,7 @@ impl RunningPeer {
         let mut changed = false;
         self.browser.send_modify(|check| {
             let was_complete = check.complete();
+            let was_reason = check.effective_lock().map(|lock| lock.reason);
             if locked {
                 check.lock = Some(PeerLock::no_internet());
                 check.checked_at = Some(now_unix_secs());
@@ -282,7 +283,8 @@ impl RunningPeer {
                 check.lock = None;
                 check.checked_at = Some(now_unix_secs());
             }
-            changed = was_complete != check.complete();
+            changed = was_complete != check.complete()
+                || was_reason != check.effective_lock().map(|lock| lock.reason);
         });
         drop(clock);
         if changed {
@@ -359,12 +361,17 @@ impl RunningPeer {
             }
         }
         let complete = check.complete();
+        let lock_reason = check.effective_lock().map(|lock| lock.reason);
         let old = self.browser.send_replace(check);
         drop(clock);
         if confirmed {
             self.expire_reports();
         }
-        if confirmed || old.complete() != complete || old.clock_problem.is_some() {
+        if confirmed
+            || old.complete() != complete
+            || old.effective_lock().map(|lock| lock.reason) != lock_reason
+            || old.clock_problem.is_some()
+        {
             self.revise_report();
         }
     }

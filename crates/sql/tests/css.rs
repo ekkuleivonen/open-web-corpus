@@ -10,7 +10,7 @@ use std::sync::atomic::AtomicBool;
 use hyper_util::rt::TokioIo;
 use owc_parse::Format;
 use owc_sql::distributed::{self, BoxCloneSyncChannel, MAX_MESSAGE, question_with_views};
-use owc_sql::views::FleetView;
+use owc_sql::views::View;
 use owc_sql::{Answer, QueryLimits, Value, ask_snapshot_with_views};
 use owc_store::{
     CaptureRecord, Readers, RowsFormat, RowsPolicy, RowsTable, Segment, SegmentFiles, Store,
@@ -68,11 +68,7 @@ async fn rows(mut answer: Answer) -> Result<Vec<Vec<Value>>, String> {
     Ok(rows)
 }
 
-async fn alone(
-    indexers: &[Indexer],
-    sql: &str,
-    views: &[FleetView],
-) -> Result<Vec<Vec<Value>>, String> {
+async fn alone(indexers: &[Indexer], sql: &str, views: &[View]) -> Result<Vec<Vec<Value>>, String> {
     let limits = QueryLimits::of_this_machine().unwrap();
     let files = indexers.iter().flat_map(|one| one.files.clone()).collect();
     let deadline = Instant::now() + limits.time;
@@ -80,11 +76,7 @@ async fn alone(
     rows(ask_snapshot_with_views(files, sql, limits, deadline, guard, views).await?).await
 }
 
-async fn split(
-    indexers: &[Indexer],
-    sql: &str,
-    views: &[FleetView],
-) -> Result<Vec<Vec<Value>>, String> {
+async fn split(indexers: &[Indexer], sql: &str, views: &[View]) -> Result<Vec<Vec<Value>>, String> {
     let limits = QueryLimits::of_this_machine().unwrap();
     let question = question_with_views(sql, limits, views)
         .await?
@@ -127,8 +119,8 @@ async fn split(
     .await
 }
 
-fn view(name: &str, sql: &str) -> FleetView {
-    FleetView {
+fn view(name: &str, sql: &str) -> View {
+    View {
         name: name.into(),
         sql: sql.into(),
         description: String::new(),
@@ -1087,7 +1079,7 @@ async fn every_shape_of_question_agrees_with_plain_sql_alone_and_split_between_i
         ),
         view("texts", "SELECT capture_id, text FROM dom WHERE depth < 9"),
     ];
-    let plain_views = views.clone().map(|view| FleetView {
+    let plain_views = views.clone().map(|view| View {
         sql: without_css(&view.sql),
         ..view
     });

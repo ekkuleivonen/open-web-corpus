@@ -12,6 +12,8 @@ export type PeerReport = {
   fleet_id: string;
   published: number;
   software_version?: string | null;
+  renders_pages?: boolean;
+  lock_reason?: LockReason | null;
   connection: "direct" | "mixed" | "relayed" | null;
   contribution: Contribution;
   usage: {
@@ -58,7 +60,6 @@ export type MoveStatus = {
   imported: number;
   total: number;
   bytesRemaining: number;
-  skippedViews: string[];
   error: string | null;
 };
 
@@ -129,7 +130,6 @@ export type ViewInfo = {
   sql: string;
   description: string;
   updated_at: number;
-  author: string;
   columns: ViewColumn[];
   uses: string[];
   used_by: string[];

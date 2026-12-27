@@ -108,13 +108,13 @@ export function ViewApprovalCard({
 
       {isDelete && item.cascade && (
         <p className="mt-2.5 text-[11px] leading-relaxed text-destructive-foreground">
-          Removes {qualifiedName} and any dependent views on all your computers.
+          Removes {qualifiedName} and any dependent views.
         </p>
       )}
 
       {isReplace && (
         <p className="mt-2.5 text-[11px] leading-relaxed text-muted-foreground">
-          Replaces the existing definition of {qualifiedName} on all your computers.
+          Replaces the existing definition of {qualifiedName}.
         </p>
       )}
 
