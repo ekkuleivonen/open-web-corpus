@@ -4,7 +4,6 @@ use std::path::Path;
 use std::thread::available_parallelism;
 
 use iroh::EndpointAddr;
-use isocountry::CountryCode;
 use maxminddb::{Reader, geoip2};
 use owc_control::{
     Contribution,
@@ -328,6 +327,10 @@ pub(crate) fn public_addresses(addr: &EndpointAddr) -> impl Iterator<Item = IpAd
         .filter(|ip| is_public(*ip))
 }
 
+pub(crate) fn is_country(code: &str) -> bool {
+    code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) && code != "ZZ"
+}
+
 fn agreed_country(
     addr: &EndpointAddr,
     lookup: impl Fn(IpAddr) -> Option<String>,
@@ -335,8 +338,7 @@ fn agreed_country(
     let mut found = None;
     for ip in public_addresses(addr) {
         let code = lookup(ip)?;
-        if CountryCode::for_alpha2(&code).is_err() || found.as_ref().is_some_and(|old| old != &code)
-        {
+        if !is_country(&code) || found.as_ref().is_some_and(|old| old != &code) {
             return None;
         }
         found = Some(code);
@@ -500,6 +502,10 @@ mod tests {
         assert_eq!(country_from(&[], &direct), None);
         assert!(country(&direct).is_some());
         assert_eq!(agreed_country(&direct, |_| None), None);
+        for unknown in ["ZZ", "fi", "FIN", ""] {
+            let country = agreed_country(&direct, |_| Some(unknown.into()));
+            assert_eq!(country, None, "{unknown}");
+        }
         assert_eq!(
             agreed_country(&direct, |_| Some("FI".into())).as_deref(),
             Some("FI")

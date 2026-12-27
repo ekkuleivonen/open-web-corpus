@@ -272,7 +272,7 @@ impl Signed {
         );
         ensure!(c.inbound_bytes_per_second.is_none() && c.outbound_bytes_per_second.is_none());
         if let Some(country) = &c.ip_country {
-            ensure!(isocountry::CountryCode::for_alpha2(country).is_ok());
+            ensure!(crate::contribution::is_country(country));
         }
         ensure!(self.usage.stored_bytes <= MAX_BYTES);
         if let Some(cpu) = &self.usage.cpu {

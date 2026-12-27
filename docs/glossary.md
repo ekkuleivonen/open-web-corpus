@@ -62,7 +62,7 @@ For example, you manage the peers on your laptop and home server. Alice manages 
 
 **OWC usage** — CPU time and resident memory of the peer process over a measured period, and the bytes OWC has stored, including tables.
 
-**IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made.
+**IP country** — A country estimated from the peer’s public direct IP addresses, when they agree. It need not be where a person lives or where a capture was made. Each capture keeps the fetcher’s IP country, when known, as `fetch_country`.
 
 **Data centre** — A place that hosts servers. A peer looks up its public direct IP addresses in a table that comes with OWC. If they all belong to data centres, its peer report says so, and the ranking for Fetch names it after the other peers that can fetch. Otherwise the answer is not known. Nothing in the report says that a peer is in a home.
 

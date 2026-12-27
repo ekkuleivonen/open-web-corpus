@@ -260,7 +260,7 @@ async fn only_the_latest_valid_report_can_be_passed_on_and_it_never_admits_an_au
             &fleet,
             at,
             Contribution {
-                ip_country: Some("XX".into()),
+                ip_country: Some("ZZ".into()),
                 ..Default::default()
             },
         ),
